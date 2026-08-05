@@ -182,4 +182,8 @@ Commands:
   - hooks [options] [command]
     Manage sd-managed git hooks integration.
 
+  - tdiff [options] [target]
+    Review captured, packed, or live diff sources in a synchronous terminal interface.
+    Non-interactive output is deterministic and read-only.
+
 Run 'sd help <command>' for details on a command.

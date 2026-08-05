@@ -6,7 +6,7 @@
  * belongs here only when BOTH hold, and misclassifying one silently removes
  * undo for a real mutation without failing loudly:
  *
- *  1. It runs through `runReadCommand`, so `buildContext` never reconciles,
+ *  1. It runs through `runReadCommand` or `runTextReadCommand`, so `buildContext` never reconciles,
  *     never retires consumed opened entries, and never persists auto-discovery.
  *     A command that reads pending state must fold auto-discovery in through
  *     `previewAutoDiscoveredPending` with `persistExplicitRebase: false`, or
@@ -33,6 +33,7 @@ export const READ_ONLY_COMMANDS: readonly string[] = [
   "labels",
   "materialize",
   "print",
+  "tdiff",
 ];
 
 export function isReadOnlyCommand(command: string): boolean {

@@ -1,7 +1,7 @@
-import { normalizeVdiffRecords } from "./normalize.js";
+import { normalizeVdiffRecords } from "../review/normalize.js";
 import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getReviewStreamFileAction, getReviewStreamFileAdditions, getReviewStreamFileCl, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePath, getReviewStreamFilePathContext, getReviewStreamFiles } from "./reviewStream.js";
-import type { VdiffRecord } from "./records.js";
-export type { VdiffRecord } from "./records.js";
+import type { VdiffRecord } from "../review/records.js";
+export type { VdiffRecord } from "../review/records.js";
 
 /**
  * A selectable diff source shown in the vdiff history pane. The first provider

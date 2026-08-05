@@ -26,12 +26,12 @@ export interface VdiffProviderOperations {
   buildStreamPreviewManifestRecords: typeof import("../commands/diff.js").buildStreamPreviewManifestRecords;
   listSubmittedHistory: typeof import("../commands/history.js").listSubmittedHistory;
   readHeadDirect: typeof import("../git/head.js").readHeadDirect;
-  blameRenderedContent: typeof import("./blame.js").blameRenderedContent;
-  selectBlameContent: typeof import("./blame.js").selectBlameContent;
-  buildMergeRecords: typeof import("./mergeRecords.js").buildMergeRecords;
-  enrichVdiffMeta: typeof import("./bundle.js").enrichVdiffMeta;
-  manifestFileRecords: typeof import("./bundle.js").manifestFileRecords;
-  expandVdiffRecords: typeof import("./expandDiff.js").expandVdiffRecords;
+  blameRenderedContent: typeof import("../vdiff/blame.js").blameRenderedContent;
+  selectBlameContent: typeof import("../vdiff/blame.js").selectBlameContent;
+  buildMergeRecords: typeof import("../vdiff/mergeRecords.js").buildMergeRecords;
+  enrichVdiffMeta: typeof import("../vdiff/bundle.js").enrichVdiffMeta;
+  manifestFileRecords: typeof import("../vdiff/bundle.js").manifestFileRecords;
+  expandVdiffRecords: typeof import("../vdiff/expandDiff.js").expandVdiffRecords;
   readPending: typeof import("../workspace/pending.js").readPending;
   repoRelative: typeof import("../runtime.js").repoRelative;
   startPerfMilestone: (

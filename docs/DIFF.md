@@ -47,6 +47,28 @@ The renderer-neutral review seam and the command naming story are documented in
 [`REVIEW-CORE.md`](./REVIEW-CORE.md), the authoritative shared-core review
 document.
 
+## `sd tdiff` terminal review
+
+```bash
+sd tdiff                         # review the working tree in the terminal
+sd tdiff --from-diff diff.json   # review captured diff JSON offline
+sd tdiff change.dpk              # review a portable pack offline
+sd tdiff -c HEAD                 # review one commit
+sd tdiff --stream .              # review the current stream
+sd tdiff ... -m 50               # review the working tree with selectable history
+```
+
+Interactive terminals use terminal-kit behind a pure frame renderer. `j`/`k`
+navigate, `h` selects a history source, and the action keys route assign, chunk,
+revert, changelist revert, submit, and both conflict-resolution forms through
+the same mutation handler used by `sd vdiff`. `q`, Escape, or Ctrl+C restores
+the terminal and exits. Destructive and conflict-resolution actions require
+confirmation. Exceptions, SIGINT, and SIGTERM also restore terminal state.
+
+When stdin or stdout is not an interactive terminal, `sd tdiff` prints
+deterministic sanitized text. This fallback is read-only and exposes no
+mutation controls.
+
 ## `sd vdiff` live window
 
 ```bash
@@ -420,6 +442,7 @@ two worktrees never edit the same region.
 | Command | Role | Output |
 | --- | --- | --- |
 | `sd diff [-c <cl>] [<file>...]` | change + offline visualizer data | structured JSON: flat `kind`-tagged stream (`meta`/`file`/`chunk`) |
+| `sd tdiff [target]` | synchronous terminal review | interactive TUI on a terminal; deterministic read-only text when redirected |
 | `sd vdiff [--from-diff <file>\|--stdin] [--html <file>]` | visual diff surface | live localhost server by default; static HTML artifact with `--html`; captured `sd diff` JSON accepted offline |
 | `sd chunks [<file>]` | chunk ownership (focused) | `ChunkView[]` (7 fields) |
 | `sd chunk -c <cl> <file>:<a>-<b>` | assign chunk(s) | `ChunkResult` |

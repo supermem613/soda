@@ -13,7 +13,7 @@ import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import { resolveContentReferences } from "../diff/bundleStore.js";
-import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
+import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists } from "../workspace/pending.js";
 import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { changeSegments, chunkSignature, dropAssignments } from "../chunks/ownership.js";
 import { revertOpenedFiles } from "./revert.js";
@@ -21,17 +21,26 @@ import { submitChangelist } from "./submit.js";
 import { withLock } from "../workspace/locks.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
-import { currentStream, readStreams } from "../workspace/streams.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
+import { readDiffFile, readDiffJson, readStdin } from "../review/capturedInput.js";
+import {
+  REVIEW_HISTORY_TOKEN,
+  assertHistoryDepthAliasOnly as assertReviewHistoryDepthAliasOnly,
+  assertReviewSourceSelector,
+  isReviewHistoryAlias,
+  resolveReviewHistoryDepth,
+  resolveReviewSource,
+} from "../review/source.js";
 import { applyVdiffSourceMeta, createVdiffProviderOperations, resultSetToRecords, startPerfMilestone } from "../vdiff/providerOperations.js";
-import { createVdiffProviders, type VdiffProviders } from "../vdiff/providers.js";
+import { createVdiffProviders, type VdiffProviders } from "../review/providers.js";
+import { ReviewController } from "../review/controller.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
 }
 
-type VdiffCommandOptions = { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string; m?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags;
+type VdiffCommandOptions = { html?: string; fromDiff?: string; stdin?: boolean; c?: string; stream?: string; m?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags;
 
 export const INTERNAL_VDIFF_WORKER_ARG = "--__vdiff-worker";
 // Marker that the detached worker was launched by the `...` alias, so the
@@ -197,86 +206,23 @@ function workerReadinessTimeoutResult(workerPid: number, sessionId: string, logP
   return windowResult("", { ok: false, error: timeoutReadiness.error }, undefined, timeoutReadiness);
 }
 
-interface ResolvedVdiffSource {
-  kind: "stream" | "changelist" | "commit" | "dpk";
-  id: string;
-  stream?: string;
-  c?: string;
-  dpkPath?: string;
-}
-
-function resolveVdiffSource(ctx: SdContext, target: string | undefined, cmdOpts: VdiffCommandOptions): ResolvedVdiffSource | undefined {
-  if (target === undefined) {
-    if (cmdOpts.stream) {
-      const streamId = cmdOpts.stream === "."
-        ? currentStream(readStreams(ctx.workspaceDir, { wtName: ctx.wtName }), ctx.wtName)
-        : cmdOpts.stream;
-      return { kind: "stream", id: streamId, stream: cmdOpts.stream };
-    }
-    if (cmdOpts.c) {
-      const pending = readPending(ctx.workspaceDir, ctx.wtName);
-      return pending.changelists[cmdOpts.c]
-        ? { kind: "changelist", id: cmdOpts.c, c: cmdOpts.c }
-        : { kind: "commit", id: cmdOpts.c, c: cmdOpts.c };
-    }
-    return undefined;
-  }
-
-  const streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
-  if (target === ".") {
-    const activeStream = currentStream(streams, ctx.wtName);
-    return { kind: "stream", id: activeStream, stream: target };
-  }
-
-  if (Object.prototype.hasOwnProperty.call(streams.streams, target)) {
-    return { kind: "stream", id: target, stream: target };
-  }
-
-  const pending = readPending(ctx.workspaceDir, ctx.wtName);
-  if (pending.changelists[target]) {
-    return { kind: "changelist", id: target, c: target };
-  }
-
-  return { kind: "commit", id: target, c: target };
-}
-
-function resolveVdiffSourceSelector(target: string | undefined, cmdOpts: VdiffCommandOptions): string | undefined {
-  if (cmdOpts.stream && cmdOpts.c) {
-    throw new SodaError({ sdMessage: "soda: source selector conflict: --stream cannot be combined with -c.", hint: "Choose either --stream or -c, but not both." });
-  }
-  if (target === undefined) {
-    return undefined;
-  }
-  if (cmdOpts.stream || cmdOpts.c || cmdOpts.stdin || cmdOpts.fromDiff || cmdOpts.bundle) {
-    throw new SodaError({ sdMessage: "soda: source selector conflict: positional target cannot be combined with --stream, -c, --stdin, or --from-diff.", hint: "Choose either a positional target or an explicit source selector, but not both." });
-  }
-  return target;
-}
-
 // The commit-history pane is opened by the `...` alias, which also forces the
 // diff pane to the working tree. Plain `sd vdiff` and path targets stay two-pane.
 // History is live-serve only: the viewer swaps the diff pane per selected commit,
 // so it cannot be captured as a single self-contained `--html` artifact. `-m N`
 // overrides how many submitted commits are listed.
-export const VDIFF_HISTORY_TOKEN = "...";
-const VDIFF_HISTORY_DEFAULT_MAX = 25;
+export const VDIFF_HISTORY_TOKEN = REVIEW_HISTORY_TOKEN;
 
 // The commit-history pane is opened by the `...` alias, so its depth is resolved
 // from -m for those invocations.
 export function resolveVdiffHistoryDepth(cmdOpts: VdiffCommandOptions): number {
-  const parsed = cmdOpts.m === undefined ? VDIFF_HISTORY_DEFAULT_MAX : Number.parseInt(cmdOpts.m, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : VDIFF_HISTORY_DEFAULT_MAX;
+  return resolveReviewHistoryDepth(cmdOpts);
 }
 
 // -m only bounds the commit-history pane, which is opened solely by the `...`
 // alias. Reject -m without the alias so the flag never silently no-ops.
 export function assertHistoryDepthAliasOnly(ellipsisAlias: boolean, cmdOpts: VdiffCommandOptions): void {
-  if (!ellipsisAlias && cmdOpts.m !== undefined) {
-    throw new SodaError({
-      sdMessage: "soda: sd vdiff -m applies to the commit-history pane, which is opened by `sd vdiff ...`.",
-      hint: "Combine -m with the ... alias, for example `sd vdiff ... -m 50`.",
-    });
-  }
+  assertReviewHistoryDepthAliasOnly("vdiff", ellipsisAlias, cmdOpts);
 }
 
 // Resolves whether the target is the `...` alias, which focuses the diff pane on
@@ -287,7 +233,7 @@ export function resolveVdiffEllipsisAlias(
   target: string | undefined,
   cmdOpts: VdiffCommandOptions,
 ): boolean {
-  if (target !== VDIFF_HISTORY_TOKEN) {
+  if (!isReviewHistoryAlias(target)) {
     return false;
   }
   if (cmdOpts.html) {
@@ -303,14 +249,14 @@ export function registerVdiff(globals: SdGlobalOpts) {
   return async (targetOrCmdOpts: string | undefined | VdiffCommandOptions, maybeCmdOpts?: VdiffCommandOptions) => {
     const target = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? targetOrCmdOpts : undefined;
     const cmdOpts = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? (maybeCmdOpts ?? {}) : targetOrCmdOpts;
-    const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
+    const capturedDiffPath = cmdOpts.fromDiff;
     let ellipsisAlias = false;
     try {
       ellipsisAlias = resolveVdiffEllipsisAlias(target, cmdOpts);
       // Always validate selector conflicts, including for `...`: a positional
       // target (history token or otherwise) cannot be combined with --stream,
       // -c, --stdin, or --from-diff.
-      resolveVdiffSourceSelector(target, cmdOpts);
+      assertReviewSourceSelector("vdiff", target, cmdOpts);
       // -m only bounds the history pane, so it requires the ... alias.
       assertHistoryDepthAliasOnly(ellipsisAlias, cmdOpts);
     } catch (err) {
@@ -388,7 +334,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // The `...` alias forces the diff pane to the working tree; every other
         // invocation resolves its own source. The commit-history pane is layered
         // on top of whichever diff pipeline is active.
-        const resolvedSource = ellipsisAlias ? undefined : resolveVdiffSource(ctx, target, cmdOpts);
+        const resolvedSource = ellipsisAlias ? undefined : resolveReviewSource(ctx, target, cmdOpts);
         // The `...` alias always shows the working tree by default. Conflicting
         // -c/--stream selectors are rejected upstream by
         // resolveVdiffSourceSelector, so the default view is deterministic.
@@ -417,6 +363,27 @@ export function registerVdiff(globals: SdGlobalOpts) {
           const rs = writeHtmlResult(cmdOpts.html, await providers.getBundle(), invocationWorkingDir(ctx.globals), perf);
           return rs;
         }
+        const controller = new ReviewController(
+          providers,
+          (action) => handleVdiffAction(ctx, action, providers.getManifest),
+        );
+        const controlledProviders: VdiffProviders = {
+          ...providers,
+          getManifest: async () => {
+            await controller.refresh();
+            const snapshot = controller.snapshot();
+            if (snapshot.error) {
+              throw new Error(snapshot.error);
+            }
+            return snapshot.records;
+          },
+          getSource: providers.getSource
+            ? async (id) => {
+              await controller.selectSource(id);
+              return controller.snapshot().records;
+            }
+            : undefined,
+        };
 
         const readyChannel = cmdOpts.internalWorker ? workerReadyChannelFromFd() : undefined;
         // Every live serve persists its collapse/resize layout under .sd/, so
@@ -430,11 +397,22 @@ export function registerVdiff(globals: SdGlobalOpts) {
             ? {
               historyMode: true,
               getSources: providers.getSources,
-              getSource: providers.getSource,
+              getSource: controlledProviders.getSource,
             }
             : {}),
         };
-        return serveResult(providers, (action) => handleVdiffAction(ctx, action, providers.getManifest), perf, readyChannel, noWindow, path.join(ctx.workspaceDir, "vdiff"), liveExtras);
+        return serveResult(
+          controlledProviders,
+          async (action) => {
+            await controller.dispatch(action);
+            return controller.snapshot().records;
+          },
+          perf,
+          readyChannel,
+          noWindow,
+          path.join(ctx.workspaceDir, "vdiff"),
+          liveExtras,
+        );
       });
     } finally {
       finishBoot?.();
@@ -946,58 +924,6 @@ function numberField(record: Record<string, unknown>, key: string): number {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be an integer.` });
   }
   return value;
-}
-
-function readDiffFile(diffPath: string): VdiffRecord[] {
-  let text: string;
-  try {
-    text = fs.readFileSync(diffPath, "utf8");
-  } catch (err) {
-    throw new SodaError({
-      sdMessage: `soda: cannot read sd diff JSON ${diffPath}: ${(err as Error).message}`,
-    });
-  }
-  return readDiffJson(text, diffPath);
-}
-
-function readDiffJson(text: string, source: string): VdiffRecord[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (err) {
-    throw new SodaError({
-      sdMessage: `soda: cannot parse sd diff JSON from ${source}: ${(err as Error).message}`,
-    });
-  }
-  if (!isDiffEnvelope(parsed)) {
-    throw new SodaError({
-      sdMessage: `soda: ${source} is not sd diff JSON output.`,
-      hint: "Capture one with: sd diff > diff.json",
-    });
-  }
-  return parsed.data;
-}
-
-function readStdin(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let text = "";
-    process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (chunk: string) => {
-      text += chunk;
-    });
-    process.stdin.on("error", reject);
-    process.stdin.on("end", () => {
-      resolve(text);
-    });
-  });
-}
-
-function isDiffEnvelope(value: unknown): value is { ok: true; command: "diff"; data: VdiffRecord[] } {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  const envelope = value as { ok?: unknown; command?: unknown; data?: unknown };
-  return envelope.ok === true && envelope.command === "diff" && Array.isArray(envelope.data);
 }
 
 function handleStandaloneError(err: unknown, _globals: SdGlobalOpts): never {

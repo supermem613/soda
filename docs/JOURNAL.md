@@ -43,8 +43,10 @@ names an incoming-only change that the union brought in, so the journal shows
 exactly which paths a clean convergence integrated rather than leaving them
 opened for a later step.
 
-Inspection surfaces such as `sd vdiff` are still journaled, including the live
-worker `url`, `sessionId`, `workerPid`, `logPath`, and `sessionPath` details.
+Inspection surfaces such as `sd tdiff` and `sd vdiff` are still journaled. The
+terminal review records its deterministic text preview; the visual review
+records the live worker `url`, `sessionId`, `workerPid`, `logPath`, and
+`sessionPath` details.
 They are recorded as non-undoable events so `sd journal undoable` cannot offer a
 visual inspection as a recovery target.
 
@@ -64,7 +66,7 @@ changelist bytes across the cycle. `rewind` rewrites tracked bytes without movin
 HEAD, so its capture also records the pre-command bytes it overwrites and rebuilds
 the pre-command snapshot from the settled workspace, letting undo restore the
 earlier revision along with any unrelated pending edits and redo re-apply the
-rewound one. `read-preserves-redo` commands, including `sd vdiff`, run without
+rewound one. `read-preserves-redo` commands, including `sd tdiff` and `sd vdiff`, run without
 disturbing redo history. Commands in that category that can never change
 workspace state are listed in `src/journal/readOnlyCommands.ts` and skip undo
 capture entirely, so they write no snapshot at all. Membership there requires

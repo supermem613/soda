@@ -4,7 +4,7 @@ import { depotToRepoRel } from "../runtime.js";
 import { orderedChangelists } from "../commands/diff.js";
 import type { PendingState } from "../domain/types.js";
 import type { SdContext } from "../context.js";
-import type { VdiffRecord } from "./records.js";
+import type { VdiffRecord } from "../review/records.js";
 
 export interface VdiffMetaFields {
   root: string;

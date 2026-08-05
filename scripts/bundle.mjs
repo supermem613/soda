@@ -36,5 +36,8 @@ await build({
   target: "node22",
   outdir,
   banner,
+  // terminal-kit discovers terminal definitions from package files at runtime.
+  // Keep it external so esbuild does not parse those non-JavaScript assets.
+  external: ["terminal-kit"],
   logLevel: "info",
 });

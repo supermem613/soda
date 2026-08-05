@@ -51,5 +51,6 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["undo", ["undo", "missing-event"]],
   ["redo", ["redo", "missing-event"]],
   ["sync", ["sync", "-n"]],
+  ["tdiff", ["tdiff"]],
   ["vdiff", ["vdiff", "--html", "vdiff-coverage.html"]],
 ]);

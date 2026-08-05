@@ -1,0 +1,20 @@
+sd tdiff
+head <SHA40>
+
+> edit a.txt [default]
+@@ -1,3 +1,3 @@
+ one
+-two
++TWO
+ three
+
+
+
+
+
+
+
+
+
+
+j/k navigate  h source  a assign  c chunk  r revert  R rever

@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { createBundleStore, resolveContentReferences } from "../../src/diff/bundleStore.js";
 import { expandVdiffRecords } from "../../src/vdiff/expandDiff.js";
 import { renderVdiffHtml } from "../../src/vdiff/html.js";
-import { normalizeVdiffRecords } from "../../src/vdiff/normalize.js";
-import type { VdiffRecord } from "../../src/vdiff/records.js";
+import { normalizeVdiffRecords } from "../../src/review/normalize.js";
+import type { VdiffRecord } from "../../src/review/records.js";
 
 const captureUrl = new URL("../fixtures/shared-core/diff-one.capture.json", import.meta.url);
 const goldenUrl = new URL("../fixtures/shared-core/vdiff-html-render.golden.html", import.meta.url);

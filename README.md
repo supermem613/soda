@@ -251,6 +251,7 @@ change auto-tracks into the `default` changelist.
 | `sd chunks [<pathspec>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The optional pathspec uses opened-file selectors. The structured read paired with `sd chunk`. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<pathspec>...]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. Pathspecs use opened-file selectors. `sd diff --from-dpk <file.dpk>` reads a portable pack and reports its reconstructed change read-only. |
+| `sd tdiff [target]` | Review captured JSON, DPK files, the working tree, changelists, commits, streams, or history synchronously in the terminal. Interactive terminals expose navigation and the shared seven mutation actions; piped and CI output is deterministic and read-only. |
 | `sd vdiff [target]` | Open, serve, or write the standalone visual diff surface with a progressive review stream that hydrates file bodies in the background and keeps the left pane as jump navigation; the existing offline bundle and static HTML artifact flow remain available. `sd vdiff .` targets the current stream; bare targets try stream first and then a commit-ish or pending changelist, while `-c` forces commit-ish or pending-changelist interpretation. A positional `.dpk` pack (`sd vdiff <file.dpk>`) renders the pack's reconstructed change read-only as a static two-pane view, and honors `--html` for a static artifact. The `sd vdiff ...` alias opens the live viewer with a collapsible **History** pane that lists submitted commits; selecting one swaps the diff pane to that commit (equivalent to `sd vdiff -c <sha>`) and focuses the diff pane on the working tree by default. Use `-m <n>` to change how many commits are listed (default 25). Plain `sd vdiff` and path targets stay two-pane. The History pane is live-serve only, so it never appears in a static `--html` snapshot. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS; blocked CLs are refused before a commit is created. |
 
@@ -336,7 +337,7 @@ The `sd diff` / `sd chunks` JSON contract and the chunk reassignment model — t
 blueprint for the visual diff layer — are documented in
 [`docs/DIFF.md`](./docs/DIFF.md).
 
-### Visual diff
+### Visual and terminal review
 
 Use `sd vdiff .` to open a live visual diff for the current stream, or
 `sd vdiff --no-window` to start the local worker and print its diagnostics
@@ -347,6 +348,11 @@ without launching a browser. The live result includes `url`, `window`,
 diff.json` for an offline bundle, and `sd vdiff ...` for the live viewer with
 the History pane. See [`docs/DIFF.md`](./docs/DIFF.md) for selectors and viewer
 behavior, and [`docs/OUTPUT.md`](./docs/OUTPUT.md) for the output schema.
+
+Use `sd tdiff` for the same review data and actions in the current terminal.
+`sd tdiff --from-diff diff.json`, `sd tdiff change.dpk`, stream, commit, and
+history selectors are supported. When stdout is redirected, `sd tdiff` prints
+sanitized read-only text and does not expose mutation controls.
 
 Coming from git? [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERAGE.md) maps each git
 workflow to its `sd` form, marks how complete the coverage is, and lists the few

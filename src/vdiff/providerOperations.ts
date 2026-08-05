@@ -9,8 +9,8 @@ import { blameRenderedContent, selectBlameContent } from "./blame.js";
 import { buildMergeRecords } from "./mergeRecords.js";
 import { enrichVdiffMeta, manifestFileRecords, sortVdiffFileRecords } from "./bundle.js";
 import { expandVdiffRecords } from "./expandDiff.js";
-import type { VdiffProviderOperations, VdiffProviderOptions } from "./providers.js";
-import type { VdiffRecord } from "./records.js";
+import type { VdiffProviderOperations, VdiffProviderOptions } from "../review/providers.js";
+import type { VdiffRecord } from "../review/records.js";
 
 export function createVdiffProviderOperations(): VdiffProviderOperations {
   return {
