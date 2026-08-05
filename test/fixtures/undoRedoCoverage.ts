@@ -47,6 +47,7 @@ export const UNDO_REDO_COVERAGE: Record<UndoRedoCoverageCategory, UndoRedoCovera
       { command: "chunks", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
       { command: "conflicts", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
       { command: "diff", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
+      { command: "tdiff", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
       { command: "vdiff", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
       { command: "materialize", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },
       { command: "describe", test: { file: "test/component/undo-redo-read-commands.test.ts", name: "read-only commands preserve redo history" } },

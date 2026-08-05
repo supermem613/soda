@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { buildMergeRecords } from "../../src/vdiff/mergeRecords.js";
-import { classifyVdiffRecord, type NormalizedVdiffRecord } from "../../src/vdiff/records.js";
+import { classifyVdiffRecord, type NormalizedVdiffRecord } from "../../src/review/records.js";
 
 type JsonRecord = Record<string, unknown>;
 

@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { SdContext } from "../../src/context.js";
 import { createVdiffProviderOperations } from "../../src/vdiff/providerOperations.js";
-import { createVdiffProviders } from "../../src/vdiff/providers.js";
+import { createVdiffProviders } from "../../src/review/providers.js";
 
 const providerKeys = ["getBundle", "getManifest", "getFile", "getBlame", "getSources", "getSource"];
 

@@ -42,6 +42,19 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     }));
 
   program
+    .command("tdiff [target]")
+    .description("Review a diff synchronously in the terminal.")
+    .option("-c <commit>", "show a committed change as a read-only bundle")
+    .option("-m <count>", "max submitted commits to list in history mode (default 25)")
+    .option("--stream <name>", "show the aggregate stream base-to-tip bundle (. = current stream)")
+    .option("--from-diff <file>", "render captured sd diff JSON output")
+    .option("--stdin", "read captured sd diff JSON output from stdin")
+    .action(lazyAction(async () => {
+      const { registerTdiff } = await import("../commands/tdiff.js");
+      return registerTdiff(globals) as CommandAction;
+    }));
+
+  program
     .command("pack [change]")
     .description("Pack a changelist into a portable .dpk archive")
     .option("-o <file>", "output .dpk path (default: <cl>.dpk)")

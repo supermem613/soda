@@ -8,10 +8,10 @@ a second account elsewhere.
 
 The renderer-neutral seam has three modules:
 
-- `src/vdiff/records.ts` contains the discriminated record union and classifier.
-- `src/vdiff/normalize.ts` contains `normalizeVdiffRecords`, the single
+- `src/review/records.ts` contains the discriminated record union and classifier.
+- `src/review/normalize.ts` contains `normalizeVdiffRecords`, the single
   normalization pipeline.
-- `src/vdiff/providers.ts` contains `createVdiffProviders`, the provider
+- `src/review/providers.ts` contains `createVdiffProviders`, the provider
   contract.
 
 `src/vdiff/providerOperations.ts` is the single repository-bound adapter that
@@ -34,7 +34,7 @@ to renderers, but it must not take a dependency on either renderer's output
 format or on the lifecycle of the process that hosts it.
 
 The enforced import rule is stricter for the provider factory:
-`src/vdiff/providers.ts` has no relative runtime imports. Repository and command
+`src/review/providers.ts` has no relative runtime imports. Repository and command
 dependencies enter through the operations adapter because importing command
 data modules transitively reaches process-lifecycle state. The record module
 also has no runtime imports. The normalization module may import only its two
@@ -57,22 +57,33 @@ because the two render different media.
 ## The three-command naming story
 
 `sd diff` is JSON-only and deliberately prints no terminal diff. `sd vdiff` is
-the visual browser surface. The future `sd tdiff` command will be the
-synchronous terminal review surface. The natural reading of `diff` as the
-terminal diff is therefore wrong today; that is the specific naming confusion
-this investigation surfaced.
+the visual browser surface. `sd tdiff` is the synchronous terminal review
+surface. The natural reading of `diff` as the terminal diff is therefore wrong;
+that is the specific naming confusion this work resolves with an explicit
+terminal command.
 
-The current campaign slice is `shared-core-seam`. `sd tdiff` does not exist
-yet. The ordered slices that follow are `frame-buffer-and-terminal-safety`,
-`tdiff-offline-slice`, `tdiff-live-sources`, `tdiff-interactive-actions`,
-`tdiff-ship-public-surface`, `review-controller-lift`, and `vdiff-thin-view`.
-The separate `bundle-flag-bug` slice remains deferred. These slices can add the
-terminal renderer, command surface, and later shared controller without
-changing the naming story above.
+`sd tdiff` accepts captured diff JSON, DPK files, the working tree, changelists,
+commits, streams, and the `...` history view. Interactive terminals expose the
+same seven mutation actions as `sd vdiff`. Piped and CI use remains read-only.
+The deprecated, non-functional `sd vdiff --bundle` alias was removed; use
+`--from-diff`.
+
+## Capability tiers
+
+| Capability | Tier | Contract |
+| --- | --- | --- |
+| Sources | parity-now | Both renderers support captured JSON, DPK, working tree, changelist, commit, stream, and history sources. |
+| Mutations | parity-now | Both renderers route the seven actions through the same mutation handler. |
+| Normalized records | parity-now | Both renderers consume the same `NormalizedVdiffRecord[]`. |
+| Non-interactive terminal | acceptable-degradation | `sd tdiff` prints deterministic read-only text and exposes no mutation controls. |
+| Browser pane layout | browser-only | Browser resizing and persisted browser layout have no terminal equivalent. |
+
+`ReviewController` owns provider refresh, source switching, generation tracking,
+stale-load rejection, selected-record state, prefetch, and action refresh for
+both renderers. Browser and terminal code are views over that state.
 
 ## Placement status
 
-For this behaviour-preserving slice, the renderer-neutral modules live under
-`src/vdiff/`. That placement is a preparer proposal pending owner confirmation.
-Before the next slice, the owner will decide whether to relocate the modules
-to a neutral directory.
+The renderer-neutral modules live under `src/review/`. Browser and terminal
+renderers both depend on this directory; renderer-specific code remains under
+`src/vdiff/` and `src/tdiff/`.

@@ -10,7 +10,7 @@ import type { VdiffRecord } from "../../src/vdiff/html.js";
 import { selectBlameContent } from "../../src/vdiff/blame.js";
 
 const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
-const vdiffProviderSourcePath = fileURLToPath(new URL("../../src/vdiff/providers.ts", import.meta.url));
+const vdiffProviderSourcePath = fileURLToPath(new URL("../../src/review/providers.ts", import.meta.url));
 
 const records: VdiffRecord[] = [{ kind: "meta", head: "HEAD" }];
 
