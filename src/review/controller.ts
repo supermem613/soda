@@ -21,6 +21,7 @@ export class ReviewController {
   private selectedFileIndex = 0;
   private loading = false;
   private error: string | undefined;
+  private detailRequest = 0;
   private readonly subscribers = new Set<ReviewSubscriber>();
 
   constructor(
@@ -59,7 +60,8 @@ export class ReviewController {
       }
       this.records = records;
       this.clampSelection();
-      await this.prefetchSelectedFile(generation);
+      this.emit();
+      this.prefetchSelectedFileInBackground();
     } catch (err) {
       if (generation === this.generation) {
         this.error = err instanceof Error ? err.message : String(err);
@@ -113,8 +115,8 @@ export class ReviewController {
     if (generation === this.generation) {
       this.records = normalizeVdiffRecords(records);
       this.clampSelection();
-      await this.prefetchSelectedFile(generation);
       this.emit();
+      this.prefetchSelectedFileInBackground();
     }
   }
 
@@ -125,8 +127,8 @@ export class ReviewController {
       return;
     }
     this.selectedFileIndex = Math.max(0, Math.min(records.length - 1, this.selectedFileIndex + delta));
-    await this.prefetchSelectedFile(this.generation);
     this.emit();
+    this.prefetchSelectedFileInBackground();
   }
 
   async selectFileIndex(fileIndex: number): Promise<void> {
@@ -139,8 +141,8 @@ export class ReviewController {
       return;
     }
     this.selectedFileIndex = selectableIndex;
-    await this.prefetchSelectedFile(this.generation);
     this.emit();
+    this.prefetchSelectedFileInBackground();
   }
 
   selectedFile(): NormalizedVdiffRecord | undefined {
@@ -152,8 +154,10 @@ export class ReviewController {
     return this.selectableRecords()[this.selectedFileIndex];
   }
 
-  private async prefetchSelectedFile(generation: number): Promise<void> {
-    const selected = this.selectedFile();
+  private async prefetchSelectedFile(
+    generation: number,
+    selected: NormalizedVdiffRecord | undefined = this.selectedFile(),
+  ): Promise<void> {
     if (!selected || !this.providers.getFile || typeof selected.path !== "string") {
       return;
     }
@@ -168,6 +172,28 @@ export class ReviewController {
     this.records = this.records.map((record) =>
       record.kind === "file" && record.path === selected.path ? fullFile : record
     );
+  }
+
+  private prefetchSelectedFileInBackground(): void {
+    const generation = this.generation;
+    const selected = this.selectedFile();
+    if (!selected || !this.providers.getFile || typeof selected.path !== "string") {
+      return;
+    }
+    const request = ++this.detailRequest;
+    queueMicrotask(() => {
+      void this.prefetchSelectedFile(generation, selected).then(() => {
+        if (generation === this.generation && request === this.detailRequest) {
+          this.error = undefined;
+          this.emit();
+        }
+      }, (err: unknown) => {
+        if (generation === this.generation && request === this.detailRequest) {
+          this.error = err instanceof Error ? err.message : String(err);
+          this.emit();
+        }
+      });
+    });
   }
 
   private selectableRecords(): NormalizedVdiffRecord[] {

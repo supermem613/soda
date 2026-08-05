@@ -68,10 +68,11 @@ export async function runInteractiveTdiff(
             focus = "files";
             await controller.selectFileIndex(target.index);
             scrollOffset = 0;
+            continue;
           } else if (target?.kind === "pane") {
             focus = target.pane;
+            draw();
           }
-          draw();
           continue;
         }
         if (
@@ -93,10 +94,11 @@ export async function runInteractiveTdiff(
             continue;
           }
           const page = Math.max(1, driver.height() - 6);
+          const lineStep = mouse ? Math.max(1, Math.floor(page / 4)) : 1;
           if (command === "scrollDown") {
-            scrollOffset = Math.min(lastMaxScroll, scrollOffset + 1);
+            scrollOffset = Math.min(lastMaxScroll, scrollOffset + lineStep);
           } else if (command === "scrollUp") {
-            scrollOffset = Math.max(0, scrollOffset - 1);
+            scrollOffset = Math.max(0, scrollOffset - lineStep);
           } else if (command === "pageDown") {
             scrollOffset = Math.min(lastMaxScroll, scrollOffset + page);
           } else if (command === "pageUp") {
