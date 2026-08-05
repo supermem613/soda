@@ -31,6 +31,15 @@ if (!coexistencePriorHookContractCandidate) {
 const coexistencePriorHookContract: ContractManifestContract = coexistencePriorHookContractCandidate;
 export { coexistencePriorHookContract };
 
+const userGitHookPathContractCandidate = interlockManifest.contracts.find(
+  (contract) => contract.id === "interlock-hook-path",
+);
+if (!userGitHookPathContractCandidate) {
+  throw new Error("manifest contract interlock-hook-path is required");
+}
+const userGitHookPathContract: ContractManifestContract = userGitHookPathContractCandidate;
+export { userGitHookPathContract };
+
 function configureUser(ctx: GitCardRunContext): void {
   const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
   assert.equal(userName.status, 0, "user.name should be configured");
@@ -133,48 +142,6 @@ export const rawUserGitPushBlockedCard: GitCardDefinition = {
   sideEffects: [],
 };
 
-export const userGitHookPathCard: GitCardDefinition = {
-  name: "user-git-hook-path-is-honored",
-  setup: async (ctx) => {
-    ctx.writeFile("hello.txt", "hello\n");
-    assert.equal(ctx.runUserCommand(["config", "--local", "user.name", "Contract Card"]).status, 0, "user.name should be configured");
-    assert.equal(ctx.runUserCommand(["config", "--local", "user.email", "contract@example.com"]).status, 0, "user.email should be configured");
-    assert.equal(ctx.runUserCommand(["add", "hello.txt"]).status, 0, "the initial file should be staged");
-    assert.equal(ctx.runUserCommand(["commit", "-m", "initial"]).status, 0, "the initial commit should succeed");
-
-    const hooksDir = path.join(ctx.repoRoot, "custom-hooks");
-    fs.mkdirSync(hooksDir, { recursive: true });
-    const hookPath = path.join(hooksDir, "pre-commit");
-    fs.writeFileSync(hookPath, "#!/bin/sh\nexit 1\n", "utf8");
-    fs.chmodSync(hookPath, 0o755);
-
-    assert.equal(
-      ctx.runUserCommand(["config", "core.hooksPath", hooksDir]).status,
-      0,
-      "core.hooksPath should be configured for the user git commit",
-    );
-    ctx.writeFile("hello.txt", "hello again\n");
-  },
-  commands: [
-    { args: ["commit", "-m", "blocked"], expectStatus: 1, user: true },
-    { args: ["commit", "--allow-empty", "-m", "trusted"], expectStatus: 0 },
-  ],
-  sideEffects: [
-    {
-      name: "user git honors a configured core.hooksPath",
-      assert: (ctx) => {
-        const configured = ctx.runUserCommand(["config", "--get", "core.hooksPath"]);
-        assert.equal(configured.status, 0, "core.hooksPath should still be configured");
-        assert.equal(
-          path.normalize(configured.stdout.trim()),
-          path.normalize(path.join(ctx.repoRoot, "custom-hooks")),
-          "the configured hooks path should be preserved",
-        );
-      },
-    },
-  ],
-};
-
 export const coexistencePriorHookHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
   "coexistence-harness-init": () => {
     const init = ctx.runCommand(["init"]);
@@ -247,5 +214,113 @@ export const coexistencePriorHookHandlers: GitManifestHandlersFactory = (ctx, co
   },
   "coexistence-trusted-status-observation": () => {
     assert.equal(commands[1].status, 0, "the coexistence card should allow the trusted commit to proceed");
+  },
+});
+
+export const userGitHookPathHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
+  "hook-path-harness-init": () => {
+    const init = ctx.runCommand(["init"]);
+    assert.equal(init.status, 0, "git init should succeed for contract cards");
+  },
+  "hook-path-write-initial-file": () => {
+    ctx.writeFile("hello.txt", "hello\n");
+  },
+  "hook-path-user-config-name": () => {
+    const userName = ctx.runUserCommand([
+      "config",
+      "--local",
+      "user.name",
+      "Contract Card",
+    ]);
+    assert.equal(userName.status, 0, "user.name should be configured");
+  },
+  "hook-path-user-config-email": () => {
+    const userEmail = ctx.runUserCommand([
+      "config",
+      "--local",
+      "user.email",
+      "contract@example.com",
+    ]);
+    assert.equal(userEmail.status, 0, "user.email should be configured");
+  },
+  "hook-path-user-stage-initial-file": () => {
+    const staged = ctx.runUserCommand(["add", "hello.txt"]);
+    assert.equal(staged.status, 0, "the initial file should be staged");
+  },
+  "hook-path-user-initial-commit": () => {
+    const initial = ctx.runUserCommand(["commit", "-m", "initial"]);
+    assert.equal(initial.status, 0, "the initial commit should succeed");
+  },
+  "hook-path-create-hooks-directory": () => {
+    const hooksDir = path.join(ctx.repoRoot, "custom-hooks");
+    fs.mkdirSync(hooksDir, { recursive: true });
+  },
+  "hook-path-write-blocking-hook": () => {
+    const hookPath = path.join(ctx.repoRoot, "custom-hooks", "pre-commit");
+    fs.writeFileSync(hookPath, "#!/bin/sh\nexit 1\n", "utf8");
+  },
+  "hook-path-enable-blocking-hook": () => {
+    const hookPath = path.join(ctx.repoRoot, "custom-hooks", "pre-commit");
+    fs.chmodSync(hookPath, 0o755);
+  },
+  "hook-path-configure-hooks-path": () => {
+    const hooksDir = path.join(ctx.repoRoot, "custom-hooks");
+    const configured = ctx.runUserCommand(["config", "core.hooksPath", hooksDir]);
+    assert.equal(
+      configured.status,
+      0,
+      "core.hooksPath should be configured for the user git commit",
+    );
+  },
+  "hook-path-write-modified-file": () => {
+    ctx.writeFile("hello.txt", "hello again\n");
+  },
+  "hook-path-blocked-user-commit": () => {
+    const blocked = ctx.runUserCommand(["commit", "-m", "blocked"]);
+    commands.push(blocked);
+    assert.equal(
+      blocked.status,
+      1,
+      "user-git-hook-path-is-honored command commit -m blocked should exit 1",
+    );
+  },
+  "hook-path-trusted-product-commit": () => {
+    const trusted = ctx.runCommand(["commit", "--allow-empty", "-m", "trusted"]);
+    commands.push(trusted);
+    assert.equal(
+      trusted.status,
+      0,
+      "user-git-hook-path-is-honored command commit --allow-empty -m trusted should exit 0",
+    );
+  },
+  "hook-path-preservation-observation": () => {
+    const configured = ctx.runUserCommand(["config", "--get", "core.hooksPath"]);
+    assert.equal(configured.status, 0, "core.hooksPath should still be configured");
+    assert.equal(
+      path.normalize(configured.stdout.trim()),
+      path.normalize(path.join(ctx.repoRoot, "custom-hooks")),
+      "the configured hooks path should be preserved",
+    );
+  },
+  "hook-path-command-count-observation": () => {
+    assert.equal(
+      commands.length,
+      2,
+      "the hook-path card should run the blocked and trusted commit commands",
+    );
+  },
+  "hook-path-blocked-status-observation": () => {
+    assert.equal(
+      commands[0].status,
+      1,
+      "the hook-path card should observe the blocked user git commit",
+    );
+  },
+  "hook-path-trusted-status-observation": () => {
+    assert.equal(
+      commands[1].status,
+      0,
+      "the hook-path card should allow the trusted commit to proceed",
+    );
   },
 });
