@@ -427,31 +427,197 @@
       },
       "steps": [
         {
-          "id": "raw-commit-fixture",
+          "id": "raw-commit-harness-init",
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 62,
-            "evidence": "setup: async (ctx) => {"
+            "line": 153,
+            "evidence": "const init = ctx.runCommand([\"init\"]);"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
             {
-              "name": "card",
-              "role": "semantic",
-              "value": "rawUserGitCommitBlockedCard"
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "init"
+              ]
             }
           ],
           "facets": [],
           "dependsOn": [],
-          "obligations": []
+          "obligations": [
+            "raw-commit-repository-initialized"
+          ]
+        },
+        {
+          "id": "raw-commit-write-readme",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 157,
+            "evidence": "ctx.writeFile(\"README.md\", \"base\\n\");"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "README.md"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "base\n"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "raw-commit-harness-init"
+          ],
+          "obligations": [
+            "raw-commit-initial-file-created"
+          ]
+        },
+        {
+          "id": "raw-commit-config-user-name",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 160,
+            "evidence": "const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "raw-commit-write-readme"
+          ],
+          "obligations": [
+            "raw-commit-user-name-configured"
+          ]
+        },
+        {
+          "id": "raw-commit-config-user-email",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 164,
+            "evidence": "const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "raw-commit-config-user-name"
+          ],
+          "obligations": [
+            "raw-commit-user-email-configured"
+          ]
+        },
+        {
+          "id": "raw-commit-add-readme",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 168,
+            "evidence": "const staged = ctx.runCommand([\"add\", \"README.md\"]);"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "add",
+                "README.md"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "raw-commit-config-user-email"
+          ],
+          "obligations": [
+            "raw-commit-initial-file-staged"
+          ]
+        },
+        {
+          "id": "raw-commit-initial-commit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 172,
+            "evidence": "const initial = ctx.runCommand([\"commit\", \"-m\", \"initial\"]);"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-m",
+                "initial"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "raw-commit-add-readme"
+          ],
+          "obligations": [
+            "raw-commit-initial-commit-created"
+          ]
         },
         {
           "id": "raw-commit-install-interlock",
           "category": "product",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 67,
+            "line": 176,
             "evidence": "await initializeOrAdopt(ctx.repoRoot);"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
@@ -471,10 +637,71 @@
             "interlock-installed"
           ],
           "dependsOn": [
-            "raw-commit-fixture"
+            "raw-commit-initial-commit"
           ],
           "obligations": [
             "raw-commit-interlock-installed"
+          ]
+        },
+        {
+          "id": "raw-commit-write-tracked",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 179,
+            "evidence": "ctx.writeFile(\"tracked.txt\", \"changed\\n\");"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "tracked.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "changed\n"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "raw-commit-install-interlock"
+          ],
+          "obligations": [
+            "raw-commit-tracked-file-created"
+          ]
+        },
+        {
+          "id": "raw-commit-add-tracked",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 182,
+            "evidence": "const staged = ctx.runCommand([\"add\", \"tracked.txt\"]);"
+          },
+          "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "add",
+                "tracked.txt"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "raw-commit-write-tracked"
+          ],
+          "obligations": [
+            "raw-commit-tracked-file-staged"
           ]
         },
         {
@@ -482,7 +709,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/interlock-raw-commit-contract.test.ts",
-            "line": 11,
+            "line": 18,
             "evidence": "assert.equal(commitCommand.status, 1, \"the blocked commit should fail\");"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
@@ -507,7 +734,7 @@
             "exit-status:1"
           ],
           "dependsOn": [
-            "raw-commit-install-interlock"
+            "raw-commit-add-tracked"
           ],
           "obligations": [
             "raw-user-git-commit-exits-1"
@@ -518,7 +745,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/interlock-raw-commit-contract.test.ts",
-            "line": 13,
+            "line": 20,
             "evidence": "assert.match(output, /raw git commit blocked/i, \"the blocked commit should mention the raw commit interlock\");"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
@@ -544,7 +771,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/interlock-raw-commit-contract.test.ts",
-            "line": 14,
+            "line": 21,
             "evidence": "assert.match(output, /sd submit/i, \"the blocked commit should point users to sd submit\");"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
@@ -559,7 +786,7 @@
             "output:sd submit"
           ],
           "dependsOn": [
-            "raw-commit-user-git-status"
+            "raw-commit-output-interlock"
           ],
           "obligations": [
             "raw-user-git-commit-reports-sd-guidance"
