@@ -65,4 +65,26 @@ describe("vdiff undo snapshot TOCTOU", () => {
       repo.destroy();
     }
   });
+
+  it("requests copy-on-write cloning for undo snapshot files", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    const backend = getHostFs();
+    const originalCopy = backend.copyFileSync.bind(backend);
+    const copyModes: number[] = [];
+    try {
+      await repo.open("edit", ["a.txt"], { content: "pending\n" });
+      backend.copyFileSync = ((src: Parameters<typeof originalCopy>[0], dest: Parameters<typeof originalCopy>[1], mode?: number): void => {
+        copyModes.push(mode ?? 0);
+        originalCopy(src, dest, mode);
+      }) as typeof backend.copyFileSync;
+
+      const submitted = await repo.runSd(["submit", "-d", "edit a"]);
+      assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
+      const cloneFlags = copyModes.reduce((flags, mode) => flags | (mode & fs.constants.COPYFILE_FICLONE), 0);
+      assert.equal(cloneFlags, fs.constants.COPYFILE_FICLONE);
+    } finally {
+      backend.copyFileSync = originalCopy;
+      repo.destroy();
+    }
+  });
 });
