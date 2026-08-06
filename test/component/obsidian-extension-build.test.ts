@@ -157,15 +157,18 @@ test("Obsidian commands use one coordinator and completion-based schedules", () 
     "utf8",
   );
   assert.match(statusView, /formatRelativeDue/);
-  assert.match(statusView, /Soda ·/);
+  assert.match(statusView, /Soda · sync/);
   assert.match(statusView, /nextSyncAt/);
+  assert.match(statusView, /pause\?: PauseSnapshot/);
   assert.match(statusView, /dblclick/);
-  assert.match(statusView, /`\$\{kind\} paused`/);
-  assert.match(statusView, /action:\s*["']Resume["']/);
-  assert.match(statusView, /`\$\{kind\} blocked:\s*\$\{pause\.reason \?\? "failure"\}`/);
-  assert.match(statusView, /action:\s*["']Retry["']/);
-  assert.doesNotMatch(statusView, /Submit:/);
-  assert.doesNotMatch(statusView, /Next submit:/);
+  assert.match(statusView, /"Soda · sync paused"/);
+  assert.match(statusView, /action:\s*["']Resume sync["']/);
+  assert.match(statusView, /Soda · sync blocked/);
+  assert.match(statusView, /action:\s*["']Retry sync["']/);
+  assert.doesNotMatch(statusView, /nextSubmitAt|submitPause|syncPause/);
+  assert.doesNotMatch(statusView, /presented\.submit|addAction\(\s*["']submit/);
+  assert.match(statusView, /status\.pause\?\.detail \?\? status\.outcome/);
+  assert.match(statusView, /this\.root\.append\(summary\)/);
 
   for (const filePath of [
     path.join(EXT_SRC_DIR, "main.ts"),

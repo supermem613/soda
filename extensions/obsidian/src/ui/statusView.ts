@@ -3,14 +3,8 @@ import type { PauseSnapshot } from "../operations/pauseState.ts";
 
 export interface StatusSnapshot {
   outcome?: string;
-  pause?: PauseSnapshot;
-  /** @deprecated Use pause for the unified sync pause state. */
-  nextSubmitAt?: number;
   nextSyncAt?: number;
-  /** @deprecated Use pause for the unified sync pause state. */
-  submitPause?: PauseSnapshot;
-  /** @deprecated Use pause for the unified sync pause state. */
-  syncPause?: PauseSnapshot;
+  pause?: PauseSnapshot;
 }
 
 export function formatRelativeDue(dueAt: number, now = Date.now()): string {
@@ -21,53 +15,29 @@ export function formatRelativeDue(dueAt: number, now = Date.now()): string {
 
 export interface PresentedLine {
   label: string;
-  action?: "Resume" | "Retry";
-  tooltip?: string;
+  action?: "Resume sync" | "Retry sync";
 }
 
-export interface PresentedStatus {
-  submit: PresentedLine;
-  sync: PresentedLine;
-}
-
-function presentLine(
-  kind: AutomationKind,
-  dueAt: number | undefined,
-  pause: PauseSnapshot | undefined,
-  now: number,
-): PresentedLine {
-  if (pause?.paused) {
-    if (pause.source === "failure") {
-      return {
-        label: `${kind} blocked: ${pause.reason ?? "failure"}`,
-        action: "Retry",
-        ...(pause.detail === undefined ? {} : { tooltip: pause.detail }),
-      };
-    }
-    return { label: `${kind} paused`, action: "Resume" };
-  }
-  return {
-    label: dueAt === undefined ? `${kind} off` : `${kind} ${formatRelativeDue(dueAt, now)}`,
-  };
-}
+export type PresentedStatus = PresentedLine;
 
 export function presentStatus(
   status: StatusSnapshot,
   now = Date.now(),
 ): PresentedStatus {
+  if (status.pause?.paused) {
+    if (status.pause.source === "failure") {
+      return {
+        label: `Soda · sync blocked · ${status.pause.reason ?? "failure"}`,
+        action: "Retry sync",
+      };
+    }
+    return { label: "Soda · sync paused", action: "Resume sync" };
+  }
   return {
-    submit: presentLine(
-      "submit",
-      status.nextSubmitAt,
-      status.submitPause,
-      now,
-    ),
-    sync: presentLine(
-      "sync",
-      status.nextSyncAt,
-      status.pause ?? status.syncPause,
-      now,
-    ),
+    label:
+      status.nextSyncAt === undefined
+        ? "Soda · sync off"
+        : `Soda · sync ${formatRelativeDue(status.nextSyncAt, now)}`,
   };
 }
 
@@ -110,33 +80,30 @@ export class StatusView {
     this.root.replaceChildren();
     const presented = presentStatus(status);
     const summary = this.document.createElement("span");
-    summary.textContent =
-      `Soda · ${presented.submit.label} · ${presented.sync.label}`;
-    this.root.title = status.outcome ?? "";
+    summary.textContent = presented.label;
+    this.root.title = status.pause?.detail ?? status.outcome ?? "";
     this.root.append(summary);
     if (
       status.nextSyncAt !== undefined &&
-      !(status.pause ?? status.syncPause)?.paused
+      !status.pause?.paused
     ) {
       summary.addEventListener("dblclick", () => this.pause("sync"));
     }
-    this.addAction("submit", presented.submit);
-    this.addAction("sync", presented.sync);
+    this.addAction(presented);
   }
 
   dispose(): void {
     this.root.remove();
   }
 
-  private addAction(kind: AutomationKind, line: PresentedLine): void {
+  private addAction(line: PresentedLine): void {
     if (!line.action) return;
     const button = this.document.createElement("button");
     button.type = "button";
-    button.textContent = `${line.action} ${kind}`;
-    if (line.tooltip !== undefined) button.title = line.tooltip;
+    button.textContent = line.action;
     button.addEventListener("click", () => {
-      if (line.action === "Retry") this.retry(kind);
-      else this.resume(kind);
+      if (line.action === "Retry sync") this.retry("sync");
+      else this.resume("sync");
     });
     this.root.append(button);
   }
