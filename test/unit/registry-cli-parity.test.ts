@@ -5,6 +5,12 @@
 // is added to the CLI without a registry entry (the exact drift that hid `sd
 // merge` and resolve's --accept/--chunk from `sd schema`) fails the build.
 
+// Ownership: this guard covers command presence, alias metadata, flag-type parity
+// where cli-main actually declares flags, positional name/requiredness parity, and
+// the vdiff example catalog. registry-route-parity.test.ts covers two-direction flag
+// parity on the real dispatch path for route-hosted commands; the guards are
+// complementary, and neither subsumes the other.
+
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { buildProgram } from "../../src/cli-main.js";
