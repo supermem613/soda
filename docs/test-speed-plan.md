@@ -26,7 +26,7 @@ what matters, not the length of any single file.
 
 Non-contract work alone is 342s, so a 45s target leaves **18s of aggregate work
 for all 49 contract files**, about 0.36s each. At the measured ~460ms per git
-spawn under suite load that is under one spawn per file, against 910 today.
+spawn under suite load that is under one spawn per file, against 892 today.
 
 | Contract lane | sumDur | Makespan |
 | ---: | ---: | ---: |
@@ -130,6 +130,10 @@ switch back needed no new state, a second pull does.
 
 Look for the same shape elsewhere: **repeated fixture construction across tests
 in one file that observe the same state progression.**
+
+Measured 2026-08-06 on `reconcile/lifecycle-hook-boundary.test.ts`:
+**57 spawns, 85.958s solo, 74.595s git**, with the exact post-merge hook title
+used by the targeted report.
 
 ## How to prove a change
 

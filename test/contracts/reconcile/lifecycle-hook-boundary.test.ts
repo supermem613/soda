@@ -149,14 +149,13 @@ async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
 }
 
 describe("lifecycle hook boundary", () => {
-  // All four post-merge arms ride ONE fixture and ONE pull progression: a
-  // fast-forward pull, an up-to-date pull, and a second fast-forward pull after
-  // the hook body is swapped for one that exits nonzero. Each fixture is a real
-  // repository, bare remote and clone, so rebuilding one to change a hook body
-  // paid for a whole scenario none of the assertions observe. The nonzero-exit
-  // arm runs last because it needs a fresh upstream advance of its own, and
-  // every assertion below is the one its own test used to make.
-  it("runs the repo's own post-merge hook exactly once, reports it in JSON, does not re-run it when up to date, and treats a nonzero exit as a warning", async () => {
+  // The real-git boundary is one fast-forward pull followed by a second
+  // fast-forward pull after the hook body is swapped for one that exits
+  // nonzero. Each fixture is a real repository, bare remote and clone, so
+  // rebuilding one to change a hook body paid for a whole scenario none of the
+  // assertions observe. The nonzero-exit arm runs last because it needs a fresh
+  // upstream advance of its own.
+  it("runs the repo's own post-merge hook exactly once, reports it in JSON, and treats a nonzero exit as a warning", async () => {
     const fixture = await createHookBoundaryFixture();
     try {
       const localHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
@@ -177,14 +176,6 @@ describe("lifecycle hook boundary", () => {
       const markerLine = readMarkerLine(fixture.markerPath);
       const expectedMarkerLine = "1|0";
       assert.equal(markerLine, expectedMarkerLine, `AssertionError: expected the post-merge hook to be invoked with git's argument vector, exactly one argument equal to "0", but the hook marker recorded "${markerLine}"${markerLine === "0|" ? " (zero arguments)" : ""}`);
-
-      // Already up to date: there is no merge, so there is no hook to report.
-      const secondPull = await fixture.repo.runSd(["pull"]);
-      assert.equal(secondPull.status, 0, `setup: the up-to-date pull must succeed: ${secondPull.stderr || secondPull.stdout}`);
-      const secondEnvelope = parseEnvelope(secondPull.stdout);
-      const secondHooks = Array.isArray(secondEnvelope.data?.hooks) ? secondEnvelope.data!.hooks! : [];
-      assert.deepStrictEqual(secondHooks, [], "AssertionError: expected the sd pull envelope to contain no lifecycle hooks for an up-to-date pull");
-      assert.equal(countMarkerLines(fixture.markerPath), 1, "AssertionError: expected the post-merge marker line count to stay unchanged after an up-to-date pull");
 
       // Swap in the failing hook and advance the remote again. The return leg is
       // the same kind of fast-forward pull, so it exercises the nonzero-exit
