@@ -8,6 +8,7 @@ import { createCoordinator, type RunRequest } from "./operations/coordinator.ts"
 import { createSdClient } from "./sd/client.ts";
 import {
   DEFAULT_SETTINGS,
+  normalizePersistedData,
   type AutomationState,
   type SodaObsidianData,
   type SodaObsidianSettings,
@@ -24,35 +25,30 @@ export default class SodaForObsidianPlugin extends Plugin {
   private status: StatusSnapshot = {};
 
   async onload(): Promise<void> {
-    const loaded = await this.loadData() as
-      | Partial<SodaObsidianData & SodaObsidianSettings>
-      | null;
-    const savedSettings = loaded?.settings ?? loaded ?? {};
-    this.settings = {
-      sdPath: typeof savedSettings.sdPath === "string"
-        ? savedSettings.sdPath
-        : DEFAULT_SETTINGS.sdPath,
-      submitDescription: typeof savedSettings.submitDescription === "string"
-        ? savedSettings.submitDescription
-        : DEFAULT_SETTINGS.submitDescription,
-      submitIntervalMinutes: this.cadence(
-        savedSettings.submitIntervalMinutes,
-        DEFAULT_SETTINGS.submitIntervalMinutes,
-      ),
-      syncIntervalMinutes: this.cadence(
-        savedSettings.syncIntervalMinutes,
-        DEFAULT_SETTINGS.syncIntervalMinutes,
-      ),
-    };
-    this.automation = {
-      lastSubmitSuccess: this.timestamp(loaded?.automation?.lastSubmitSuccess),
-      lastSyncSuccess: this.timestamp(loaded?.automation?.lastSyncSuccess),
-    };
-    this.statusView = new StatusView(this.addStatusBarItem(), (kind) => {
-      this.coordinator?.resume(kind);
-      this.scheduler?.reschedule();
-      this.refreshStatus(`Resumed ${kind} automation.`);
-    });
+    const normalized = normalizePersistedData(await this.loadData());
+    this.settings = normalized.settings;
+    this.automation = normalized.automation;
+    this.statusView = new StatusView(
+      this.addStatusBarItem(),
+      {
+        pause: (kind) => {
+          this.coordinator?.pause(kind);
+          this.scheduler?.reschedule();
+          this.refreshStatus(`Paused ${kind} automation.`);
+        },
+        resume: (kind) => {
+          this.coordinator?.resume(kind);
+          this.scheduler?.reschedule();
+          this.refreshStatus(`Resumed ${kind} automation.`);
+        },
+        retry: (kind) => {
+          this.coordinator?.resume(kind);
+          this.scheduler?.reschedule();
+          this.refreshStatus(`Retrying ${kind} automation.`);
+        },
+      },
+      document,
+    );
     this.initializeRuntime();
     this.addSettingTab(
       new SodaSettingsTab(
@@ -90,7 +86,7 @@ export default class SodaForObsidianPlugin extends Plugin {
     this.scheduler = createAutomationScheduler({
       settings: () => this.settings,
       state: () => this.automation,
-      isPaused: (kind) => this.coordinator?.isPaused(kind) ?? true,
+      isPaused: () => this.coordinator?.isPaused() ?? true,
       run: (request) => this.coordinator!.runOnce(request),
       onStart: (request) => {
         this.refreshStatus(`${this.label(request)} started.`);
@@ -184,10 +180,8 @@ export default class SodaForObsidianPlugin extends Plugin {
     completedAt: number,
     notify: boolean,
   ): Promise<void> {
+    const pauseTransition = this.coordinator?.consumePauseTransition();
     if (result.ok) {
-      if (request.submit) {
-        this.automation.lastSubmitSuccess = completedAt;
-      }
       if (request.sync) {
         this.automation.lastSyncSuccess = completedAt;
       }
@@ -196,7 +190,8 @@ export default class SodaForObsidianPlugin extends Plugin {
     }
     const message = result.failure?.message ?? result.outcome;
     this.refreshStatus(message);
-    if (notify || !result.ok) new Notice(message);
+    if (pauseTransition) new Notice(pauseTransition.reason);
+    else if (notify && result.ok) new Notice(message);
   }
 
   private async persist(): Promise<void> {
@@ -218,31 +213,16 @@ export default class SodaForObsidianPlugin extends Plugin {
     return request.submit ? "Soda submit" : "Soda sync";
   }
 
-  private cadence(value: unknown, fallback: number): number {
-    return typeof value === "number" && Number.isFinite(value) && value >= 0
-      ? value
-      : fallback;
-  }
-
-  private timestamp(value: unknown): number | undefined {
-    return typeof value === "number" && Number.isFinite(value) && value >= 0
-      ? value
-      : undefined;
-  }
-
   private refreshStatus(outcome: string): void {
     this.status = {
-      ...this.status,
       outcome,
-      submitPause: this.coordinator?.pauseReason("submit"),
-      syncPause: this.coordinator?.pauseReason("sync"),
-      nextSubmitAt: this.nextRun("submit"),
+      pause: this.coordinator?.pauseSnapshot(),
       nextSyncAt: this.nextRun("sync"),
     };
     this.statusView?.render(this.status);
   }
 
-  private nextRun(kind: "submit" | "sync"): number | undefined {
+  private nextRun(kind: "sync"): number | undefined {
     return this.scheduler?.nextDueAt(kind);
   }
 }

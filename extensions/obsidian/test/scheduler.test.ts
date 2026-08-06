@@ -44,7 +44,6 @@ function harness(options: {
     onStart: (request) => starts.push(request),
     onComplete: (request, completed, completedAt) => {
       if (!completed.ok) return;
-      if (request.submit) state.lastSubmitSuccess = completedAt;
       if (request.sync) state.lastSyncSuccess = completedAt;
     },
     now: () => currentTime,
@@ -79,70 +78,90 @@ function harness(options: {
   };
 }
 
-test("automation scheduler runs independent 5 and 10 minute cadences and combines due work", async () => {
+test("automation scheduler submits pending work on every periodic sync", async () => {
   const clock = harness();
   clock.scheduler.start();
-  assert.equal(clock.scheduled()?.delayMs, 5 * 60_000);
-
-  clock.setNow(5 * 60_000);
+  clock.setNow(clock.scheduled()!.delayMs);
   await clock.fire();
-  assert.deepEqual(clock.requests, [{
+  assert.deepEqual(clock.requests[0], {
     submit: true,
-    sync: false,
+    sync: true,
     description: DEFAULT_SETTINGS.submitDescription,
-  }]);
-  assert.equal(clock.state.lastSubmitSuccess, 5 * 60_000);
-  assert.equal(clock.scheduled()?.delayMs, 5 * 60_000);
+  });
+});
 
-  clock.setNow(10 * 60_000);
+test("automation scheduler runs one sync cadence whose every tick submits then syncs", async () => {
+  const clock = harness();
+  clock.scheduler.start();
+  const intervalMs = DEFAULT_SETTINGS.syncIntervalMinutes * 60_000;
+  assert.equal(clock.scheduled()?.delayMs, intervalMs);
+
+  clock.setNow(intervalMs);
+  await clock.fire();
+  assert.deepEqual(clock.requests[0], {
+    submit: true,
+    sync: true,
+    description: DEFAULT_SETTINGS.submitDescription,
+  });
+  assert.equal(clock.state.lastSyncSuccess, intervalMs);
+
+  clock.setNow(intervalMs * 2);
   await clock.fire();
   assert.deepEqual(clock.requests[1], {
     submit: true,
     sync: true,
     description: DEFAULT_SETTINGS.submitDescription,
   });
-  assert.equal(clock.state.lastSubmitSuccess, 10 * 60_000);
-  assert.equal(clock.state.lastSyncSuccess, 10 * 60_000);
+  assert.equal(clock.state.lastSyncSuccess, intervalMs * 2);
 });
 
-test("automation scheduler catches up persisted overdue work and excludes paused kinds", async () => {
+test("automation scheduler catches up overdue unified work and stays idle while paused", async () => {
   const clock = harness({
     now: 20 * 60_000,
     state: {
-      lastSubmitSuccess: 0,
-      lastSyncSuccess: 15 * 60_000,
+      lastSyncSuccess: 18 * 60_000,
     },
   });
   clock.scheduler.start();
-  assert.equal(clock.scheduled()?.delayMs, 0);
-  await clock.fire();
-  assert.deepEqual(clock.requests[0], {
+  assert.equal(
+    clock.scheduled()?.delayMs,
+    (18 + DEFAULT_SETTINGS.syncIntervalMinutes) * 60_000 - 20 * 60_000,
+  );
+
+  const overdue = harness({
+    now: 20 * 60_000,
+    state: { lastSyncSuccess: 0 },
+  });
+  overdue.scheduler.start();
+  assert.equal(overdue.scheduled()?.delayMs, 0);
+  await overdue.fire();
+  assert.deepEqual(overdue.requests[0], {
     submit: true,
-    sync: false,
+    sync: true,
     description: DEFAULT_SETTINGS.submitDescription,
   });
 
   const paused = harness({
     now: 10 * 60_000,
-    state: { lastSubmitSuccess: 0, lastSyncSuccess: 0 },
-    paused: ["submit"],
+    state: { lastSyncSuccess: 0 },
+    paused: ["submit", "sync"],
   });
   paused.scheduler.start();
-  assert.equal(paused.scheduled()?.delayMs, 0);
-  await paused.fire();
-  assert.deepEqual(paused.requests[0], {
-    submit: false,
-    sync: true,
-    description: DEFAULT_SETTINGS.submitDescription,
-  });
+  assert.equal(paused.scheduled(), undefined);
 });
 
 test("automation scheduler spaces failures, supports zero-disable, and clears timers on dispose", async () => {
+  const disabled = harness({
+    settings: { syncIntervalMinutes: 0 },
+  });
+  disabled.scheduler.start();
+  assert.equal(disabled.scheduled(), undefined);
+
   const failed = harness({
-    settings: { submitIntervalMinutes: 1, syncIntervalMinutes: 0 },
+    settings: { syncIntervalMinutes: 1 },
     result: {
       ok: false,
-      outcome: "submit failed",
+      outcome: "sync failed",
       wouldRun: [],
     },
   });
@@ -150,16 +169,10 @@ test("automation scheduler spaces failures, supports zero-disable, and clears ti
   assert.equal(failed.scheduled()?.delayMs, 60_000);
   failed.setNow(60_000);
   await failed.fire();
-  assert.equal(failed.state.lastSubmitSuccess, undefined);
+  assert.equal(failed.state.lastSyncSuccess, undefined);
   assert.equal(failed.scheduled()?.delayMs, 60_000);
 
   failed.scheduler.dispose();
   assert.equal(failed.scheduled(), undefined);
   assert.equal(failed.cleared(), 1);
-
-  const disabled = harness({
-    settings: { submitIntervalMinutes: 0, syncIntervalMinutes: 0 },
-  });
-  disabled.scheduler.start();
-  assert.equal(disabled.scheduled(), undefined);
 });

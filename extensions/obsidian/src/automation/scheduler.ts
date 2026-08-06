@@ -32,33 +32,28 @@ export function createAutomationScheduler(
   const clearTimer = options.clearTimer ??
     ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   const startedAt = now();
-  const lastAttempt: Partial<Record<AutomationKind, number>> = {};
+  let lastAttempt: number | undefined;
   let timer: unknown;
   let running = false;
   let disposed = false;
 
-  function intervalMs(kind: AutomationKind): number | undefined {
-    const minutes = kind === "submit"
-      ? options.settings().submitIntervalMinutes
-      : options.settings().syncIntervalMinutes;
+  function intervalMs(): number | undefined {
+    const minutes = options.settings().syncIntervalMinutes;
     return minutes > 0 ? minutes * 60_000 : undefined;
   }
 
-  function lastSuccess(kind: AutomationKind): number | undefined {
-    const state = options.state();
-    return kind === "submit"
-      ? state.lastSubmitSuccess
-      : state.lastSyncSuccess;
-  }
-
   function nextDueAt(kind: AutomationKind): number | undefined {
-    const interval = intervalMs(kind);
-    if (interval === undefined || options.isPaused(kind)) return undefined;
-    const successDue = (lastSuccess(kind) ?? startedAt) + interval;
-    const attemptedAt = lastAttempt[kind];
-    return attemptedAt === undefined
+    const interval = intervalMs();
+    if (
+      interval === undefined ||
+      options.isPaused("submit") ||
+      options.isPaused("sync")
+    ) return undefined;
+    const successDue = (options.state().lastSyncSuccess ?? startedAt) +
+      interval;
+    return lastAttempt === undefined
       ? successDue
-      : Math.max(successDue, attemptedAt + interval);
+      : Math.max(successDue, lastAttempt + interval);
   }
 
   function clearScheduledTimer(): void {
@@ -70,11 +65,9 @@ export function createAutomationScheduler(
   function schedule(): void {
     clearScheduledTimer();
     if (disposed || running) return;
-    const dueTimes = (["submit", "sync"] as const)
-      .map((kind) => nextDueAt(kind))
-      .filter((value): value is number => value !== undefined);
-    if (dueTimes.length === 0) return;
-    const delayMs = Math.max(0, Math.min(...dueTimes) - now());
+    const dueAt = nextDueAt("sync");
+    if (dueAt === undefined) return;
+    const delayMs = Math.max(0, dueAt - now());
     timer = setTimer(tick, delayMs);
   }
 
@@ -82,16 +75,15 @@ export function createAutomationScheduler(
     timer = undefined;
     if (disposed || running) return;
     const currentTime = now();
-    const submitDue = (nextDueAt("submit") ?? Infinity) <= currentTime;
-    const syncDue = (nextDueAt("sync") ?? Infinity) <= currentTime;
-    if (!submitDue && !syncDue) {
+    const dueAt = nextDueAt("sync");
+    if (dueAt === undefined || dueAt > currentTime) {
       schedule();
       return;
     }
 
     const request: RunRequest = {
-      submit: submitDue,
-      sync: syncDue,
+      submit: true,
+      sync: true,
       description: options.settings().submitDescription,
     };
     running = true;
@@ -99,13 +91,10 @@ export function createAutomationScheduler(
     try {
       const result = await options.run(request);
       const completedAt = now();
-      if (submitDue) lastAttempt.submit = completedAt;
-      if (syncDue) lastAttempt.sync = completedAt;
+      lastAttempt = completedAt;
       await options.onComplete?.(request, result, completedAt);
     } catch (error) {
-      const completedAt = now();
-      if (submitDue) lastAttempt.submit = completedAt;
-      if (syncDue) lastAttempt.sync = completedAt;
+      lastAttempt = now();
       options.onError?.(error);
     } finally {
       running = false;

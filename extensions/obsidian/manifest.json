@@ -1,7 +1,7 @@
 {
   "id": "soda-for-obsidian",
   "name": "Soda for Obsidian",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "minAppVersion": "1.7.2",
   "description": "Soda is the version-control engine for Obsidian.",
   "author": "Marcus Markiewicz",

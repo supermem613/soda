@@ -39,11 +39,6 @@ export class SodaSettingsTab extends PluginSettingTab {
           }),
       );
     this.addCadence(
-      "Submit interval (minutes)",
-      "Run automatic submit on this cadence. Use 0 to disable it.",
-      "submitIntervalMinutes",
-    );
-    this.addCadence(
       "Sync interval (minutes)",
       "Run automatic sync on this cadence. Use 0 to disable it.",
       "syncIntervalMinutes",
@@ -53,7 +48,7 @@ export class SodaSettingsTab extends PluginSettingTab {
   private addCadence(
     name: string,
     description: string,
-    key: "submitIntervalMinutes" | "syncIntervalMinutes",
+    key: "syncIntervalMinutes",
   ): void {
     new Setting(this.containerEl)
       .setName(name)

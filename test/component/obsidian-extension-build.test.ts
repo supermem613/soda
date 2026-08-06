@@ -140,15 +140,16 @@ test("Obsidian commands use one coordinator and completion-based schedules", () 
   assert.match(main, /coordinator[?]?[.]dispose[(][)]/);
   assert.match(main, /scheduler[?]?[.]dispose[(][)]/);
   assert.match(main, /new Notice[(].*started/);
-  assert.match(main, /lastSubmitSuccess/);
   assert.match(main, /lastSyncSuccess/);
+  assert.doesNotMatch(main, /lastSubmitSuccess/);
+  assert.match(main, /pause:\s*this\.coordinator\?\.\pauseSnapshot\(\)/);
   assert.match(main, /saveData[(]data[)]/);
 
   const settings = fs.readFileSync(path.join(EXT_SRC_DIR, "ui", "settingsTab.ts"), "utf8");
   assert.match(settings, /sdPath/);
   assert.match(settings, /submitDescription/);
-  assert.match(settings, /submitIntervalMinutes/);
   assert.match(settings, /syncIntervalMinutes/);
+  assert.doesNotMatch(settings, /submitIntervalMinutes/);
   assert.doesNotMatch(settings, /observeOnly/);
 
   const statusView = fs.readFileSync(
@@ -157,8 +158,12 @@ test("Obsidian commands use one coordinator and completion-based schedules", () 
   );
   assert.match(statusView, /formatRelativeDue/);
   assert.match(statusView, /Soda ·/);
-  assert.match(statusView, /nextSubmitAt/);
   assert.match(statusView, /nextSyncAt/);
+  assert.match(statusView, /dblclick/);
+  assert.match(statusView, /`\$\{kind\} paused`/);
+  assert.match(statusView, /action:\s*["']Resume["']/);
+  assert.match(statusView, /`\$\{kind\} blocked:\s*\$\{pause\.reason \?\? "failure"\}`/);
+  assert.match(statusView, /action:\s*["']Retry["']/);
   assert.doesNotMatch(statusView, /Submit:/);
   assert.doesNotMatch(statusView, /Next submit:/);
 

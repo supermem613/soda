@@ -92,9 +92,16 @@ export function createCoordinator(options: CoordinatorOptions) {
 
   return {
     runOnce,
-    resume: (kind: AutomationKind) => pauseState.resume(kind),
-    isPaused: (kind: AutomationKind) => pauseState.isPaused(kind),
+    pause: (kind?: AutomationKind) => pauseState.pause(kind),
+    resume: (kind?: AutomationKind) => pauseState.resume(kind),
+    isPaused: (kind?: AutomationKind) => pauseState.isPaused(kind),
+    pauseSnapshot: (kind?: AutomationKind) => pauseState.snapshot(kind),
     pauseReason: (kind: AutomationKind) => pauseState.reason(kind),
+    consumePauseTransition: (kind?: AutomationKind) => {
+      const transition = pauseState.consumePauseTransition();
+      if (!transition || !kind) return transition;
+      return { ...transition, kind };
+    },
     dispose: () => {
       disposed = true;
     },

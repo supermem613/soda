@@ -31,24 +31,26 @@ export async function runPipeline(options: PipelineOptions): Promise<RunResult> 
   if (options.isDisposed()) {
     return { ok: false, outcome: "disposed", wouldRun: [] };
   }
+  if ((request.submit || request.sync) && pauseState.isPaused()) {
+    return {
+      ok: false,
+      outcome: request.submit ? "submit paused" : "sync paused",
+      wouldRun: [],
+    };
+  }
   if (request.submit && !request.description.trim()) {
-    return failed("submit blocked", {
+    const failure = {
       kind: "blocked",
       message: "A non-empty submit description is required.",
       detail: "",
-    });
-  }
-  if (request.submit && pauseState.isPaused("submit")) {
-    return { ok: false, outcome: "submit paused", wouldRun: [] };
-  }
-  if (!request.submit && request.sync && pauseState.isPaused("sync")) {
-    return { ok: false, outcome: "sync paused", wouldRun: [] };
+    } as const;
+    pauseState.pauseFailure(failure);
+    return failed("submit blocked", failure);
   }
 
   const status = await measured("status", () => client.status());
   if (!status.ok) {
-    if (request.submit) pauseState.pause("submit", status.failure);
-    if (request.sync) pauseState.pause("sync", status.failure);
+    pauseState.pauseFailure(status.failure);
     return failed("status failed", status.failure);
   }
 
@@ -66,7 +68,7 @@ export async function runPipeline(options: PipelineOptions): Promise<RunResult> 
       client.submit(request.description),
     );
     if (!submitted.ok) {
-      pauseState.pause("submit", submitted.failure);
+      pauseState.pauseFailure(submitted.failure);
       return failed("submit failed", submitted.failure);
     }
   }
@@ -77,11 +79,13 @@ export async function runPipeline(options: PipelineOptions): Promise<RunResult> 
     }
     const synced = await measured("sync", () => client.sync());
     if (!synced.ok) {
-      pauseState.pause("sync", synced.failure);
+      pauseState.pauseFailure(synced.failure);
       return failed("sync failed", synced.failure);
     }
+    pauseState.clearRetainedFailure();
     return { ok: true, outcome: "synced", wouldRun };
   }
+  if (request.submit || request.sync) pauseState.clearRetainedFailure();
   return {
     ok: true,
     outcome: hasWork && request.submit ? "submitted" : "nothing to submit",

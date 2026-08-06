@@ -23,12 +23,12 @@ Set `sdPath` to `sd` or to the full executable path. A full path is required
 when the Obsidian host does not inherit the terminal `PATH`. Set
 `submitDescription` to the non-empty text used for submits.
 
-Automatic submit runs every 5 minutes by default, and automatic sync runs every
-10 minutes by default. Configure them independently with
-`submitIntervalMinutes` and `syncIntervalMinutes`. Set either value to `0` to
-disable that schedule. The scheduler persists each last successful run, catches
-up overdue work when Obsidian reopens, combines submit and sync when both are
-due, and schedules the next run only after the current run finishes.
+Automatic sync runs every 5 minutes by default. Each automatic run first
+submits pending default-changelist work, then syncs. Configure the cadence with
+`syncIntervalMinutes`; set it to `0` to disable automatic sync. The scheduler
+persists the last successful sync, catches up overdue work when Obsidian
+reopens, and schedules the next run only after the current run finishes. The
+status bar shows one countdown, for example `Soda · sync in 4m`.
 
 ## Commands and status
 
@@ -38,13 +38,17 @@ due, and schedules the next run only after the current run finishes.
 - `soda-obsidian:sync-now` (`Sync now`) reads status and syncs through the same
   serialized coordinator, with the same immediate and final feedback.
 - `soda-obsidian:run-diagnostics` (`Run diagnostics`) reports the resolved
-  executable, CLI version, capability verdict, status summary, and measured
-  duration of each `sd` call. Durations are observations, not thresholds.
+  executable, CLI version, capability verdict, status summary, every `sd` call,
+  and its measured duration. This is the full diagnostics report; durations are
+  observations, not thresholds.
 
-Setup, version, conflict, and blocked failures pause the affected automation.
-Use the compact Resume action after fixing the cause. Detailed outcomes remain
-available as hover text, while the visible status stays compact, for example
-`Soda · submit in 4m · sync in 9m`.
+Double-click an active sync countdown to pause automatic sync. A user pause
+shows `sync paused` with a compact `Resume` action; a normal countdown has no
+Resume action. Setup, version, conflict, and blocked failures instead show
+`sync blocked: <reason>` with a `Retry` action. Hover the blocked status or its
+action for the full failure text. A classified failure emits one Notice when
+the automation transitions to blocked, while the visible status remains
+compact, for example `Soda · submit in 4m · sync blocked: <reason>`.
 
 Development dependencies:
 
