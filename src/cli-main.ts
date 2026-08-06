@@ -362,6 +362,18 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       return registerVdiff(globals) as CommandAction;
     }));
   program
+    .command("tdiff [target]")
+    .description("Review a diff synchronously in the terminal")
+    .option("-c <commit>", "show a committed change as a read-only bundle")
+    .option("-m <count>", "max submitted commits to list in history mode (default 25)")
+    .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
+    .option("--from-diff <file>", "render captured sd diff JSON output")
+    .option("--stdin", "read captured sd diff JSON output from stdin")
+    .action(lazyAction(async () => {
+      const { registerTdiff } = await import("./commands/tdiff.js");
+      return registerTdiff(globals) as CommandAction;
+    }));
+  program
     .command("submit")
     .description("Submit a pending changelist as a git commit")
     .option("-c <cl>", "changelist to submit (default: 'default')")
@@ -440,6 +452,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Publish the current branch, or publish/bind the current stream to a remote branch")
     .option("-r <remote>", "remote to publish to (default: 'origin')")
     .option("-n", "preview without pushing")
+    .option("--target <branch>", "explicit integration target branch for a named stream")
     .action(lazyAction(async () => {
       const { registerPush } = await import("./commands/push.js");
       return registerPush(globals) as CommandAction;

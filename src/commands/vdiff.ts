@@ -1,14 +1,11 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { ResultSet, type ResultField } from "../domain/ResultSet.js";
+import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
-import { buildDiffResultSet, buildStreamPreviewFileRecords, buildStreamPreviewManifestRecords } from "./diff.js";
-import { listSubmittedHistory } from "./history.js";
-import { renderVdiffHtml, type VdiffRecord, type VdiffSource } from "../vdiff/html.js";
+import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
 import { startVdiffServer, type VdiffServerOptions } from "../vdiff/server.js";
 import { type PerfRecorder } from "../platform/perf.js";
-import { blameRenderedContent, selectBlameContent } from "../vdiff/blame.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { parseVdiffWorkerReadiness, sendVdiffWorkerReadiness, writeVdiffWorkerReadiness, type VdiffWorkerReadyChannel, type VdiffWorkerReadiness } from "../vdiff/session.js";
 import { launchDetachedVdiffWorker, terminateDetachedVdiffWorker } from "../platform/proc.js";
@@ -16,27 +13,34 @@ import { formatErrorJson, formatResult } from "../formatters/index.js";
 import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import { resolveContentReferences } from "../diff/bundleStore.js";
-import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
+import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists } from "../workspace/pending.js";
 import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { changeSegments, chunkSignature, dropAssignments } from "../chunks/ownership.js";
 import { revertOpenedFiles } from "./revert.js";
 import { submitChangelist } from "./submit.js";
-import { buildMergeRecords } from "../vdiff/mergeRecords.js";
-import { enrichVdiffMeta, manifestFileRecords, sortVdiffFileRecords } from "../vdiff/bundle.js";
-import { expandVdiffRecords } from "../vdiff/expandDiff.js";
-import { readHeadDirect } from "../git/head.js";
 import { withLock } from "../workspace/locks.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
-import { currentStream, readStreams } from "../workspace/streams.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
+import { readDiffFile, readDiffJson, readStdin } from "../review/capturedInput.js";
+import {
+  REVIEW_HISTORY_TOKEN,
+  assertHistoryDepthAliasOnly as assertReviewHistoryDepthAliasOnly,
+  assertReviewSourceSelector,
+  isReviewHistoryAlias,
+  resolveReviewHistoryDepth,
+  resolveReviewSource,
+} from "../review/source.js";
+import { applyVdiffSourceMeta, createVdiffProviderOperations, resultSetToRecords, startPerfMilestone } from "../vdiff/providerOperations.js";
+import { createVdiffProviders, type VdiffProviders } from "../review/providers.js";
+import { ReviewController } from "../review/controller.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
 }
 
-type VdiffCommandOptions = { html?: string; fromDiff?: string; bundle?: string; stdin?: boolean; c?: string; stream?: string; m?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags;
+type VdiffCommandOptions = { html?: string; fromDiff?: string; stdin?: boolean; c?: string; stream?: string; m?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags;
 
 export const INTERNAL_VDIFF_WORKER_ARG = "--__vdiff-worker";
 // Marker that the detached worker was launched by the `...` alias, so the
@@ -202,106 +206,23 @@ function workerReadinessTimeoutResult(workerPid: number, sessionId: string, logP
   return windowResult("", { ok: false, error: timeoutReadiness.error }, undefined, timeoutReadiness);
 }
 
-interface ResolvedVdiffSource {
-  kind: "stream" | "changelist" | "commit" | "dpk";
-  id: string;
-  stream?: string;
-  c?: string;
-  dpkPath?: string;
-}
-
-function resolveVdiffSource(ctx: SdContext, target: string | undefined, cmdOpts: VdiffCommandOptions): ResolvedVdiffSource | undefined {
-  if (target === undefined) {
-    if (cmdOpts.stream) {
-      const streamId = cmdOpts.stream === "."
-        ? currentStream(readStreams(ctx.workspaceDir, { wtName: ctx.wtName }), ctx.wtName)
-        : cmdOpts.stream;
-      return { kind: "stream", id: streamId, stream: cmdOpts.stream };
-    }
-    if (cmdOpts.c) {
-      const pending = readPending(ctx.workspaceDir, ctx.wtName);
-      return pending.changelists[cmdOpts.c]
-        ? { kind: "changelist", id: cmdOpts.c, c: cmdOpts.c }
-        : { kind: "commit", id: cmdOpts.c, c: cmdOpts.c };
-    }
-    return undefined;
-  }
-
-  const streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
-  if (target === ".") {
-    const activeStream = currentStream(streams, ctx.wtName);
-    return { kind: "stream", id: activeStream, stream: target };
-  }
-
-  if (Object.prototype.hasOwnProperty.call(streams.streams, target)) {
-    return { kind: "stream", id: target, stream: target };
-  }
-
-  const pending = readPending(ctx.workspaceDir, ctx.wtName);
-  if (pending.changelists[target]) {
-    return { kind: "changelist", id: target, c: target };
-  }
-
-  return { kind: "commit", id: target, c: target };
-}
-
-function applyVdiffSourceMeta(records: VdiffRecord[], source: ResolvedVdiffSource | undefined): VdiffRecord[] {
-  if (!source) {
-    return records;
-  }
-  const next = [...records];
-  const meta = {
-    sourceKind: source.kind,
-    sourceId: source.id,
-    ...(source.kind === "stream" ? { previewKind: "stream", previewStream: source.id } : {}),
-    ...(source.kind === "commit" ? { previewKind: "commit", previewCommit: source.id } : {}),
-  };
-  const metaIndex = next.findIndex((record) => record.kind === "meta");
-  if (metaIndex >= 0) {
-    next[metaIndex] = { ...next[metaIndex], ...meta };
-  } else {
-    next.unshift({ kind: "meta", ...meta });
-  }
-  return next;
-}
-
-function resolveVdiffSourceSelector(target: string | undefined, cmdOpts: VdiffCommandOptions): string | undefined {
-  if (cmdOpts.stream && cmdOpts.c) {
-    throw new SodaError({ sdMessage: "soda: source selector conflict: --stream cannot be combined with -c.", hint: "Choose either --stream or -c, but not both." });
-  }
-  if (target === undefined) {
-    return undefined;
-  }
-  if (cmdOpts.stream || cmdOpts.c || cmdOpts.stdin || cmdOpts.fromDiff || cmdOpts.bundle) {
-    throw new SodaError({ sdMessage: "soda: source selector conflict: positional target cannot be combined with --stream, -c, --stdin, or --from-diff.", hint: "Choose either a positional target or an explicit source selector, but not both." });
-  }
-  return target;
-}
-
 // The commit-history pane is opened by the `...` alias, which also forces the
 // diff pane to the working tree. Plain `sd vdiff` and path targets stay two-pane.
 // History is live-serve only: the viewer swaps the diff pane per selected commit,
 // so it cannot be captured as a single self-contained `--html` artifact. `-m N`
 // overrides how many submitted commits are listed.
-export const VDIFF_HISTORY_TOKEN = "...";
-const VDIFF_HISTORY_DEFAULT_MAX = 25;
+export const VDIFF_HISTORY_TOKEN = REVIEW_HISTORY_TOKEN;
 
 // The commit-history pane is opened by the `...` alias, so its depth is resolved
 // from -m for those invocations.
 export function resolveVdiffHistoryDepth(cmdOpts: VdiffCommandOptions): number {
-  const parsed = cmdOpts.m === undefined ? VDIFF_HISTORY_DEFAULT_MAX : Number.parseInt(cmdOpts.m, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : VDIFF_HISTORY_DEFAULT_MAX;
+  return resolveReviewHistoryDepth(cmdOpts);
 }
 
 // -m only bounds the commit-history pane, which is opened solely by the `...`
 // alias. Reject -m without the alias so the flag never silently no-ops.
 export function assertHistoryDepthAliasOnly(ellipsisAlias: boolean, cmdOpts: VdiffCommandOptions): void {
-  if (!ellipsisAlias && cmdOpts.m !== undefined) {
-    throw new SodaError({
-      sdMessage: "soda: sd vdiff -m applies to the commit-history pane, which is opened by `sd vdiff ...`.",
-      hint: "Combine -m with the ... alias, for example `sd vdiff ... -m 50`.",
-    });
-  }
+  assertReviewHistoryDepthAliasOnly("vdiff", ellipsisAlias, cmdOpts);
 }
 
 // Resolves whether the target is the `...` alias, which focuses the diff pane on
@@ -312,7 +233,7 @@ export function resolveVdiffEllipsisAlias(
   target: string | undefined,
   cmdOpts: VdiffCommandOptions,
 ): boolean {
-  if (target !== VDIFF_HISTORY_TOKEN) {
+  if (!isReviewHistoryAlias(target)) {
     return false;
   }
   if (cmdOpts.html) {
@@ -328,14 +249,14 @@ export function registerVdiff(globals: SdGlobalOpts) {
   return async (targetOrCmdOpts: string | undefined | VdiffCommandOptions, maybeCmdOpts?: VdiffCommandOptions) => {
     const target = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? targetOrCmdOpts : undefined;
     const cmdOpts = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? (maybeCmdOpts ?? {}) : targetOrCmdOpts;
-    const capturedDiffPath = cmdOpts.fromDiff ?? cmdOpts.bundle;
+    const capturedDiffPath = cmdOpts.fromDiff;
     let ellipsisAlias = false;
     try {
       ellipsisAlias = resolveVdiffEllipsisAlias(target, cmdOpts);
       // Always validate selector conflicts, including for `...`: a positional
       // target (history token or otherwise) cannot be combined with --stream,
       // -c, --stdin, or --from-diff.
-      resolveVdiffSourceSelector(target, cmdOpts);
+      assertReviewSourceSelector("vdiff", target, cmdOpts);
       // -m only bounds the history pane, so it requires the ... alias.
       assertHistoryDepthAliasOnly(ellipsisAlias, cmdOpts);
     } catch (err) {
@@ -359,9 +280,17 @@ export function registerVdiff(globals: SdGlobalOpts) {
           // repository binding, so they cannot list commit history. These
           // viewers stay two-pane; only repository-bound live viewers below get
           // the history pane.
+          const offlineProviders: VdiffProviders = {
+            getBundle: () => bundle,
+            getManifest: () => bundle,
+            getFile: undefined,
+            getBlame: undefined,
+            getSources: undefined,
+            getSource: undefined,
+          };
           const rs = cmdOpts.html
             ? writeHtmlResult(cmdOpts.html, bundle, workingDir, perf)
-            : await serveResult(() => bundle, undefined, undefined, undefined, perf);
+            : await serveResult(offlineProviders, undefined, perf);
           process.stdout.write(formatResult(rs));
         } catch (err) {
           handleStandaloneError(err, globals);
@@ -382,9 +311,17 @@ export function registerVdiff(globals: SdGlobalOpts) {
             resultSetToRecords(await buildDpkDiffResultSet(workingDir, dpkPath, true)),
             { kind: "dpk", id: target, dpkPath },
           );
+          const offlineProviders: VdiffProviders = {
+            getBundle: () => dpkBundle,
+            getManifest: () => dpkBundle,
+            getFile: undefined,
+            getBlame: undefined,
+            getSources: undefined,
+            getSource: undefined,
+          };
           const rs = cmdOpts.html
             ? writeHtmlResult(cmdOpts.html, dpkBundle, workingDir, perf)
-            : await serveResult(() => dpkBundle, undefined, undefined, undefined, perf);
+            : await serveResult(offlineProviders, undefined, perf);
           process.stdout.write(formatResult(rs));
         } catch (err) {
           handleStandaloneError(err, globals);
@@ -397,7 +334,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // The `...` alias forces the diff pane to the working tree; every other
         // invocation resolves its own source. The commit-history pane is layered
         // on top of whichever diff pipeline is active.
-        const resolvedSource = ellipsisAlias ? undefined : resolveVdiffSource(ctx, target, cmdOpts);
+        const resolvedSource = ellipsisAlias ? undefined : resolveReviewSource(ctx, target, cmdOpts);
         // The `...` alias always shows the working tree by default. Conflicting
         // -c/--stream selectors are rejected upstream by
         // resolveVdiffSourceSelector, so the default view is deterministic.
@@ -412,85 +349,48 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // The full bundle inlines every file's content. Static --html and the
         // read-only committed/stream previews use it; the live pending window pages
         // file bodies in from /file instead so it boots on the cheap manifest.
-        const getBundle = async () => {
-          const finishGetBundle = startPerfMilestone(perf, "vdiff:get-bundle");
-          try {
-            const finishDiffResultSet = startPerfMilestone(perf, "vdiff:diff-result-set");
-            let diffRecords: VdiffRecord[];
-            try {
-              diffRecords = resultSetToRecords(await buildDiffResultSet(ctx, [], activeDiffOptions, true, { fullText: true, perf }));
-            } finally {
-              finishDiffResultSet?.();
-            }
-
-            const finishMergeRecords = startPerfMilestone(perf, "vdiff:merge-records");
-            let mergeRecords: VdiffRecord[];
-            try {
-              mergeRecords = buildMergeRecords(ctx);
-            } finally {
-              finishMergeRecords?.();
-            }
-
-            const finishEnrichMeta = startPerfMilestone(perf, "vdiff:enrich-meta");
-            try {
-              return applyVdiffSourceMeta(enrichVdiffMeta([...diffRecords, ...mergeRecords], ctx), resolvedSource);
-            } finally {
-              finishEnrichMeta?.();
-            }
-          } finally {
-            finishGetBundle?.();
-          }
-        };
+        const providers = createVdiffProviders({
+          ctx,
+          activeDiffOptions,
+          resolvedSource,
+          committedPreviewMode,
+          ellipsisAlias,
+          historyDepth: resolveVdiffHistoryDepth(cmdOpts),
+          perf,
+          operations: createVdiffProviderOperations(),
+        });
         if (cmdOpts.html) {
-          const rs = writeHtmlResult(cmdOpts.html, await getBundle(), invocationWorkingDir(ctx.globals), perf);
+          const rs = writeHtmlResult(cmdOpts.html, await providers.getBundle(), invocationWorkingDir(ctx.globals), perf);
           return rs;
         }
-
-        // Committed previews are read-only and not the common path, so they keep
-        // the inline full bundle and no /file provider. Pending and live stream
-        // windows get cheap manifests plus lazy per-file loading.
-        const getManifest = async (): Promise<VdiffRecord[]> => {
-          if (committedPreviewMode) {
-            return getBundle();
-          }
-          if (activeDiffOptions.stream) {
-            return applyVdiffSourceMeta(enrichVdiffMeta(await buildStreamPreviewManifestRecords(ctx, activeDiffOptions.stream, perf), ctx), resolvedSource);
-          }
-          const pending = readPending(ctx.workspaceDir, ctx.wtName);
-          const head = readHeadDirect(ctx.repoRoot).sha ?? "";
-          return applyVdiffSourceMeta(enrichVdiffMeta([
-            { kind: "meta", head },
-            ...manifestFileRecords(pending),
-            ...buildMergeRecords(ctx),
-          ], ctx), resolvedSource);
+        const controller = new ReviewController(
+          providers,
+          (action) => handleVdiffAction(ctx, action, providers.getManifest),
+        );
+        let controllerQueue: Promise<unknown> = Promise.resolve();
+        const enqueueController = <T>(operation: () => Promise<T>): Promise<T> => {
+          const result = controllerQueue.then(operation);
+          controllerQueue = result.then(() => undefined, () => undefined);
+          return result;
         };
-        const getFile = committedPreviewMode
-          ? undefined
-          : async (filePath: string, cl: string): Promise<VdiffRecord[]> => {
-            const requestedPath = path.isAbsolute(filePath) ? repoRelative(filePath, ctx) : filePath;
-            if (activeDiffOptions.stream) {
-              return [await buildStreamPreviewFileRecords(ctx, activeDiffOptions.stream, requestedPath, perf)];
+        const controlledProviders: VdiffProviders = {
+          ...providers,
+          getManifest: async () => {
+            await enqueueController(() => controller.refresh());
+            const snapshot = controller.snapshot();
+            if (snapshot.error) {
+              throw new Error(snapshot.error);
             }
-            const records = resultSetToRecords(await buildDiffResultSet(ctx, [requestedPath], { c: cl, stream: activeDiffOptions.stream }, true, { fullText: true }));
-            return expandVdiffRecords(records).filter((record) => record.kind === "file" && String(record.path ?? "") === requestedPath);
-          };
-        const getBlame = committedPreviewMode
-          ? undefined
-          : async (filePath: string, cl: string, side: string): Promise<unknown> => {
-            const files = await getFile?.(filePath, cl);
-            const record = files?.find((entry) => entry.kind === "file" && String(entry.path ?? "") === filePath);
-            if (!record || record.kind !== "file") {
-              throw new Error(`vdiff blame is unavailable for ${filePath} in ${cl}`);
+            return snapshot.records;
+          },
+          getSource: providers.getSource
+            ? async (id) => {
+              await enqueueController(() => controller.selectSource(id));
+              return controller.snapshot().records;
             }
-            const content = selectBlameContent(record, side);
-            if (typeof content !== "string") {
-              throw new Error(`vdiff blame is unsupported for ${side} side of ${filePath}`);
-            }
-            const repoRelPath = path.isAbsolute(filePath)
-              ? repoRelative(filePath, ctx)
-              : repoRelative(path.join(ctx.repoRoot, filePath), ctx);
-            return blameRenderedContent(content, { cwd: ctx.repoRoot, repoRelPath });
-          };
+            : undefined,
+        };
+
         const readyChannel = cmdOpts.internalWorker ? workerReadyChannelFromFd() : undefined;
         // Every live serve persists its collapse/resize layout under .sd/, so
         // plain `sd vdiff` gets the same collapsible files pane as the `...`
@@ -502,25 +402,23 @@ export function registerVdiff(globals: SdGlobalOpts) {
           ...(ellipsisAlias
             ? {
               historyMode: true,
-              getSources: (): VdiffSource[] =>
-                listSubmittedHistory(ctx.repoRoot, resolveVdiffHistoryDepth(cmdOpts)).map((entry) => ({
-                  id: entry.cl,
-                  label: entry.description,
-                  date: entry.date,
-                  user: entry.user,
-                })),
-              // Only ids advertised by getSources reach here (the server validates
-              // the id against the list first), so an arbitrary client value never
-              // drives the diff machinery.
-              getSource: async (id: string): Promise<VdiffRecord[]> =>
-                applyVdiffSourceMeta(
-                  enrichVdiffMeta(resultSetToRecords(await buildDiffResultSet(ctx, [], { c: id }, true, { fullText: true, perf })), ctx),
-                  { kind: "commit", id, c: id },
-                ),
+              getSources: providers.getSources,
+              getSource: controlledProviders.getSource,
             }
             : {}),
         };
-        return serveResult(getManifest, (action) => handleVdiffAction(ctx, action, getManifest), getFile, getBlame, perf, readyChannel, noWindow, path.join(ctx.workspaceDir, "vdiff"), liveExtras);
+        return serveResult(
+          controlledProviders,
+          async (action) => {
+            await enqueueController(() => controller.dispatch(action));
+            return controller.snapshot().records;
+          },
+          perf,
+          readyChannel,
+          noWindow,
+          path.join(ctx.workspaceDir, "vdiff"),
+          liveExtras,
+        );
       });
     } finally {
       finishBoot?.();
@@ -584,10 +482,8 @@ function writeHtmlResult(htmlPath: string, bundle: VdiffRecord[], cwd = process.
 const USE_PROGRESSIVE_LAUNCHER = true;
 
 async function serveResult(
-  getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
+  providers: VdiffProviders,
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
-  getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
-  getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
   readyChannel?: VdiffWorkerReadyChannel,
   noWindow = false,
@@ -595,21 +491,22 @@ async function serveResult(
   extra?: Partial<VdiffServerOptions>,
 ): Promise<ResultSet> {
   return USE_PROGRESSIVE_LAUNCHER
-    ? serveProgressive(getBundle, handleAction, getFile, getBlame, perf, readyChannel, noWindow, diagnosticsDir, extra)
-    : serveLegacy(getBundle, handleAction, getFile, getBlame, perf, extra);
+    ? serveProgressive(providers, handleAction, perf, readyChannel, noWindow, diagnosticsDir, extra)
+    : serveLegacy(providers, handleAction, perf, extra);
 }
 
 async function serveProgressive(
-  getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
+  providers: VdiffProviders,
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
-  getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
-  getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
   readyChannel?: VdiffWorkerReadyChannel,
   noWindow = false,
   diagnosticsDir = process.cwd(),
   extra?: Partial<VdiffServerOptions>,
 ): Promise<ResultSet> {
+  const getBundle = providers.getManifest;
+  const getFile = providers.getFile;
+  const getBlame = providers.getBlame;
   // The first diff computation is shared between the printed recordCount and the
   // client's initial /data fetch, so the cold path computes the bundle once.
   // Later /data refreshes recompute fresh from disk.
@@ -690,13 +587,14 @@ async function serveProgressive(
 }
 
 async function serveLegacy(
-  getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
+  providers: VdiffProviders,
   handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
-  getFile?: (path: string, cl: string) => Promise<VdiffRecord[]>,
-  getBlame?: (path: string, cl: string, side: string) => Promise<unknown>,
   perf?: PerfRecorder,
   extra?: Partial<VdiffServerOptions>,
 ): Promise<ResultSet> {
+  const getBundle = providers.getManifest;
+  const getFile = providers.getFile;
+  const getBlame = providers.getBlame;
   // Compute the bundle once: it seeds the printed recordCount and the first page
   // render. Live refreshes (/data) recompute fresh from disk.
   const seed = await getBundle();
@@ -768,15 +666,6 @@ function windowMessage(url: string, windowLaunch: VdiffWindowLaunch, readiness?:
   }
   const reason = `Could not open an app window: ${windowLaunch.error ?? "unknown error"}`;
   return `sd vdiff serving ${url}\n${reason}\nOpen that URL manually. Press Ctrl+C to stop.`;
-}
-
-function startPerfMilestone(perf: PerfRecorder | undefined, name: string, payload?: unknown): (() => void) | undefined {
-  if (!perf) {
-    return undefined;
-  }
-  perf.recordEvent(name, payload);
-  perf.startSpan(name, payload);
-  return () => perf.endSpan(name, payload);
 }
 
 export async function handleVdiffAction(
@@ -1043,58 +932,6 @@ function numberField(record: Record<string, unknown>, key: string): number {
   return value;
 }
 
-function readDiffFile(diffPath: string): VdiffRecord[] {
-  let text: string;
-  try {
-    text = fs.readFileSync(diffPath, "utf8");
-  } catch (err) {
-    throw new SodaError({
-      sdMessage: `soda: cannot read sd diff JSON ${diffPath}: ${(err as Error).message}`,
-    });
-  }
-  return readDiffJson(text, diffPath);
-}
-
-function readDiffJson(text: string, source: string): VdiffRecord[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (err) {
-    throw new SodaError({
-      sdMessage: `soda: cannot parse sd diff JSON from ${source}: ${(err as Error).message}`,
-    });
-  }
-  if (!isDiffEnvelope(parsed)) {
-    throw new SodaError({
-      sdMessage: `soda: ${source} is not sd diff JSON output.`,
-      hint: "Capture one with: sd diff > diff.json",
-    });
-  }
-  return parsed.data;
-}
-
-function readStdin(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let text = "";
-    process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (chunk: string) => {
-      text += chunk;
-    });
-    process.stdin.on("error", reject);
-    process.stdin.on("end", () => {
-      resolve(text);
-    });
-  });
-}
-
-function isDiffEnvelope(value: unknown): value is { ok: true; command: "diff"; data: VdiffRecord[] } {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  const envelope = value as { ok?: unknown; command?: unknown; data?: unknown };
-  return envelope.ok === true && envelope.command === "diff" && Array.isArray(envelope.data);
-}
-
 function handleStandaloneError(err: unknown, _globals: SdGlobalOpts): never {
   if (err instanceof SodaError) {
     process.stdout.write(formatErrorJson("vdiff", err));
@@ -1103,25 +940,4 @@ function handleStandaloneError(err: unknown, _globals: SdGlobalOpts): never {
   const msg = err instanceof Error ? err.message : String(err);
   process.stderr.write(`soda: internal error: ${msg}\n`);
   process.exit(2);
-}
-
-function resultSetToRecords(rs: ResultSet): VdiffRecord[] {
-  return sortVdiffFileRecords(rs.records.map((record) => {
-    const out: VdiffRecord = {};
-    for (const field of record.fields) {
-      addField(out, field);
-    }
-    return out;
-  }));
-}
-
-function addField(out: VdiffRecord, field: ResultField): void {
-  const existing = out[field.tag];
-  if (existing === undefined) {
-    out[field.tag] = field.value;
-  } else if (Array.isArray(existing)) {
-    existing.push(field.value);
-  } else {
-    out[field.tag] = [existing, field.value];
-  }
 }

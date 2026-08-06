@@ -65,7 +65,6 @@ const expectedPolicies: CommandPathPolicy[] = [
   { command: ["diff"], argument: "--stream", family: "stream-name-alias" },
   { command: ["vdiff"], argument: "--stream", family: "stream-name-alias" },
   { command: ["vdiff"], argument: "--from-diff", family: "filesystem-artifact" },
-  { command: ["vdiff"], argument: "--bundle", family: "filesystem-artifact" },
   { command: ["vdiff"], argument: "--html", family: "filesystem-artifact" },
   { command: ["reword"], argument: "commit-ish", family: "identifier" },
   { command: ["reword"], argument: "-c", family: "identifier" },

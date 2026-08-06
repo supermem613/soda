@@ -68,7 +68,7 @@ See [`docs/STREAMS.md`](./docs/STREAMS.md) for the full model.
 
 ### PR-backed sidequests
 
-A bound stream can stay remote-facing while the actual work happens in an isolated sidequest worktree. The stream owns the remote branch and PR anchors; the sidequest owns the disposable checkout.
+A bound stream can stay remote-facing while the actual work happens in an isolated sidequest worktree. The stream owns the bound remote branch and the recorded PR anchors; the sidequest owns the disposable checkout.
 
 ```bash
 sd stream review
@@ -76,12 +76,45 @@ sd pull teammate-review-branch              # adopt + bind the review branch
 sd sidequest start pr-review --from-stream review
 cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 # ...edit, sd submit...
-sd sidequest sync pr-review                 # adopt remote PR changes, then publish your local fixes
-sd sidequest status pr-review               # inspect local tip, remote tip, and drift
-sd sidequest close pr-review                # retire after review completion
+
+# Ordinary bound sync is pull + push on the bound source branch only.
+sd sync
+# Pull the exact recorded PR target from the bound remote only when needed.
+sd pull main                                # only when main is the recorded PR target
+sd conflicts --chunks                       # if branch divergence is reported
+sd resolve <path> --current                 # or --incoming / --base
+sd continue                                 # only after resolving reported conflicts
+sd push                                     # publish to the preserved review binding
 ```
 
-Raw `sd push`, `sd pull`, and `sd sync` stay blocked inside an active sidequest. For a PR-backed sidequest the only remote lifecycle verb inside the worktree is `sd sidequest sync`.
+Inside a PR-backed sidequest, ordinary `sd sync` performs a pull followed by a
+push using only the bound source branch and bound remote. It never chooses the
+recorded PR target. An explicit pull such as `sd pull main` is separate and is
+accepted only when `main` is the exact recorded PR target from that bound remote;
+a different branch or remote is rejected before fetch. The target pull preserves
+the branch binding. A clean divergence is finalized immediately as a local
+two-parent merge and leaves no transaction-owned files opened. Only a conflicted
+pull requires `sd resolve` and `sd continue`.
+These safeguards belong to the named stream, not the worktree: the same bound
+source/recorded-target allowlist applies when the stream is current in the main
+worktree or inside a sidequest.
+
+Publishing can be explicit with the executable command
+`sd push <branch> --target <target>`. Supplying `--target` records explicit
+target provenance. When `--target` is omitted, soda uses the repository default
+target and records repo-default provenance instead. A successful `sd push`
+transitions an active PR-backed sidequest to `published`; `sd sidequest finish`
+refuses a published sidequest and directs you to `sd sidequest close <name>` after
+review or `sd sidequest abandon <name>` when discarding it.
+The prose labels `sd sidequest close <name>published` and
+`sd sidequest abandon <name>published` describe the published lifecycle; they
+are not additional command arguments. Run the executable forms above.
+
+An explicit recorded-target pull may report `target-contained` when the target
+already contains the review stream. That is an allowed fast-forward outcome;
+the following argumentless `sd push` may make the review empty, which is a normal
+result. If a bound `sd sync` conflicts, resolve it and run `sd continue`; that
+finalizes and publishes the bound review branch, so do not run `sd sync` again.
 
 ### Conflicts are first-class
 
@@ -251,6 +284,7 @@ change auto-tracks into the `default` changelist.
 | `sd chunks [<pathspec>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The optional pathspec uses opened-file selectors. The structured read paired with `sd chunk`. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<pathspec>...]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. Pathspecs use opened-file selectors. `sd diff --from-dpk <file.dpk>` reads a portable pack and reports its reconstructed change read-only. |
+| `sd tdiff [target]` | Review captured JSON, DPK files, the working tree, changelists, commits, streams, or history synchronously in the terminal. Interactive terminals expose navigation and the shared seven mutation actions; piped and CI output is deterministic and read-only. |
 | `sd vdiff [target]` | Open, serve, or write the standalone visual diff surface with a progressive review stream that hydrates file bodies in the background and keeps the left pane as jump navigation; the existing offline bundle and static HTML artifact flow remain available. `sd vdiff .` targets the current stream; bare targets try stream first and then a commit-ish or pending changelist, while `-c` forces commit-ish or pending-changelist interpretation. A positional `.dpk` pack (`sd vdiff <file.dpk>`) renders the pack's reconstructed change read-only as a static two-pane view, and honors `--html` for a static artifact. The `sd vdiff ...` alias opens the live viewer with a collapsible **History** pane that lists submitted commits; selecting one swaps the diff pane to that commit (equivalent to `sd vdiff -c <sha>`) and focuses the diff pane on the working tree by default. Use `-m <n>` to change how many commits are listed (default 25). Plain `sd vdiff` and path targets stay two-pane. The History pane is live-serve only, so it never appears in a static `--html` snapshot. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS; blocked CLs are refused before a commit is created. |
 
@@ -268,7 +302,7 @@ change auto-tracks into the `default` changelist.
 | `sd continue` | Continue the active conflict transaction after every recorded conflict is resolved. |
 | `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
 | `sd push [<remote-branch>] [-r <remote>] [-n]` | Publish the current stream. On `default` this updates the attached branch binding; on named streams `<remote-branch>` creates or retargets the bound remote branch. A rewritten published stream uses a protected `--force-with-lease` update rather than overwriting a moved remote. |
-| `sd sync` | Reconcile inbound and publish the attached `default` stream in one step. Named streams use `sd pull`; a PR-backed sidequest uses `sd sidequest sync`. |
+| `sd sync` | Reconcile inbound and publish the attached `default` stream in one step. Named streams use `sd pull`; a PR-backed sidequest uses ordinary bound `sd sync` on its bound source and review branches. |
 | `sd rewind <pathspec>[@<rev>]` | Restore one or more tracked paths to the current worktree from HEAD or a past revision. `pathspec` may be a file, `.`, `...`, `dir/...`, or a glob; `@<rev>` defaults to `HEAD`. |
 | `sd revert <pathspec|change>` | Revert an open file or a submitted change. Use a pathspec for files, or a submitted change identifier to reverse a prior change. |
 
@@ -278,8 +312,9 @@ A **sidequest** is a named, disposable git linked worktree bound 1:1 to a stream
 an isolated unit of work an agent **starts**, builds, then either **finishes**
 locally or **abandons**. A sidequest started from a PR-bound stream instead keeps
 that stream remote-facing, so the agent can iterate on the PR without leaving the
-isolated worktree. Raw `sd pull`, `sd push`, and `sd sync` stay blocked inside
-every active sidequest; use `sd sidequest sync` for the PR-backed workflow. See
+isolated worktree. Local-only sidequests block remote `sd pull`, `sd push`, and
+`sd sync`; PR-backed sidequests use their guarded bound-branch/PR-target pull
+flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 [`docs/SIDEQUEST.md`](./docs/SIDEQUEST.md) for the full model and troubleshooting.
 
 | Command | What it does |
@@ -289,7 +324,6 @@ every active sidequest; use `sd sidequest sync` for the PR-backed workflow. See
 | `sd sidequest finish [<name>] [--dry-run]` | Finish a local-only sidequest from its origin worktree or from inside the sidequest. `--dry-run` reports the plan. After refresh, finish lands a 2-parent merge and prunes the sidequest. Published PR-backed sidequests use `close`, not `finish`. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest first. Clean refresh updates the sidequest base; conflicted refresh records conflicts inside the sidequest for `sd resolve` + `sd continue`. |
 | `sd sidequest status <name>` | Show whether a sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
-| `sd sidequest sync <name>` | For a PR-backed sidequest, reconcile remote review changes into the stream, surface a conflict or pending merge when necessary, then publish local fixes. |
 | `sd sidequest close <name>` | Retire a clean PR-backed sidequest after the review completes without folding it locally. |
 | `sd sidequest diagnose [<name>]` / `sd sidequest recover <name> --to <sha>` | Inspect sidequest health or restore a sidequest stream and worktree to a known-good commit. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. Refuses uncommitted work unless `-f`. |
@@ -336,7 +370,7 @@ The `sd diff` / `sd chunks` JSON contract and the chunk reassignment model — t
 blueprint for the visual diff layer — are documented in
 [`docs/DIFF.md`](./docs/DIFF.md).
 
-### Visual diff
+### Visual and terminal review
 
 Use `sd vdiff .` to open a live visual diff for the current stream, or
 `sd vdiff --no-window` to start the local worker and print its diagnostics
@@ -347,6 +381,11 @@ without launching a browser. The live result includes `url`, `window`,
 diff.json` for an offline bundle, and `sd vdiff ...` for the live viewer with
 the History pane. See [`docs/DIFF.md`](./docs/DIFF.md) for selectors and viewer
 behavior, and [`docs/OUTPUT.md`](./docs/OUTPUT.md) for the output schema.
+
+Use `sd tdiff` for the same review data and actions in the current terminal.
+`sd tdiff --from-diff diff.json`, `sd tdiff change.dpk`, stream, commit, and
+history selectors are supported. When stdout is redirected, `sd tdiff` prints
+sanitized read-only text and does not expose mutation controls.
 
 Coming from git? [`docs/GIT-COVERAGE.md`](./docs/GIT-COVERAGE.md) maps each git
 workflow to its `sd` form, marks how complete the coverage is, and lists the few
@@ -360,6 +399,11 @@ prompt identity, changelists, opened add/change/delete counts, conflicts,
 shelves, and sync divergence. The reusable oh-my-posh integration that projects
 it into prompt environment variables lives in
 [`extensions/oh-my-posh`](./extensions/oh-my-posh/).
+
+The Windows desktop Obsidian plugin lives in
+[`extensions/obsidian`](./extensions/obsidian/). See
+[`docs/OBSIDIAN.md`](./docs/OBSIDIAN.md) for its manual commands, settings,
+architecture, and local dogfood workflow.
 
 Everything `soda` needs that git cannot express lives in a `.sd/` directory at
 the repo root, a sibling of `.git`. `.sd/` is created by exactly one mechanism,

@@ -66,6 +66,25 @@ export default tseslint.config(
     },
   },
   {
+    // Renderer-neutral review modules must not depend on renderer or lifecycle
+    // implementations. Keep those dependencies behind command-owned adapters.
+    files: ["src/review/**/*.ts"],
+    rules: {
+      "no-restricted-imports": ["error", {
+        patterns: [{
+          group: [
+            "../vdiff/html.js",
+            "../vdiff/server.js",
+            "../vdiff/window.js",
+            "../vdiff/profile.js",
+            "../vdiff/session.js",
+          ],
+          message: "Renderer-neutral review modules must not import browser or process-lifecycle modules.",
+        }],
+      }],
+    },
+  },
+  {
     files: [
       "src/commands/opened.ts",
       "src/commands/submit.ts",

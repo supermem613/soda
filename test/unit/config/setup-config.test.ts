@@ -11,6 +11,17 @@ import {
 } from "../../../src/config/schema.js";
 
 describe("sidequest setup config schema", () => {
+  it("recognizes, round-trips, and unsets sidequest.enabled", () => {
+    assert.equal(isConfigKey("sidequest.enabled"), true);
+
+    const config = setConfigValue(emptyConfig(), "sidequest.enabled", "false");
+    const unsetEnabled = unsetConfigValue(config, "sidequest.enabled");
+
+    assert.equal(configValue(config, "sidequest.enabled"), "false");
+    assert.equal(configValue(unsetEnabled, "sidequest.enabled"), undefined);
+    assert.equal(unsetEnabled.sidequest, undefined);
+  });
+
   it("recognizes and round-trips sidequest.setup", () => {
     assert.equal(isConfigKey("sidequest.setup"), true);
 

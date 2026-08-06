@@ -5,9 +5,10 @@ command that violates a rule here is a bug, not a style preference. It is the
 contract new commands learn from so the surface stays consistent and optimal for
 the agents that drive it.
 
-soda is **agent-first** and **JSON-only**. The only text surfaces are `sd help`,
-explicit `--help` screens, and the global `sd --version` text exception.
-Invalid non-help usage returns a JSON error envelope. Every other byte a
+soda is **agent-first** and **JSON-only**. The text surfaces are `sd help`,
+explicit `--help` screens, the global `sd --version` exception, and the
+deliberately human-facing `sd tdiff` review surface. Invalid non-help usage
+returns a JSON error envelope. Every other byte a
 command writes to stdout is one JSON envelope.
 
 Companion docs: [`PRINCIPLES.md`](./PRINCIPLES.md) (engineering charter),
@@ -86,6 +87,11 @@ The complete set of emit sites (keep this list whole when adding fields):
 `sd schema` is the one envelope exception: it emits the catalog object directly
 (it *is* the schema), but still carries `schemaVersion` and `timingMs`.
 `sd --version` is the global human-readable text exception.
+
+`sd tdiff` is the terminal-review exception. On an interactive terminal it
+owns the screen until the user exits. When redirected, it emits deterministic
+sanitized read-only text. Errors still use the JSON error envelope, and
+machine-oriented diff data remains available through `sd diff`.
 
 ## 3. `timingMs`
 

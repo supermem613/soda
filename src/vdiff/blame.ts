@@ -1,7 +1,7 @@
 import type { GitResult } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { parsePorcelainBlame, type BlameRecord } from "../git/blame.js";
-import type { VdiffRecord } from "./html.js";
+import type { VdiffRecord } from "../review/records.js";
 
 export type { BlameRecord } from "../git/blame.js";
 export { parsePorcelainBlame } from "../git/blame.js";
@@ -54,4 +54,3 @@ export function blameRenderedContent(content: string, opts: BlameRenderedContent
   }
   return parsePorcelainBlame(result.stdout);
 }
-

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { mainGitDir } from "../git/head.js";
-import { readGlobalSidequests } from "../workspace/globalSidequests.js";
+import { mutateGlobalSidequests, readGlobalSidequests } from "../workspace/globalSidequests.js";
 
 type SidequestRegistryEntry = {
   wtName?: string;
@@ -34,18 +34,36 @@ export function activeSidequestFor(repoRoot: string, wtName: string, homeDir?: s
     ?? findSidequestRegistryEntry(repoRoot, wtName, homeDir, "published");
 }
 
+export async function publishActiveSidequestFor(repoRoot: string, wtName: string, homeDir?: string): Promise<boolean> {
+  const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
+  let transitioned = false;
+  await mutateGlobalSidequests(homeDir, (registry) => {
+    const entry = Object.values(registry.sidequests ?? {}).find(
+      (candidate) =>
+        candidate.wtName === wtName &&
+        candidate.repoRoot === mainRepoRoot &&
+        candidate.state === "active",
+    );
+    if (entry) {
+      entry.state = "published";
+      transitioned = true;
+    }
+  });
+  return transitioned;
+}
+
 export function remoteCommandBlockedInSidequest(entry: SidequestRegistryEntry, command: string): { sdMessage: string; hint: string } {
   if (entry.state === "published") {
     const name = entry.name ?? "<name>";
     return {
       sdMessage: `soda: sd ${command} is not available inside PR-backed sidequest ${name}.`,
-      hint: `Use 'sd sidequest sync ${name}' to reconcile and publish, 'sd sidequest status ${name}' to inspect it, or 'sd sidequest close ${name}' after review.`,
+      hint: `Use 'sd sync' for the bound source, 'sd status' to inspect metadata, 'sd pull <target>' for the recorded integration target, or 'sd sidequest status ${name}' / 'sd sidequest close ${name}' for lifecycle management.`,
     };
   }
 
   return {
-    sdMessage: `soda: sd ${command} is not allowed from inside a local sidequest.`,
-    hint: "Finish the sidequest from the origin worktree, or refresh it locally with 'sd sidequest refresh'.",
+    sdMessage: `soda: sd ${command} is not allowed from inside an unbound local sidequest.`,
+    hint: "Use 'sd push <branch>' to publish and bind the sidequest, or 'sd sidequest refresh' for the local finish workflow.",
   };
 }
 

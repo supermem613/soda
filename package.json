@@ -1,6 +1,6 @@
 {
   "name": "soda",
-  "version": "0.41.4",
+  "version": "0.43.1",
   "description": "Agent-first version control for ordinary git repos: the sd CLI wraps git with chunk-level changelists, branchless streams, first-class conflicts, and JSON-only output.",
   "type": "module",
   "bin": {
@@ -19,6 +19,7 @@
     "update-goldens": "tsx scripts/update-goldens.ts",
     "lint": "eslint src/ test/ scripts/ && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
     "vscode:install": "npm --prefix extensions/vscode install --no-audit --no-fund && npm --prefix extensions/vscode run dogfood --",
+    "obsidian:install": "npm --prefix extensions/obsidian install --no-audit --no-fund && node extensions/obsidian/scripts/install-local.mjs",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "prepack": "npm run clean && npm run build"
   },
@@ -32,6 +33,7 @@
     "chalk": "^5.4.1",
     "commander": "^13.1.0",
     "proper-lockfile": "^4.1.2",
+    "terminal-kit": "3.1.4",
     "yauzl": "^3.3.2",
     "yazl": "^3.3.1",
     "zod": "^3.24.4"
@@ -40,6 +42,7 @@
     "@eslint/js": "^9.18.0",
     "@types/node": "^24.12.0",
     "@types/proper-lockfile": "^4.1.4",
+    "@types/terminal-kit": "2.5.7",
     "@types/vscode": "^1.125.0",
     "@types/yauzl": "^2.10.3",
     "@types/yazl": "^3.3.1",
@@ -48,6 +51,7 @@
     "eslint": "^9.18.0",
     "globals": "^15.14.0",
     "minimatch": "^10.0.1",
+    "obsidian": "1.7.2",
     "tsx": "^4.21.0",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.20.0"

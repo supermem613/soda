@@ -154,7 +154,7 @@ describe("vdiff worker seam", () => {
   it("keeps worker diagnostics under soda state instead of the repo root", () => {
     const source = readFileSync(vdiffCommandSourcePath, "utf8");
 
-    assert.match(source, /serveResult\([\s\S]*path\.join\(ctx\.workspaceDir, "vdiff"\), liveExtras\)/);
+    assert.match(source, /serveResult\([\s\S]*path\.join\(ctx\.workspaceDir, "vdiff"\),[\s\S]*liveExtras,\s*\)/);
     assert.doesNotMatch(source, /createWorkerDiagnosticPaths\(sessionId\);\s*try/);
   });
 

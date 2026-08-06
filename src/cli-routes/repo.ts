@@ -66,6 +66,7 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .description("Publish the current branch, or publish/bind the current stream to a remote branch")
     .option("-r <remote>", "remote to publish to (default: 'origin')")
     .option("-n", "preview without pushing")
+    .option("--target <branch>", "explicit integration target branch for a named stream")
     .action(lazyAction(async () => {
       const { registerPush } = await import("../commands/push.js");
       return registerPush(globals) as CommandAction;

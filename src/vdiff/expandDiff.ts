@@ -1,4 +1,4 @@
-import type { VdiffRecord } from "./html.js";
+import type { VdiffRecord } from "../review/records.js";
 import { diffTokens } from "../diff/myers.js";
 
 function splitContentLines(text: string): string[] {

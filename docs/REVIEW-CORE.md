@@ -1,0 +1,89 @@
+# Renderer-neutral review core
+
+This document is the authoritative home of the naming story and of the
+shared-core review rules. Later work updates this section rather than creating
+a second account elsewhere.
+
+## Renderer-neutral modules
+
+The renderer-neutral seam has three modules:
+
+- `src/review/records.ts` contains the discriminated record union and classifier.
+- `src/review/normalize.ts` contains `normalizeVdiffRecords`, the single
+  normalization pipeline.
+- `src/review/providers.ts` contains `createVdiffProviders`, the provider
+  contract.
+
+`src/vdiff/providerOperations.ts` is the single repository-bound adapter that
+constructs the provider operations bag. It is not part of the renderer-neutral
+core. Renderers use the same adapter instead of spelling their own operation
+list.
+
+Shared-core code must remain renderer-neutral. A shared-core module may never
+import any of these renderer or lifecycle modules:
+
+- `src/vdiff/html.ts`
+- `src/vdiff/server.ts`
+- `src/vdiff/window.ts`
+- `src/vdiff/profile.ts`
+- `src/vdiff/session.ts`
+
+These modules contain the browser-only and process-lifecycle concerns that this
+investigation excluded from sharing. The seam may provide data and providers
+to renderers, but it must not take a dependency on either renderer's output
+format or on the lifecycle of the process that hosts it.
+
+The enforced import rule is stricter for the provider factory:
+`src/review/providers.ts` has no relative runtime imports. Repository and command
+dependencies enter through the operations adapter because importing command
+data modules transitively reaches process-lifecycle state. The record module
+also has no runtime imports. The normalization module may import only its two
+data primitives, `src/diff/bundleStore.ts` and `src/vdiff/expandDiff.ts`.
+
+## One normalization pipeline
+
+Both renderers consume the normalized records returned by
+`normalizeVdiffRecords`. A renderer never re-normalizes. The captured input is
+normalized once at the shared seam, and the resulting records are the only
+record representation passed to renderer code.
+
+Parity is defined at the normalized-record layer: one captured input produces
+one identical `NormalizedVdiffRecord[]` that both renderers consume. Parity
+does not mean identical rendered bytes. Each renderer owns its own frozen
+output golden, generated from that same capture. The project does not and will
+not assert byte-for-byte equality between HTML output and terminal output,
+because the two render different media.
+
+## The three-command naming story
+
+`sd diff` is JSON-only and deliberately prints no terminal diff. `sd vdiff` is
+the visual browser surface. `sd tdiff` is the synchronous terminal review
+surface. The natural reading of `diff` as the terminal diff is therefore wrong;
+that is the specific naming confusion this work resolves with an explicit
+terminal command.
+
+`sd tdiff` accepts captured diff JSON, DPK files, the working tree, changelists,
+commits, streams, and the `...` history view. Interactive terminals expose the
+same seven mutation actions as `sd vdiff`. Piped and CI use remains read-only.
+The deprecated, non-functional `sd vdiff --bundle` alias was removed; use
+`--from-diff`.
+
+## Capability tiers
+
+| Capability | Tier | Contract |
+| --- | --- | --- |
+| Sources | parity-now | Both renderers support captured JSON, DPK, working tree, changelist, commit, stream, and history sources. |
+| Mutations | parity-now | Both renderers route the seven actions through the same mutation handler. |
+| Normalized records | parity-now | Both renderers consume the same `NormalizedVdiffRecord[]`. |
+| Non-interactive terminal | acceptable-degradation | `sd tdiff` prints deterministic read-only text and exposes no mutation controls. |
+| Browser pane layout | browser-only | Browser resizing and persisted browser layout have no terminal equivalent. |
+
+`ReviewController` owns provider refresh, source switching, generation tracking,
+stale-load rejection, selected-record state, prefetch, and action refresh for
+both renderers. Browser and terminal code are views over that state.
+
+## Placement status
+
+The renderer-neutral modules live under `src/review/`. Browser and terminal
+renderers both depend on this directory; renderer-specific code remains under
+`src/vdiff/` and `src/tdiff/`.

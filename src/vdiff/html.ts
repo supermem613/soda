@@ -1,8 +1,7 @@
-import { resolveContentReferences } from "../diff/bundleStore.js";
-import { expandVdiffRecords } from "./expandDiff.js";
+import { normalizeVdiffRecords } from "../review/normalize.js";
 import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getReviewStreamFileAction, getReviewStreamFileAdditions, getReviewStreamFileCl, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePath, getReviewStreamFilePathContext, getReviewStreamFiles } from "./reviewStream.js";
-
-export type VdiffRecord = Record<string, unknown>;
+import type { VdiffRecord } from "../review/records.js";
+export type { VdiffRecord } from "../review/records.js";
 
 /**
  * A selectable diff source shown in the vdiff history pane. The first provider
@@ -83,7 +82,7 @@ export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", optio
   const historyMode = typeof options === "object" && options !== null ? options.historyMode === true : false;
   const live = typeof options === "object" && options !== null ? options.live === true : false;
   const historyModeLiteral = historyMode ? "true" : "false";
-  const resolvedBundle = expandVdiffRecords(resolveContentReferences(bundle));
+  const resolvedBundle = normalizeVdiffRecords(bundle);
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   const perfEnabledLiteral = perfEnabled ? "true" : "false";
   const sourceMeta = resolvedBundle.find((record) => record.kind === "meta") as Record<string, unknown> | undefined;

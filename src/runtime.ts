@@ -90,6 +90,54 @@ export async function runReadCommand(
   return runCommandWithContextMode(name, globals, false, fn);
 }
 
+export async function runTextReadCommand(
+  name: string,
+  globals: SdGlobalOpts,
+  fn: (ctx: SdContext) => Promise<string | undefined>,
+): Promise<void> {
+  const io = globals.host ?? productionHost;
+  try {
+    assertInitialized(globals);
+  } catch (err) {
+    return handleError(name, err, null, io);
+  }
+  const capture = beginJournalCapture(name, globals);
+  globals.journalEventId = capture?.eventId;
+  maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
+  let ctx: SdContext;
+  let finishBuildContext: (() => void) | undefined;
+  try {
+    finishBuildContext = startPerfSpan(globals.perf, "runtime:build-context");
+    ctx = await buildContext({ cwd: process.cwd(), globals, mutate: false });
+  } catch (err) {
+    finishBuildContext?.();
+    return handleError(name, err, capture, io);
+  }
+  finishBuildContext?.();
+  if (ctx.reconcileReport.message) {
+    io.err(`${ctx.reconcileReport.message}\n`);
+  }
+
+  let finishCommand: (() => void) | undefined;
+  try {
+    finishCommand = startPerfSpan(globals.perf, "runtime:command");
+    const text = await fn(ctx);
+    if (text !== undefined) {
+      io.out(text);
+    }
+    writeJournalEnd(capture, {
+      status: "ok",
+      exitCode: 0,
+      outputPreview: text ?? "",
+      lifecycleHooks: globals.lifecycleHooks?.length ? globals.lifecycleHooks : undefined,
+    }, io);
+  } catch (err) {
+    finishCommand?.();
+    return handleError(name, err, capture, io);
+  }
+  finishCommand?.();
+}
+
 export async function runDiagnosticCommand(
   name: string,
   globals: SdGlobalOpts,
