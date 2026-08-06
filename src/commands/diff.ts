@@ -12,7 +12,12 @@ import { readHeadDirect } from "../git/head.js";
 import { assertPathNotStaged, stagedIndexPaths } from "./stagedIndex.js";
 import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
 import { DEFAULT_CL, DEFAULT_STREAM, type PendingChangelist, type PendingState, type SdGlobalOpts } from "../domain/types.js";
-import { renderClDiffTargets, type ClDiffTarget, type RenderedClDiff } from "../output/clDiff.js";
+import {
+  renderClDiffTargets,
+  type ClDiffTarget,
+  type RenderClDiffOptions,
+  type RenderedClDiff,
+} from "../output/clDiff.js";
 import { enumerateCommittedHistoryItems, enumerateCommittedHistoryManifestItems } from "../diff/historyTarget.js";
 import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
@@ -69,7 +74,14 @@ export function registerDiff(globals: SdGlobalOpts) {
       emitAutoDiscoveryWarnings(preview.warnings);
       // JSON-only: the structured bundle (meta + file + chunk records) is the
       // sole diff output. The old lean --text patch path is gone.
-      return buildDiffResultSet(ctx, files, cmdOpts, true, {}, preview.pending);
+      return buildDiffResultSet(
+        ctx,
+        files,
+        cmdOpts,
+        true,
+        { inProcessFullContext: cmdOpts.stream !== undefined },
+        preview.pending,
+      );
     });
   };
 }
@@ -107,7 +119,11 @@ export async function buildStreamPreviewFileRecords(
   if (!target) {
     throw fileNotOpened(filePath);
   }
-  const [rendered] = renderClDiffTargets([{ ...target, readOnly: true }], ctx.repoRoot, { fullText: true, perf });
+  const [rendered] = renderClDiffTargets(
+    [{ ...target, readOnly: true }],
+    ctx.repoRoot,
+    { fullText: true, inProcessFullContext: true, perf },
+  );
   return renderedClDiffToRecord(rendered, true);
 }
 
@@ -116,7 +132,7 @@ export async function buildDiffResultSet(
   files: string[],
   cmdOpts: { c?: string; stream?: string; from?: string; to?: string },
   bundle: boolean,
-  opts: { fullText?: boolean; perf?: PerfRecorder } = {},
+  opts: RenderClDiffOptions = {},
   pendingOverride?: PendingState,
 ): Promise<ResultSet> {
   const pending = pendingOverride ?? readPending(ctx.workspaceDir, ctx.wtName);
