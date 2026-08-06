@@ -15,7 +15,7 @@ import { buildRouteProgram as buildRepoProgram } from "../../src/cli-routes/repo
 import { buildRouteProgram as buildSidequestProgram } from "../../src/cli-routes/sidequest.js";
 import { buildRouteProgram as buildWorktreeProgram } from "../../src/cli-routes/worktree.js";
 import type { SdGlobalOpts } from "../../src/domain/types.js";
-import { commandSpecs } from "../../src/registry.js";
+import { commandSpecs, type FlagType } from "../../src/registry.js";
 
 // The registry models these global flags on each command, while commander and
 // argv preprocessing keep them outside each subcommand's options.
@@ -24,17 +24,21 @@ const GLOBAL_FLAGS = new Set(["-h", "--help", "-V", "--version", "--perf"]);
 const topLevelSpecs = commandSpecs.filter((spec) => spec.path.length === 1);
 const topLevelCommands = [...new Set(topLevelSpecs.map((spec) => spec.path[0]))];
 
-function registryFlagsFor(command: string): Set<string> {
+function registryFlagsFor(command: string): Map<string, FlagType> {
   // Compare the union for a command group because registry specs split flags
   // across the top-level command and its nested subcommands.
-  const flags = new Set<string>();
+  const flags = new Map<string, FlagType>();
   for (const spec of commandSpecs) {
     if (spec.path[0] !== command) {
       continue;
     }
     for (const flag of spec.input.flags) {
       if (!GLOBAL_FLAGS.has(flag.name)) {
-        flags.add(flag.name);
+        const existingType = flags.get(flag.name);
+        if (existingType && existingType !== flag.type) {
+          throw new Error(`conflicting registry types for ${command}: ${flag.name} ${existingType} vs ${flag.type}`);
+        }
+        flags.set(flag.name, flag.type);
       }
     }
   }
@@ -64,24 +68,33 @@ function resolveTopLevelCommand(commandName: string): Command {
   return command;
 }
 
-function collectCommandFlags(command: Command): Set<string> {
-  const flags = new Set<string>();
+function collectCommandFlags(command: Command): Map<string, "boolean" | "string"> {
+  const flags = new Map<string, "boolean" | "string">();
   for (const option of command.options) {
+    const type = option.required || option.optional ? "string" : "boolean";
     for (const token of [option.short, option.long]) {
       if (token) {
-        flags.add(token);
+        const existingType = flags.get(token);
+        if (existingType && existingType !== type) {
+          throw new Error(`conflicting parser types for ${token}: ${existingType} vs ${type}`);
+        }
+        flags.set(token, type);
       }
     }
   }
   for (const subcommand of command.commands) {
-    for (const flag of collectCommandFlags(subcommand)) {
-      flags.add(flag);
+    for (const [flag, type] of collectCommandFlags(subcommand)) {
+      const existingType = flags.get(flag);
+      if (existingType && existingType !== type) {
+        throw new Error(`conflicting parser types for ${flag}: ${existingType} vs ${type}`);
+      }
+      flags.set(flag, type);
     }
   }
   return flags;
 }
 
-function parserFlagsFor(commandName: string): Set<string> {
+function parserFlagsFor(commandName: string): Map<string, "boolean" | "string"> {
   return collectCommandFlags(resolveTopLevelCommand(commandName));
 }
 
@@ -96,7 +109,7 @@ describe("registry / parser surface parity on the real dispatch path", () => {
     const phantom: string[] = [];
     for (const command of topLevelCommands) {
       const parserFlags = parserFlagsFor(command);
-      for (const flag of registryFlagsFor(command)) {
+      for (const flag of registryFlagsFor(command).keys()) {
         if (!parserFlags.has(flag)) {
           phantom.push(`${command}: registry advertises ${flag} but no parser declares it`);
         }
@@ -109,12 +122,27 @@ describe("registry / parser surface parity on the real dispatch path", () => {
     const gaps: string[] = [];
     for (const command of topLevelCommands) {
       const registryFlags = registryFlagsFor(command);
-      for (const flag of parserFlagsFor(command)) {
+      for (const flag of parserFlagsFor(command).keys()) {
         if (!registryFlags.has(flag)) {
           gaps.push(`${command}: parser accepts ${flag} but the registry omits it`);
         }
       }
     }
     assert.deepEqual(gaps, [], `CLI options absent from src/registry.ts: ${gaps.join("; ")}`);
+  });
+
+  it("matches registry and parser types for every shared flag", () => {
+    const mismatches: string[] = [];
+    for (const command of topLevelCommands) {
+      const registryFlags = registryFlagsFor(command);
+      const parserFlags = parserFlagsFor(command);
+      for (const [flag, registryType] of registryFlags) {
+        const parserType = parserFlags.get(flag);
+        if (parserType && parserType !== registryType) {
+          mismatches.push(`${command}: ${flag} registry=${registryType} parser=${parserType}`);
+        }
+      }
+    }
+    assert.deepEqual(mismatches, [], `registry/parser flag type mismatches: ${mismatches.join("; ")}`);
   });
 });
