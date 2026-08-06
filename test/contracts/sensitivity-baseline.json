@@ -152,7 +152,7 @@
       "stores LF blobs and smudges them to CRLF checkout form"
     ],
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": [
-      "runs the repo's own post-merge hook exactly once, reports it in JSON, does not re-run it when up to date, and treats a nonzero exit as a warning"
+      "runs the repo's own post-merge hook exactly once, reports it in JSON, and treats a nonzero exit as a warning"
     ],
     "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": [
       "runs the hook by default and records it in the journal with its exit code"

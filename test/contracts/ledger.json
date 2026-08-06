@@ -1,11 +1,11 @@
 {
-  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails if the set of contract files on disk differs from the keys here in either direction, so a contract cannot be added or deleted without editing this file in the same change. That is the point: the contract lane is the most expensive part of `npm run test` and it must not grow by accident. The 2026-08-02 lane measurement is 910 spawns across 49 files from two identical runs; the earlier 933 figure was stale because test/contracts/reconcile/lifecycle-hook-boundary.test.ts had already been reduced from 91 spawns to 68 after folding it onto one fixture and one pull progression, which is the whole 23-spawn gap from 933 to 910. test/perf-budgets.json still reconciles as 891 baseline + 19 raised = 910.",
+  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails if the set of contract files on disk differs from the keys here in either direction, so a contract cannot be added or deleted without editing this file in the same change. That is the point: the contract lane is the most expensive part of `npm run test` and it must not grow by accident. The 2026-08-06 lane measurement is 892 spawns across 49 files; the earlier 910 figure was stale after the lifecycle-hook lane refresh reduced seven recorded per-file counts, including test/contracts/reconcile/lifecycle-hook-boundary.test.ts from 68 to 57. test/perf-budgets.json reconciles as 873 baseline + 19 raised = 892.",
   "//class": "boundary = permanently pinned to real git, must carry `why` naming the git behaviour only real git can show. debt = still drives an sd lifecycle that belongs on MemoryPal, must carry `plan`. lean = needs no waiver; keep it that way.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
-  "measuredOn": "2026-08-02",
-  "laneSpawns": 910,
-  "debtSoloMs": 249178,
+  "measuredOn": "2026-08-06",
+  "laneSpawns": 892,
+  "debtSoloMs": 286463,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "class": "debt",
@@ -17,11 +17,11 @@
     },
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
       "class": "debt",
-      "spawns": 68,
-      "soloMs": 48673,
+      "spawns": 57,
+      "soloMs": 85958,
       "tests": 1,
-      "plan": "All four arms now ride one fixture and one pull progression, with the hook body swapped mid-scenario. Remaining cost is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal. Next lever is reducing the number of fast-forward pulls, not the assertions.",
-      "gitMs": 45417
+      "plan": "The real-git contract retains the successful and nonzero post-merge hook process arms. The already-up-to-date policy arm lives in test/component/lifecycle-hook-policy.test.ts. Remaining cost is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal. Next lever is reducing the number of fast-forward pulls, not the assertions.",
+      "gitMs": 74595
     },
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
       "class": "boundary",
@@ -81,7 +81,7 @@
     },
     "test/contracts/materialize/shelf-save-verify-sentinel.test.ts": {
       "class": "lean",
-      "spawns": 18,
+      "spawns": 16,
       "soloMs": 15860,
       "tests": 3,
       "gitMs": 15536
@@ -96,7 +96,7 @@
     },
     "test/contracts/doctor/phantom-dirty-repair.test.ts": {
       "class": "lean",
-      "spawns": 29,
+      "spawns": 28,
       "soloMs": 14604,
       "tests": 2,
       "gitMs": 14060
@@ -110,7 +110,7 @@
     },
     "test/contracts/diff/gitattributes-drivers.test.ts": {
       "class": "lean",
-      "spawns": 24,
+      "spawns": 23,
       "soloMs": 13062,
       "tests": 2,
       "gitMs": 12563
@@ -131,7 +131,7 @@
     },
     "test/contracts/materialize/pack-facet-form.test.ts": {
       "class": "lean",
-      "spawns": 25,
+      "spawns": 24,
       "soloMs": 11818,
       "tests": 1,
       "gitMs": 11078
@@ -154,7 +154,7 @@
     },
     "test/contracts/git/lifecycle-hook-capture.test.ts": {
       "class": "lean",
-      "spawns": 20,
+      "spawns": 19,
       "soloMs": 8762,
       "tests": 2,
       "gitMs": 6874
@@ -280,7 +280,7 @@
     },
     "test/contracts/materialize/materialize-blob-id-guard.test.ts": {
       "class": "lean",
-      "spawns": 9,
+      "spawns": 8,
       "soloMs": 4069,
       "tests": 2,
       "gitMs": 3630
