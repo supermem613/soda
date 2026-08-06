@@ -338,7 +338,7 @@ export function resetIndexToRef(repoRoot: string, ref: string): void {
  * possibly-real edit on error.
  */
 export function modifiedAgainstHead(cwd: string): Set<string> | null {
-  const r = git(["diff", "--name-only", "-z", "HEAD"], { cwd });
+  const r = git(["diff", "--no-renames", "--name-only", "-z", "HEAD"], { cwd });
   if (r.status !== 0) {
     return null;
   }
