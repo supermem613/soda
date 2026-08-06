@@ -1,5 +1,6 @@
 // Route leanness invariant: never statically import from ../commands here. Load
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
+import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 import { renderSidequestHelp } from "../cli/sidequest-help.js";
@@ -20,7 +21,22 @@ function parseAllFromRemaining(remaining: string[]): boolean {
   return remaining.includes("--all");
 }
 
-export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
+function parseRootArgs(command: Command | undefined): string[] {
+  if (!command) {
+    throw new Error("sidequest command invocation did not provide the parsed command");
+  }
+  let root = command;
+  while (root.parent) {
+    root = root.parent;
+  }
+  const rawArgs = "rawArgs" in root ? root.rawArgs : undefined;
+  if (!Array.isArray(rawArgs) || rawArgs.length === 0 || !rawArgs.every((arg) => typeof arg === "string")) {
+    throw new Error("sidequest command invocation did not provide raw arguments");
+  }
+  return rawArgs;
+}
+
+export function buildRouteProgram(globals: SdGlobalOpts): Command {
   const program = createRouteProgram();
 
   const sidequestCmd = program
@@ -40,13 +56,19 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("../commands/sidequest.js");
       const command = registerSidequest(globals) as CommandAction;
-      const owner = parseOwnerFromRemaining(remaining);
-      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean } = {}) => {
-        const all = Boolean(cmdOpts.all) || parseAllFromRemaining(remaining);
+      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean } = {}, invokedCommand?: Command) => {
+        const rawArgs = parseRootArgs(invokedCommand);
+        const owner = parseOwnerFromRemaining(rawArgs);
+        const all = Boolean(cmdOpts.all) || parseAllFromRemaining(rawArgs);
         return command(op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner, all, description: cmdOpts.description });
       }) as CommandAction;
     }));
   sidequestCmd.helpInformation = () => renderSidequestHelp();
 
+  return program;
+}
+
+export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
+  const program = buildRouteProgram(globals);
   await parseRouteProgram(program, remaining, globals);
 }

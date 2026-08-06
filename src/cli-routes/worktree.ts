@@ -1,9 +1,10 @@
 // Route leanness invariant: never statically import from ../commands here. Load
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
+import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
-export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
+export function buildRouteProgram(globals: SdGlobalOpts): Command {
   const program = createRouteProgram();
 
   program
@@ -55,5 +56,10 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerConflicts(globals) as CommandAction;
     }));
 
+  return program;
+}
+
+export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
+  const program = buildRouteProgram(globals);
   await parseRouteProgram(program, remaining, globals);
 }
