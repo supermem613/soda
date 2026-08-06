@@ -19,8 +19,12 @@ Measured 2026-07-31 on a 22-core Windows machine at concurrency 8.
 
 The two lanes are almost perfectly additive: 43s + 88s ≈ 127s observed.
 
-At concurrency 8 the makespan is bounded by `sumDur / 8`, so aggregate work is
-what matters, not the length of any single file.
+At concurrency 8 the parallel makespan is bounded by `sumDur / 8`, so aggregate
+work is what matters outside explicit production-PAL serial sections. The
+detached-worker `vdiff-nonblocking-subprocess` contract runs without another
+production contract because concurrent real-process load made readiness timing
+nondeterministic and leaked workers after assertion failures. MemoryPal tests
+continue in parallel, so the isolation does not add a global serial section.
 
 ## What a target costs
 
