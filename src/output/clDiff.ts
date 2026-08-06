@@ -53,20 +53,24 @@ export interface RenderClDiffOptions {
   // above the bundle inline cap. The vdiff visual surface needs whole files so it
   // can render complete context; sd diff keeps the bounded default.
   fullText?: boolean;
+  // Visual surfaces require a full-context patch body. Ordinary sd diff must
+  // use git so repository attributes can select diff drivers.
+  inProcessFullContext?: boolean;
   perf?: PerfRecorder;
 }
 
 export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string, options?: RenderClDiffOptions): RenderedClDiff[] {
   const inlineText = options?.fullText ? toFullText : toTextContent;
+  const useInProcessTextDiff = options?.inProcessFullContext === true;
   const tmpDir = runPerfSpan(options?.perf, "vdiff:render-targets:setup", () => fs.mkdtempSync(path.join(os.tmpdir(), "soda-diff-")));
   try {
     const bundleStore = createBundleStore();
     const gitBodies = runPerfSpan(options?.perf, "vdiff:render-targets:batch-diff", () =>
-      batchedGitDiffBodies(targets, tmpDir, repoRoot));
+      batchedGitDiffBodies(targets, tmpDir, repoRoot, useInProcessTextDiff));
     return targets.map((target, index) => {
-      const diffSpanName = usesInProcessTextDiff(target) ? "vdiff:render-targets:text-diff" : "vdiff:render-targets:diff-body";
+      const diffSpanName = usesInProcessTextDiff(target, useInProcessTextDiff) ? "vdiff:render-targets:text-diff" : "vdiff:render-targets:diff-body";
       const rawDiff = runPerfSpan(options?.perf, diffSpanName, () =>
-        usesInProcessTextDiff(target) ? inProcessTextDiffBody(target) : gitBodies.get(index) ?? "");
+        usesInProcessTextDiff(target, useInProcessTextDiff) ? inProcessTextDiffBody(target) : gitBodies.get(index) ?? "");
       const diff = runPerfSpan(options?.perf, "vdiff:render-targets:chunk-only", () => chunkOnly(rawDiff));
       const counts = runPerfSpan(options?.perf, "vdiff:render-targets:count-lines", () => countLineChanges(diff));
       const fileHeader = `==== ${target.depotPath}#have - ${target.workspacePath} ====\n`;
@@ -139,8 +143,8 @@ export function renderClDiffTargets(targets: ClDiffTarget[], repoRoot: string, o
   }
 }
 
-function usesInProcessTextDiff(target: ClDiffTarget): boolean {
-  if (target.readOnly !== true) {
+function usesInProcessTextDiff(target: ClDiffTarget, enabled: boolean): boolean {
+  if (!enabled || target.readOnly !== true) {
     return false;
   }
   if (target.action === "edit") {
@@ -188,12 +192,12 @@ function inProcessTextDiffBody(target: ClDiffTarget): string {
  * cwd stays repoRoot so repo-local diff configuration resolves exactly as
  * before.
  */
-function batchedGitDiffBodies(targets: ClDiffTarget[], tmpDir: string, repoRoot: string): Map<number, string> {
+function batchedGitDiffBodies(targets: ClDiffTarget[], tmpDir: string, repoRoot: string, useInProcessTextDiff: boolean): Map<number, string> {
   const bodies = new Map<number, string>();
   const prepared: PreparedTarget[] = [];
 
   targets.forEach((target, index) => {
-    if (usesInProcessTextDiff(target)) {
+    if (usesInProcessTextDiff(target, useInProcessTextDiff)) {
       return;
     }
     if (target.action !== "delete" && target.action !== "add" && !target.baseBlob) {

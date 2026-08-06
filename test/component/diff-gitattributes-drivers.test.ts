@@ -10,6 +10,7 @@ interface DiffRecord {
   kind?: string;
   path?: string;
   diff?: string;
+  readOnly?: boolean;
 }
 
 const PYTHON_SOURCE = [
@@ -95,6 +96,43 @@ describe("sd diff honours .gitattributes materialization under MemoryPal", () =>
         pythonBody,
         lockBody,
         `src/thing.py and deps.lock patch bodies are distinct: src/thing.py=${JSON.stringify(pythonBody)} deps.lock=${JSON.stringify(lockBody)}`,
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("uses the attribute-aware git render path for revision ranges", async () => {
+    const r = new TestRepo({ autoInit: false });
+    try {
+      writeHostFile(r, ".gitattributes", "*.py diff=python\n*.lock -diff\n");
+      writeHostFile(r, "src/thing.py", PYTHON_SOURCE);
+      writeHostFile(r, "deps.lock", "alpha\nbeta\n");
+      assert.equal(r.runGit(["add", "."]).status, 0);
+      assert.equal(r.runGit(["commit", "-qm", "seed"]).status, 0);
+      const from = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      const init = await r.runSd(["init"]);
+      assert.equal(init.status, 0, init.stderr || init.stdout);
+
+      writeHostFile(r, "src/thing.py", PYTHON_SOURCE.replace("return OLD", "return NEW"));
+      writeHostFile(r, "deps.lock", "alpha\ngamma\n");
+      assert.equal(r.runGit(["add", "."]).status, 0);
+      assert.equal(r.runGit(["commit", "-qm", "change"]).status, 0);
+      const to = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+
+      testGitBackend.drainCalls();
+      const out = await r.runSd(["diff", "--from", from, "--to", to]);
+      assert.equal(out.status, 0, out.stderr || out.stdout);
+      const calls = testGitBackend.drainCalls();
+      const payload = JSON.parse(out.stdout) as { data: DiffRecord[] };
+      const python = fileRecord(payload.data, "src/thing.py");
+      const lock = fileRecord(payload.data, "deps.lock");
+      assert.equal(python.readOnly, true, "the python range record remains read-only");
+      assert.equal(lock.readOnly, true, "the lock range record remains read-only");
+      assert.ok(
+        diffNoIndexCalls(calls).length > 0,
+        "revision-range rendering uses the attribute-aware git path",
       );
     } finally {
       r.destroy();
