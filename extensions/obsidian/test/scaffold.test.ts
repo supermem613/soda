@@ -18,7 +18,7 @@ test('Obsidian package metadata stays aligned', () => {
 
   assert.equal(manifest.id, 'soda-for-obsidian');
   assert.equal(manifest.version, packageJson.version);
-  assert.equal(manifest.version, '0.2.0');
+  assert.equal(manifest.version, '0.2.1');
   assert.equal(manifest.isDesktopOnly, true);
   assert.equal(versions[manifest.version], manifest.minAppVersion);
   assert.equal(packageJson.private, true);

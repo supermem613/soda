@@ -26,7 +26,7 @@ test("Obsidian documentation tracks commands, settings, and automatic scheduling
   const settingsBody = settings.match(/interface SodaObsidianSettings\s*{([^}]+)}/)?.[1] ?? "";
   const keys = values(settingsBody, /^\s*(\w+):/gm);
   assert.equal(commands.length, 3);
-  assert.equal(keys.length, 4);
+  assert.equal(keys.length, 3);
   for (const value of [...commands, ...keys]) {
     assert.match(packageReadme, new RegExp(`\\b${value}\\b`));
     assert.match(architecture, new RegExp(`\\b${value}\\b`));
@@ -34,10 +34,27 @@ test("Obsidian documentation tracks commands, settings, and automatic scheduling
   for (const document of [packageReadme, architecture]) {
     assert.doesNotMatch(document, /observe-only/i);
     assert.match(document, /pause/i);
-    assert.match(document, /submit.*5.*minute/is);
-    assert.match(document, /sync.*10.*minute/is);
+    assert.match(document, /sync.*5.*minute/is);
+    assert.match(document, /submit.*then.*sync/is);
     assert.match(document, /0.*disable/is);
+    assert.match(document, /one.*countdown/is);
+    assert.match(document, /double-click(?:ed|ing)? .*countdown.*pause/is);
+    assert.match(document, /sync paused.*Resume/is);
+    assert.match(document, /sync blocked.*reason.*Retry/is);
+    assert.match(document, /(?:full failure text.*hover|hover.*full failure text)/is);
   }
+  const diagnosticText = packageReadme.replace(/\s+/g, " ");
+  for (const diagnosticFact of [
+    /full diagnostics/i,
+    /resolved executable/i,
+    /CLI version/i,
+    /capability/i,
+    /status summary/i,
+    /measured duration/i,
+  ]) {
+    assert.match(diagnosticText, diagnosticFact);
+  }
+  assert.match(architecture, /one Notice.*transition.*blocked/is);
   assert.match(architecture, /completion-based/i);
   assert.match(rootReadme, /\(\.\/docs\/OBSIDIAN\.md\)/);
 });

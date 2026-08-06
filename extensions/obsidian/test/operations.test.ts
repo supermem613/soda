@@ -149,21 +149,143 @@ test("operations coordinator stops follow-on mutations after disposal", async ()
   assert.equal((await coordinator.runOnce(request)).outcome, "disposed");
 });
 
-test("operations coordinator pauses classified failures, permits selective sync, and resumes explicitly", async () => {
+test("operations coordinator reports each failure pause exactly once", async () => {
+  const userFake = createFakeSdClient();
+  const userCoordinator = createCoordinator({ client: userFake.client });
+  assert.equal(
+    typeof userCoordinator.pauseSnapshot,
+    "function",
+    "Missing consumePauseTransition or pauseSnapshot unified API.",
+  );
+  assert.equal(typeof userCoordinator.pause, "function", "Missing user pause API.");
+  userCoordinator.pause("submit");
+  const userPause = userCoordinator.pauseSnapshot("submit");
+  assert.equal(userPause.paused, true);
+  assert.equal(userPause.source, "user");
+  const userBlocked = await userCoordinator.runOnce({ ...request, sync: false });
+  assert.equal(userBlocked.outcome, "submit paused");
+  assert.deepEqual(userFake.calls, []);
+  userCoordinator.resume("submit");
+  assert.equal(userCoordinator.isPaused("submit"), false);
+
   const fake = createFakeSdClient({
     status: { clean: false, defaultOpened: 1 },
-    submitFailure: { kind: "setup", message: "configure sd", detail: "" },
+    submitFailure: {
+      kind: "setup",
+      message: "configure sd",
+      detail: "sd setup diagnostic with command output",
+    },
   });
   const coordinator = createCoordinator({ client: fake.client });
   await coordinator.runOnce({ ...request, sync: false });
+  const failurePause = coordinator.pauseSnapshot("submit");
+  assert.equal(failurePause.paused, true);
+  assert.equal(failurePause.source, "failure");
+  assert.equal(failurePause.reason, "configure sd");
+  assert.equal(failurePause.detail, "sd setup diagnostic with command output");
+  assert.equal(coordinator.pauseReason("submit"), "configure sd");
   assert.equal(coordinator.isPaused("submit"), true);
   const calls = [...fake.calls];
-  await coordinator.runOnce({ ...request, sync: false });
+  const blocked = await coordinator.runOnce({ ...request, sync: false });
+  assert.equal(blocked.outcome, "submit paused");
   assert.deepEqual(fake.calls, calls);
-  await coordinator.runOnce({ ...request, submit: false, sync: true });
-  assert.deepEqual(fake.calls.slice(-2), ["status", "sync"]);
+
+  const unknownFake = createFakeSdClient({
+    status: { clean: false, defaultOpened: 1 },
+    submitFailure: {
+      kind: "unknown",
+      message: "unexpected submit failure",
+      detail: "unclassified diagnostic",
+    },
+  });
+  const unknownCoordinator = createCoordinator({ client: unknownFake.client });
+  const unknown = await unknownCoordinator.runOnce({ ...request, sync: false });
+  assert.equal(unknown.ok, false);
+  assert.equal(unknownCoordinator.isPaused("submit"), false);
+  const unknownPause = unknownCoordinator.pauseSnapshot("submit");
+  assert.equal(unknownPause.paused, false);
+  assert.notEqual(unknownPause.source, "failure");
+});
+
+test("operations coordinator consumes a pause transition exactly once and emits a new one after resume", async () => {
+  const failure = {
+    kind: "conflict" as const,
+    message: "merge conflict",
+    detail: "recorded conflict diagnostic",
+  };
+  const options: {
+    status: { clean: boolean; defaultOpened: number };
+    submitFailure: typeof failure | undefined;
+  } = {
+    status: { clean: false, defaultOpened: 1 },
+    submitFailure: failure,
+  };
+  const fake = createFakeSdClient(options);
+  const coordinator = createCoordinator({ client: fake.client });
+  await coordinator.runOnce({ ...request, sync: false });
+
+  assert.equal(
+    typeof coordinator.consumePauseTransition,
+    "function",
+    "Missing consumePauseTransition or pauseSnapshot unified API.",
+  );
+  const first = coordinator.consumePauseTransition("submit");
+  assert.ok(first);
+  assert.equal(first.source, "failure");
+  assert.equal(first.reason, "merge conflict");
+  assert.equal(first.detail, "recorded conflict diagnostic");
+  assert.equal(coordinator.consumePauseTransition("submit"), undefined);
+
+  const blocked = await coordinator.runOnce({ ...request, sync: false });
+  assert.equal(blocked.outcome, "submit paused");
+  assert.equal(coordinator.consumePauseTransition("submit"), undefined);
+
+  coordinator.resume("submit");
+  await coordinator.runOnce({ ...request, sync: false });
+  const second = coordinator.consumePauseTransition("submit");
+  assert.ok(second);
+  assert.equal(second.source, "failure");
+  assert.notEqual(second, first);
+  assert.equal(coordinator.consumePauseTransition("submit"), undefined);
+});
+
+test("operations coordinator retains failure details through status refresh and clears them after resume and a successful run", async () => {
+  const failure = {
+    kind: "setup" as const,
+    message: "configure sd",
+    detail: "full setup diagnostic",
+  };
+  const options: {
+    status: { clean: boolean; defaultOpened: number };
+    submitFailure: typeof failure | undefined;
+  } = {
+    status: { clean: false, defaultOpened: 1 },
+    submitFailure: failure,
+  };
+  const fake = createFakeSdClient(options);
+  const coordinator = createCoordinator({ client: fake.client });
+  await coordinator.runOnce({ ...request, sync: false });
+  const retained = coordinator.pauseSnapshot("submit");
+
+  const refreshed = await coordinator.runOnce({
+    submit: false,
+    sync: false,
+    description: request.description,
+  });
+  assert.equal(refreshed.ok, true);
+  assert.deepEqual(coordinator.pauseSnapshot("submit"), retained);
+
   coordinator.resume("submit");
   assert.equal(coordinator.isPaused("submit"), false);
+  assert.equal(coordinator.pauseSnapshot("submit").detail, "full setup diagnostic");
+
+  options.submitFailure = undefined;
+  const successful = await coordinator.runOnce({ ...request, sync: false });
+  assert.equal(successful.ok, true);
+  const cleared = coordinator.pauseSnapshot("submit");
+  assert.equal(cleared.paused, false);
+  assert.equal(cleared.reason, undefined);
+  assert.equal(cleared.detail, undefined);
 });
 
 test("operations diagnostics report capability, status, executable, and non-negative durations without thresholds", async () => {

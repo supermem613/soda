@@ -17,23 +17,35 @@ configured `sd` executable. It never imports Soda source or bundles Soda.
 The mutation order is fixed: status, then submit, then sync. Sync runs only
 after submit succeeds. A clean status is a successful no-op.
 
-Setup, version, conflict, and blocked failures pause the affected automation
-with a visible reason. An explicit Resume action clears the pause. Unknown
-failures remain visible but do not create a silent retry loop.
+The status bar distinguishes the cause and recovery action for sync:
+
+- An active countdown can be double-clicked to pause automatic sync. The
+  resulting `sync paused` line offers `Resume`; a normal countdown does not
+  offer Resume.
+- A setup, version, conflict, or blocked failure is shown as
+  `sync blocked: <reason>`. Its full failure text is available on hover, and
+  the line offers `Retry` rather than Resume.
+- Unknown failures remain visible but do not create a silent retry loop.
+
+A classified failure produces one Notice on the transition into the blocked
+state, not one Notice for every subsequent status refresh. `Run diagnostics`
+provides the full report: resolved executable, CLI version, capability verdict,
+status summary, every `sd` call, and its measured duration.
 
 ## Commands and automatic scheduling
 
 The commands are `soda-obsidian:submit-now`, `soda-obsidian:sync-now`, and
-`soda-obsidian:run-diagnostics`. Settings are `sdPath`, `submitDescription`,
-`submitIntervalMinutes`, and `syncIntervalMinutes`. See the
+`soda-obsidian:run-diagnostics`. Settings are `sdPath`, `submitDescription`, and
+`syncIntervalMinutes`. See the
 [package README](../extensions/obsidian/README.md) for build and install steps.
 
-Automatic submit defaults to every 5 minutes. Automatic sync defaults to every
-10 minutes. Each cadence is independent, and `0` disables that schedule. One
-completion-based timer calculates the next due operation after the current run
-finishes. When both operations are due, the coordinator runs status, submit,
-then sync. Last-success timestamps persist across Obsidian restarts, so overdue
-work catches up after the vault reopens.
+Automatic sync defaults to every 5 minutes. Each automatic run first submits
+pending default-changelist work, then syncs. Configure this cadence with
+`syncIntervalMinutes`; `0` disables automatic sync. One completion-based timer
+calculates the next due sync after the current run finishes. The status bar
+shows one countdown to the next sync. The last successful sync timestamp
+persists across Obsidian restarts, so overdue work catches up after the vault
+reopens.
 
 The plugin runs only while Obsidian is open. There is no daemon, and automation
 therefore pauses while Obsidian is closed.
