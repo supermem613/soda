@@ -84,8 +84,8 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     reason: "36.1s/2 tests -> 24.6s/1 and 76 spawns -> 44, measured by alternating same-scope A/B over 3 rounds each with non-overlapping ranges. Both halves now ride one fixture and one stream, because a moving switch out and a moving switch back are a single state progression; the nonzero-exit half runs first so it still ends on the default branch. What remains is real sh.exe post-checkout hook processes, which cannot move to MemoryPal",
   },
   "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-    count: 5,
-    reason: "91 spawns -> 68 and 26.3s -> 21.9s solo. All four arms now ride one fixture and one pull progression: a fast-forward pull, an up-to-date pull, then a second fast-forward pull with the hook body swapped for one that exits nonzero. Rebuilding a whole repository, bare remote and clone to change one hook body was the cost; a second upstream advance is not. What remains is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal",
+    count: 4,
+    reason: "91 spawns -> 57 after moving the already-up-to-date pull policy arm to MemoryPal. The production contract keeps one fast-forward pull and a second fast-forward pull after the hook body is swapped for one that exits nonzero; rebuilding a whole repository, bare remote and clone to change one hook body was the cost, while the up-to-date no-hook-entry policy is not. What remains is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal",
   },
   "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": {
     count: 4,
