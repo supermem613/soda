@@ -18,7 +18,11 @@ describe("renderClDiffTargets", () => {
       change: "feature",
     };
 
-    const [rendered] = renderClDiffTargets([target], process.cwd(), { fullText: true, perf });
+    const [rendered] = renderClDiffTargets(
+      [target],
+      process.cwd(),
+      { fullText: true, inProcessFullContext: true, perf },
+    );
 
     assert.match(rendered.diff, /@@ -1,2 \+1,2 @@/);
     assert.match(rendered.diff, /^ const alpha = 1;$/m);
@@ -54,7 +58,11 @@ describe("renderClDiffTargets", () => {
       },
     ];
 
-    const [added, deleted] = renderClDiffTargets(targets, process.cwd(), { fullText: true, perf });
+    const [added, deleted] = renderClDiffTargets(
+      targets,
+      process.cwd(),
+      { fullText: true, inProcessFullContext: true, perf },
+    );
 
     assert.match(added.diff, /@@ -1,0 \+1,1 @@/);
     assert.match(added.diff, /^\+export const added = true;$/m);
