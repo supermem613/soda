@@ -11,21 +11,15 @@ type Pause = {
   detail?: string;
 };
 type Status = {
-  nextSubmitAt?: number;
   nextSyncAt?: number;
-  submitPause?: Pause;
-  syncPause?: Pause;
+  outcome?: string;
+  pause?: Pause;
 };
 type PresentedLine = {
   label: string;
-  action?: "Resume" | "Retry";
-  tooltip?: string;
+  action?: "Resume sync" | "Retry sync";
 };
-type PresentedStatus = {
-  submit: PresentedLine;
-  sync: PresentedLine;
-};
-type Presenter = (status: Status, now: number) => PresentedStatus;
+type Presenter = (status: Status, now: number) => PresentedLine;
 
 test("status due times stay compact and relative", () => {
   const now = 1_000_000;
@@ -48,35 +42,35 @@ function presenter(): Presenter {
 test("active status presents one sync countdown label with no action", () => {
   const now = 1_000_000;
   const view = presenter()({ nextSyncAt: now + 5 * 60_000 }, now);
-  assert.deepEqual(view.sync, { label: "sync in 5m" });
+  assert.deepEqual(view, { label: "Soda · sync in 5m" });
 });
 
 test("off status presents no action", () => {
   const view = presenter()({}, 1_000_000);
-  assert.deepEqual(view.sync, { label: "sync off" });
+  assert.deepEqual(view, { label: "Soda · sync off" });
 });
 
 test("user-paused status presents Resume", () => {
   const view = presenter()({
-    syncPause: { paused: true, source: "user", reason: "Paused by user." },
+    pause: { paused: true, source: "user", reason: "Paused by user." },
   }, 1_000_000);
-  assert.deepEqual(view.sync, { label: "sync paused", action: "Resume" });
+  assert.deepEqual(view, {
+    label: "Soda · sync paused",
+    action: "Resume sync",
+  });
 });
 
-test("failure-blocked status presents concise Retry and full tooltip", () => {
-  const detail = "The sync is blocked by a conflict in the remote changelist.";
+test("failure-blocked status presents concise Retry", () => {
   const view = presenter()({
-    syncPause: {
+    pause: {
       paused: true,
       source: "failure",
       reason: "Conflict detected.",
-      detail,
     },
   }, 1_000_000);
-  assert.deepEqual(view.sync, {
-    label: "sync blocked: Conflict detected.",
-    action: "Retry",
-    tooltip: detail,
+  assert.deepEqual(view, {
+    label: "Soda · sync blocked · Conflict detected.",
+    action: "Retry sync",
   });
 });
 
@@ -155,44 +149,55 @@ test("double-clicking the active countdown pauses the unified sync", () => {
     );
 
     view.render({
-      syncPause: {
+      pause: {
         paused: true,
         source: "user",
         reason: "Paused by user.",
-      } as never,
+      },
     });
     root.children[0]?.dispatch("dblclick");
     assert.deepEqual(pauses, ["sync"]);
 
     view.render({
-      syncPause: {
+      outcome: "Sync failed.",
+      pause: {
         paused: true,
         source: "failure",
         reason: "Conflict detected.",
         detail: "The full conflict diagnostic.",
-      } as never,
+      },
     });
+    assert.equal(root.children.length, 2);
+    assert.equal(
+      root.children[0]?.textContent,
+      "Soda · sync blocked · Conflict detected.",
+    );
+    assert.equal(root.title, "The full conflict diagnostic.");
     const retry = root.children.find((child) =>
-      child.textContent.startsWith("Retry")
+      child.textContent === "Retry sync"
     );
     assert.ok(retry, "Failure-blocked status must render Retry.");
-    assert.equal(retry?.title, "The full conflict diagnostic.");
     retry?.dispatch("click");
     assert.deepEqual(retries, ["sync"]);
 
     view.render({
-      syncPause: {
+      pause: {
         paused: true,
         source: "user",
         reason: "Paused by user.",
-      } as never,
+      },
     });
     const resume = root.children.find((child) =>
-      child.textContent.startsWith("Resume")
+      child.textContent === "Resume sync"
     );
     assert.ok(resume, "User-paused status must render Resume.");
     resume?.dispatch("click");
     assert.deepEqual(resumes, ["sync"]);
+
+    view.render({ outcome: "Sync is ready." });
+    assert.equal(root.children.length, 1);
+    assert.equal(root.children[0]?.textContent, "Soda · sync off");
+    assert.equal(root.title, "Sync is ready.");
   } finally {
     restoreDocument();
   }
