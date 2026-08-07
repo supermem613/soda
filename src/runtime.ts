@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fs } from "./platform/hostFs.js";
-import type { SdContext } from "./context.js";
+import type { BuildContextOpts, SdContext } from "./context.js";
 import { ResultSet } from "./domain/ResultSet.js";
 import { StructuredResult } from "./domain/StructuredResult.js";
 import { formatErrorJson, resultOrStructuredFragments, type SuccessEnvelopeMeta } from "./formatters/index.js";
@@ -78,8 +78,9 @@ export async function runCommand(
   name: string,
   globals: SdGlobalOpts,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
+  contextOpts: Pick<BuildContextOpts, "knownOpenedTargets" | "staleOpenedWorkspacePaths"> = {},
 ): Promise<void> {
-  return runCommandWithContextMode(name, globals, true, fn);
+  return runCommandWithContextMode(name, globals, true, fn, contextOpts);
 }
 
 export async function runReadCommand(
@@ -159,7 +160,10 @@ async function runCommandWithContextMode(
   globals: SdGlobalOpts,
   mutateContext: boolean,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
-  contextOpts: { refreshStaleCheckout?: boolean } = {},
+  contextOpts: Pick<
+    BuildContextOpts,
+    "refreshStaleCheckout" | "knownOpenedTargets" | "staleOpenedWorkspacePaths"
+  > = {},
 ): Promise<void> {
   const io = globals.host ?? productionHost;
   try {

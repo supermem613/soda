@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { lookupBlobsAtBatch, hashObjectForPathNoWrite } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
-import { readPending, mutatePendingIfChanged, pruneEmptyNamedChangelists } from "../workspace/pending.js";
+import { readPending, mutatePendingIfChanged, normalizePath, pruneEmptyNamedChangelists } from "../workspace/pending.js";
 import { isLockHeld, SUBMIT_LOCK_STALE_MS } from "../workspace/locks.js";
 import { submitAtomicDir } from "../workspace/paths.js";
 import { dropAssignments } from "../chunks/ownership.js";
@@ -57,8 +57,9 @@ export async function retireConsumedOpened(
   workspaceDir: string,
   wtName: string,
   repoRoot: string,
+  workspacePaths?: string[],
 ): Promise<StaleOpenedRepairResult> {
-  return repairStaleOpened(workspaceDir, wtName, repoRoot);
+  return repairStaleOpened(workspaceDir, wtName, repoRoot, workspacePaths);
 }
 
 export async function auditStaleOpened(
@@ -103,8 +104,15 @@ export async function repairStaleOpened(
   workspaceDir: string,
   wtName: string,
   repoRoot: string,
+  workspacePaths?: string[],
 ): Promise<StaleOpenedRepairResult> {
   const result: StaleOpenedRepairResult = { removed: [], retained: [] };
+  const scope = workspacePaths
+    ? new Set(workspacePaths.map((workspacePath) => normalizePath(workspacePath)))
+    : undefined;
+  if (scope?.size === 0) {
+    return result;
+  }
 
   // Cheap short-circuit: nothing opened means nothing to heal. Avoids the
   // workspace lock and the HEAD blob lookup on every clean invocation.
@@ -123,7 +131,7 @@ export async function repairStaleOpened(
   const headSha = readHeadDirect(repoRoot).sha;
 
   await mutatePendingIfChanged(workspaceDir, wtName, (state) => {
-    const rels = collectRels(state, repoRoot);
+    const rels = collectRels(state, repoRoot, scope);
     if (rels.size === 0) {
       return false;
     }
@@ -138,6 +146,9 @@ export async function repairStaleOpened(
       const before = ch.files.length;
       const retained: StaleOpenedRecord[] = [];
       ch.files = ch.files.filter((f) => {
+        if (scope && !scope.has(normalizePath(f.workspacePath))) {
+          return true;
+        }
         const rel = rels.get(f.workspacePath);
         if (rel === undefined) {
           retained.push(toStaleOpenedRecord(clName, f));
@@ -179,10 +190,17 @@ function hasAnyFiles(state: PendingState): boolean {
   return Object.values(state.changelists).some((ch) => ch.files.length > 0);
 }
 
-function collectRels(state: PendingState, repoRoot: string): Map<string, string> {
+function collectRels(
+  state: PendingState,
+  repoRoot: string,
+  scope?: ReadonlySet<string>,
+): Map<string, string> {
   const rels = new Map<string, string>();
   for (const ch of Object.values(state.changelists)) {
     for (const f of ch.files) {
+      if (scope && !scope.has(normalizePath(f.workspacePath))) {
+        continue;
+      }
       if (rels.has(f.workspacePath)) {
         continue;
       }

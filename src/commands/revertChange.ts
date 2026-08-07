@@ -169,6 +169,10 @@ export async function revertSubmittedChange(
     });
   }
 
+  for (const inverse of inverses) {
+    ctx.globals.undoWorktreeRecorder?.record(inverse.rel);
+  }
+
   const newCl = await nextCl(ctx.workspaceDir, ctx.meta.clonePrefix);
 
   interface Backup {

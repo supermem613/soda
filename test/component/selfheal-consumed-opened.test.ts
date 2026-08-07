@@ -11,6 +11,9 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import { retireConsumedOpened } from "../../src/reconcile/selfHeal.js";
+import { repoWorkspaceDir } from "../../src/workspace/paths.js";
+import { readPending } from "../../src/workspace/pending.js";
 
 async function openedFile(r: TestRepo, name: string): Promise<{ path?: string; cl?: string; action?: string } | undefined> {
   const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
@@ -22,6 +25,32 @@ async function openedFile(r: TestRepo, name: string): Promise<{ path?: string; c
 }
 
 describe("self-heal retires opened entries already consumed by HEAD", () => {
+  it("scopes repair to the known command targets", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a1\n", "c1"], ["b.txt", "b1\n", "c1"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "a2\n" });
+      await r.open("edit", ["b.txt"], { content: "b2\n" });
+      r.runGit(["add", "a.txt", "b.txt"]);
+      r.runGit(["commit", "-qm", "land both edits"]);
+
+      const repaired = await retireConsumedOpened(
+        repoWorkspaceDir(r.cwd),
+        "main",
+        r.cwd,
+        [r.abs("a.txt")],
+      );
+      assert.deepEqual(repaired.removed.map((record) => record.depotPath), ["//depot/a.txt"]);
+      const pending = readPending(repoWorkspaceDir(r.cwd), "main");
+      const paths = Object.values(pending.changelists)
+        .flatMap((changelist) => changelist.files)
+        .map((file) => file.depotPath);
+      assert.equal(paths.includes("//depot/a.txt"), false);
+      assert.equal(paths.includes("//depot/b.txt"), true, "out-of-scope entries remain for a later command");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("retires an opened edit whose change landed in HEAD out of band", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "c1"]] });
     try {

@@ -4,7 +4,7 @@ import { lookupBlobsAtBatch, phantomEditPaths, caseCollidingEntries } from "../g
 import { pal } from "../git/pal.js";
 import { statusPorcelainV1ZStream, statusPorcelainV1ZScopedStream } from "../git/ops.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
-import { mutatePendingIfChanged, normalizePath, writeJsonAtomic } from "../workspace/pending.js";
+import { mutatePendingIfChanged, normalizePath, readPending, writeJsonAtomic } from "../workspace/pending.js";
 import { workspaceToDepot } from "../domain/depotPath.js";
 import { pendingPath, repoWorkspaceDir } from "../workspace/paths.js";
 import { guessTypeByExtension, resolveFileType } from "../domain/fileType.js";
@@ -111,7 +111,40 @@ export async function autoDiscoverPending(
   emitAutoDiscoveryWarnings(discovery.warnings);
 }
 
-function collectAutoDiscovery(repoRoot: string, scopeRepoRel?: string, onProgress?: (message: string) => void): {
+export async function autoDiscoverUnknownPending(
+  workspaceDir: string,
+  wtName: string,
+  repoRoot: string,
+): Promise<void> {
+  const pending = readPending(workspaceDir, wtName);
+  const known = new Set(
+    Object.values(pending.changelists)
+      .flatMap((changelist) => changelist.files)
+      .map((file) => normalizePath(file.workspacePath)),
+  );
+  const discovery = collectAutoDiscovery(repoRoot, undefined, undefined, known);
+  if (!discovery) {
+    return;
+  }
+  await mutatePendingIfChanged(workspaceDir, wtName, (state) => {
+    const applied = applyAutoDiscovery(
+      state,
+      repoRoot,
+      discovery.byKey,
+      discovery.headBlobs,
+      { preserveMissingAuto: true },
+    );
+    return applied.changed;
+  });
+  emitAutoDiscoveryWarnings(discovery.warnings);
+}
+
+function collectAutoDiscovery(
+  repoRoot: string,
+  scopeRepoRel?: string,
+  onProgress?: (message: string) => void,
+  skipKeys?: ReadonlySet<string>,
+): {
   byKey: Map<string, DiscoveredEntry>;
   headBlobs: Map<string, string | null>;
   warnings: string[];
@@ -138,6 +171,12 @@ function collectAutoDiscovery(repoRoot: string, scopeRepoRel?: string, onProgres
   const head = readHeadDirect(repoRoot);
   const warnings: string[] = [];
   const raw = parseStatus(status.stdout, warnings);
+  const candidates = skipKeys
+    ? raw.filter((entry) => {
+      const rel = entry.pathRel.split("\\").join("/");
+      return !skipKeys.has(normalizePath(path.resolve(repoRoot, rel)));
+    })
+    : raw;
 
   // Batch every HEAD-presence + haveRev lookup into one `git cat-file
   // --batch-check`. The previous per-file `ls-tree` loop dominated wall time
@@ -145,7 +184,7 @@ function collectAutoDiscovery(repoRoot: string, scopeRepoRel?: string, onProgres
   // only — directories (path ends with `/`) and paths that workspaceToDepot
   // rejects don't belong in the lookup set.
   const lookupPaths: string[] = [];
-  for (const r of raw) {
+  for (const r of candidates) {
     const rel = r.pathRel.split("\\").join("/");
     if (rel.endsWith("/")) {
       continue;
@@ -164,7 +203,7 @@ function collectAutoDiscovery(repoRoot: string, scopeRepoRel?: string, onProgres
   // build take many seconds. Normal worktrees stay silent so stdout-clean,
   // stderr-clean callers and their tests see no noise.
   if (largeBatch) {
-    onProgress?.(`discovered ${raw.length} paths`);
+    onProgress?.(`discovered ${candidates.length} paths`);
   }
   let headBlobs: Map<string, string | null>;
   if (!head.sha) {
@@ -179,7 +218,7 @@ function collectAutoDiscovery(repoRoot: string, scopeRepoRel?: string, onProgres
       : new Map<string, string | null>();
   }
 
-  const discovered = classify(raw, repoRoot, headBlobs, warnings, largeBatch);
+  const discovered = classify(candidates, repoRoot, headBlobs, warnings, largeBatch);
 
   // Content-truth guard: git status reports a file " M" from a stale non-zero
   // index stat even when it is byte-identical to HEAD. Such a phantom edit has
@@ -240,6 +279,7 @@ function applyAutoDiscovery(
   repoRoot: string,
   byKey: Map<string, DiscoveredEntry>,
   headBlobs: Map<string, string | null>,
+  options: { preserveMissingAuto?: boolean } = {},
 ): { changed: boolean; rebasedExplicit: boolean; addedCount: number } {
   void repoRoot;
   const explicit = new Set<string>();
@@ -277,7 +317,7 @@ function applyAutoDiscovery(
       const key = normalizePath(f.workspacePath);
       const want = byKey.get(key);
       if (!want) {
-        return false;
+        return options.preserveMissingAuto === true;
       }
       if (want.action !== f.action) {
         return false;
