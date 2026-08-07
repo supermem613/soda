@@ -332,7 +332,7 @@ export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: {
         )
         : { eligible: false, reason: "no worktree context" };
       const undoWorktreeRecorder = worktree && undo.eligible
-        ? createUndoWorktreeRecorder({ repoRoot, workspaceDir, wtName: worktree, homeDir }, eventId)
+        ? createUndoWorktreeRecorder({ repoRoot, workspaceDir, wtName: worktree, homeDir }, eventId, name)
         : undefined;
       globals.undoWorktreeRecorder = undoWorktreeRecorder;
       // This write must happen before context build. A hang there needs a durable

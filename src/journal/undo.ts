@@ -586,7 +586,7 @@ function prepareHistoryMove(
   }
   const expected = direction === "undo" ? op.after : op.before;
   const target = direction === "undo" ? op.before : op.after;
-  const currentHash = computeCurrentStateHash(ctx, op.worktreeExtra ?? []);
+  const currentHash = computeCurrentStateHash(ctx, op.worktreeExtra ?? [], op.command);
   return { history, from, to, op, target, drift: currentHash !== expected.stateHash };
 }
 
@@ -698,7 +698,7 @@ function extraWorktreeEntries(ctx: SnapshotContext, extraRels: string[], existin
  * deduped and resolved with the same formula pending worktree files use so the
  * before, after, and guard hashes cover an identical set.
  */
-export function createUndoWorktreeRecorder(ctx: SnapshotContext, eventId: string): UndoWorktreeRecorder {
+export function createUndoWorktreeRecorder(ctx: SnapshotContext, eventId: string, command?: string): UndoWorktreeRecorder {
   const seen = new Set<string>();
   const beforeWorktreeRoot = path.join(
     journalDir(ctx.workspaceDir),
@@ -733,11 +733,11 @@ export function createUndoWorktreeRecorder(ctx: SnapshotContext, eventId: string
       // Rewriting a snapshot copies every captured file, so skip it when the
       // context build moved nothing. The begin snapshot already describes the
       // settled state in that case, and its recorded hash proves it.
-      if (snapshotStateHashOnDisk(ctx, eventId) === computeCurrentStateHash(ctx)) {
+      if (snapshotStateHashOnDisk(ctx, eventId) === computeCurrentStateHash(ctx, [], command)) {
         return;
       }
       beforeRewritten = true;
-      writeUndoSnapshot(ctx, eventId, "before");
+      writeUndoSnapshot(ctx, eventId, "before", [], command);
     } catch (err) {
       // Undo capture is forensic. It must never fail the user's command, so
       // swallow the failure and report it instead. A rewrite that threw partway
