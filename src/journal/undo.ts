@@ -208,6 +208,12 @@ interface SnapshotManifest {
 interface SnapshotEntry {
   name: string;
   sourcePath: string;
+  restoreOnly?: boolean;
+}
+
+interface SnapshotWriteOptions {
+  restoreOnlyWorktreePayload?: boolean;
+  restoreOnlyWorktreeRels?: string[];
 }
 
 export function beginUndoCapture(ctx: SnapshotContext, command: string, argv: string[], eventId: string): UndoCaptureHandle {
@@ -288,7 +294,20 @@ export function finishUndoCapture(
       cleanupEventSnapshots(ctx, eventId);
       return { eligible: false, reason: "no undo record because state did not change" };
     }
-    const after = writeUndoSnapshot(ctx, eventId, "after", extraWorktreeRels, command);
+    const restoreOnlyWorktreeRels = command === "submit" && status === "ok"
+      ? pendingWorktreeRelsFromSnapshot(ctx, before.file)
+      : undefined;
+    const after = writeUndoSnapshot(
+      ctx,
+      eventId,
+      "after",
+      extraWorktreeRels,
+      command,
+      {
+        restoreOnlyWorktreePayload: command === "submit" && status === "ok",
+        restoreOnlyWorktreeRels,
+      },
+    );
     // The pre-write hash reads live sources while the snapshot hash reads the
     // copied bytes. A source that vanishes between the two is skipped by the
     // copy, so re-check against what was actually captured before recording.
@@ -538,7 +557,8 @@ async function moveHistoryEntry(
     // silently drop the drift the undo set aside.
     const restoreFrom = direction === "redo" && op.stash ? op.stash.file : target.file;
     const consumed = direction === "redo" ? op.stash : undefined;
-    await restoreUndoSnapshot(ctx, restoreFrom);
+    const worktreeOverlay = direction === "undo" && op.command === "submit" ? op.after.file : undefined;
+    await restoreUndoSnapshot(ctx, restoreFrom, worktreeOverlay);
     if (consumed) {
       // The drift is back in the workspace, so the copy is no longer the only
       // record of it. Undoing again will re-capture whatever is there then.
@@ -596,12 +616,13 @@ export function writeUndoSnapshot(
   label: "before" | "after" | "current",
   extraWorktreeRels: string[] = [],
   command?: string,
+  options: SnapshotWriteOptions = {},
 ): UndoSnapshotRef {
   const journalRoot = journalDir(ctx.workspaceDir);
   const file = path.join(journalRoot, SNAPSHOT_PREFIX, `${eventId}-${label}`);
   fs.rmSync(file, { recursive: true, force: true });
   fs.mkdirSync(file, { recursive: true });
-  const baseEntries = snapshotEntries(ctx, command);
+  const baseEntries = snapshotEntries(ctx, command, options);
   const entries = [
     ...baseEntries,
     ...extraWorktreeEntries(ctx, extraWorktreeRels, new Set(baseEntries.map((entry) => entry.name))),
@@ -628,7 +649,7 @@ export function writeUndoSnapshot(
   }
   const stateInfo = snapshotStateInfo(ctx);
   const stateHash = hashEntries(
-    captured.map((entry) => ({
+    captured.filter((entry) => !entry.restoreOnly).map((entry) => ({
       name: entry.name,
       sourcePath: path.join(file, ...entry.name.split("/")),
     })),
@@ -823,7 +844,7 @@ function rehashBeforeSnapshot(ctx: SnapshotContext, eventId: string, stateInfo: 
   };
 }
 
-function snapshotEntries(ctx: SnapshotContext, command?: string): SnapshotEntry[] {
+function snapshotEntries(ctx: SnapshotContext, command?: string, options: SnapshotWriteOptions = {}): SnapshotEntry[] {
   const workspaceEntries = workspaceFiles(ctx.workspaceDir).flatMap((rel): SnapshotEntry[] => {
     const sourcePath = path.join(ctx.workspaceDir, rel);
     if (isExcludedRegisteredTempResidue(sourcePath, ctx)) {
@@ -835,7 +856,26 @@ function snapshotEntries(ctx: SnapshotContext, command?: string): SnapshotEntry[
     }];
   });
   if (capturesDurableWorkspaceOnly(command)) {
-    return workspaceEntries;
+    if (!options.restoreOnlyWorktreePayload) {
+      return workspaceEntries;
+    }
+    const pendingEntries = pendingWorktreeFiles(ctx.workspaceDir, ctx.wtName);
+    const pendingNames = new Set(pendingEntries.map((entry) => entry.name));
+    for (const rel of options.restoreOnlyWorktreeRels ?? []) {
+      const name = `${WORKTREE_PREFIX}${rel}`;
+      if (pendingNames.has(name)) {
+        continue;
+      }
+      const sourcePath = path.join(path.dirname(ctx.workspaceDir), ...rel.split("/"));
+      if (fs.existsSync(sourcePath)) {
+        pendingEntries.push({ name, sourcePath });
+        pendingNames.add(name);
+      }
+    }
+    return [
+      ...workspaceEntries,
+      ...pendingEntries.map((entry) => ({ ...entry, restoreOnly: true })),
+    ];
   }
   return [...workspaceEntries, ...pendingWorktreeFiles(ctx.workspaceDir, ctx.wtName)];
 }
@@ -1047,7 +1087,7 @@ function makeUndoProgress(
   };
 }
 
-async function restoreUndoSnapshot(ctx: SnapshotContext, file: string): Promise<void> {
+async function restoreUndoSnapshot(ctx: SnapshotContext, file: string, worktreeOverlay?: string): Promise<void> {
   const manifestPath = path.join(file, MANIFEST);
   if (!fs.existsSync(manifestPath)) {
     throw new SodaError({ sdMessage: "soda: undo snapshot is missing manifest.json." });
@@ -1062,7 +1102,7 @@ async function restoreUndoSnapshot(ctx: SnapshotContext, file: string): Promise<
   const restoredStreams = safeReadStreams(ctx.workspaceDir);
   restoreStreamRefs(ctx.repoRoot, currentStreams, restoredStreams);
   restoreHead(ctx.repoRoot, manifest);
-  restoreWorktreeFiles(ctx, file);
+  restoreWorktreeFiles(ctx, file, worktreeOverlay);
   restoreDeletedPendingFiles(ctx);
   await restoreSidequests(ctx, file);
 }
@@ -1088,7 +1128,7 @@ function replaceWorkspaceFiles(workspaceDir: string, snapshotDir: string): void 
   }
 }
 
-function restoreWorktreeFiles(ctx: SnapshotContext, snapshotDir: string): void {
+function restoreWorktreeFiles(ctx: SnapshotContext, snapshotDir: string, worktreeOverlay?: string): void {
   if (ctx.repoRoot && fs.existsSync(path.join(ctx.repoRoot, ".git"))) {
     const head = readHeadDirect(ctx.repoRoot).sha;
     if (head) {
@@ -1098,12 +1138,16 @@ function restoreWorktreeFiles(ctx: SnapshotContext, snapshotDir: string): void {
       }
     }
   }
-  const sourceRoot = path.join(snapshotDir, "worktree");
-  for (const rel of listSnapshotFiles(sourceRoot)) {
-    assertSafeArchivePath(rel);
-    const dest = path.join(ctx.repoRoot, rel);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(path.join(sourceRoot, ...rel.split("/")), dest);
+  for (const sourceRoot of [
+    path.join(snapshotDir, "worktree"),
+    ...(worktreeOverlay ? [path.join(worktreeOverlay, "worktree")] : []),
+  ]) {
+    for (const rel of listSnapshotFiles(sourceRoot)) {
+      assertSafeArchivePath(rel);
+      const dest = path.join(ctx.repoRoot, rel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(path.join(sourceRoot, ...rel.split("/")), dest);
+    }
   }
 }
 
@@ -1189,21 +1233,38 @@ function safeReadStreams(workspaceDir: string): ReturnType<typeof readStreams> {
 }
 
 function pendingWorktreeFiles(workspaceDir: string, wtName: string): SnapshotEntry[] {
-  const entries: SnapshotEntry[] = [];
   const pending = readPending(workspaceDir, wtName);
+  const workspaceRoot = path.dirname(workspaceDir);
+  return pendingWorktreeRels(pending, workspaceRoot).map((rel) => ({
+    name: `${WORKTREE_PREFIX}${rel}`,
+    sourcePath: path.join(workspaceRoot, ...rel.split("/")),
+  }));
+}
+
+function pendingWorktreeRelsFromSnapshot(ctx: SnapshotContext, snapshotFile: string): string[] {
+  const snapshotWorkspaceDir = path.join(snapshotFile, WORKSPACE_PREFIX.slice(0, -1));
+  const pending = readPending(snapshotWorkspaceDir, ctx.wtName);
+  return pendingWorktreeRels(pending, path.dirname(ctx.workspaceDir));
+}
+
+function pendingWorktreeRels(
+  pending: ReturnType<typeof readPending>,
+  workspaceRoot: string,
+): string[] {
+  const rels: string[] = [];
   for (const changelist of Object.values(pending.changelists)) {
     for (const file of changelist.files) {
       if (file.action === "delete" || !fs.existsSync(file.workspacePath)) {
         continue;
       }
-      const rel = path.relative(path.dirname(workspaceDir), file.workspacePath).split(path.sep).join("/");
+      const rel = path.relative(workspaceRoot, file.workspacePath).split(path.sep).join("/");
       if (rel.startsWith("..") || path.isAbsolute(rel)) {
         continue;
       }
-      entries.push({ name: `${WORKTREE_PREFIX}${rel}`, sourcePath: file.workspacePath });
+      rels.push(rel);
     }
   }
-  return entries;
+  return rels;
 }
 
 function workspaceFiles(workspaceDir: string): string[] {
