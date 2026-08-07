@@ -211,6 +211,51 @@ export function hashObjectNoWrite(content: Buffer, cwd: string): string {
   return r.stdout.toString("utf8").trim();
 }
 
+function assertHashObjectBatchPath(repoRelPath: string): void {
+  if (
+    repoRelPath === "" ||
+    path.isAbsolute(repoRelPath) ||
+    repoRelPath.includes("\\") ||
+    repoRelPath.includes("\0") ||
+    repoRelPath.includes("\r") ||
+    repoRelPath.includes("\n") ||
+    repoRelPath.startsWith("\"") ||
+    repoRelPath.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
+  ) {
+    throw new Error(`invalid hash-object batch path: ${JSON.stringify(repoRelPath)}`);
+  }
+}
+
+/**
+ * Read many worktree files through one `git hash-object --stdin-paths` spawn.
+ * The missing `-w` is intentional: status uses this only to compare the
+ * filtered worktree bytes with HEAD and must never write the object store.
+ */
+export function hashObjectNoWriteBatch(repoRelPaths: string[], cwd: string): string[] {
+  if (repoRelPaths.length === 0) {
+    return [];
+  }
+  for (const repoRelPath of repoRelPaths) {
+    assertHashObjectBatchPath(repoRelPath);
+  }
+  const r = gitBuf(["hash-object", "--stdin-paths"], {
+    cwd,
+    stdin: `${repoRelPaths.join("\n")}\n`,
+  });
+  if (r.status !== 0) {
+    throw new Error(`git hash-object --stdin-paths failed: ${r.stderr}`);
+  }
+  const lines = r.stdout.toString("utf8").split(/\r?\n/);
+  if (lines.at(-1) === "") {
+    lines.pop();
+  }
+  const objectIdPattern = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+  if (lines.length !== repoRelPaths.length || lines.some((line) => !objectIdPattern.test(line))) {
+    throw new Error(`git hash-object --stdin-paths returned ${lines.length} valid oids for ${repoRelPaths.length} paths`);
+  }
+  return lines;
+}
+
 /**
  * git hash-object -w --stdin → blob sha, storing the bytes verbatim with NO
  * clean filter or eol conversion applied (no --path). Use this to stage content
@@ -372,6 +417,64 @@ export function phantomEditPaths(cwd: string, editRels: string[]): Set<string> {
   for (const rel of editRels) {
     if (!realEdits.has(rel)) {
       phantoms.add(rel);
+    }
+  }
+  return phantoms;
+}
+
+export interface StatusV2EditMetadata {
+  path: string;
+  xy: string;
+  mH?: string;
+  mI?: string;
+  mW?: string;
+  hH?: string;
+  hI?: string;
+}
+
+/**
+ * Classify status-v2 ordinary worktree edits by their filtered OID and mode.
+ * Only the A-prime shape (an ordinary edit with an index equal to HEAD) is
+ * hashed. Any unsafe or incomplete metadata takes the existing full-diff path.
+ */
+export function phantomEditPathsFromStatus(cwd: string, edits: StatusV2EditMetadata[]): Set<string> {
+  if (edits.length === 0) {
+    return new Set<string>();
+  }
+  const regularModes = new Set(["100644", "100755"]);
+  const candidates: StatusV2EditMetadata[] = [];
+  for (const edit of edits) {
+    const worktreeChanged = edit.xy.length >= 2 && edit.xy[1] !== "." && edit.xy[1] !== " ";
+    const safeIndexHead =
+      edit.mH !== undefined &&
+      edit.mI !== undefined &&
+      edit.hH !== undefined &&
+      edit.hI !== undefined &&
+      edit.mH === edit.mI &&
+      edit.hH === edit.hI &&
+      /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(edit.hH);
+    const supportedModes =
+      regularModes.has(edit.mH ?? "") &&
+      regularModes.has(edit.mI ?? "") &&
+      regularModes.has(edit.mW ?? "");
+    if (!worktreeChanged || !safeIndexHead || !supportedModes) {
+      return phantomEditPaths(cwd, edits.map(({ path }) => path));
+    }
+    candidates.push(edit);
+  }
+
+  let worktreeOids: string[];
+  try {
+    worktreeOids = hashObjectNoWriteBatch(candidates.map(({ path }) => path), cwd);
+  } catch {
+    return phantomEditPaths(cwd, edits.map(({ path }) => path));
+  }
+
+  const phantoms = new Set<string>();
+  for (let i = 0; i < candidates.length; i += 1) {
+    const edit = candidates[i];
+    if (worktreeOids[i] === edit.hH && edit.mW === edit.mH) {
+      phantoms.add(edit.path);
     }
   }
   return phantoms;

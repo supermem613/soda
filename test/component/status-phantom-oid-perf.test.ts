@@ -1,0 +1,71 @@
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import { after, before, describe, it } from "node:test";
+import { ChildCliHarness } from "./childCli.js";
+
+describe("status phantom OID classification", { timeout: 900_000 }, () => {
+  let harness: ChildCliHarness | undefined;
+
+  before(() => {
+    harness = ChildCliHarness.create();
+    harness.buildBundle();
+
+    fs.writeFileSync(`${harness.worktreeRoot}/eligible-a.txt`, "a\n", "utf8");
+    fs.writeFileSync(`${harness.worktreeRoot}/eligible-b.txt`, "b\n", "utf8");
+    harness.seedCommit(["eligible-a.txt", "eligible-b.txt"], "seed");
+    harness.adopt();
+
+    fs.writeFileSync(`${harness.worktreeRoot}/eligible-a.txt`, "a changed\n", "utf8");
+    fs.writeFileSync(`${harness.worktreeRoot}/eligible-b.txt`, "b changed\n", "utf8");
+  });
+
+  after(async () => {
+    await harness?.destroy();
+    harness = undefined;
+  });
+
+  it("uses one read-only hash-object batch and no full diff for ordinary edits", async () => {
+    const result = await harness!.runStatus({
+      heapMb: 256,
+      args: ["-s", "--perf"],
+      collectOutput: true,
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+
+    const payload = JSON.parse(result.stdout) as {
+      data: {
+        summary: {
+          opened: number;
+          added: number;
+          changed: number;
+          deleted: number;
+          clean: boolean;
+        };
+      };
+    };
+    assert.deepEqual(payload.data.summary, {
+      ...payload.data.summary,
+      opened: 2,
+      added: 0,
+      changed: 2,
+      deleted: 0,
+      clean: false,
+    });
+
+    const reportLine = result.stderr
+      .split(/\r?\n/)
+      .find((line) => line.startsWith("perf report: "));
+    assert.ok(reportLine, `expected a perf report path, got: ${result.stderr}`);
+    const report = JSON.parse(fs.readFileSync(reportLine!.slice("perf report: ".length), "utf8")) as {
+      phases: Array<{ name: string; payload?: { argv?: string[] } }>;
+    };
+    assert.equal(
+      report.phases.some((phase) => phase.name === "git:diff"),
+      false,
+      "eligible ordinary edits must not use the full git:diff oracle",
+    );
+    const hashPhases = report.phases.filter((phase) => phase.name === "git:hash-object");
+    assert.equal(hashPhases.length, 1, "expected one batched git:hash-object phase");
+    assert.deepEqual(hashPhases[0]?.payload?.argv, ["hash-object", "--stdin-paths"]);
+  });
+});
