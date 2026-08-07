@@ -19,17 +19,17 @@ import {
   type ContractManifest,
   type ContractManifestContract,
 } from "../test/contracts/dsl/manifest.js";
-import {
-  normalizePilotReport,
-  type NormalizedPilotReport,
-} from "./verify-contract-pilot-parity.js";
+import type { NormalizedPilotReport } from "./verify-contract-pilot-parity.js";
 import {
   ALIAS_REVIEW,
   REDUCTION_PROOF_TYPE,
+  validateMappingFile,
+  validateNormalizedPilotReport,
   validateContractReduction,
   type CaptureInput,
   type ContractReductionCapture,
   type ExactPrefixClaim,
+  type MappingFile,
   type ReductionMapping,
   type ReviewedAliasMapping,
   type RunnerReportCapture,
@@ -47,14 +47,14 @@ export interface CaptureContractReductionOptions {
   lifecycleId: string;
   removedContractId: string;
   survivorContractId: string;
-  afterIds?: string[];
+  mappingFile?: string;
   stepMappings?: ReductionMapping[];
   exactMappings?: ReductionMapping[];
   aliasMappings?: ReviewedAliasMapping[];
   ledgerPath?: string;
-  ledgerExpected?: number;
+  ledgerDelta?: number;
   perfPath?: string;
-  perfExpected?: number;
+  perfDelta?: number;
   predecessors?: string[];
   supersedes?: string[];
   force?: boolean;
@@ -225,23 +225,17 @@ function baseline(
   bytes: Buffer,
   source: string,
 ): NormalizedPilotReport {
-  const value = record(json(bytes, source), source);
-  const expectedKeys = ["testCounts", "spawnCounts", "gitCalls"];
-  for (const key of Object.keys(value)) {
-    if (!expectedKeys.includes(key)) {
-      return fail(
-        "CAPTURE_INPUT_UNKNOWN_FIELD",
-        `${source} has unknown field ${key}`,
-      );
-    }
-  }
-  if (!("testCounts" in value) || !("spawnCounts" in value) || !("gitCalls" in value)) {
+  let normalized: NormalizedPilotReport;
+  try {
+    normalized = validateNormalizedPilotReport(json(bytes, source), source);
+  } catch (error) {
     return fail(
-      "CAPTURE_BASELINE_MISSING_FIELD",
-      `${source} must contain testCounts, spawnCounts, and gitCalls`,
+      "CAPTURE_INPUT",
+      `${source} is not an exact normalized pilot report: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
     );
   }
-  const normalized = normalizePilotReport(value);
   if (
     normalized.testCounts.total <= 0 ||
     normalized.testCounts.failed !== 0 ||
@@ -462,11 +456,59 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(stableValue(value));
 }
 
+function ledgerLaneSpawns(root: string, repositoryPath: string): number {
+  const input = inputBytes(repositoryPath, root, "ledger path");
+  const ledger = record(json(input.bytes, repositoryPath), "ledger");
+  const files = record(ledger.files, "ledger.files");
+  const sum = Object.values(files).reduce<number>((total, value, index) => {
+    const entry = record(value, `ledger.files[${index}]`);
+    return total + integer(entry.spawns, `ledger.files[${index}].spawns`);
+  }, 0);
+  const laneSpawns = integer(ledger.laneSpawns, "ledger.laneSpawns");
+  if (laneSpawns !== sum) {
+    return fail(
+      "CAPTURE_INPUT",
+      `ledger.laneSpawns ${laneSpawns} does not equal entry sum ${sum}`,
+    );
+  }
+  return laneSpawns;
+}
+
+function perfLaneCeiling(root: string, repositoryPath: string): number {
+  const input = inputBytes(repositoryPath, root, "performance budget path");
+  const budget = record(json(input.bytes, repositoryPath), "performance budget");
+  const contracts = record(budget.contracts, "performance budget.contracts");
+  const baseline = integer(
+    contracts.laneSpawnBaseline,
+    "performance budget.contracts.laneSpawnBaseline",
+  );
+  if (!Array.isArray(contracts.ceilingRaises)) {
+    return fail(
+      "CAPTURE_INPUT",
+      "performance budget.contracts.ceilingRaises must be an array",
+    );
+  }
+  return contracts.ceilingRaises.reduce((total, value, index) => {
+    const raise = record(
+      value,
+      `performance budget.contracts.ceilingRaises[${index}]`,
+    );
+    return total + integer(
+      raise.spawns,
+      `performance budget.contracts.ceilingRaises[${index}].spawns`,
+    );
+  }, baseline);
+}
+
 function claimFor(
   options: CaptureContractReductionOptions,
   output: { relative: string },
   contract: ContractManifestContract,
   survivor: ContractManifestContract,
+  removedBaseline: NormalizedPilotReport,
+  manifestIds: readonly string[],
+  ledgerExpected: number,
+  perfExpected: number,
 ): ExactPrefixClaim {
   const stepMappings = options.stepMappings
     ? options.stepMappings.map((item, index) =>
@@ -490,15 +532,16 @@ function claimFor(
     }
     return {
       ...mapping,
+      field: item.field,
       rationale: item.rationale,
       reviewed: ALIAS_REVIEW,
     };
   });
-  const removedPrefix = {
-    startsAt: 0 as const,
-    records: contract.steps.map((step) => step.id),
-  };
-  const afterIds = options.afterIds ?? [survivor.id];
+  const mappedSurvivors = new Set(stepMappings.map((item) => item.survivor));
+  const survivorExtras = survivor.steps
+    .map((step) => step.id)
+    .filter((id) => !mappedSurvivors.has(id));
+  const afterIds = manifestIds.filter((id) => id !== contract.id);
   const ledgerPath = options.ledgerPath ?? "test/contracts/ledger.json";
   const perfPath = options.perfPath ?? "test/perf-budgets.json";
   return {
@@ -516,18 +559,28 @@ function claimFor(
       options.survivorContractId,
       "survivor contract id",
     ),
-    removedPrefix,
+    removedPrefix: {
+      sourceStart: 0,
+      targetStart: 0,
+      length: removedBaseline.gitCalls.length,
+      records: removedBaseline.gitCalls,
+    },
     stepMappings,
     exactMappings,
     aliasMappings: aliases,
+    survivorExtras,
     afterIds,
     ledger: {
       path: ledgerPath,
-      expected: options.ledgerExpected ?? 0,
+      expected: ledgerExpected,
+      delta: options.ledgerDelta ?? 0,
+      post: ledgerExpected + (options.ledgerDelta ?? 0),
     },
     perf: {
       path: perfPath,
-      expected: options.perfExpected ?? 0,
+      expected: perfExpected,
+      delta: options.perfDelta ?? 0,
+      post: perfExpected + (options.perfDelta ?? 0),
     },
     predecessors: options.predecessors ?? [],
     supersedes: options.supersedes ?? [],
@@ -617,7 +670,18 @@ export function captureContractReduction(
     options.survivorBaseline,
   );
   const runner = runnerCapture(runnerInput.bytes, options.runnerReport);
-  const claim = claimFor(options, output, contract, survivor);
+  const ledgerPath = options.ledgerPath ?? "test/contracts/ledger.json";
+  const perfPath = options.perfPath ?? "test/perf-budgets.json";
+  const claim = claimFor(
+    options,
+    output,
+    contract,
+    survivor,
+    removed,
+    manifest.contracts.map((item) => item.id),
+    ledgerLaneSpawns(root, ledgerPath),
+    perfLaneCeiling(root, perfPath),
+  );
   if (claim.removedContractId !== contract.id) {
     return fail(
       "CAPTURE_INPUT",
@@ -632,6 +696,13 @@ export function captureContractReduction(
   }
   const removedStepIds = new Set(contract.steps.map((step) => step.id));
   const survivorStepIds = new Set(survivor.steps.map((step) => step.id));
+  if (claim.stepMappings.length !== contract.steps.length) {
+    return fail(
+      "CAPTURE_INPUT",
+      "proof.stepMappings must be total over the removed contract steps",
+    );
+  }
+  const mappedSurvivors = new Set<string>();
   for (const mapping of claim.stepMappings) {
     if (!removedStepIds.has(mapping.removed)) {
       return fail(
@@ -645,6 +716,27 @@ export function captureContractReduction(
         `step mapping refers to missing survivor step ${mapping.survivor}`,
       );
     }
+    mappedSurvivors.add(mapping.survivor);
+  }
+  for (let index = 0; index < contract.steps.length; index += 1) {
+    if (claim.stepMappings[index].removed !== contract.steps[index].id) {
+      return fail(
+        "CAPTURE_INPUT",
+        "proof.stepMappings must cover removed contract steps in order",
+      );
+    }
+  }
+  const expectedExtras = survivor.steps
+    .map((step) => step.id)
+    .filter((id) => !mappedSurvivors.has(id));
+  if (
+    claim.survivorExtras.length !== expectedExtras.length ||
+    claim.survivorExtras.some((id, index) => id !== expectedExtras[index])
+  ) {
+    return fail(
+      "CAPTURE_INPUT",
+      "proof.survivorExtras must equal the unmapped survivor steps",
+    );
   }
 
   const certificate = {
@@ -701,7 +793,8 @@ function parseArguments(
     | "output"
     | "lifecycleId"
     | "removedContractId"
-    | "survivorContractId";
+    | "survivorContractId"
+    | "mappingFile";
   const flags = new Map<string, StringOptionKey>([
     ["--manifest", "manifest"],
     ["--removed-baseline", "removedBaseline"],
@@ -711,8 +804,10 @@ function parseArguments(
     ["--lifecycle-id", "lifecycleId"],
     ["--removed-contract-id", "removedContractId"],
     ["--survivor-contract-id", "survivorContractId"],
+    ["--mapping-file", "mappingFile"],
   ]);
   const values: Partial<CaptureContractReductionOptions> = {};
+  const explicit = new Set<StringOptionKey>();
   let force = false;
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -730,6 +825,10 @@ function parseArguments(
         `unknown argument ${flag}; authored hashes, counts, and snapshots are not accepted`,
       );
     }
+    if (explicit.has(key)) {
+      return fail("CAPTURE_INPUT", `duplicate argument ${flag}`);
+    }
+    explicit.add(key);
     const value = argv[index + 1];
     if (!value || value.startsWith("--")) {
       return fail("CAPTURE_INPUT", `${flag} requires one value`);
@@ -743,6 +842,47 @@ function parseArguments(
     "survivorBaseline",
     "runnerReport",
     "output",
+  ] as const) {
+    if (!values[key]) {
+      return fail("CAPTURE_INPUT", `missing required argument --${key}`);
+    }
+  }
+  if (values.mappingFile) {
+    const mappingInput = inputBytes(
+      values.mappingFile,
+      getRepositoryRoot(),
+      "mapping file path",
+    );
+    let mapping: MappingFile;
+    try {
+      mapping = validateMappingFile(json(mappingInput.bytes, values.mappingFile));
+    } catch (error) {
+      return fail(
+        "CAPTURE_INPUT",
+        `mapping file is invalid: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    for (const key of [
+      "lifecycleId",
+      "removedContractId",
+      "survivorContractId",
+    ] as const) {
+      if (explicit.has(key) && values[key] !== mapping[key]) {
+        return fail(
+          "CAPTURE_MAPPING_CONFLICT",
+          `${key} conflicts with mapping file`,
+        );
+      }
+    }
+    return {
+      ...values,
+      ...mapping,
+      force,
+    } as CaptureContractReductionOptions;
+  }
+  for (const key of [
     "lifecycleId",
     "removedContractId",
     "survivorContractId",
