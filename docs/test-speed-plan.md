@@ -135,6 +135,15 @@ switch back needed no new state, a second pull does.
 Look for the same shape elsewhere: **repeated fixture construction across tests
 in one file that observe the same state progression.**
 
+Measured 2026-08-07 on `reconcile/lifecycle-hook-config-journal.test.ts` with
+three interleaved rounds. Baseline elapsed times were **11,628/12,981/9,339ms**
+(median **11,628ms**); candidate elapsed times were **20,613/8,388/8,627ms**
+(median **8,627ms**), a median improvement of **3,001ms / 25.81%**. Spawns
+fell from **36 to 26**; the candidate median duration was **8,623ms** and
+production git time was **7,569ms**. All runs passed. One noisy candidate
+outlier is why the median is authoritative. Hook and journal assertions were
+unchanged.
+
 Measured 2026-08-06 on `reconcile/lifecycle-hook-boundary.test.ts`:
 **57 spawns, 85.958s solo, 74.595s git**, with the exact post-merge hook title
 used by the targeted report.

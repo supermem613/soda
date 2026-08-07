@@ -64,12 +64,9 @@ async function createFixture(): Promise<Fixture> {
     repo.commit("README.md", "base\n", "seed");
     repo.git(["branch", "-M", "main"]);
 
-    const remoteInit = repo.gitIn(scratchRoot, ["init", "--bare", "-b", "main", remoteDir]);
-    assert.equal(remoteInit.status, 0, `setup: bare remote init: ${remoteInit.stderr || remoteInit.stdout}`);
+    const remoteClone = repo.gitIn(scratchRoot, ["clone", "-q", "--bare", repo.cwd, remoteDir]);
+    assert.equal(remoteClone.status, 0, `setup: bare remote clone: ${remoteClone.stderr || remoteClone.stdout}`);
     repo.git(["remote", "add", "origin", remoteDir]);
-
-    const seedPush = await repo.runSd(["push"]);
-    assert.equal(seedPush.status, 0, `setup: seed push: ${combineOutput(seedPush)}`);
 
     const clone = repo.gitIn(scratchRoot, ["clone", "-q", remoteDir, upstreamDir]);
     assert.equal(clone.status, 0, `setup: upstream clone: ${clone.stderr || clone.stdout}`);
