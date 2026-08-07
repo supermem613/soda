@@ -29,6 +29,42 @@ function openedAction(stdout: string, filePath: string): string | undefined {
 }
 
 describe("sd revert undo capture scope", () => {
+  it("uses the known-opened-target context path for an explicit file", async () => {
+    const repo = new TestRepo({
+      seed: [
+        ["a.txt", "a\n", "base a"],
+        ["b.txt", "b\n", "base b"],
+      ],
+    });
+    try {
+      await repo.open("edit", ["a.txt"], { content: "A\n" });
+      await repo.open("edit", ["b.txt"], { content: "B\n" });
+
+      const result = await repo.runSdRaw(["revert", "a.txt", "--perf"]);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(repo.readFile("a.txt"), "a\n");
+      assert.equal(repo.readFile("b.txt"), "B\n");
+
+      const perfDir = path.join(repoWorkspaceDir(repo.cwd), "perf");
+      const reports = fs.readdirSync(perfDir);
+      assert.equal(reports.length, 1, reports.join(","));
+      const report = JSON.parse(fs.readFileSync(path.join(perfDir, reports[0]), "utf8")) as {
+        events: Array<{
+          name: string;
+          payload?: { mode?: string; staleOpenedMode?: string; targetCount?: number };
+        }>;
+      };
+      const discovery = report.events.find((event) => event.name === "runtime:auto-discovery");
+      assert.deepEqual(discovery?.payload, {
+        mode: "discovered-unknown-worktree-changes",
+        staleOpenedMode: "scoped-known-opened-targets",
+        targetCount: 1,
+      });
+    } finally {
+      repo.destroy();
+    }
+  });
+
   it("captures one explicit opened path without weakening bulk revert recovery", async () => {
     const repo = new TestRepo({
       seed: [
@@ -95,6 +131,44 @@ describe("sd revert undo capture scope", () => {
       assert.ok(deleteRedo);
       assert.equal((await repo.runSd(["redo", deleteRedo])).status, 0);
       assert.equal(repo.readFile("tracked.txt"), "base\n");
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("preserves unrelated raw worktree changes across targeted undo and redo", async () => {
+    const repo = new TestRepo({
+      seed: [
+        ["a.txt", "a\n", "base a"],
+        ["b.txt", "b\n", "base b"],
+      ],
+    });
+    try {
+      await repo.open("edit", ["a.txt"], { content: "A\n" });
+      repo.writeFile("b.txt", "raw B\n");
+
+      assert.equal((await repo.runSd(["revert", "a.txt"])).status, 0);
+      assert.equal(repo.readFile("a.txt"), "a\n", "revert must restore target");
+      assert.equal(repo.readFile("b.txt"), "raw B\n");
+
+      const operation = latestRevert(repo);
+      assert.equal(
+        fs.readFileSync(path.join(operation.after.file, "worktree", "a.txt"), "utf8"),
+        "a\n",
+        "after snapshot must contain the reverted target bytes",
+      );
+      const undoId = operation.eventId;
+      assert.equal((await repo.runSd(["undo", undoId])).status, 0);
+      assert.equal(repo.readFile("a.txt"), "A\n", "undo must restore target edit");
+      assert.equal(repo.readFile("b.txt"), "raw B\n");
+
+      const redoOperation = readUndoHistory(repoWorkspaceDir(repo.cwd)).redo.at(-1);
+      assert.ok(redoOperation);
+      assert.deepEqual(redoOperation.worktreeExtra, ["a.txt"]);
+      assert.equal(redoOperation.stash, undefined);
+      assert.equal((await repo.runSd(["redo", redoOperation.eventId])).status, 0);
+      assert.equal(repo.readFile("a.txt"), "a\n", "redo must reapply target revert");
+      assert.equal(repo.readFile("b.txt"), "raw B\n");
     } finally {
       repo.destroy();
     }

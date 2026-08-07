@@ -558,7 +558,10 @@ async function moveHistoryEntry(
     const restoreFrom = direction === "redo" && op.stash ? op.stash.file : target.file;
     const consumed = direction === "redo" ? op.stash : undefined;
     const worktreeOverlay = direction === "undo" && op.command === "submit" ? op.after.file : undefined;
-    await restoreUndoSnapshot(ctx, restoreFrom, worktreeOverlay);
+    // A drift stash is a full-workspace image and must be restored as such.
+    // Scope only the revert operation's own before/after snapshots.
+    const worktreeScope = op.command === "revert" && !consumed ? op.worktreeExtra : undefined;
+    await restoreUndoSnapshot(ctx, restoreFrom, worktreeOverlay, worktreeScope);
     if (consumed) {
       // The drift is back in the workspace, so the copy is no longer the only
       // record of it. Undoing again will re-capture whatever is there then.
@@ -1087,7 +1090,12 @@ function makeUndoProgress(
   };
 }
 
-async function restoreUndoSnapshot(ctx: SnapshotContext, file: string, worktreeOverlay?: string): Promise<void> {
+async function restoreUndoSnapshot(
+  ctx: SnapshotContext,
+  file: string,
+  worktreeOverlay?: string,
+  worktreeScope?: string[],
+): Promise<void> {
   const manifestPath = path.join(file, MANIFEST);
   if (!fs.existsSync(manifestPath)) {
     throw new SodaError({ sdMessage: "soda: undo snapshot is missing manifest.json." });
@@ -1098,11 +1106,16 @@ async function restoreUndoSnapshot(ctx: SnapshotContext, file: string, worktreeO
   }
 
   const currentStreams = safeReadStreams(ctx.workspaceDir);
+  const currentHead = readHeadDirect(ctx.repoRoot).sha;
   replaceWorkspaceFiles(ctx.workspaceDir, file);
   const restoredStreams = safeReadStreams(ctx.workspaceDir);
   restoreStreamRefs(ctx.repoRoot, currentStreams, restoredStreams);
-  restoreHead(ctx.repoRoot, manifest);
-  restoreWorktreeFiles(ctx, file, worktreeOverlay);
+  if (worktreeScope && worktreeScope.length > 0 && currentHead === manifest.head) {
+    restoreScopedWorktreeFiles(ctx, file, worktreeScope, worktreeOverlay);
+  } else {
+    restoreHead(ctx.repoRoot, manifest);
+    restoreWorktreeFiles(ctx, file, worktreeOverlay);
+  }
   restoreDeletedPendingFiles(ctx);
   await restoreSidequests(ctx, file);
 }
@@ -1147,6 +1160,35 @@ function restoreWorktreeFiles(ctx: SnapshotContext, snapshotDir: string, worktre
       const dest = path.join(ctx.repoRoot, rel);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(path.join(sourceRoot, ...rel.split("/")), dest);
+    }
+  }
+}
+
+function restoreScopedWorktreeFiles(
+  ctx: SnapshotContext,
+  snapshotDir: string,
+  worktreeScope: string[],
+  worktreeOverlay?: string,
+): void {
+  const sourceRoots = [
+    path.join(snapshotDir, "worktree"),
+    ...(worktreeOverlay ? [path.join(worktreeOverlay, "worktree")] : []),
+  ];
+  for (const rel of worktreeScope) {
+    assertSafeArchivePath(rel);
+    const dest = path.join(ctx.repoRoot, ...rel.split("/"));
+    let restored = false;
+    for (const sourceRoot of sourceRoots) {
+      const source = path.join(sourceRoot, ...rel.split("/"));
+      if (!fs.existsSync(source)) {
+        continue;
+      }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(source, dest);
+      restored = true;
+    }
+    if (!restored) {
+      fs.rmSync(dest, { force: true });
     }
   }
 }
