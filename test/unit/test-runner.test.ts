@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { filterRunnableFiles, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
+import { exclusiveFilePaths, filterRunnableFiles, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -62,7 +62,7 @@ type SyntheticRunResult = {
 
 type RunnerOptions = {
   discoverFiles?: (patterns: readonly string[]) => readonly string[];
-  runFileInProcess?: (file: string) => Promise<SyntheticRunResult>;
+  runFileInProcess?: (file: string, opts?: unknown, env?: NodeJS.ProcessEnv) => Promise<SyntheticRunResult>;
 };
 
 async function runRunner(args: readonly string[], envOverrides: NodeJS.ProcessEnv = {}, runnerOptions: RunnerOptions = {}) {
@@ -302,6 +302,70 @@ describe("test runner", () => {
 
     const run = await runPromise;
     assert.equal(run.status, 0, run.stderr || run.stdout);
+  });
+
+  it("runs detached-worker contracts without concurrent test files", async () => {
+    const [exclusive] = exclusiveFilePaths();
+    assert.ok(exclusive, "the runner must declare its detached-worker contract");
+    const files = [
+      exclusive,
+      "test/contracts/git/production.test.ts",
+      "test/unit/memory-a.test.ts",
+      "test/unit/memory-b.test.ts",
+      "test/unit/memory-c.test.ts",
+    ];
+    const started: string[] = [];
+    let exclusiveActive = false;
+    let productionOverlap = false;
+    const runFileInProcess = async (file: string): Promise<SyntheticRunResult> => {
+      started.push(file);
+      if (file === exclusive) {
+        exclusiveActive = true;
+      } else if (file.startsWith("test/contracts/") && exclusiveActive) {
+        productionOverlap = true;
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (file === exclusive) {
+        exclusiveActive = false;
+      }
+      return passResult(file, file);
+    };
+    const run = await runRunner(["--concurrency", "4", ...files], { SODA_TEST_PAL: "memory" }, {
+      discoverFiles: () => files,
+      runFileInProcess,
+    });
+
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.equal(started[0], exclusive, "the production-exclusive contract must start before ordinary production work");
+    assert.equal(
+      productionOverlap,
+      false,
+      `ordinary production work must not overlap the detached-worker contract: ${JSON.stringify(started)}`,
+    );
+    assert.ok(started.some((file) => file.startsWith("test/contracts/") && file !== exclusive));
+  });
+
+  it("keeps every exclusive test-runner path anchored to a real test file", () => {
+    for (const file of exclusiveFilePaths()) {
+      assert.equal(fs.existsSync(path.join(REPO_ROOT, file)), true, `exclusive test file must exist: ${file}`);
+    }
+  });
+
+  it("preserves an explicit PAL override for exclusive files", async () => {
+    const [exclusive] = exclusiveFilePaths();
+    assert.ok(exclusive);
+    let observedPal: string | undefined;
+
+    const run = await runRunner(["--pal", "memory", exclusive], {}, {
+      discoverFiles: () => [exclusive],
+      runFileInProcess: async (file, _opts, env) => {
+        observedPal = env?.SODA_TEST_PAL;
+        return passResult(file, file);
+      },
+    });
+
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.equal(observedPal, "memory");
   });
 
   it("routes direct no-mode unit slices to memory by default", () => {

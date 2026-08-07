@@ -53,11 +53,17 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
     }
     const head = readHeadDirect(ctx.repoRoot);
 
-    // Pass 1: validate every file against the three-way overwrite guard
-    // before touching disk or the workspace. A late conflict must not leave
-    // earlier files half-applied, so all refusals fire before any write.
+    // Pass 1 rejects incomplete payloads and unsafe overwrites before touching
+    // disk or pending state. A late refusal must not leave earlier files
+    // half-applied or consume the only remaining shelf archive.
     const steps: { f: ShelfFile; abs: string }[] = [];
     for (const f of shelf.files) {
+      if (f.action !== "delete" && f.content === null) {
+        throw new SodaError({
+          sdMessage: `soda: shelf ${src} is missing changed payload for ${depotToRepoRel(f.depotPath)}.`,
+          hint: `Replace shelf ${src} with a complete archive, then retry. 'sd shelf show ${src}' lists its records.`,
+        });
+      }
       const abs = depotToWorkspace(f.depotPath, ctx.repoRoot);
       if (fs.existsSync(abs) && f.action !== "delete") {
         const current = fs.readFileSync(abs);
