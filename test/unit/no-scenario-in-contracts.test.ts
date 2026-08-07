@@ -61,10 +61,6 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     count: 4,
     reason: "10.7s/2 tests -> 5.1s/1; the assign-side and pack-side form checks share one repository, and the assign side now covers an edit, an add and a delete rather than a single edit",
   },
-  "test/contracts/revert/large-blob-restore-contract.test.ts": {
-    count: 4,
-    reason: "large-blob restore lifecycle; the boundary is the sync buffer cap, the rest is scenario",
-  },
   "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
     count: 4,
     reason: "spawns a real detached child; likely reclassifies to INTENTIONAL_BOUNDARY once trimmed",
@@ -93,7 +89,7 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   },
 };
 
-const EXPECTED_DEFERRED = 9;
+const EXPECTED_DEFERRED = 8;
 
 // Matches both runSd and its working-directory variant runSdIn.
 const RUNSD_CALL = /\brunSd(?:In)?\s*\(/g;

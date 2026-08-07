@@ -1,11 +1,11 @@
 {
-  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails if the set of contract files on disk differs from the keys here in either direction, so a contract cannot be added or deleted without editing this file in the same change. That is the point: the contract lane is the most expensive part of `npm run test` and it must not grow by accident. The 2026-08-06 lane measurement is 892 spawns across 49 files; the earlier 910 figure was stale after the lifecycle-hook lane refresh reduced seven recorded per-file counts, including test/contracts/reconcile/lifecycle-hook-boundary.test.ts from 68 to 57. test/perf-budgets.json reconciles as 873 baseline + 19 raised = 892.",
+  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails if the set of contract files on disk differs from the keys here in either direction, so a contract cannot be added or deleted without editing this file in the same change. That is the point: the contract lane is the most expensive part of `npm run test` and it must not grow by accident. The 2026-08-07 lane measurement is 869 spawns across 49 files; the earlier 892 figure was stale after the large-blob lane refresh reduced the recorded per-file count from 28 to 16. test/perf-budgets.json reconciles as 851 baseline + 19 raised = 870.",
   "//class": "boundary = permanently pinned to real git, must carry `why` naming the git behaviour only real git can show. debt = still drives an sd lifecycle that belongs on MemoryPal, must carry `plan`. lean = needs no waiver; keep it that way.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
   "measuredOn": "2026-08-07",
-  "laneSpawns": 881,
-  "debtSoloMs": 266266,
+  "laneSpawns": 869,
+  "debtSoloMs": 249593,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "class": "debt",
@@ -72,12 +72,12 @@
       "gitMs": 21064
     },
     "test/contracts/revert/large-blob-restore-contract.test.ts": {
-      "class": "debt",
-      "spawns": 28,
-      "soloMs": 16673,
+      "class": "boundary",
+      "spawns": 16,
+      "soloMs": 8821,
       "tests": 1,
-      "plan": "The boundary is the sync buffer cap. The surrounding restore lifecycle is scenario and belongs on MemoryPal.",
-      "gitMs": 12230
+      "why": "Pins real Git blob streaming beyond the sync maxBuffer by restoring a committed 257 MiB blob with lead and tail sentinels; MemoryPal cannot reproduce the real Git object streaming boundary.",
+      "gitMs": 4566
     },
     "test/contracts/materialize/shelf-save-verify-sentinel.test.ts": {
       "class": "lean",
