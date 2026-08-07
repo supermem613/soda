@@ -53,11 +53,11 @@ function isNonUndoableCommand(command: string): boolean {
   return NON_UNDOABLE_COMMANDS.has(command);
 }
 
-// submit commits pending changelist content and does not rewrite worktree bytes,
-// so its before image needs durable workspace stores rather than the user's
-// whole pending corpus.
+// Submit does not rewrite worktree bytes. Revert reports the exact paths it can
+// rewrite through UndoWorktreeRecorder. Both can start from durable workspace
+// state instead of copying the user's whole pending corpus.
 function capturesDurableWorkspaceOnly(command: string | undefined): boolean {
-  return command === "submit";
+  return command === "submit" || command === "revert";
 }
 
 function nonUndoableCommandReason(command: string): string {

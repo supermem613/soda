@@ -300,6 +300,11 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
     const warnings: string[] = [];
     const successes: { cl: string; file: OpenedFile }[] = [];
 
+    for (const target of targets) {
+      const rel = path.relative(ctx.repoRoot, target.file.workspacePath).split(path.sep).join("/");
+      ctx.globals.undoWorktreeRecorder?.record(rel);
+    }
+
     // Resolve every target's HEAD blob in one spawn. Each restore otherwise
     // re-reads and re-hashes HEAD just to confirm the bytes it already wrote,
     // which costs three spawns per file.
