@@ -240,10 +240,24 @@ describe("in-process directory diff matches real git", () => {
 
   const trees: TreeCase[] = [
     {
-      name: "nested paths under per-target directories",
+      name: "nested paths preserve a line-count append and repeated util.ts basenames across target depths",
       fixtureId: "diff-dir-nested",
-      left: { "0/src/a.txt": "one\ntwo\n", "1/deep/nested/b.txt": "alpha\n" },
-      right: { "0/src/a.txt": "one\nTWO\n", "1/deep/nested/b.txt": "alpha\nbeta\n" },
+      left: {
+        "0/src/a.txt": "one\ntwo\n",
+        "1/deep/nested/b.txt": "alpha\n",
+        "0/util.ts": "root original\n",
+        "1/a/util.ts": "a original\n",
+        "2/b/deep/util.ts": "b original\n",
+        "3/c/deeper/still/util.ts": "c original\n",
+      },
+      right: {
+        "0/src/a.txt": "one\nTWO\n",
+        "1/deep/nested/b.txt": "alpha\nbeta\n",
+        "0/util.ts": "root edited\n",
+        "1/a/util.ts": "a edited\n",
+        "2/b/deep/util.ts": "b edited\n",
+        "3/c/deeper/still/util.ts": "c edited\n",
+      },
     },
     {
       name: "a pair that is identical emits nothing",

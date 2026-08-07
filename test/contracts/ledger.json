@@ -1,11 +1,11 @@
 {
-  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The 2026-08-07 attributed ledger is 900 spawns across 48 files after exact-prefix coalescing removed the 10-spawn interlock raw-commit wrapper. The separately measured enforced lane is 893 because six existing files already run below their attributed ledger entries; test/perf-budgets.json records the measured ceiling.",
+  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The 2026-08-07 attributed ledger is 876 spawns across 47 files after relocating diff/batched-attribution to the component PAL and keeping diff-noindex parity as the residual real-Git boundary. The measured post-relocation PAL lane is 869 parent Git spawns, 27 descendant spawns, 81 tests, 47 files, zero unrecorded spawns; six retained files account for the 7-spawn attributed-versus-enforced gap.",
   "//class": "boundary = permanently pinned to real git, must carry `why` naming the git behaviour only real git can show. debt = still drives an sd lifecycle that belongs on MemoryPal, must carry `plan`. lean = needs no waiver; keep it that way.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
   "measuredOn": "2026-08-07",
-  "laneSpawns": 900,
-  "debtSoloMs": 249178,
+  "laneSpawns": 876,
+  "debtSoloMs": 234318,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "class": "debt",
@@ -85,14 +85,6 @@
       "soloMs": 15860,
       "tests": 3,
       "gitMs": 15536
-    },
-    "test/contracts/diff/batched-attribution.test.ts": {
-      "class": "debt",
-      "spawns": 24,
-      "soloMs": 14860,
-      "tests": 1,
-      "plan": "Subject is soda splitting real batched diff output. Trim the changelist width to the minimum that still forces one batch.",
-      "gitMs": 13276
     },
     "test/contracts/doctor/phantom-dirty-repair.test.ts": {
       "class": "lean",

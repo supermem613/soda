@@ -1,8 +1,5 @@
 {
   "files": {
-    "test/contracts/diff/batched-attribution.test.ts": [
-      "keeps nested paths, a wide changelist and a large file apart in one batch"
-    ],
     "test/contracts/diff/gitattributes-drivers.test.ts": [
       "applies path-matched funcname and binary rendering attributes",
       "carries the path-matched funcname and binary attributes through soda's own render"
@@ -67,7 +64,7 @@
       "matches git: heading with trailing spaces in a CRLF file",
       "matches git: identical files",
       "matches git: line appended without a trailing newline",
-      "matches git: nested paths under per-target directories",
+      "matches git: nested paths preserve a line-count append and repeated util.ts basenames across target depths",
       "matches git: single line replaced",
       "matches git: trailing newline added",
       "matches git: trailing newline removed",

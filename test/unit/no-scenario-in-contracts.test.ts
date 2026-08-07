@@ -53,10 +53,6 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     count: 5,
     reason: "11.5s/2 tests -> 5.4s/1; the edit and the delete now travel in one pack, so apply re-applies both and revert undoes both over one repository. Stays on real git: it guards a have-revision resolving to a commit instead of a blob, which is real-git object-model behaviour",
   },
-  "test/contracts/diff/batched-attribution.test.ts": {
-    count: 3,
-    reason: "14.3s/3 tests -> 4.9s/1; nested paths, the wide changelist and the oversized file now go through ONE batch, which tests attribution harder rather than less. Stays on real git: the subject is soda splitting real batched diff output, which MemoryPal cannot stand in for",
-  },
   "test/contracts/revert/haverev-recorded-forms.test.ts": {
     count: 4,
     reason: "10.7s/2 tests -> 5.1s/1; the assign-side and pack-side form checks share one repository, and the assign side now covers an edit, an add and a delete rather than a single edit",
@@ -93,7 +89,7 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   },
 };
 
-const EXPECTED_DEFERRED = 9;
+const EXPECTED_DEFERRED = 8;
 
 // Matches both runSd and its working-directory variant runSdIn.
 const RUNSD_CALL = /\brunSd(?:In)?\s*\(/g;

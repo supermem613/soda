@@ -1963,8 +1963,8 @@
             "The in-process hunk stream and exit status match real git for the blank-at-byte-80 fixture."
           ]
         },
-        {"id":"diff-dir-nested-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the nested-path tree"},"fixtureId":"diff-dir-nested","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The nested-path directory fixture is materialized before the parity oracle."]},
-        {"id":"diff-dir-nested-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for nested paths"},"fixtureId":"diff-dir-nested","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-nested-setup"],"obligations":["The real git oracle runs against the nested-path directory fixture."]},
+        {"id":"diff-dir-nested-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the combined nested-path and repeated-util.ts tree"},"fixtureId":"diff-dir-nested","parameters":[],"facets":["fixture materialized","two distinct nested basenames are present","the line-count-changing append is present","repeated util.ts basenames occur at multiple target depths"],"dependsOn":[],"obligations":["The combined nested-path directory fixture preserves a.txt, b.txt, the line-count-changing append, and repeated util.ts basenames before the parity oracle."]},
+        {"id":"diff-dir-nested-git","category":"asserted","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":230,"evidence":"the directory parity test runs runGit for the combined nested-path and repeated-util.ts behavior"},"fixtureId":"diff-dir-nested","parameters":[],"facets":["real git output and status captured"],"dependsOn":["diff-dir-nested-setup"],"obligations":["The real git oracle runs against the combined nested-path and repeated-util.ts directory fixture."]},
         {
           "id": "diff-dir-nested-product",
           "category": "product",
@@ -1978,7 +1978,7 @@
             {
               "name": "case",
               "role": "facet",
-              "value": "nested paths under per-target directories"
+              "value": "nested paths preserve a line-count append and repeated util.ts basenames across target depths"
             },
             {
               "name": "flags",
@@ -1997,7 +1997,7 @@
             "diff-dir-nested-git"
           ],
           "obligations": [
-            "diffNoIndex produces the product directory diff for nested paths."
+            "diffNoIndex produces the product directory diff for nested paths and repeated util.ts basenames across target depths."
           ]
         },
         {
@@ -2006,14 +2006,14 @@
           "source": {
             "file": "test/contracts/git/diff-noindex-parity.test.ts",
             "line": 230,
-            "evidence": "the directory parity loop runs real git diff --no-index for nested paths"
+            "evidence": "the directory parity loop runs real git diff --no-index for the combined nested-path and repeated-util.ts behavior"
           },
           "fixtureId": "diff-dir-nested",
           "parameters": [
             {
               "name": "case",
               "role": "facet",
-              "value": "nested paths under per-target directories"
+              "value": "nested paths preserve a line-count append and repeated util.ts basenames across target depths"
             },
             {
               "name": "oracleHelper",
@@ -2024,13 +2024,14 @@
           "facets": [
             "full stdout bytes match",
             "exit status matches",
-            "nested path headers and hunks are preserved"
+            "nested path headers and line-count-changing hunks are preserved",
+            "repeated util.ts headers and hunks are preserved"
           ],
           "dependsOn": [
             "diff-dir-nested-product"
           ],
           "obligations": [
-            "The in-process full directory output and exit status match real git for nested paths."
+            "The in-process full directory output and exit status match real git for nested paths and repeated util.ts basenames across target depths."
           ]
         },
         {"id":"diff-dir-identical-setup","category":"setup","source":{"file":"test/contracts/git/diff-noindex-parity.test.ts","line":215,"evidence":"the directory parity test creates roots and materializes the identical tree"},"fixtureId":"diff-dir-identical","parameters":[],"facets":["fixture materialized"],"dependsOn":[],"obligations":["The identical-tree directory fixture is materialized before the parity oracle."]},
