@@ -578,10 +578,19 @@ async function applyRestore(
         const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
         const headBlob = await readHeadBlobAsync(repoRoot, rel);
         if (headBlob === null) {
-          return {
-            removeFromPending: false,
-            error: `cannot read HEAD version for ${file.action}`,
-          };
+          // Impossible pair from older shelf-restore: edit with no HEAD baseline.
+          // Current HEAD has no file, so restore is add-semantics (unlink).
+          try {
+            if (fs.existsSync(file.workspacePath)) {
+              fs.unlinkSync(file.workspacePath);
+            }
+            return { removeFromPending: true };
+          } catch (err) {
+            return {
+              removeFromPending: true,
+              warning: `un-opened but could not remove workspace file: ${(err as Error).message}`,
+            };
+          }
         }
         // Compare against HEAD in the checkout form the working tree actually
         // holds, or eol and smudge filters read as a content mismatch. Both
