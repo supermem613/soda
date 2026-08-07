@@ -78,6 +78,18 @@ any argument or flag it accepts. Each `explicit-exception` entry must declare a 
 command. The human-readable reason is documentation only, so a local mutation
 cannot self-exempt by wording its reason to match a keyword.
 
+### Submit snapshots
+
+- Submit state hashes capture durable workspace state without pending worktree bytes.
+- Context settle may legitimately change the hash after auto-discovery because it
+  represents settled pre-command state.
+- Successful submit after snapshots carry a restore-only worktree payload excluded
+  from `stateHash`.
+- Undo overlays that payload after `resetHard`.
+- Drift redo continues to use the stash.
+- An omitted recorder command retains full capture; production submit callers pass
+  `submit` explicitly.
+
 ## Recovery model
 
 The journal is forensic evidence, not the only backup. Explicit recovery
