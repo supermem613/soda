@@ -457,12 +457,35 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(stableValue(value));
 }
 
-function ledgerLaneSpawns(root: string, repositoryPath: string): number {
+function negateCount(value: number): number {
+  return value === 0 ? 0 : -value;
+}
+
+interface LedgerTransition {
+  expected: number;
+  delta: number;
+  post: number;
+}
+
+interface LedgerSnapshot {
+  spawns: LedgerTransition;
+  tests: LedgerTransition;
+  files: LedgerTransition;
+}
+
+function ledgerSnapshot(
+  root: string,
+  repositoryPath: string,
+  removedSourceFile: string,
+  prefixLength: number,
+): LedgerSnapshot {
   const input = inputBytes(repositoryPath, root, "ledger path");
   const ledger = record(json(input.bytes, repositoryPath), "ledger");
   const files = record(ledger.files, "ledger.files");
+  let tests = 0;
   const sum = Object.values(files).reduce<number>((total, value, index) => {
     const entry = record(value, `ledger.files[${index}]`);
+    tests += integer(entry.tests, `ledger.files[${index}].tests`);
     return total + integer(entry.spawns, `ledger.files[${index}].spawns`);
   }, 0);
   const laneSpawns = integer(ledger.laneSpawns, "ledger.laneSpawns");
@@ -472,7 +495,42 @@ function ledgerLaneSpawns(root: string, repositoryPath: string): number {
       `ledger.laneSpawns ${laneSpawns} does not equal entry sum ${sum}`,
     );
   }
-  return laneSpawns;
+  const removed = record(
+    files[removedSourceFile],
+    `ledger.files.${removedSourceFile}`,
+  );
+  const removedSpawns = integer(
+    removed.spawns,
+    `ledger.files.${removedSourceFile}.spawns`,
+  );
+  if (removedSpawns !== prefixLength) {
+    return fail(
+      "CAPTURE_INPUT",
+      "removed contract ledger cost must equal the complete removed prefix",
+    );
+  }
+  const removedTests = integer(
+    removed.tests,
+    `ledger.files.${removedSourceFile}.tests`,
+  );
+  const fileCount = Object.keys(files).length;
+  return {
+    spawns: {
+      expected: laneSpawns,
+      delta: negateCount(removedSpawns),
+      post: laneSpawns - removedSpawns,
+    },
+    tests: {
+      expected: tests,
+      delta: negateCount(removedTests),
+      post: tests - removedTests,
+    },
+    files: {
+      expected: fileCount,
+      delta: -1,
+      post: fileCount - 1,
+    },
+  };
 }
 
 function perfLaneCeiling(root: string, repositoryPath: string): number {
@@ -508,7 +566,7 @@ function claimFor(
   survivor: ContractManifestContract,
   removedBaseline: NormalizedPilotReport,
   manifestIds: readonly string[],
-  ledgerExpected: number,
+  ledger: LedgerSnapshot,
   perfExpected: number,
 ): ExactPrefixClaim {
   const stepMappings = options.stepMappings
@@ -545,6 +603,15 @@ function claimFor(
   const afterIds = manifestIds.filter((id) => id !== contract.id);
   const ledgerPath = options.ledgerPath ?? "test/contracts/ledger.json";
   const perfPath = options.perfPath ?? "test/perf-budgets.json";
+  const ledgerDelta = options.ledgerDelta ?? ledger.spawns.delta;
+  if (ledgerDelta !== ledger.spawns.delta) {
+    return fail(
+      "CAPTURE_INPUT",
+      "ledger delta must equal the removed ledger entry spawn cost",
+    );
+  }
+  const perfDelta = options.perfDelta
+    ?? negateCount(removedBaseline.gitCalls.length);
   return {
     type: REDUCTION_PROOF_TYPE,
     lifecycleId: identifier(options.lifecycleId, "lifecycle id"),
@@ -573,15 +640,17 @@ function claimFor(
     afterIds,
     ledger: {
       path: ledgerPath,
-      expected: ledgerExpected,
-      delta: options.ledgerDelta ?? 0,
-      post: ledgerExpected + (options.ledgerDelta ?? 0),
+      expected: ledger.spawns.expected,
+      delta: ledger.spawns.delta,
+      post: ledger.spawns.post,
+      tests: ledger.tests,
+      files: ledger.files,
     },
     perf: {
       path: perfPath,
       expected: perfExpected,
-      delta: options.perfDelta ?? 0,
-      post: perfExpected + (options.perfDelta ?? 0),
+      delta: perfDelta,
+      post: perfExpected + perfDelta,
     },
     predecessors: options.predecessors ?? [],
     supersedes: options.supersedes ?? [],
@@ -666,7 +735,12 @@ export function captureContractReduction(
     survivor,
     removed,
     manifest.contracts.map((item) => item.id),
-    ledgerLaneSpawns(root, ledgerPath),
+    ledgerSnapshot(
+      root,
+      ledgerPath,
+      contract.source.file,
+      removed.gitCalls.length,
+    ),
     perfLaneCeiling(root, perfPath),
   );
   if (claim.removedContractId !== contract.id) {
@@ -781,7 +855,9 @@ function parseArguments(
     | "lifecycleId"
     | "removedContractId"
     | "survivorContractId"
-    | "mappingFile";
+    | "mappingFile"
+    | "ledgerPath"
+    | "perfPath";
   const flags = new Map<string, StringOptionKey>([
     ["--manifest", "manifest"],
     ["--removed-baseline", "removedBaseline"],
@@ -792,6 +868,8 @@ function parseArguments(
     ["--removed-contract-id", "removedContractId"],
     ["--survivor-contract-id", "survivorContractId"],
     ["--mapping-file", "mappingFile"],
+    ["--ledger-path", "ledgerPath"],
+    ["--perf-path", "perfPath"],
   ]);
   const values: Partial<CaptureContractReductionOptions> = {};
   const explicit = new Set<StringOptionKey>();

@@ -70,6 +70,8 @@ function fixture() {
   const removedBaseline = path.join(scratch, "removed-baseline.json");
   const survivorBaseline = path.join(scratch, "survivor-baseline.json");
   const runnerReport = path.join(scratch, "runner-report.json");
+  const ledger = path.join(scratch, "ledger.json");
+  const perf = path.join(scratch, "perf.json");
   const output = `test/contracts/dsl/reductions/s02a1-${process.pid}-${outputNumber += 1}.capture.json`;
   writeJson(manifest, { schemaVersion: 1, contracts: [removed, survivor] });
   writeJson(removedBaseline, {
@@ -100,6 +102,19 @@ function fixture() {
     ],
     totals: { filesDiscovered: 1, filesRun: 1, fail: 0, pass: 1, tests: 1 },
   });
+  writeJson(ledger, {
+    laneSpawns: 0,
+    files: {
+      [sourcePath]: { spawns: 0, tests: 1 },
+    },
+  });
+  writeJson(perf, {
+    contracts: {
+      laneSpawnBaseline: 0,
+      ceilingRaises: [],
+      laneFileCount: 1,
+    },
+  });
   return {
     scratch,
     source,
@@ -108,6 +123,8 @@ function fixture() {
     removedBaseline: relative(removedBaseline),
     survivorBaseline: relative(survivorBaseline),
     runnerReport: relative(runnerReport),
+    ledger: relative(ledger),
+    perf: relative(perf),
     output,
   };
 }
@@ -122,9 +139,9 @@ function options(data: ReturnType<typeof fixture>, output = data.output) {
     lifecycleId: "capture-lifecycle",
     removedContractId: "removed-contract",
     survivorContractId: "survivor-contract",
-    ledgerPath: "test/contracts/ledger.json",
+    ledgerPath: data.ledger,
     ledgerDelta: 0,
-    perfPath: "test/perf-budgets.json",
+    perfPath: data.perf,
     perfDelta: 0,
   };
 }
@@ -138,9 +155,9 @@ function mappingFile(data: ReturnType<typeof fixture>): string {
     stepMappings: [{ removed: "removed-step", survivor: "removed-step" }],
     exactMappings: [{ removed: "removed-step", survivor: "removed-step" }],
     aliasMappings: [],
-    ledgerPath: "test/contracts/ledger.json",
+    ledgerPath: data.ledger,
     ledgerDelta: 0,
-    perfPath: "test/perf-budgets.json",
+    perfPath: data.perf,
     perfDelta: 0,
     predecessors: ["previous-certificate"],
     supersedes: ["older-certificate"],
@@ -181,6 +198,16 @@ describe("contract reduction capture", () => {
       assert.equal(result.baselines.removed.testCounts.passed, 1);
       assert.equal(result.runner.parent, 0);
       assert.equal(result.runner.tests, 1);
+      assert.deepEqual(result.proof.ledger.tests, {
+        expected: 1,
+        delta: -1,
+        post: 0,
+      });
+      assert.deepEqual(result.proof.ledger.files, {
+        expected: 1,
+        delta: -1,
+        post: 0,
+      });
       assert.equal(result.inputs.manifest.bytes, Buffer.byteLength(
         readFileSync(path.join(root, data.manifest)),
       ));
@@ -207,6 +234,10 @@ describe("contract reduction capture", () => {
           data.runnerReport,
           "--output",
           data.output,
+          "--ledger-path",
+          data.ledger,
+          "--perf-path",
+          data.perf,
           "--lifecycle-id",
           "cli-lifecycle",
           "--removed-contract-id",
@@ -405,6 +436,19 @@ describe("contract reduction capture", () => {
           ],
         });
       }
+      writeJson(path.join(root, data.ledger), {
+        laneSpawns: 1,
+        files: {
+          [data.sourcePath]: { spawns: 1, tests: 1 },
+        },
+      });
+      writeJson(path.join(root, data.perf), {
+        contracts: {
+          laneSpawnBaseline: 1,
+          ceilingRaises: [],
+          laneFileCount: 1,
+        },
+      });
       const result = captureContractReduction({
         ...options(data),
         ledgerDelta: -1,
@@ -554,6 +598,16 @@ describe("contract reduction capture", () => {
             expected: 0,
             delta: 0,
             post: 0,
+            tests: {
+              expected: 1,
+              delta: -1,
+              post: 0,
+            },
+            files: {
+              expected: 1,
+              delta: -1,
+              post: 0,
+            },
           },
           perf: {
             path: "test/perf-budgets.json",
@@ -584,8 +638,9 @@ describe("contract reduction capture", () => {
               ...certificate.proof,
               ledger: {
                 ...certificate.proof.ledger,
+                expected: 1,
                 delta: -1,
-                post: certificate.proof.ledger.expected - 1,
+                post: 0,
               },
             },
           }),

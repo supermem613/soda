@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 import {
   ContractReductionVerificationError,
+  reductionSemanticHistory,
+  reductionVerificationFrontier,
   verifyContractReduction,
   verifyContractReductionLifecycle,
+  verifyRetainedReductionSemantics,
 } from "../../scripts/verify-contract-obligations.js";
 import {
   validateContractManifest,
@@ -21,7 +25,20 @@ import {
   type ContractReductionCapture,
 } from "../contracts/dsl/reduction.js";
 import type { NormalizedPilotReport } from "../../scripts/verify-contract-pilot-parity.js";
-import { createScratchRoot } from "../support/repoRoot.js";
+import {
+  createScratchRoot,
+  getRepositoryRoot,
+} from "../support/repoRoot.js";
+import { runNodeSync } from "../support/childProcess.js";
+
+const repositoryRoot = getRepositoryRoot();
+const tsxImport = pathToFileURL(
+  resolve(repositoryRoot, "node_modules/tsx/dist/loader.mjs"),
+).href;
+const verifierPath = resolve(
+  repositoryRoot,
+  "scripts/verify-contract-obligations.ts",
+);
 
 type InputName = keyof ContractReductionCapture["inputs"];
 
@@ -211,6 +228,16 @@ function makeFixture(): Fixture {
         expected: 12,
         delta: mapping.ledgerDelta,
         post: 10,
+        tests: {
+          expected: 3,
+          delta: -1,
+          post: 2,
+        },
+        files: {
+          expected: 3,
+          delta: -1,
+          post: 2,
+        },
       },
       perf: {
         path: mapping.perfPath,
@@ -260,6 +287,43 @@ function writeCertificate(fixture: Fixture, certificate: ContractReductionCaptur
 
 function recompute(certificate: ContractReductionCapture): void {
   certificate.proof.capture.sha256 = hashContractReduction(certificate);
+}
+
+function transitionToPostState(fixture: Fixture): void {
+  const manifest = JSON.parse(
+    fixture.certificate.inputs.manifest.raw,
+  ) as ContractManifest;
+  manifest.contracts = manifest.contracts.filter(
+    (contract) => contract.id !== fixture.certificate.proof.removedContractId,
+  );
+  fixture.write(fixture.certificate.inputs.manifest.path, json(manifest));
+  fixture.writeJson("ledger.json", {
+    laneSpawns: 10,
+    files: {
+      "survivor.test.ts": { spawns: 5, tests: 1 },
+      "other.test.ts": { spawns: 5, tests: 1 },
+    },
+  });
+  fixture.writeJson("perf.json", {
+    contracts: {
+      laneSpawnBaseline: 9,
+      ceilingRaises: [],
+      laneFileCount: 2,
+    },
+  });
+  rmSync(join(fixture.root, "removed.test.ts"), { force: true });
+}
+
+function writeDiscoveredCertificate(fixture: Fixture): string {
+  const certificate = clone(fixture.certificate);
+  const path = "test/contracts/dsl/reductions/reduction.capture.json";
+  certificate.proof.capture.path = path;
+  recompute(certificate);
+  mkdirSync(join(fixture.root, "test", "contracts", "dsl", "reductions"), {
+    recursive: true,
+  });
+  fixture.write(path, json(certificate));
+  return path;
 }
 
 function replaceInput(
@@ -363,9 +427,14 @@ describe("generic contract reduction verifier", () => {
     "runnerReport",
   ] as const) {
     it(`rejects a changed retained ${name} input`, () => {
-      expectFailure("REDUCTION_VERIFY_INPUT", (fixture, certificate) => {
-        fixture.write(certificate.inputs[name].path, `${certificate.inputs[name].raw}changed`);
-      });
+      expectFailure(
+        name === "manifest"
+          ? "REDUCTION_VERIFY_MANIFEST"
+          : "REDUCTION_VERIFY_INPUT",
+        (fixture, certificate) => {
+          fixture.write(certificate.inputs[name].path, `${certificate.inputs[name].raw}changed`);
+        },
+      );
     });
   }
 
@@ -606,6 +675,220 @@ describe("generic contract reduction verifier", () => {
       certificate.runner.unrecorded = 1;
     });
   });
+
+  it("accepts the post-reduction standing state without the removed source file", () => {
+    const fixture = makeFixture();
+    transitionToPostState(fixture);
+    assert.doesNotThrow(() => verifyContractReduction("certificate.json", fixture.root));
+  });
+
+  it("rejects post-reduction manifest, semantic, ledger, and runner mutations", () => {
+    const fixture = makeFixture();
+    transitionToPostState(fixture);
+    const manifest = JSON.parse(
+      fixture.certificate.inputs.manifest.raw,
+    ) as ContractManifest;
+    manifest.contracts = manifest.contracts.filter(
+      (contract) => contract.id !== fixture.certificate.proof.removedContractId,
+    );
+    manifest.contracts[0].steps[0].category = "setup";
+    fixture.write(fixture.certificate.inputs.manifest.path, json(manifest));
+    assert.throws(
+      () => verifyContractReduction("certificate.json", fixture.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_SEMANTIC_CATEGORY",
+    );
+
+    const extraFixture = makeFixture();
+    transitionToPostState(extraFixture);
+    const extraManifest = JSON.parse(
+      extraFixture.certificate.inputs.manifest.raw,
+    ) as ContractManifest;
+    extraManifest.contracts = extraManifest.contracts.filter(
+      (contract) => contract.id !== extraFixture.certificate.proof.removedContractId,
+    );
+    extraManifest.contracts[0].steps[2].obligations = ["changed-extra"];
+    extraFixture.write(
+      extraFixture.certificate.inputs.manifest.path,
+      json(extraManifest),
+    );
+    assert.throws(
+      () => verifyContractReduction("certificate.json", extraFixture.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_SURVIVOR_EXTRA",
+    );
+
+    const addedStepFixture = makeFixture();
+    transitionToPostState(addedStepFixture);
+    const addedStepManifest = JSON.parse(
+      addedStepFixture.certificate.inputs.manifest.raw,
+    ) as ContractManifest;
+    addedStepManifest.contracts = addedStepManifest.contracts.filter(
+      (contract) => contract.id !== addedStepFixture.certificate.proof.removedContractId,
+    );
+    addedStepManifest.contracts[0].steps.push(
+      step("unexpected-step", "survivor.test.ts", "survivor source"),
+    );
+    addedStepFixture.write(
+      addedStepFixture.certificate.inputs.manifest.path,
+      json(addedStepManifest),
+    );
+    assert.throws(
+      () => verifyContractReduction("certificate.json", addedStepFixture.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_SURVIVOR_EXTRA",
+    );
+
+    const postFixture = makeFixture();
+    transitionToPostState(postFixture);
+    postFixture.writeJson("ledger.json", {
+      laneSpawns: 11,
+      files: {
+        "survivor.test.ts": { spawns: 6, tests: 1 },
+        "other.test.ts": { spawns: 5, tests: 1 },
+      },
+    });
+    assert.throws(
+      () => verifyContractReduction("certificate.json", postFixture.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_LEDGER",
+    );
+
+    const fileIdentityFixture = makeFixture();
+    transitionToPostState(fileIdentityFixture);
+    fileIdentityFixture.writeJson("ledger.json", {
+      laneSpawns: 10,
+      files: {
+        "survivor.test.ts": { spawns: 5, tests: 1 },
+        "replacement.test.ts": { spawns: 5, tests: 1 },
+      },
+    });
+    assert.throws(
+      () => verifyContractReduction("certificate.json", fileIdentityFixture.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_RUNNER",
+    );
+
+    const runnerFixture = makeFixture();
+    transitionToPostState(runnerFixture);
+    const certificate = clone(runnerFixture.certificate);
+    certificate.runner.tests = 2;
+    recompute(certificate);
+    writeCertificate(runnerFixture, certificate);
+    assert.throws(
+      () => verifyContractReduction("certificate.json", runnerFixture.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_RUNNER",
+    );
+
+    const baselineFixture = makeFixture();
+    transitionToPostState(baselineFixture);
+    baselineFixture.write(
+      baselineFixture.certificate.inputs.survivorBaseline.path,
+      "{}\n",
+    );
+    assert.throws(
+      () => verifyContractReduction("certificate.json", baselineFixture.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_INPUT",
+    );
+
+    const manifestFixture = makeFixture();
+    transitionToPostState(manifestFixture);
+    const badManifest = JSON.parse(
+      manifestFixture.certificate.inputs.manifest.raw,
+    ) as ContractManifest;
+    badManifest.contracts = badManifest.contracts.filter(
+      (contract) => contract.id !== manifestFixture.certificate.proof.survivorContractId,
+    );
+    manifestFixture.write(
+      manifestFixture.certificate.inputs.manifest.path,
+      json(badManifest),
+    );
+    assert.throws(
+      () => verifyContractReduction("certificate.json", manifestFixture.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_POST_STATE",
+    );
+  });
+
+  it("runs direct and standing reduction CLI modes from the real root", () => {
+    const fixture = makeFixture();
+    const direct = runNodeSync(
+      [
+        "--import",
+        tsxImport,
+        verifierPath,
+        "--reduction",
+        "certificate.json",
+      ],
+      fixture.root,
+    );
+    assert.equal(direct.status, 0, direct.stderr);
+
+    const unsafe = runNodeSync(
+      [
+        "--import",
+        tsxImport,
+        verifierPath,
+        "--reduction",
+        join(fixture.root, "certificate.json"),
+      ],
+      fixture.root,
+    );
+    assert.notEqual(unsafe.status, 0);
+    assert.match(unsafe.stderr, /REDUCTION_VERIFY_CAPTURE_PATH/);
+
+    const discoveredPath = writeDiscoveredCertificate(fixture);
+    mkdirSync(join(fixture.root, "test", "contracts"), { recursive: true });
+    fixture.write(
+      "test/contracts/fixture.manifest.json",
+      fixture.certificate.inputs.manifest.raw,
+    );
+    const standing = runNodeSync(
+      [
+        "--import",
+        tsxImport,
+        verifierPath,
+        "--all",
+        "--require-contract-files",
+      ],
+      fixture.root,
+    );
+    assert.equal(standing.status, 0, standing.stderr);
+
+    const legacy = clone(fixture.certificate);
+    legacy.proof.capture.path = discoveredPath;
+    legacy.proof.lifecycleId = "legacy-bad";
+    legacy.proof.capture.sha256 = "0".repeat(64);
+    fixture.write(discoveredPath, json(legacy));
+    const allOnly = runNodeSync(
+      ["--import", tsxImport, verifierPath, "--all"],
+      fixture.root,
+    );
+    assert.notEqual(allOnly.status, 0);
+    assert.match(allOnly.stderr, /REDUCTION_VERIFY_CAPTURE_HASH/);
+    const standingFailure = runNodeSync(
+      [
+        "--import",
+        tsxImport,
+        verifierPath,
+        "--all",
+        "--require-contract-files",
+      ],
+      fixture.root,
+    );
+    assert.notEqual(standingFailure.status, 0);
+    assert.match(standingFailure.stderr, /REDUCTION_VERIFY_CAPTURE_HASH/);
+  });
 });
 
 describe("reduction lifecycle helpers", () => {
@@ -661,5 +944,37 @@ describe("reduction lifecycle helpers", () => {
     b.lifecycleId = "b";
     b.supersedes = ["a"];
     assert.doesNotThrow(() => verifyContractReductionLifecycle([a, b]));
+  });
+
+  it("verifies only the terminal lifecycle frontier", () => {
+    const first = makeFixture().certificate.proof;
+    const second = clone(first);
+    second.lifecycleId = "reduction-b";
+    second.removedContractId = "removed-contract-b";
+    second.predecessors = [first.lifecycleId];
+    assert.deepEqual(
+      reductionVerificationFrontier([first, second]),
+      ["reduction-b"],
+    );
+    assert.deepEqual(
+      reductionSemanticHistory([first, second]),
+      [first.lifecycleId],
+    );
+
+    const historical = makeFixture();
+    transitionToPostState(historical);
+    const certificate = clone(historical.certificate);
+    const survivor = clone(certificate.baselines.survivor);
+    survivor.gitCalls[0].argv = ["git", "changed-prefix"];
+    certificate.baselines.survivor = survivor;
+    replaceInput(historical, certificate, "survivorBaseline", survivor);
+    recompute(certificate);
+    writeCertificate(historical, certificate);
+    assert.throws(
+      () => verifyRetainedReductionSemantics("certificate.json", historical.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_PREFIX_RECORD",
+    );
   });
 });

@@ -54,6 +54,12 @@ export interface RunnerReportCapture {
 
 export type NormalizedGitCall = NormalizedPilotReport["gitCalls"][number];
 
+export interface CountTransition {
+  expected: number;
+  delta: number;
+  post: number;
+}
+
 export interface ExactPrefixClaim {
   type: typeof REDUCTION_PROOF_TYPE;
   lifecycleId: string;
@@ -74,17 +80,13 @@ export interface ExactPrefixClaim {
   aliasMappings: ReviewedAliasMapping[];
   survivorExtras: string[];
   afterIds: string[];
-  ledger: {
+  ledger: CountTransition & {
     path: string;
-    expected: number;
-    delta: number;
-    post: number;
+    tests: CountTransition;
+    files: CountTransition;
   };
-  perf: {
+  perf: CountTransition & {
     path: string;
-    expected: number;
-    delta: number;
-    post: number;
   };
   predecessors: string[];
   supersedes: string[];
@@ -575,21 +577,58 @@ function validateClaim(value: unknown): ExactPrefixClaim {
     );
   }
 
-  const countReference = (
+  const countTransition = (
     value: unknown,
     description: string,
-  ): ExactPrefixClaim["ledger"] => {
+  ): CountTransition => {
     const item = record(value, description);
-    exactKeys(item, ["path", "expected", "delta", "post"], description);
-    requiredKeys(item, ["path", "expected", "delta", "post"], description);
     return {
-      path: safePath(item.path, `${description}.path`),
       expected: nonNegativeInteger(item.expected, `${description}.expected`),
       delta: signedInteger(item.delta, `${description}.delta`),
       post: nonNegativeInteger(item.post, `${description}.post`),
     };
   };
-  const ledger = countReference(claim.ledger, "proof.ledger");
+  const countReference = (
+    value: unknown,
+    description: string,
+  ): CountTransition & { path: string } => {
+    const item = record(value, description);
+    exactKeys(item, ["path", "expected", "delta", "post"], description);
+    requiredKeys(item, ["path", "expected", "delta", "post"], description);
+    return {
+      path: safePath(item.path, `${description}.path`),
+      ...countTransition(item, description),
+    };
+  };
+  const ledgerReference = (
+    value: unknown,
+    description: string,
+  ): ExactPrefixClaim["ledger"] => {
+    const item = record(value, description);
+    exactKeys(
+      item,
+      ["path", "expected", "delta", "post", "tests", "files"],
+      description,
+    );
+    requiredKeys(
+      item,
+      ["path", "expected", "delta", "post", "tests", "files"],
+      description,
+    );
+    const tests = record(item.tests, `${description}.tests`);
+    exactKeys(tests, ["expected", "delta", "post"], `${description}.tests`);
+    requiredKeys(tests, ["expected", "delta", "post"], `${description}.tests`);
+    const files = record(item.files, `${description}.files`);
+    exactKeys(files, ["expected", "delta", "post"], `${description}.files`);
+    requiredKeys(files, ["expected", "delta", "post"], `${description}.files`);
+    return {
+      path: safePath(item.path, `${description}.path`),
+      ...countTransition(item, description),
+      tests: countTransition(tests, `${description}.tests`),
+      files: countTransition(files, `${description}.files`),
+    };
+  };
+  const ledger = ledgerReference(claim.ledger, "proof.ledger");
   const perf = countReference(claim.perf, "proof.perf");
   for (const [name, reference] of [
     ["ledger", ledger],
@@ -607,6 +646,23 @@ function validateClaim(value: unknown): ExactPrefixClaim {
         `proof.${name}.delta must equal the negative removed prefix length`,
       );
     }
+  }
+  for (const [name, reference] of [
+    ["ledger.tests", ledger.tests],
+    ["ledger.files", ledger.files],
+  ] as const) {
+    if (reference.post !== reference.expected + reference.delta) {
+      return fail(
+        "REDUCTION_INPUT",
+        `proof.${name}.post must equal expected plus delta`,
+      );
+    }
+  }
+  if (ledger.files.delta !== -1) {
+    return fail(
+      "REDUCTION_INPUT",
+      "proof.ledger.files.delta must equal the single removed contract file",
+    );
   }
   return {
     type: REDUCTION_PROOF_TYPE,
@@ -636,14 +692,24 @@ function validateInput(value: unknown, description: string): CaptureInput {
   const item = record(value, description);
   exactKeys(item, ["path", "sha256", "bytes", "raw"], description);
   requiredKeys(item, ["path", "sha256", "bytes", "raw"], description);
+  const raw = typeof item.raw === "string"
+    ? item.raw
+    : fail("REDUCTION_INPUT", `${description}.raw must be text`);
+  const bytes = Buffer.byteLength(raw, "utf8");
+  const hash = createHash("sha256").update(raw).digest("hex");
+  const declaredBytes = nonNegativeInteger(item.bytes, `${description}.bytes`);
+  const declaredHash = sha256(item.sha256, `${description}.sha256`);
+  if (declaredBytes !== bytes || declaredHash !== hash) {
+    return fail(
+      "REDUCTION_INPUT",
+      `${description} hash and byte count must describe raw`,
+    );
+  }
   return {
     path: safePath(item.path, `${description}.path`),
-    sha256: sha256(item.sha256, `${description}.sha256`),
-    bytes: nonNegativeInteger(item.bytes, `${description}.bytes`),
-    raw:
-      typeof item.raw === "string"
-        ? item.raw
-        : fail("REDUCTION_INPUT", `${description}.raw must be text`),
+    sha256: declaredHash,
+    bytes: declaredBytes,
+    raw,
   };
 }
 

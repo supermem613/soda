@@ -18,11 +18,6 @@ reviewed manifest ids `basic-minimal`, `basic-blame`, `basic-conflict`,
 against its frozen recording with `verify-contract-pilot-parity`, and the full
 contract lane remains gated by `contract-lane-gate` at 903 parent Git calls.
 
-`runGitCard` remains in `test/contracts/git/harness.ts` for the interlock
-contracts. Retiring that legacy path is a separate migration. These basic-card
-changes only move execution onto the manifest runtime; they do not reduce,
-merge, cache, or relocate Git calls.
-
 Filter-coupled contracts are split rather than deleted. A minimal contract card
 keeps the real-git boundary assertion, and the sd lifecycle moves to a
 MemoryPal component test constructed with
@@ -175,6 +170,68 @@ for every contract test file with:
 ```
 node --import tsx scripts/verify-contract-obligations.ts --all --require-contract-files
 ```
+
+Both `--all` forms discover reduction certificates from the canonical directory
+`test/contracts/dsl/reductions`. The directory can be absent. An absent
+directory means there are no reductions to check. The
+`--require-contract-files` form additionally validates contract-file coverage.
+
+Validate one reduction certificate directly with a project-relative path:
+
+```
+node --import tsx scripts/verify-contract-obligations.ts --reduction test/contracts/dsl/reductions/<name>.capture.json
+```
+
+Capture a certificate before the reduction with:
+
+```
+node --import tsx scripts/capture-contract-reduction.ts \
+  --manifest test/contracts/dsl/manifests/<shard>.manifest.json \
+  --removed-baseline test/contracts/dsl/baselines/<removed>.json \
+  --survivor-baseline test/contracts/dsl/baselines/<survivor>.json \
+  --runner-report test-results/contracts-runner.json \
+  --output test/contracts/dsl/reductions/<name>.capture.json \
+  --mapping-file test/contracts/dsl/reductions/<name>.mapping.json
+```
+
+The capture is a preflight proof, not a license to edit unrelated budget files.
+It records the pre-reduction manifest, the removed and survivor normalized
+reports, the full-lane runner evidence, and a hash of the certificate. The
+schema derives ledger test and file transitions from the live ledger entry for
+the removed contract. The removed ledger spawns must equal the exact-prefix
+length. The performance transition remains a spawn ceiling transition and must
+also equal the negative exact-prefix length.
+
+Reduction verification has two states:
+
+- **Pre state**: the live manifest equals the captured manifest. The verifier
+  checks the retained input files, the pre ledger and performance expectations,
+  source anchors for removed and survivor steps, and runner bindings against the
+  live pre ledger.
+- **Post state**: the live manifest ids equal `proof.afterIds`, the removed
+  contract id is absent, and the survivor id remains. The verifier compares the
+  captured removed contract to the live survivor for mapped semantics, checks
+  only live retained source anchors, rechecks both retained baseline files, and
+  requires the live ledger and performance files to equal the explicit post
+  targets. It does not require the removed source file or transient runner
+  report to still exist.
+
+Lifecycle fields (`lifecycleId`, `predecessors`, and `supersedes`) are checked
+across every discovered certificate. Ids must be unique, relations must point to
+discovered certificates, relation cycles are rejected, and only one active
+certificate can own a removed contract unless a later certificate supersedes an
+older one. The standing gate verifies only terminal certificates that no later
+certificate names as a predecessor or superseded proof. Historical certificates
+remain in the lifecycle graph without being compared to the newest absolute
+lane totals. A predecessor still verifies retained survivor semantics and
+baseline evidence. Only an explicitly superseded proof retires those checks.
+
+Trust model: authored mapping choices are limited to the removed and survivor
+ids, step mappings, exact mappings, reviewed aliases, lifecycle relations, and
+artifact paths. Hashes, raw inputs, runner counts, ledger test and file counts,
+and certificate identity are derived or verified. Post-reduction descendant
+state is measured by the mandatory full contract lane, not by an authored
+certificate field.
 
 Migration is non-reducing: moving a scenario into the DSL does not authorize
 call removal or spawn reduction. The obligation manifest preserves the reviewed

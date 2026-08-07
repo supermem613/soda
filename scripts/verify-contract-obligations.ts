@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import {
   assertSafeRepoRelativePath,
   resolveRepositoryPath,
@@ -11,6 +11,7 @@ import {
   type ContractManifest,
   type ContractManifestStep,
 } from "../test/contracts/dsl/manifest.js";
+import type { NormalizedPilotReport } from "./verify-contract-pilot-parity.js";
 import {
   hashContractReduction,
   validateContractReduction,
@@ -19,6 +20,9 @@ import {
   type ContractReductionCapture,
   type ExactPrefixClaim,
 } from "../test/contracts/dsl/reduction.js";
+
+const CANONICAL_REDUCTION_DIRECTORY = "test/contracts/dsl/reductions";
+const REDUCTION_CAPTURE_SUFFIX = ".capture.json";
 
 export class ContractReductionVerificationError extends Error {
   readonly code: string;
@@ -140,6 +144,17 @@ function readCertificate(
   return certificate;
 }
 
+function parseManifest(raw: string, description: string): ContractManifest {
+  try {
+    return validateContractManifest(JSON.parse(raw) as ContractManifest);
+  } catch (error) {
+    return fail(
+      "REDUCTION_VERIFY_MANIFEST",
+      `${description} is invalid: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 function verifyInput(
   input: ContractReductionCapture["inputs"]["manifest"],
   root: string,
@@ -166,6 +181,37 @@ function verifyInput(
     );
   }
   return bytes;
+}
+
+function verifyCapturedBaseline(
+  certificate: ContractReductionCapture,
+  name: "removedBaseline" | "survivorBaseline",
+  description: string,
+): NormalizedPilotReport {
+  try {
+    const parsed = validateNormalizedPilotReport(
+      JSON.parse(certificate.inputs[name].raw),
+      description,
+    );
+    const expected = name === "removedBaseline"
+      ? certificate.baselines.removed
+      : certificate.baselines.survivor;
+    if (!sameJson(parsed, expected)) {
+      return fail(
+        "REDUCTION_VERIFY_BASELINE",
+        `${description} differs from its captured normalized report`,
+      );
+    }
+    return parsed;
+  } catch (error) {
+    if (error instanceof ContractReductionVerificationError) {
+      throw error;
+    }
+    return fail(
+      "REDUCTION_VERIFY_BASELINE",
+      `${description} is invalid: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 type SemanticField =
@@ -260,26 +306,12 @@ function mappingKey(removed: string, survivor: string): string {
 
 function verifyMappings(
   certificate: ContractReductionCapture,
-  currentManifest: ContractManifest,
+  removed: ContractManifest["contracts"][number],
+  survivor: ContractManifest["contracts"][number],
+  capturedSurvivor: ContractManifest["contracts"][number],
   root: string,
+  verifyRemovedSourceAnchors: boolean,
 ): void {
-  const removed = currentManifest.contracts.find(
-    (contract) => contract.id === certificate.proof.removedContractId,
-  )!;
-  const survivor = currentManifest.contracts.find(
-    (contract) => contract.id === certificate.proof.survivorContractId,
-  )!;
-
-  const expectedAfterIds = currentManifest.contracts
-    .map((contract) => contract.id)
-    .filter((id) => id !== removed.id);
-  if (!sameJson(certificate.proof.afterIds, expectedAfterIds)) {
-    return fail(
-      "REDUCTION_VERIFY_AFTER_IDS",
-      "proof.afterIds does not describe the current post-reduction contract set",
-    );
-  }
-
   const mappingByRemoved = new Map<string, string>();
   for (const mapping of certificate.proof.stepMappings) {
     mappingByRemoved.set(mapping.removed, mapping.survivor);
@@ -305,8 +337,34 @@ function verifyMappings(
     aliases.set(pair, fields);
   }
 
-  for (const step of [...removed.steps, ...survivor.steps]) {
+  const liveAnchoredSteps = verifyRemovedSourceAnchors
+    ? [...removed.steps, ...survivor.steps]
+    : survivor.steps;
+  for (const step of liveAnchoredSteps) {
     verifySourceAnchor(step, root);
+  }
+  for (const extraId of certificate.proof.survivorExtras) {
+    const capturedExtra = capturedSurvivor.steps.find((step) => step.id === extraId);
+    const liveExtra = survivor.steps.find((step) => step.id === extraId);
+    if (!capturedExtra || !liveExtra || !sameJson(capturedExtra, liveExtra)) {
+      return fail(
+        "REDUCTION_VERIFY_SURVIVOR_EXTRA",
+        `unmapped survivor step ${extraId} no longer matches its captured semantics`,
+      );
+    }
+  }
+  const expectedSurvivorIds = new Set([
+    ...certificate.proof.stepMappings.map((mapping) => mapping.survivor),
+    ...certificate.proof.survivorExtras,
+  ]);
+  if (
+    survivor.steps.length !== expectedSurvivorIds.size
+    || survivor.steps.some((step) => !expectedSurvivorIds.has(step.id))
+  ) {
+    return fail(
+      "REDUCTION_VERIFY_SURVIVOR_EXTRA",
+      "live survivor steps must equal mapped steps plus captured survivor extras",
+    );
   }
 
   for (const mapping of certificate.proof.stepMappings) {
@@ -353,6 +411,7 @@ function numberField(value: unknown, description: string): number {
 function verifyLedger(
   certificate: ContractReductionCapture,
   root: string,
+  state: "pre" | "post",
 ): { sum: number; count: number; tests: number; files: string[] } {
   const ledger = record(
     jsonFile(certificate.proof.ledger.path, root, "ledger"),
@@ -379,19 +438,54 @@ function verifyLedger(
       `ledger laneSpawns ${laneSpawns} does not equal entry sum ${sum}`,
     );
   }
-  if (sum !== certificate.proof.ledger.expected) {
+  const expectedSpawns = state === "pre"
+    ? certificate.proof.ledger.expected
+    : certificate.proof.ledger.post;
+  const expectedTests = state === "pre"
+    ? certificate.proof.ledger.tests.expected
+    : certificate.proof.ledger.tests.post;
+  const expectedFiles = state === "pre"
+    ? certificate.proof.ledger.files.expected
+    : certificate.proof.ledger.files.post;
+  if (sum !== expectedSpawns) {
     return fail(
       "REDUCTION_VERIFY_LEDGER",
-      "current ledger sum does not equal proof.ledger.expected",
+      `current ledger sum does not equal proof.ledger.${state === "pre" ? "expected" : "post"}`,
     );
   }
-  if (
-    spawnsByFile.get(certificate.contract.source.file)
-      !== certificate.proof.removedPrefix.length
-  ) {
+  if (tests !== expectedTests || count !== expectedFiles) {
     return fail(
       "REDUCTION_VERIFY_LEDGER",
-      "removed contract ledger cost does not equal the complete removed prefix",
+      "current ledger file and test totals do not equal the proof targets",
+    );
+  }
+  const removedSpawns = spawnsByFile.get(certificate.contract.source.file);
+  if (state === "pre") {
+    if (removedSpawns !== certificate.proof.removedPrefix.length) {
+      return fail(
+        "REDUCTION_VERIFY_LEDGER",
+        "removed contract ledger cost does not equal the complete removed prefix",
+      );
+    }
+    const removed = record(
+      files[certificate.contract.source.file],
+      `ledger.files.${certificate.contract.source.file}`,
+      "REDUCTION_VERIFY_LEDGER",
+    );
+    const removedTests = numberField(
+      removed.tests,
+      `ledger.files.${certificate.contract.source.file}.tests`,
+    );
+    if (certificate.proof.ledger.tests.delta !== -removedTests) {
+      return fail(
+        "REDUCTION_VERIFY_LEDGER",
+        "proof ledger test delta does not equal the removed ledger entry",
+      );
+    }
+  } else if (removedSpawns !== undefined) {
+    return fail(
+      "REDUCTION_VERIFY_LEDGER",
+      "post-reduction ledger must not retain the removed contract file",
     );
   }
   if (
@@ -411,6 +505,7 @@ function verifyPerf(
   certificate: ContractReductionCapture,
   root: string,
   ledgerCount: number,
+  state: "pre" | "post",
 ): number {
   const budget = record(
     jsonFile(certificate.proof.perf.path, root, "performance budget"),
@@ -455,10 +550,13 @@ function verifyPerf(
       "performance laneFileCount does not equal the live ledger file count",
     );
   }
-  if (ceiling !== certificate.proof.perf.expected) {
+  const expectedCeiling = state === "pre"
+    ? certificate.proof.perf.expected
+    : certificate.proof.perf.post;
+  if (ceiling !== expectedCeiling) {
     return fail(
       "REDUCTION_VERIFY_PERF",
-      "live performance ceiling does not equal proof.perf.expected",
+      `live performance ceiling does not equal proof.perf.${state === "pre" ? "expected" : "post"}`,
     );
   }
   if (
@@ -476,8 +574,9 @@ function verifyPerf(
 
 function verifyRunner(
   certificate: ContractReductionCapture,
-  currentManifest: ContractManifest,
-  ledger: { tests: number; files: string[] },
+  preManifest: ContractManifest,
+  ledger: { tests: number; files: string[] } | undefined,
+  state: "pre" | "post",
 ): void {
   if (certificate.runner.unrecorded !== 0) {
     return fail(
@@ -485,18 +584,41 @@ function verifyRunner(
       "captured runner report contains unrecorded git spawns",
     );
   }
-  const allFiles = currentManifest.contracts.map((contract) => contract.source.file);
-  if (certificate.runner.tests !== ledger.tests) {
+  const allFiles = preManifest.contracts.map((contract) => contract.source.file);
+  if (state === "pre" && ledger && certificate.runner.tests !== ledger.tests) {
     return fail(
       "REDUCTION_VERIFY_RUNNER",
       "captured runner test count does not equal the live ledger test sum",
     );
   }
-  if (!sameJson([...certificate.runner.files].sort(), ledger.files)) {
+  if (state === "pre" && ledger && !sameJson([...certificate.runner.files].sort(), ledger.files)) {
     return fail(
       "REDUCTION_VERIFY_RUNNER",
       "captured runner files do not equal the live ledger file set",
     );
+  }
+  if (
+    state === "post"
+    && (
+      certificate.runner.tests !== certificate.proof.ledger.tests.expected
+      || certificate.runner.files.length !== certificate.proof.ledger.files.expected
+    )
+  ) {
+    return fail(
+      "REDUCTION_VERIFY_RUNNER",
+      "captured pre-reduction runner evidence does not match proof ledger targets",
+    );
+  }
+  if (state === "post" && ledger) {
+    const expectedPostFiles = certificate.runner.files.filter(
+      (file) => file !== certificate.contract.source.file,
+    );
+    if (!sameJson(expectedPostFiles, ledger.files)) {
+      return fail(
+        "REDUCTION_VERIFY_RUNNER",
+        "live post-reduction ledger files do not equal the captured lane minus the removed contract",
+      );
+    }
   }
   const runnerFiles = new Set(certificate.runner.files);
   if (allFiles.some((file) => !runnerFiles.has(file))) {
@@ -506,13 +628,13 @@ function verifyRunner(
     );
   }
   const postFiles = certificate.proof.afterIds.map((id) => {
-    const contract = currentManifest.contracts.find((item) => item.id === id);
+    const contract = preManifest.contracts.find((item) => item.id === id);
     if (!contract) {
       return fail("REDUCTION_VERIFY_RUNNER", `afterIds refers to missing contract ${id}`);
     }
     return contract.source.file;
   });
-  const removedFile = currentManifest.contracts.find(
+  const removedFile = preManifest.contracts.find(
     (contract) => contract.id === certificate.proof.removedContractId,
   )?.source.file;
   const impliedPostFiles = allFiles.filter((file) => file !== removedFile);
@@ -635,38 +757,70 @@ export function verifyContractReductionLifecycle(
   }
 }
 
-export function verifyContractReduction(
-  certificatePath: string,
-  root: string,
-): void {
-  const certificate = readCertificate(certificatePath, root);
-  const manifestBytes = verifyInput(
-    certificate.inputs.manifest,
-    root,
-    "manifest input",
+export function reductionVerificationFrontier(
+  values: readonly unknown[],
+): string[] {
+  const claims = values.map((value, index) => lifecycleClaim(value, index));
+  verifyContractReductionLifecycle(claims);
+  const historical = new Set(
+    claims.flatMap((claim) => [...claim.predecessors, ...claim.supersedes]),
   );
-  const removedBaselineBytes = verifyInput(
+  return claims
+    .filter((claim) => !historical.has(claim.lifecycleId))
+    .map((claim) => claim.lifecycleId)
+    .sort();
+}
+
+export function reductionSemanticHistory(
+  values: readonly unknown[],
+): string[] {
+  const claims = values.map((value, index) => lifecycleClaim(value, index));
+  verifyContractReductionLifecycle(claims);
+  const predecessors = new Set(claims.flatMap((claim) => claim.predecessors));
+  const superseded = new Set(claims.flatMap((claim) => claim.supersedes));
+  return claims
+    .filter(
+      (claim) =>
+        predecessors.has(claim.lifecycleId)
+        && !superseded.has(claim.lifecycleId),
+    )
+    .map((claim) => claim.lifecycleId)
+    .sort();
+}
+
+function verifyLiveBaselines(
+  certificate: ContractReductionCapture,
+  root: string,
+): NormalizedPilotReport {
+  verifyCapturedBaseline(
+    certificate,
+    "removedBaseline",
+    "captured removed baseline",
+  );
+  verifyCapturedBaseline(
+    certificate,
+    "survivorBaseline",
+    "captured survivor baseline",
+  );
+  const removedBytes = verifyInput(
     certificate.inputs.removedBaseline,
     root,
     "removed baseline input",
   );
-  const survivorBaselineBytes = verifyInput(
+  const survivorBytes = verifyInput(
     certificate.inputs.survivorBaseline,
     root,
     "survivor baseline input",
   );
-  verifyInput(certificate.inputs.runnerReport, root, "runner report input");
-
-  const currentManifest = JSON.parse(manifestBytes.toString("utf8")) as ContractManifest;
-  let removedBaseline;
-  let survivorBaseline;
+  let removed: NormalizedPilotReport;
+  let survivor: NormalizedPilotReport;
   try {
-    removedBaseline = validateNormalizedPilotReport(
-      JSON.parse(removedBaselineBytes.toString("utf8")),
+    removed = validateNormalizedPilotReport(
+      JSON.parse(removedBytes.toString("utf8")),
       "live removed baseline",
     );
-    survivorBaseline = validateNormalizedPilotReport(
-      JSON.parse(survivorBaselineBytes.toString("utf8")),
+    survivor = validateNormalizedPilotReport(
+      JSON.parse(survivorBytes.toString("utf8")),
       "live survivor baseline",
     );
   } catch (error) {
@@ -675,17 +829,108 @@ export function verifyContractReduction(
       `live baseline is invalid: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if (!sameJson(removedBaseline, certificate.baselines.removed)) {
+  if (
+    !sameJson(removed, certificate.baselines.removed)
+    || !sameJson(survivor, certificate.baselines.survivor)
+  ) {
     return fail(
       "REDUCTION_VERIFY_BASELINE",
-      "live removed baseline differs from its captured normalized report",
+      "live baselines differ from their captured normalized reports",
     );
   }
-  if (!sameJson(survivorBaseline, certificate.baselines.survivor)) {
+  return survivor;
+}
+
+function verifyExactPrefix(
+  certificate: ContractReductionCapture,
+  survivorBaseline: NormalizedPilotReport,
+): void {
+  if (survivorBaseline.gitCalls.length < certificate.proof.removedPrefix.length) {
     return fail(
-      "REDUCTION_VERIFY_BASELINE",
-      "live survivor baseline differs from its captured normalized report",
+      "REDUCTION_VERIFY_PREFIX_LENGTH",
+      "survivor baseline is shorter than the claimed removed prefix",
     );
+  }
+  const prefix = certificate.proof.removedPrefix.records;
+  const survivorPrefix = survivorBaseline.gitCalls.slice(0, prefix.length);
+  for (let index = 0; index < prefix.length; index += 1) {
+    if (!sameJson(prefix[index], survivorPrefix[index])) {
+      return fail(
+        "REDUCTION_VERIFY_PREFIX_RECORD",
+        `survivor prefix record differs at ${index}`,
+      );
+    }
+  }
+}
+
+export function verifyRetainedReductionSemantics(
+  certificatePath: string,
+  root: string,
+): void {
+  const certificate = readCertificate(certificatePath, root);
+  const capturedManifest = parseManifest(
+    certificate.inputs.manifest.raw,
+    "captured manifest input",
+  );
+  verifyExactPrefix(certificate, verifyLiveBaselines(certificate, root));
+  const currentManifest = parseManifest(
+    readFileSync(
+      resolveRepositoryPath(certificate.inputs.manifest.path, root),
+      "utf8",
+    ),
+    "live manifest input",
+  );
+  const capturedSurvivor = capturedManifest.contracts.find(
+    (contract) => contract.id === certificate.proof.survivorContractId,
+  );
+  const liveSurvivor = currentManifest.contracts.find(
+    (contract) => contract.id === certificate.proof.survivorContractId,
+  );
+  if (!capturedSurvivor || !liveSurvivor) {
+    return fail(
+      "REDUCTION_VERIFY_POST_STATE",
+      "historical predecessor must retain its survivor contract",
+    );
+  }
+  verifyMappings(
+    certificate,
+    certificate.contract,
+    liveSurvivor,
+    capturedSurvivor,
+    root,
+    false,
+  );
+}
+
+export function verifyContractReduction(
+  certificatePath: string,
+  root: string,
+): void {
+  const certificate = readCertificate(certificatePath, root);
+  const capturedManifest = parseManifest(
+    certificate.inputs.manifest.raw,
+    "captured manifest input",
+  );
+  const survivorBaseline = verifyLiveBaselines(certificate, root);
+  let liveManifestBytes: Buffer;
+  try {
+    liveManifestBytes = readFileSync(
+      resolveRepositoryPath(certificate.inputs.manifest.path, root),
+    );
+  } catch (error) {
+    return fail(
+      "REDUCTION_VERIFY_INPUT",
+      `manifest input cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const currentManifest = parseManifest(
+    liveManifestBytes.toString("utf8"),
+    "live manifest input",
+  );
+  const preState = sameJson(currentManifest, capturedManifest);
+  if (preState) {
+    verifyInput(certificate.inputs.manifest, root, "manifest input");
+    verifyInput(certificate.inputs.runnerReport, root, "runner report input");
   }
 
   if (survivorBaseline.gitCalls.length < certificate.proof.removedPrefix.length) {
@@ -731,10 +976,66 @@ export function verifyContractReduction(
     }
   }
 
-  verifyMappings(certificate, currentManifest, root);
-  const ledger = verifyLedger(certificate, root);
-  verifyPerf(certificate, root, ledger.count);
-  verifyRunner(certificate, currentManifest, ledger);
+  let removedContract: ContractManifest["contracts"][number] | undefined;
+  let survivorContract: ContractManifest["contracts"][number] | undefined;
+  const capturedSurvivor = capturedManifest.contracts.find(
+    (contract) => contract.id === certificate.proof.survivorContractId,
+  );
+  let state: "pre" | "post";
+  if (preState) {
+    state = "pre";
+    removedContract = currentManifest.contracts.find(
+      (contract) => contract.id === certificate.proof.removedContractId,
+    );
+    survivorContract = currentManifest.contracts.find(
+      (contract) => contract.id === certificate.proof.survivorContractId,
+    );
+    const expectedAfterIds = currentManifest.contracts
+      .map((contract) => contract.id)
+      .filter((id) => id !== certificate.proof.removedContractId);
+    if (!sameJson(certificate.proof.afterIds, expectedAfterIds)) {
+      return fail(
+        "REDUCTION_VERIFY_AFTER_IDS",
+        "proof.afterIds does not describe the current post-reduction contract set",
+      );
+    }
+  } else {
+    state = "post";
+    const liveIds = currentManifest.contracts.map((contract) => contract.id);
+    removedContract = certificate.contract;
+    survivorContract = currentManifest.contracts.find(
+      (contract) => contract.id === certificate.proof.survivorContractId,
+    );
+    if (
+      !sameJson(liveIds, certificate.proof.afterIds)
+      || currentManifest.contracts.some(
+        (contract) => contract.id === certificate.proof.removedContractId,
+      )
+      || !survivorContract
+    ) {
+      return fail(
+        "REDUCTION_VERIFY_POST_STATE",
+        "live manifest must equal proof.afterIds, omit the removed contract, and retain the survivor",
+      );
+    }
+  }
+  if (!removedContract || !survivorContract || !capturedSurvivor) {
+    return fail(
+      "REDUCTION_VERIFY_AFTER_IDS",
+      "proof contract ids must bind to the live reduction state",
+    );
+  }
+  verifyMappings(
+    certificate,
+    removedContract,
+    survivorContract,
+    capturedSurvivor,
+    root,
+    state === "pre",
+  );
+  const ledger = verifyLedger(certificate, root, state);
+  verifyPerf(certificate, root, ledger.count, state);
+  verifyRunner(certificate, capturedManifest, ledger, state);
 }
 
 function readManifestFile(manifestPath: string): ContractManifest {
@@ -794,6 +1095,29 @@ function findContractFiles(root: string): string[] {
   return result.sort();
 }
 
+export function findReductionCertificates(root: string): string[] {
+  const reductionsRoot = resolve(root, CANONICAL_REDUCTION_DIRECTORY);
+  if (!existsSync(reductionsRoot)) {
+    return [];
+  }
+  const result: string[] = [];
+  const visit = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = resolve(directory, entry.name);
+      if (entry.isDirectory()) {
+        visit(path);
+      } else if (
+        entry.isFile()
+        && entry.name.endsWith(REDUCTION_CAPTURE_SUFFIX)
+      ) {
+        result.push(repositoryRelativePath(root, path));
+      }
+    }
+  };
+  visit(reductionsRoot);
+  return result.sort();
+}
+
 function repositoryRelativePath(root: string, path: string): string {
   const relativePath = relative(root, resolve(root, path)).replaceAll("\\", "/");
   if (relativePath === ".." || relativePath.startsWith("../")) {
@@ -838,20 +1162,42 @@ function main(args: readonly string[]): void {
       readManifestFile(resolve(process.cwd(), args[1]));
       return;
     }
+    if (args.length === 2 && args[0] === "--reduction") {
+      verifyContractReduction(args[1], realpathSync(process.cwd()));
+      return;
+    }
     if (
       (args.length === 1 && args[0] === "--all")
       || (args.length === 2 && args[0] === "--all" && args[1] === "--require-contract-files")
     ) {
-      const manifests = findManifestFiles(process.cwd()).map((path) =>
+      const root = realpathSync(process.cwd());
+      const manifests = findManifestFiles(root).map((path) =>
         readManifestFile(path),
       );
       if (args.length === 2) {
-        verifyContractFileCoverage(process.cwd(), manifests);
+        verifyContractFileCoverage(root, manifests);
+      }
+      const reductionPaths = findReductionCertificates(root);
+      const reductions = reductionPaths.map((path) =>
+        readCertificate(path, root),
+      );
+      const frontier = new Set(reductionVerificationFrontier(
+        reductions.map((reduction) => reduction.proof),
+      ));
+      const semanticHistory = new Set(reductionSemanticHistory(
+        reductions.map((reduction) => reduction.proof),
+      ));
+      for (let index = 0; index < reductionPaths.length; index += 1) {
+        if (frontier.has(reductions[index].proof.lifecycleId)) {
+          verifyContractReduction(reductionPaths[index], root);
+        } else if (semanticHistory.has(reductions[index].proof.lifecycleId)) {
+          verifyRetainedReductionSemantics(reductionPaths[index], root);
+        }
       }
       return;
     }
     throw new Error(
-      "usage: verify-contract-obligations.ts --manifest <path> | --all [--require-contract-files]",
+      "usage: verify-contract-obligations.ts --manifest <path> | --reduction <path> | --all [--require-contract-files]",
     );
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
