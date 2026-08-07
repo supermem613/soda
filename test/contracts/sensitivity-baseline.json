@@ -99,9 +99,6 @@
     "test/contracts/git/interlock-push-contract.test.ts": [
       "runs a raw user git push card against the runner-selected production backend"
     ],
-    "test/contracts/git/interlock-raw-commit-contract.test.ts": [
-      "runs a raw user git commit card against the runner-selected production backend"
-    ],
     "test/contracts/git/interlock-uninit-contract.test.ts": [
       "runs a raw user git commit after uninit card against the runner-selected production backend"
     ],

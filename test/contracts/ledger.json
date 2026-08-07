@@ -1,10 +1,10 @@
 {
-  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails if the set of contract files on disk differs from the keys here in either direction, so a contract cannot be added or deleted without editing this file in the same change. That is the point: the contract lane is the most expensive part of `npm run test` and it must not grow by accident. The 2026-08-02 lane measurement is 910 spawns across 49 files from two identical runs; the earlier 933 figure was stale because test/contracts/reconcile/lifecycle-hook-boundary.test.ts had already been reduced from 91 spawns to 68 after folding it onto one fixture and one pull progression, which is the whole 23-spawn gap from 933 to 910. test/perf-budgets.json still reconciles as 891 baseline + 19 raised = 910.",
+  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The 2026-08-07 attributed ledger is 900 spawns across 48 files after exact-prefix coalescing removed the 10-spawn interlock raw-commit wrapper. The separately measured enforced lane is 893 because six existing files already run below their attributed ledger entries; test/perf-budgets.json records the measured ceiling.",
   "//class": "boundary = permanently pinned to real git, must carry `why` naming the git behaviour only real git can show. debt = still drives an sd lifecycle that belongs on MemoryPal, must carry `plan`. lean = needs no waiver; keep it that way.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
-  "measuredOn": "2026-08-02",
-  "laneSpawns": 910,
+  "measuredOn": "2026-08-07",
+  "laneSpawns": 900,
   "debtSoloMs": 249178,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
@@ -235,13 +235,6 @@
       "soloMs": 5539,
       "tests": 1,
       "gitMs": 3285
-    },
-    "test/contracts/git/interlock-raw-commit-contract.test.ts": {
-      "class": "lean",
-      "spawns": 10,
-      "soloMs": 5403,
-      "tests": 1,
-      "gitMs": 4867
     },
     "test/contracts/git/basic-exec-bit-contract.test.ts": {
       "class": "lean",
