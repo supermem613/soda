@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { NormalizedPilotReport } from "../../../scripts/verify-contract-pilot-parity.js";
 import {
   validateContractManifest,
@@ -46,7 +47,7 @@ export interface CaptureInput {
 export interface RunnerReportCapture {
   parent: number;
   descendant: number;
-  tests: string[];
+  tests: number;
   files: string[];
   unrecorded: number;
 }
@@ -105,6 +106,48 @@ export interface ContractReductionCapture {
     survivor: NormalizedPilotReport;
   };
   runner: RunnerReportCapture;
+}
+
+function codeUnitCompare(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function stableJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stableJsonValue(item));
+  }
+  if (value !== null && typeof value === "object") {
+    const object = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(object)
+        .sort(codeUnitCompare)
+        .map((key) => [key, stableJsonValue(object[key])]),
+    );
+  }
+  return value;
+}
+
+/** The sole hash recipe for a reduction certificate. */
+export function hashContractReduction(
+  certificate: ContractReductionCapture,
+): string {
+  const unsigned = {
+    schemaVersion: certificate.schemaVersion,
+    proof: {
+      ...certificate.proof,
+      capture: {
+        ...certificate.proof.capture,
+        sha256: "0".repeat(64),
+      },
+    },
+    inputs: certificate.inputs,
+    contract: certificate.contract,
+    baselines: certificate.baselines,
+    runner: certificate.runner,
+  };
+  return createHash("sha256")
+    .update(JSON.stringify(stableJsonValue(unsigned)))
+    .digest("hex");
 }
 
 /**
@@ -927,23 +970,25 @@ function validateRunner(value: unknown): RunnerReportCapture {
     ["parent", "descendant", "tests", "files", "unrecorded"],
     "runner",
   );
-  const tests = Array.isArray(runner.tests)
-    ? runner.tests.map((item, index) =>
-      safePath(item, `runner.tests[${index}]`),
-    )
-    : fail("REDUCTION_INPUT", "runner.tests must be an array");
   const files = Array.isArray(runner.files)
     ? runner.files.map((item, index) =>
       safePath(item, `runner.files[${index}]`),
     )
     : fail("REDUCTION_INPUT", "runner.files must be an array");
-  if (new Set(tests).size !== tests.length) {
-    return fail("REDUCTION_INPUT", "runner.tests must not contain duplicate paths");
+  const sortedFiles = [...files].sort(codeUnitCompare);
+  if (
+    new Set(files).size !== files.length
+    || files.some((file, index) => file !== sortedFiles[index])
+  ) {
+    return fail(
+      "REDUCTION_INPUT",
+      "runner.files must be unique and sorted by code unit",
+    );
   }
   return {
     parent: nonNegativeInteger(runner.parent, "runner.parent"),
     descendant: nonNegativeInteger(runner.descendant, "runner.descendant"),
-    tests,
+    tests: nonNegativeInteger(runner.tests, "runner.tests"),
     files,
     unrecorded: nonNegativeInteger(runner.unrecorded, "runner.unrecorded"),
   };

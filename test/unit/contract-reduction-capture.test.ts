@@ -180,6 +180,7 @@ describe("contract reduction capture", () => {
       assert.equal(result.contract.id, "removed-contract");
       assert.equal(result.baselines.removed.testCounts.passed, 1);
       assert.equal(result.runner.parent, 0);
+      assert.equal(result.runner.tests, 1);
       assert.equal(result.inputs.manifest.bytes, Buffer.byteLength(
         readFileSync(path.join(root, data.manifest)),
       ));

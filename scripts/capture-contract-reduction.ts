@@ -26,6 +26,7 @@ import {
   validateMappingFile,
   validateNormalizedPilotReport,
   validateContractReduction,
+  hashContractReduction,
   type CaptureInput,
   type ContractReductionCapture,
   type ExactPrefixClaim,
@@ -375,8 +376,8 @@ function runnerCapture(
   return {
     parent,
     descendant,
-    tests: [...names],
-    files: [...names],
+    tests: integer(totals.tests, "runner.totals.tests"),
+    files: [...names].sort(codeUnitCompare),
     unrecorded: parent - recorded,
   };
 }
@@ -587,20 +588,6 @@ function claimFor(
   };
 }
 
-function captureHash(
-  certificate: ContractReductionCapture,
-): string {
-  const unsigned = JSON.parse(JSON.stringify(certificate)) as Record<
-    string,
-    unknown
-  >;
-  delete unsigned.generatedAt;
-  const proof = unsigned.proof as Record<string, unknown>;
-  const capture = proof.capture as Record<string, unknown>;
-  capture.sha256 = "0".repeat(64);
-  return createHash("sha256").update(canonicalJson(unsigned)).digest("hex");
-}
-
 export function captureContractReduction(
   options: CaptureContractReductionOptions,
 ): ContractReductionCapture {
@@ -753,7 +740,7 @@ export function captureContractReduction(
     baselines: { removed, survivor: retained },
     runner,
   } satisfies ContractReductionCapture;
-  certificate.proof.capture.sha256 = captureHash(certificate);
+  certificate.proof.capture.sha256 = hashContractReduction(certificate);
   const validated = validateContractReduction(certificate);
   mkdirSync(path.dirname(output.absolute), { recursive: true });
   try {
