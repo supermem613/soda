@@ -72,20 +72,20 @@ const expectedBlockedRawCommitObligations = [
   "raw-user-git-commit-exits-1",
 ] as const;
 const expectedEvidence = [
-  'ctx.runCommand(["init"])',
-  'ctx.writeFile("README.md", "base\\n")',
-  'ctx.runCommand(["config", "--local", "user.name", "Contract Card"])',
-  'ctx.runCommand(["config", "--local", "user.email", "contract@example.com"])',
-  'ctx.runCommand(["add", "README.md"])',
-  'ctx.runCommand(["commit", "-m", "initial"])',
-  "await initializeOrAdopt(ctx.repoRoot);",
-  'ctx.writeFile("tracked.txt", "changed\\n")',
-  'ctx.runCommand(["add", "tracked.txt"])',
-  "assert.equal(blocked.status, 1",
-  'assert.match(blockedOutput, /raw git commit blocked/i, "the blocked commit should mention the raw commit interlock");',
-  'assert.match(blockedOutput, /sd submit/i, "the blocked commit should point users to sd submit");',
-  "uninstallGitInterlock(ctx.repoRoot);",
-  "assert.equal(result.commands[1].status, 0",
+  "      const init = ctx.runCommand([\"init\"]);",
+  "      ctx.writeFile(\"README.md\", \"base\\n\");",
+  "      const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);",
+  "      const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);",
+  "      const staged = ctx.runCommand([\"add\", \"README.md\"]);",
+  "      const initial = ctx.runCommand([\"commit\", \"-m\", \"initial\"]);",
+  "      await initializeOrAdopt(ctx.repoRoot);",
+  "      ctx.writeFile(\"tracked.txt\", \"changed\\n\");",
+  "      const staged = ctx.runCommand([\"add\", \"tracked.txt\"]);",
+  "      assert.equal(blocked.status, 1, \"the initial raw git commit should be blocked before uninit\");",
+  "      assert.match(blockedOutput, /raw git commit blocked/i, \"the blocked commit should mention the raw commit interlock\");",
+  "      assert.match(blockedOutput, /sd submit/i, \"the blocked commit should point users to sd submit\");",
+  "      uninstallGitInterlock(ctx.repoRoot);",
+  "    assert.equal(result.commands[1].status, 0, \"the raw commit after uninit should succeed\");",
 ] as const;
 
 type SourceRule = {
@@ -202,9 +202,9 @@ function readContractManifests(): InterlockManifestContracts {
 function assertSourceEvidenceMatchesLiveLine(step: ContractManifestStep): void {
   const sourceLines = fs.readFileSync(path.resolve(process.cwd(), step.source.file), "utf8").split(/\r?\n/);
   assert.equal(
-    sourceLines[step.source.line - 1]?.trim(),
+    sourceLines[step.source.line - 1],
     step.source.evidence,
-    `step ${step.id} source line should point to its exact live evidence`,
+    `step ${step.id} source line should equal its exact live evidence`,
   );
 }
 
@@ -327,10 +327,10 @@ describe("uninit manifest wiring oracle", () => {
         `step ${step.id} should name its true provenance file`,
       );
       assertSourceEvidenceMatchesLiveLine(step);
-      assert.match(
+      assert.equal(
         step.source.evidence,
-        new RegExp(expectedEvidence[index].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-        `step ${step.id} should preserve source evidence`,
+        expectedEvidence[index],
+        `step ${step.id} should preserve exact source evidence`,
       );
     });
 
