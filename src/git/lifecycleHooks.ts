@@ -34,6 +34,12 @@ export interface RunLifecycleHookOpts {
 }
 
 let cachedHookShell: string | null | undefined;
+let lifecycleHookProcessObserverForTests: (() => void) | undefined;
+
+/** Test-only observer for verifying that a lifecycle hook process was attempted. */
+export function setLifecycleHookProcessObserverForTests(observer?: () => void): void {
+  lifecycleHookProcessObserverForTests = observer;
+}
 
 /**
  * Lifecycle hooks are shell scripts, and on Windows they must run under the
@@ -133,6 +139,7 @@ export function runLifecycleHook(
   }
 
   const started = performance.now();
+  lifecycleHookProcessObserverForTests?.();
   const result = runHookProcess(hookPath, argv.length > 0 ? argv : [], cwd);
   const stdout = typeof result.stdout === "string" ? result.stdout : "";
   const stderr = typeof result.stderr === "string" ? result.stderr : "";

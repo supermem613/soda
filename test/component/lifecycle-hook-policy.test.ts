@@ -21,6 +21,7 @@ import realFs from "node:fs";
 import { TestRepo } from "./harness.js";
 import { fs } from "../../src/platform/hostFs.js";
 import { resolveRepoHooksPath } from "../../src/platform/proc.js";
+import { setLifecycleHookProcessObserverForTests } from "../../src/git/lifecycleHooks.js";
 
 interface HookEntry {
   hook: string;
@@ -283,6 +284,33 @@ describe("lifecycle hook policy on the pull boundary", () => {
       assert.equal(entry!.skipped, "config");
       assert.equal(markerLines(f.markerPath), 0, "the hook must not have run");
     } finally {
+      destroyPullFixture(f);
+    }
+  });
+
+  it("reports no lifecycle hook for an already-up-to-date pull and does not attempt another hook process", async () => {
+    const f = await createPullFixture();
+    try {
+      let processAttempts = 0;
+      setLifecycleHookProcessObserverForTests(() => {
+        processAttempts += 1;
+      });
+
+      const firstPull = await f.repo.runSd(["pull"]);
+      assert.equal(firstPull.status, 0, firstPull.stdout + firstPull.stderr);
+      assert.equal(processAttempts, 1, "the fast-forward pull must attempt one hook process");
+
+      const secondPull = await f.repo.runSd(["pull"]);
+      assert.equal(secondPull.status, 0, secondPull.stdout + secondPull.stderr);
+      assert.equal(processAttempts, 1, "the up-to-date pull must not attempt another hook process");
+
+      assert.deepStrictEqual(
+        hookEntries(secondPull),
+        [],
+        "an already-up-to-date pull must not report a lifecycle hook entry",
+      );
+    } finally {
+      setLifecycleHookProcessObserverForTests();
       destroyPullFixture(f);
     }
   });

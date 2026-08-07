@@ -1,20 +1,10 @@
 // Route leanness invariant: never statically import from ../commands here. Load
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
+import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
-export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
-  if (remaining[0] === "vdiff" && remaining.includes("--__vdiff-worker")) {
-    const { registerVdiff, VDIFF_HISTORY_TOKEN } = await import("../commands/vdiff.js");
-    // The `...` alias enables the history pane. The worker re-entry carries that
-    // choice through a marker flag, so plain `sd vdiff` stays two-pane while
-    // `sd vdiff ...` restores the commit-history pane after re-entry. -m carries
-    // any non-default depth.
-    const historyMode = remaining.includes("--__vdiff-history");
-    await registerVdiff(globals)(historyMode ? VDIFF_HISTORY_TOKEN : undefined, { internalWorker: true, noWindow: remaining.includes("--no-window"), stream: optionValue(remaining, "--stream"), m: optionValue(remaining, "-m") });
-    return;
-  }
-
+export function buildRouteProgram(globals: SdGlobalOpts): Command {
   const program = createRouteProgram();
 
   program
@@ -78,6 +68,22 @@ export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): P
       return registerApply(globals) as CommandAction;
     }));
 
+  return program;
+}
+
+export async function runCliRoute(globals: SdGlobalOpts, remaining: string[]): Promise<void> {
+  if (remaining[0] === "vdiff" && remaining.includes("--__vdiff-worker")) {
+    const { registerVdiff, VDIFF_HISTORY_TOKEN } = await import("../commands/vdiff.js");
+    // The `...` alias enables the history pane. The worker re-entry carries that
+    // choice through a marker flag, so plain `sd vdiff` stays two-pane while
+    // `sd vdiff ...` restores the commit-history pane after re-entry. -m carries
+    // any non-default depth.
+    const historyMode = remaining.includes("--__vdiff-history");
+    await registerVdiff(globals)(historyMode ? VDIFF_HISTORY_TOKEN : undefined, { internalWorker: true, noWindow: remaining.includes("--no-window"), stream: optionValue(remaining, "--stream"), m: optionValue(remaining, "-m") });
+    return;
+  }
+
+  const program = buildRouteProgram(globals);
   await parseRouteProgram(program, remaining, globals);
 }
 

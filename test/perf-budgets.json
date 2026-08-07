@@ -4,8 +4,9 @@
   "contracts": {
     "//": "Production-PAL contracts are budgeted in git spawns, not wall time: a spawn count is exact and does not move with machine load, so it gates reliably in CI. A spawn is EVERY git process the test file starts, whether soda asked for it or the fixture spawned it directly, because each one is a real process costing roughly 90ms of creation on Windows. The enforced ceiling is laneSpawnBaseline plus the sum of every ceilingRaises entry. laneSpawnBaseline is ABSOLUTE and only ever ratchets DOWN to a freshly measured lane total; it is never edited upward. The lane grows ONLY by appending a ceilingRaises entry, which is a reviewed line item carrying its own spawn count, date, reason and approver. That keeps deliberate new coverage possible while silent accretion stays impossible, because an increase cannot happen without a justification that shows up in the diff. A gate relative to a base revision, by contrast, lets every change add a few percent and permits unbounded accumulation, which is how contracts reached 55% of suite work.",
     "perFileSpawnBudget": 40,
-    "laneSpawnBaseline": 884,
+    "laneSpawnBaseline": 873,
     "//ratchet-2026-08-03": "891 -> 884, a DOWNWARD ratchet to a freshly measured lane total of 903 on 2026-08-03 (the enforced ceiling is 884 baseline + 19 raised). Earned by caching canonical root construction per test-file worker.",
+    "//ratchet-2026-08-06": "884 -> 873, a DOWNWARD ratchet to a freshly measured lane total of 892 on 2026-08-06 (the enforced ceiling is 873 baseline + 19 raised). Earned by reducing lifecycle-hook contract setup and refreshing all 49 per-file spawn counts.",
     "//ratchet-2026-07-31": "946 -> 914, a DOWNWARD ratchet to a freshly measured lane total of 933 (the enforced ceiling is 914 baseline + 19 raised). Earned by folding test/contracts/git/lifecycle-hook-checkout-boundary.test.ts onto a single fixture and stream: 76 spawns -> 44 and 36.1s -> 24.6s solo, proven by alternating same-scope A/B over 3 rounds each with non-overlapping ranges. No contract lost coverage; the two tests became one because a moving switch out and a moving switch back are a single state progression.",
     "ceilingRaises": [
       {
@@ -20,7 +21,7 @@
       "//": "DEBT, not blessing. Each entry is a contract that still drives an sd lifecycle; see test/unit/no-scenario-in-contracts.test.ts for the migration plan per file. Lower each number as the scenario moves to MemoryPal, and delete the entry once it is under perFileSpawnBudget.",
       "//unit-change-2026-07-31": "Every number below was RE-MEASURED, not raised. Until 2026-07-31 a spawn meant a git call soda routed through the test backend, which left fixture-owned git processes uncounted even though each one is a real process of the same cost. The unit is now every git process the test file starts. Nothing about these contracts changed; only what the budget can see did. Old value -> new value: lifecycle-hook-checkout-boundary 61 -> 76, lifecycle-hook-boundary 62 -> 91, batched-attribution 24 -> 24, lifecycle-hook-config-journal 26 -> 36, pack-facet-form 19 -> 25, apply-revert-haverev 38 -> 40, finish-blob-guarantee 52 -> 60, materialize-eol 12 -> 16, haverev-recorded-forms 33 -> 37, and phantom-dirty-fast-forward is new at 51 because its fixture cost was previously invisible. The lane baseline moved 683 -> 946 for the same reason. Do NOT read this as headroom: the direction of travel is still down, and a genuinely new spawn still needs a ceilingRaises entry.",
       "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": 44,
-      "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": 68,
+      "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": 57,
       "test/contracts/diff/batched-attribution.test.ts": 24,
       "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": 36,
       "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": 51,
