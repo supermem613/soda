@@ -9,7 +9,8 @@ import { getActivePerf } from "../platform/perf.js";
 import { findRepoRoot, isWorkspaceInitialized, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { mainGitDir, readHeadDirect, worktreeName } from "../git/head.js";
-import { originUrl, phantomEditPaths, repositoryFromRemoteUrl, revListCount, caseCollidingEntries, dirtyCollisionVariant } from "../git/plumbing.js";
+import { originUrl, phantomEditPathsFromStatus, repositoryFromRemoteUrl, revListCount, caseCollidingEntries, dirtyCollisionVariant } from "../git/plumbing.js";
+import type { StatusV2EditMetadata } from "../git/plumbing.js";
 import type { CaseCollision } from "../git/caseCollision.js";
 import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
@@ -722,6 +723,7 @@ async function readStatusGitState(repoRoot: string, pending: PendingState, optio
   let behind = 0;
   const changedPaths = new Set<string>();
   const discovered = new Map<string, StatusFile>();
+  const discoveredEditMetadata = new Map<string, StatusV2EditMetadata>();
   const isWin32 = process.platform === "win32";
   // Summary mode counts as the git stream flows and never materializes the
   // per-path discovered map, so peak memory stays flat as the untracked count
@@ -732,6 +734,7 @@ async function readStatusGitState(repoRoot: string, pending: PendingState, optio
   let summaryAdded = 0;
   let summaryDeleted = 0;
   const summaryEditKeys = new Map<string, string>();
+  const summaryEditMetadata = new Map<string, StatusV2EditMetadata>();
   const summaryPendingSeen = new Set<string>();
 
   // The freshness token stays sha256 over JSON.stringify({ stdout: <whole git
@@ -765,19 +768,21 @@ async function readStatusGitState(repoRoot: string, pending: PendingState, optio
     if (rel === ".sd" || rel.startsWith(".sd/")) {
       return;
     }
+    const metadata: StatusV2EditMetadata = { ...parsed, path: rel };
     const key = discoveredEntryKey(rel, isWin32);
+    const action = classifyStatusAction(parsed.xy);
     if (summary) {
       if (alreadyOpened.has(key)) {
         summaryPendingSeen.add(key);
         return;
       }
-      const action = classifyStatusAction(parsed.xy);
       if (action === "add") {
         summaryAdded += 1;
       } else if (action === "delete") {
         summaryDeleted += 1;
       } else {
         summaryEditKeys.set(key, rel);
+        summaryEditMetadata.set(key, metadata);
       }
       return;
     }
@@ -794,6 +799,9 @@ async function readStatusGitState(repoRoot: string, pending: PendingState, optio
     };
     const prev = discovered.get(key);
     discovered.set(key, prev ? mergeStatusActions(repoRoot, rel, prev, next) : next);
+    if (action === "edit") {
+      discoveredEditMetadata.set(key, metadata);
+    }
   };
 
   // Entries are NUL-separated and a chunk boundary lands anywhere, so a partial
@@ -835,18 +843,23 @@ async function readStatusGitState(repoRoot: string, pending: PendingState, optio
   const editEntries = summary ? [] : [...discovered.entries()].filter(([, f]) => f.action === "edit");
   if (summary) {
     if (summaryEditKeys.size > 0) {
-      const phantoms = phantomEditPaths(repoRoot, [...summaryEditKeys.values()]);
+      const phantoms = phantomEditPathsFromStatus(repoRoot, [...summaryEditMetadata.values()]);
       for (const [key, rel] of [...summaryEditKeys]) {
         if (phantoms.has(rel)) {
           summaryEditKeys.delete(key);
+          summaryEditMetadata.delete(key);
         }
       }
     }
   } else if (editEntries.length > 0) {
-    const phantoms = phantomEditPaths(repoRoot, editEntries.map(([, f]) => f.path));
+    const phantoms = phantomEditPathsFromStatus(repoRoot, editEntries.map(([key, f]) => discoveredEditMetadata.get(key) ?? {
+      path: f.path,
+      xy: ".M",
+    }));
     for (const [key, f] of editEntries) {
       if (phantoms.has(f.path)) {
         discovered.delete(key);
+        discoveredEditMetadata.delete(key);
       }
     }
   }
@@ -907,7 +920,7 @@ function mergeStatusActions(repoRoot: string, rel: string, prev: StatusFile, nex
   };
 }
 
-function parseStatusV2Entry(entry: string): { xy: string; path: string } | null {
+function parseStatusV2Entry(entry: string): StatusV2EditMetadata | null {
   if (entry.startsWith("? ")) {
     return { xy: "??", path: entry.slice(2) };
   }
@@ -916,7 +929,15 @@ function parseStatusV2Entry(entry: string): { xy: string; path: string } | null 
     if (parts.length < 9) {
       return null;
     }
-    return { xy: parts[1] ?? "", path: parts.slice(8).join(" ") };
+    return {
+      xy: parts[1] ?? "",
+      mH: parts[3],
+      mI: parts[4],
+      mW: parts[5],
+      hH: parts[6],
+      hI: parts[7],
+      path: parts.slice(8).join(" "),
+    };
   }
   return null;
 }

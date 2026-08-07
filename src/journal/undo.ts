@@ -602,7 +602,7 @@ export function writeUndoSnapshot(
     const dest = path.join(file, ...entry.name.split("/"));
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     try {
-      fs.copyFileSync(entry.sourcePath, dest);
+      fs.copyFileSync(entry.sourcePath, dest, fs.constants.COPYFILE_FICLONE);
     } catch (err) {
       // A transient present at enumeration can be renamed away by an atomic
       // write before this copy runs. That vanished sidecar is not undo
