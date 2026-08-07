@@ -432,7 +432,7 @@
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
             "line": 459,
-            "evidence": "const init = ctx.runCommand([\"init\"]);"
+            "evidence": "    const init = ctx.runCommand([\"init\"]);"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -456,7 +456,7 @@
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
             "line": 463,
-            "evidence": "ctx.writeFile(\"README.md\", \"base\\n\");"
+            "evidence": "    ctx.writeFile(\"README.md\", \"base\\n\");"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -485,7 +485,7 @@
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
             "line": 466,
-            "evidence": "const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
+            "evidence": "    const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -519,7 +519,7 @@
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
             "line": 470,
-            "evidence": "const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
+            "evidence": "    const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -553,7 +553,7 @@
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
             "line": 474,
-            "evidence": "const staged = ctx.runCommand([\"add\", \"README.md\"]);"
+            "evidence": "    const staged = ctx.runCommand([\"add\", \"README.md\"]);"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -585,7 +585,7 @@
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
             "line": 478,
-            "evidence": "const initial = ctx.runCommand([\"commit\", \"-m\", \"initial\"]);"
+            "evidence": "    const initial = ctx.runCommand([\"commit\", \"-m\", \"initial\"]);"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -618,7 +618,7 @@
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
             "line": 482,
-            "evidence": "await initializeOrAdopt(ctx.repoRoot);"
+            "evidence": "    await initializeOrAdopt(ctx.repoRoot);"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -649,7 +649,7 @@
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
             "line": 485,
-            "evidence": "ctx.writeFile(\"tracked.txt\", \"changed\\n\");"
+            "evidence": "    ctx.writeFile(\"tracked.txt\", \"changed\\n\");"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -678,7 +678,7 @@
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
             "line": 488,
-            "evidence": "const staged = ctx.runCommand([\"add\", \"tracked.txt\"]);"
+            "evidence": "    const staged = ctx.runCommand([\"add\", \"tracked.txt\"]);"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -710,7 +710,7 @@
           "source": {
             "file": "test/contracts/git/interlock-raw-commit-contract.test.ts",
             "line": 18,
-            "evidence": "assert.equal(commitCommand.status, 1, \"the blocked commit should fail\");"
+            "evidence": "    assert.equal(commitCommand.status, 1, \"the blocked commit should fail\");"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -746,7 +746,7 @@
           "source": {
             "file": "test/contracts/git/interlock-raw-commit-contract.test.ts",
             "line": 20,
-            "evidence": "assert.match(output, /raw git commit blocked/i, \"the blocked commit should mention the raw commit interlock\");"
+            "evidence": "    assert.match(output, /raw git commit blocked/i, \"the blocked commit should mention the raw commit interlock\");"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
@@ -772,7 +772,7 @@
           "source": {
             "file": "test/contracts/git/interlock-raw-commit-contract.test.ts",
             "line": 21,
-            "evidence": "assert.match(output, /sd submit/i, \"the blocked commit should point users to sd submit\");"
+            "evidence": "    assert.match(output, /sd submit/i, \"the blocked commit should point users to sd submit\");"
           },
           "fixtureId": "raw-user-git-commit-is-blocked-after-sd-init",
           "parameters": [
