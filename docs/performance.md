@@ -209,12 +209,37 @@ Reduction verification has two states:
   source anchors for removed and survivor steps, and runner bindings against the
   live pre ledger.
 - **Post state**: the live manifest ids equal `proof.afterIds`, the removed
-  contract id is absent, and the survivor id remains. The verifier compares the
-  captured removed contract to the live survivor for mapped semantics, checks
-  only live retained source anchors, rechecks both retained baseline files, and
-  requires the live ledger and performance files to equal the explicit post
-  targets. It does not require the removed source file or transient runner
-  report to still exist.
+  contract id is absent, and the survivor id remains. The verifier applies the
+  field-specific reduction algebra below, checks only live retained source
+  anchors, rechecks both retained baseline files, and requires the live ledger
+  and performance files to equal the explicit post targets. It does not require
+  the removed source file or transient runner report to still exist.
+
+Mapped step fields have separate proof rules:
+
+- `category` and `parameters` must be identical on the sealed removed step and
+  the live survivor step.
+- `source` is not compared across contracts. The live survivor source must
+  retain its captured survivor file, line, and evidence, and every live anchor
+  is checked against that source line. In post or historical verification, the
+  removed anchor is sealed in the certificate.
+- `fixtureId` is not compared across contracts, but the live survivor must
+  retain its captured survivor fixture identity.
+- In post and historical states, `dependsOn` must equal the stable union of the
+  captured survivor dependencies and the removed dependencies transformed
+  through the total injective `proof.stepMappings` id map. Comparison uses
+  canonical set equality.
+- In post and historical states, `facets` and `obligations` must equal the stable
+  code-unit-sorted union of the captured survivor values and the sealed removed
+  values. The verifier rejects both lost values and fabricated values.
+- `exactMappings` additionally require equal category and parameters plus
+  canonical facet and obligation equality between the sealed removed step and
+  the captured survivor step. Source and fixture identity remain bound to the
+  captured survivor by their field-specific rules.
+
+`proof.aliasMappings` remains only for genuine human-reviewed semantic
+exceptions. The schema only permits aliases for `facets` and `obligations`.
+Mechanical reductions that fit the rules above must use `aliasMappings: []`.
 
 Lifecycle fields (`lifecycleId`, `predecessors`, and `supersedes`) are checked
 across every discovered certificate. Ids must be unique, relations must point to

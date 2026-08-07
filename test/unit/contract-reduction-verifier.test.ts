@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
@@ -121,6 +121,12 @@ function makeFixture(): Fixture {
       step("removed-step-2", "shared.test.ts", "shared source"),
     ],
   };
+  removed.steps[0].fixtureId = "removed-fixture";
+  removed.steps[0].facets = ["removed-facet"];
+  removed.steps[0].obligations = ["removed-obligation"];
+  removed.steps[1].dependsOn = ["removed-step-1"];
+  removed.steps[1].facets = ["removed-second-facet"];
+  removed.steps[1].obligations = ["removed-second-obligation"];
   const survivor = {
     id: "survivor-contract",
     source: { file: "survivor.test.ts", test: "survivor" },
@@ -130,6 +136,12 @@ function makeFixture(): Fixture {
       step("survivor-extra", "survivor.test.ts", "survivor source"),
     ],
   };
+  survivor.steps[0].fixtureId = "survivor-fixture";
+  survivor.steps[0].facets = ["survivor-facet"];
+  survivor.steps[0].obligations = ["survivor-obligation"];
+  survivor.steps[1].dependsOn = ["survivor-step-1"];
+  survivor.steps[1].facets = ["survivor-second-facet"];
+  survivor.steps[1].obligations = ["survivor-second-obligation"];
   const other = {
     id: "other-contract",
     source: { file: "other.test.ts", test: "other" },
@@ -186,16 +198,8 @@ function makeFixture(): Fixture {
       { removed: "removed-step-1", survivor: "survivor-step-1" },
       { removed: "removed-step-2", survivor: "survivor-step-2" },
     ],
-    exactMappings: [
-      { removed: "removed-step-2", survivor: "survivor-step-2" },
-    ],
-    aliasMappings: [{
-      removed: "removed-step-1",
-      survivor: "survivor-step-1",
-      field: "source",
-      rationale: "The survivor is the reviewed source anchor.",
-      reviewed: "human-reviewed",
-    }],
+    exactMappings: [],
+    aliasMappings: [],
     ledgerPath: "ledger.json",
     ledgerDelta: -2,
     perfPath: "perf.json",
@@ -293,6 +297,22 @@ function transitionToPostState(fixture: Fixture): void {
   const manifest = JSON.parse(
     fixture.certificate.inputs.manifest.raw,
   ) as ContractManifest;
+  const removed = manifest.contracts.find(
+    (contract) => contract.id === fixture.certificate.proof.removedContractId,
+  );
+  const survivor = manifest.contracts.find(
+    (contract) => contract.id === fixture.certificate.proof.survivorContractId,
+  );
+  assert.ok(removed, "removed fixture contract should exist before post transition");
+  assert.ok(survivor, "survivor fixture contract should exist before post transition");
+  for (const mapping of fixture.certificate.proof.stepMappings) {
+    const removedStep = removed.steps.find((step) => step.id === mapping.removed);
+    const survivorStep = survivor.steps.find((step) => step.id === mapping.survivor);
+    assert.ok(removedStep, `removed fixture step ${mapping.removed} should exist`);
+    assert.ok(survivorStep, `survivor fixture step ${mapping.survivor} should exist`);
+    survivorStep.facets = [...new Set([...survivorStep.facets, ...removedStep.facets])].sort();
+    survivorStep.obligations = [...new Set([...survivorStep.obligations, ...removedStep.obligations])].sort();
+  }
   manifest.contracts = manifest.contracts.filter(
     (contract) => contract.id !== fixture.certificate.proof.removedContractId,
   );
@@ -312,6 +332,15 @@ function transitionToPostState(fixture: Fixture): void {
     },
   });
   rmSync(join(fixture.root, "removed.test.ts"), { force: true });
+}
+
+function readLiveManifest(fixture: Fixture): ContractManifest {
+  return JSON.parse(
+    readFileSync(
+      join(fixture.root, fixture.certificate.inputs.manifest.path),
+      "utf8",
+    ),
+  ) as ContractManifest;
 }
 
 function writeDiscoveredCertificate(fixture: Fixture): string {
@@ -510,11 +539,7 @@ describe("generic contract reduction verifier", () => {
 
   for (const [field, value] of [
     ["category", "setup"],
-    ["fixtureId", "fixture-changed"],
     ["parameters", [{ name: "changed", role: "semantic", value: "same" }]],
-    ["facets", ["changed-facet"]],
-    ["obligations", ["changed-obligation"]],
-    ["dependsOn", ["survivor-step-2"]],
   ] as const) {
     it(`checks semantic ${field}`, () => {
       expectFailure(`REDUCTION_VERIFY_SEMANTIC_${field.toUpperCase()}`, (fixture, certificate) => {
@@ -526,42 +551,196 @@ describe("generic contract reduction verifier", () => {
     });
   }
 
-  it("checks semantic source, alias review, alias rationale, and exact inclusion", () => {
-    expectFailure("REDUCTION_VERIFY_SEMANTIC_SOURCE", (_, certificate) => {
-      certificate.proof.aliasMappings[0].field = "category";
-    });
-    expectFailure("REDUCTION_VERIFY_ALIAS", (_, certificate) => {
-      certificate.proof.aliasMappings[0].survivor = "survivor-extra";
-    });
-    expectFailure("REDUCTION_VERIFY_ALIAS", (_, certificate) => {
-      certificate.proof.aliasMappings.push(
-        clone(certificate.proof.aliasMappings[0]),
-      );
-    });
-    expectFailure("REDUCTION_INPUT", (_, certificate) => {
-      Object.assign(certificate.proof.aliasMappings[0], { reviewed: "not-reviewed" });
-    });
-    expectFailure("REDUCTION_INPUT", (_, certificate) => {
-      certificate.proof.aliasMappings[0].rationale = "";
-    });
-    expectFailure("REDUCTION_INPUT", (_, certificate) => {
-      certificate.proof.exactMappings[0].survivor = "survivor-extra";
-    });
+  it("binds source relocation and fixture identity to the captured survivor", () => {
+    const sourceFixture = makeFixture();
+    transitionToPostState(sourceFixture);
+    const sourceManifest = JSON.parse(
+      sourceFixture.certificate.inputs.manifest.raw,
+    ) as ContractManifest;
+    sourceManifest.contracts = sourceManifest.contracts.filter(
+      (contract) => contract.id !== sourceFixture.certificate.proof.removedContractId,
+    );
+    sourceManifest.contracts[0].steps[0].source = {
+      file: "other.test.ts",
+      line: 1,
+      evidence: "other source",
+    };
+    sourceFixture.write(
+      sourceFixture.certificate.inputs.manifest.path,
+      json(sourceManifest),
+    );
+    assert.throws(
+      () => verifyContractReduction("certificate.json", sourceFixture.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_SEMANTIC_SOURCE",
+    );
+
+    const fixtureFixture = makeFixture();
+    transitionToPostState(fixtureFixture);
+    const fixtureManifest = JSON.parse(
+      fixtureFixture.certificate.inputs.manifest.raw,
+    ) as ContractManifest;
+    fixtureManifest.contracts = fixtureManifest.contracts.filter(
+      (contract) => contract.id !== fixtureFixture.certificate.proof.removedContractId,
+    );
+    fixtureManifest.contracts[0].steps[0].fixtureId = "relocated-fixture";
+    fixtureFixture.write(
+      fixtureFixture.certificate.inputs.manifest.path,
+      json(fixtureManifest),
+    );
+    assert.throws(
+      () => verifyContractReduction("certificate.json", fixtureFixture.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_SEMANTIC_FIXTUREID",
+    );
   });
 
-  it("checks a live exact mapping after alias exemptions", () => {
-    expectFailure("REDUCTION_VERIFY_EXACT_MAPPING", (fixture, certificate) => {
-      const manifest = JSON.parse(certificate.inputs.manifest.raw) as ContractManifest;
-      manifest.contracts[1].steps[1].category = "setup";
-      replaceInput(fixture, certificate, "manifest", manifest);
+  it("checks alias review, alias rationale, and exact inclusion", () => {
+    expectFailure("REDUCTION_VERIFY_ALIAS", (_, certificate) => {
       certificate.proof.aliasMappings.push({
-        removed: "removed-step-2",
-        survivor: "survivor-step-2",
-        field: "category",
-        rationale: "The exact mapping is reviewed against the current contract.",
+        removed: "removed-step-1",
+        survivor: "survivor-extra",
+        field: "facets",
+        rationale: "The survivor is the reviewed source anchor.",
         reviewed: "human-reviewed",
       });
     });
+    expectFailure("REDUCTION_VERIFY_ALIAS", (_, certificate) => {
+      const alias = {
+        removed: "removed-step-1",
+        survivor: "survivor-step-1",
+        field: "facets" as const,
+        rationale: "The survivor facet is a reviewed alias.",
+        reviewed: "human-reviewed" as const,
+      };
+      certificate.proof.aliasMappings.push(alias, clone(alias));
+    });
+    expectFailure("REDUCTION_INPUT", (_, certificate) => {
+      certificate.proof.aliasMappings.push({
+        removed: "removed-step-1",
+        survivor: "survivor-step-1",
+        field: "facets",
+        rationale: "The survivor facet is a reviewed alias.",
+        reviewed: "not-reviewed" as never,
+      });
+    });
+    expectFailure("REDUCTION_INPUT", (_, certificate) => {
+      certificate.proof.aliasMappings.push({
+        removed: "removed-step-1",
+        survivor: "survivor-step-1",
+        field: "facets",
+        rationale: "",
+        reviewed: "human-reviewed",
+      });
+    });
+    expectFailure("REDUCTION_INPUT", (_, certificate) => {
+      certificate.proof.aliasMappings.push({
+        removed: "removed-step-1",
+        survivor: "survivor-step-1",
+        field: "source" as never,
+        rationale: "Source is not aliasable.",
+        reviewed: "human-reviewed",
+      });
+    });
+    expectFailure("REDUCTION_INPUT", (_, certificate) => {
+      certificate.proof.aliasMappings.push({
+        removed: "removed-step-1",
+        survivor: "survivor-step-1",
+        field: "fixtureId" as never,
+        rationale: "Fixture ids are not aliasable.",
+        reviewed: "human-reviewed",
+      });
+    });
+    expectFailure("REDUCTION_INPUT", (_, certificate) => {
+      certificate.proof.aliasMappings.push({
+        removed: "removed-step-1",
+        survivor: "survivor-step-1",
+        field: "dependsOn" as never,
+        rationale: "Dependencies are not aliasable.",
+        reviewed: "human-reviewed",
+      });
+    });
+    expectFailure("REDUCTION_INPUT", (_, certificate) => {
+      certificate.proof.exactMappings.push({ removed: "removed-step-1", survivor: "survivor-extra" });
+    });
+  });
+
+  it("checks a live exact mapping", () => {
+    const fixture = makeFixture();
+    const certificate = fixture.certificate;
+    certificate.proof.exactMappings.push({
+      removed: "removed-step-2",
+      survivor: "survivor-step-2",
+    });
+    const manifest = JSON.parse(certificate.inputs.manifest.raw) as ContractManifest;
+    manifest.contracts[0].steps[1].facets = clone(
+      manifest.contracts[1].steps[1].facets,
+    );
+    manifest.contracts[0].steps[1].obligations = clone(
+      manifest.contracts[1].steps[1].obligations,
+    );
+    certificate.contract.steps[1] = clone(manifest.contracts[0].steps[1]);
+    replaceInput(fixture, certificate, "manifest", manifest);
+    recompute(certificate);
+    writeCertificate(fixture, certificate);
+    assert.doesNotThrow(() =>
+      verifyContractReduction("certificate.json", fixture.root)
+    );
+    transitionToPostState(fixture);
+    assert.doesNotThrow(() =>
+      verifyContractReduction("certificate.json", fixture.root)
+    );
+
+    expectFailure("REDUCTION_VERIFY_EXACT_MAPPING", (fixture, certificate) => {
+      certificate.proof.exactMappings.push({
+        removed: "removed-step-2",
+        survivor: "survivor-step-2",
+      });
+      const manifest = JSON.parse(certificate.inputs.manifest.raw) as ContractManifest;
+      manifest.contracts[0].steps[1].obligations = clone(
+        manifest.contracts[1].steps[1].obligations,
+      );
+      manifest.contracts[0].steps[1].facets = ["exact-only"];
+      certificate.contract.steps[1] = clone(manifest.contracts[0].steps[1]);
+      replaceInput(fixture, certificate, "manifest", manifest);
+    });
+  });
+
+  it("checks mapped dependency equality and rejects dependency drift", () => {
+    const missing = makeFixture();
+    transitionToPostState(missing);
+    const missingManifest = readLiveManifest(missing);
+    missingManifest.contracts[0].steps[1].dependsOn = [];
+    missing.write(
+      missing.certificate.inputs.manifest.path,
+      json(missingManifest),
+    );
+    assert.throws(
+      () => verifyContractReduction("certificate.json", missing.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_SEMANTIC_DEPENDSON",
+    );
+
+    const fabricated = makeFixture();
+    transitionToPostState(fabricated);
+    const fabricatedManifest = readLiveManifest(fabricated);
+    fabricatedManifest.contracts[0].steps[1].dependsOn = [
+      "survivor-step-1",
+      "survivor-extra",
+    ];
+    fabricated.write(
+      fabricated.certificate.inputs.manifest.path,
+      json(fabricatedManifest),
+    );
+    assert.throws(
+      () => verifyContractReduction("certificate.json", fabricated.root),
+      (error: unknown) =>
+        error instanceof ContractReductionVerificationError
+        && error.code === "REDUCTION_VERIFY_SEMANTIC_DEPENDSON",
+    );
   });
 
   it("checks source EOF and changed source line identity", () => {
@@ -685,12 +864,7 @@ describe("generic contract reduction verifier", () => {
   it("rejects post-reduction manifest, semantic, ledger, and runner mutations", () => {
     const fixture = makeFixture();
     transitionToPostState(fixture);
-    const manifest = JSON.parse(
-      fixture.certificate.inputs.manifest.raw,
-    ) as ContractManifest;
-    manifest.contracts = manifest.contracts.filter(
-      (contract) => contract.id !== fixture.certificate.proof.removedContractId,
-    );
+    const manifest = readLiveManifest(fixture);
     manifest.contracts[0].steps[0].category = "setup";
     fixture.write(fixture.certificate.inputs.manifest.path, json(manifest));
     assert.throws(
@@ -702,12 +876,7 @@ describe("generic contract reduction verifier", () => {
 
     const extraFixture = makeFixture();
     transitionToPostState(extraFixture);
-    const extraManifest = JSON.parse(
-      extraFixture.certificate.inputs.manifest.raw,
-    ) as ContractManifest;
-    extraManifest.contracts = extraManifest.contracts.filter(
-      (contract) => contract.id !== extraFixture.certificate.proof.removedContractId,
-    );
+    const extraManifest = readLiveManifest(extraFixture);
     extraManifest.contracts[0].steps[2].obligations = ["changed-extra"];
     extraFixture.write(
       extraFixture.certificate.inputs.manifest.path,
@@ -722,12 +891,7 @@ describe("generic contract reduction verifier", () => {
 
     const addedStepFixture = makeFixture();
     transitionToPostState(addedStepFixture);
-    const addedStepManifest = JSON.parse(
-      addedStepFixture.certificate.inputs.manifest.raw,
-    ) as ContractManifest;
-    addedStepManifest.contracts = addedStepManifest.contracts.filter(
-      (contract) => contract.id !== addedStepFixture.certificate.proof.removedContractId,
-    );
+    const addedStepManifest = readLiveManifest(addedStepFixture);
     addedStepManifest.contracts[0].steps.push(
       step("unexpected-step", "survivor.test.ts", "survivor source"),
     );
@@ -741,6 +905,41 @@ describe("generic contract reduction verifier", () => {
         error instanceof ContractReductionVerificationError
         && error.code === "REDUCTION_VERIFY_SURVIVOR_EXTRA",
     );
+
+    for (const [field, value] of [
+      ["facets", ["survivor-facet"]],
+      ["obligations", ["survivor-obligation"]],
+    ] as const) {
+      const lossFixture = makeFixture();
+      transitionToPostState(lossFixture);
+      const lossManifest = readLiveManifest(lossFixture);
+      Object.assign(lossManifest.contracts[0].steps[0], { [field]: clone(value) });
+      lossFixture.write(
+        lossFixture.certificate.inputs.manifest.path,
+        json(lossManifest),
+      );
+      assert.throws(
+        () => verifyContractReduction("certificate.json", lossFixture.root),
+        (error: unknown) =>
+          error instanceof ContractReductionVerificationError
+          && error.code === `REDUCTION_VERIFY_SEMANTIC_${field.toUpperCase()}`,
+      );
+
+      const fabricationFixture = makeFixture();
+      transitionToPostState(fabricationFixture);
+      const fabricationManifest = readLiveManifest(fabricationFixture);
+      fabricationManifest.contracts[0].steps[0][field].push(`fabricated-${field}`);
+      fabricationFixture.write(
+        fabricationFixture.certificate.inputs.manifest.path,
+        json(fabricationManifest),
+      );
+      assert.throws(
+        () => verifyContractReduction("certificate.json", fabricationFixture.root),
+        (error: unknown) =>
+          error instanceof ContractReductionVerificationError
+          && error.code === `REDUCTION_VERIFY_SEMANTIC_${field.toUpperCase()}`,
+      );
+    }
 
     const postFixture = makeFixture();
     transitionToPostState(postFixture);
@@ -802,9 +1001,7 @@ describe("generic contract reduction verifier", () => {
 
     const manifestFixture = makeFixture();
     transitionToPostState(manifestFixture);
-    const badManifest = JSON.parse(
-      manifestFixture.certificate.inputs.manifest.raw,
-    ) as ContractManifest;
+    const badManifest = readLiveManifest(manifestFixture);
     badManifest.contracts = badManifest.contracts.filter(
       (contract) => contract.id !== manifestFixture.certificate.proof.survivorContractId,
     );

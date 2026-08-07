@@ -12,15 +12,11 @@ export const ALIAS_REVIEW = "human-reviewed" as const;
 
 /**
  * These are the only manifest-step properties whose values can be declared as
- * aliases.  Ids are mapped by stepMappings and are deliberately not aliases.
+ * aliases. Ids are mapped by stepMappings, and mechanical transfers have
+ * field-specific proof rules instead of human-reviewed aliases.
  */
 export const REDUCTION_ALIAS_FIELDS = [
-  "category",
-  "source",
-  "fixtureId",
-  "parameters",
   "facets",
-  "dependsOn",
   "obligations",
 ] as const;
 

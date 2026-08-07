@@ -256,6 +256,41 @@ function semanticFailureCode(field: SemanticField): string {
   return `REDUCTION_VERIFY_SEMANTIC_${field.toUpperCase()}`;
 }
 
+function canonicalStringSet(values: readonly string[]): string[] {
+  return [...new Set(values)].sort();
+}
+
+function sameCanonicalStringSet(left: readonly string[], right: readonly string[]): boolean {
+  return sameJson(canonicalStringSet(left), canonicalStringSet(right));
+}
+
+function mappedDependencies(
+  removedStep: ContractManifestStep,
+  mappingByRemoved: ReadonlyMap<string, string>,
+): string[] {
+  return canonicalStringSet(removedStep.dependsOn.map((dependency) => {
+    const mapped = mappingByRemoved.get(dependency);
+    if (!mapped) {
+      return fail(
+        "REDUCTION_VERIFY_SEMANTIC_DEPENDSON",
+        `${removedStep.id} depends on unmapped removed step ${dependency}`,
+      );
+    }
+    return mapped;
+  }));
+}
+
+function unionSemanticSet(
+  capturedSurvivorStep: ContractManifestStep,
+  removedStep: ContractManifestStep,
+  field: "facets" | "obligations",
+): string[] {
+  return canonicalStringSet([
+    ...capturedSurvivorStep[field],
+    ...removedStep[field],
+  ]);
+}
+
 function verifySourceAnchor(
   step: ContractManifestStep,
   root: string,
@@ -310,7 +345,7 @@ function verifyMappings(
   survivor: ContractManifest["contracts"][number],
   capturedSurvivor: ContractManifest["contracts"][number],
   root: string,
-  verifyRemovedSourceAnchors: boolean,
+  state: "pre" | "post" | "historical",
 ): void {
   const mappingByRemoved = new Map<string, string>();
   for (const mapping of certificate.proof.stepMappings) {
@@ -337,7 +372,7 @@ function verifyMappings(
     aliases.set(pair, fields);
   }
 
-  const liveAnchoredSteps = verifyRemovedSourceAnchors
+  const liveAnchoredSteps = state === "pre"
     ? [...removed.steps, ...survivor.steps]
     : survivor.steps;
   for (const step of liveAnchoredSteps) {
@@ -370,13 +405,72 @@ function verifyMappings(
   for (const mapping of certificate.proof.stepMappings) {
     const removedStep = removed.steps.find((step) => step.id === mapping.removed);
     const survivorStep = survivor.steps.find((step) => step.id === mapping.survivor);
+    const capturedSurvivorStep = capturedSurvivor.steps.find(
+      (step) => step.id === mapping.survivor,
+    );
+    if (!removedStep || !survivorStep || !capturedSurvivorStep) {
+      return fail(
+        "REDUCTION_VERIFY_MAPPING",
+        `${mapping.removed} -> ${mapping.survivor} must bind to removed, survivor, and captured survivor steps`,
+      );
+    }
+    if (!sameJson(survivorStep.source, capturedSurvivorStep.source)) {
+      return fail(
+        "REDUCTION_VERIFY_SEMANTIC_SOURCE",
+        `source for ${mapping.survivor} must retain its captured survivor anchor`,
+      );
+    }
+    if (survivorStep.fixtureId !== capturedSurvivorStep.fixtureId) {
+      return fail(
+        "REDUCTION_VERIFY_SEMANTIC_FIXTUREID",
+        `fixtureId for ${mapping.survivor} must retain its captured survivor identity`,
+      );
+    }
     const exempt = aliases.get(mappingKey(mapping.removed, mapping.survivor))
       ?? new Set<SemanticField>();
+    const fieldsWithMechanicalRules = new Set<SemanticField>([
+      "source",
+      "fixtureId",
+      "dependsOn",
+      "facets",
+      "obligations",
+    ]);
     for (const field of SEMANTIC_FIELDS) {
-      if (!sameJson(stepField(removedStep!, field), stepField(survivorStep!, field)) && !exempt.has(field)) {
+      if (fieldsWithMechanicalRules.has(field)) {
+        continue;
+      }
+      if (!sameJson(stepField(removedStep, field), stepField(survivorStep, field))) {
         return fail(
           semanticFailureCode(field),
           `${field} differs for ${mapping.removed} -> ${mapping.survivor}`,
+        );
+      }
+    }
+    if (
+      state !== "pre"
+      && !sameCanonicalStringSet(
+        survivorStep.dependsOn,
+        [
+          ...capturedSurvivorStep.dependsOn,
+          ...mappedDependencies(removedStep, mappingByRemoved),
+        ],
+      )
+    ) {
+      return fail(
+        "REDUCTION_VERIFY_SEMANTIC_DEPENDSON",
+        `dependsOn for ${mapping.removed} -> ${mapping.survivor} must equal the captured survivor dependencies plus removed dependencies transformed through proof.stepMappings`,
+      );
+    }
+    for (const field of ["facets", "obligations"] as const) {
+      if (
+        state !== "pre"
+        &&
+        !sameJson(survivorStep[field], unionSemanticSet(capturedSurvivorStep, removedStep, field))
+        && !exempt.has(field)
+      ) {
+        return fail(
+          semanticFailureCode(field),
+          `${field} for ${mapping.removed} -> ${mapping.survivor} must equal the stable union of captured survivor and sealed removed values`,
         );
       }
     }
@@ -385,10 +479,18 @@ function verifyMappings(
   for (const exact of certificate.proof.exactMappings) {
     const removedStep = removed.steps.find((step) => step.id === exact.removed)!;
     const survivorStep = survivor.steps.find((step) => step.id === exact.survivor)!;
-    if (SEMANTIC_FIELDS.some((field) => !sameJson(
-      stepField(removedStep, field),
-      stepField(survivorStep, field),
-    ))) {
+    const capturedSurvivorStep = capturedSurvivor.steps.find(
+      (step) => step.id === exact.survivor,
+    )!;
+    if (
+      !sameJson(removedStep.category, survivorStep.category)
+      || !sameJson(removedStep.parameters, survivorStep.parameters)
+      || !sameCanonicalStringSet(removedStep.facets, capturedSurvivorStep.facets)
+      || !sameCanonicalStringSet(
+        removedStep.obligations,
+        capturedSurvivorStep.obligations,
+      )
+    ) {
       return fail(
         "REDUCTION_VERIFY_EXACT_MAPPING",
         "exactMappings must be machine-equal semantic mappings",
@@ -898,7 +1000,7 @@ export function verifyRetainedReductionSemantics(
     liveSurvivor,
     capturedSurvivor,
     root,
-    false,
+    "historical",
   );
 }
 
@@ -1031,7 +1133,7 @@ export function verifyContractReduction(
     survivorContract,
     capturedSurvivor,
     root,
-    state === "pre",
+    state,
   );
   const ledger = verifyLedger(certificate, root, state);
   verifyPerf(certificate, root, ledger.count, state);

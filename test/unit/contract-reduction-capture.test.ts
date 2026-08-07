@@ -257,30 +257,30 @@ describe("contract reduction capture", () => {
     }
   });
 
-  it("accepts many-to-one reviewed aliases against the survivor id", () => {
+  it("accepts reviewed facet and obligation aliases against a mapped step", () => {
     const data = fixture();
     try {
       const result = captureContractReduction({
         ...options(data),
         aliasMappings: [
           {
-            removed: "semantic-old-a",
-            survivor: "survivor-contract",
-            field: "parameters",
-            rationale: "Both values describe the retained contract.",
+            removed: "removed-step",
+            survivor: "removed-step",
+            field: "facets",
+            rationale: "The facet transfer was reviewed.",
             reviewed: ALIAS_REVIEW,
           },
           {
-            removed: "semantic-old-b",
-            survivor: "survivor-contract",
-            field: "parameters",
-            rationale: "Both values describe the retained contract.",
+            removed: "removed-step",
+            survivor: "removed-step",
+            field: "obligations",
+            rationale: "The obligation transfer was reviewed.",
             reviewed: ALIAS_REVIEW,
           },
         ],
       });
       assert.equal(result.proof.aliasMappings.length, 2);
-      assert.equal(result.proof.aliasMappings[0].survivor, "survivor-contract");
+      assert.equal(result.proof.aliasMappings[0].survivor, "removed-step");
     } finally {
       cleanup(data.scratch, data.output);
     }
