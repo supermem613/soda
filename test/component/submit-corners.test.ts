@@ -53,7 +53,9 @@ describe("submit / index safety", () => {
 
       const submit = await r.runSd(["submit", "-d", "missing file"]);
       assert.notEqual(submit.status, 0);
-      assert.equal(json(submit).error, "soda: opened file missing from workspace: missing.txt");
+      const err = json(submit);
+      assert.equal(err.error, "soda: opened file missing from workspace: missing.txt");
+      assert.match(err.hint ?? "", /doctor --fix|sd revert/);
     } finally {
       r.destroy();
     }
