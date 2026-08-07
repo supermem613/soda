@@ -34,6 +34,31 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
 }
 
 describe("submit / index safety", () => {
+  it("reports a missing opened file with its repo-relative path", async () => {
+    const r = new TestRepo({ seed: [["base.txt", "base\n", "base"]] });
+    try {
+      await r.newCl("bootstrap");
+      const pending = r.readPending();
+      const now = new Date().toISOString();
+      pending.changelists.default.files.push({
+        workspacePath: path.join(r.cwd, "missing.txt"),
+        depotPath: "//depot/missing.txt",
+        action: "edit",
+        type: "text",
+        haveRev: "0",
+        openedAt: now,
+      });
+      pending.changelists.default.updatedAt = now;
+      r.writePendingRaw(`${JSON.stringify(pending, null, 2)}\n`);
+
+      const submit = await r.runSd(["submit", "-d", "missing file"]);
+      assert.notEqual(submit.status, 0);
+      assert.equal(json(submit).error, "soda: opened file missing from workspace: missing.txt");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("refuses to submit a changelist file with staged index changes", async () => {
     // Target-file staging must fail while unrelated staging remains supported.
     const r = new TestRepo({ seed: [["a.txt", "a-orig\n", "c1"]] });

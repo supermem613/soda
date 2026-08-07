@@ -1,5 +1,9 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import path from "node:path";
+import { readArchive, writeArchive } from "../../src/pack/zip.js";
+import { decodeManifest, facetNames, facetStem } from "../../src/pack/manifest.js";
+import { shelfPath } from "../../src/workspace/shelves.js";
 import { TestRepo } from "./harness.js";
 
 type JsonScalar = string | number | boolean;
@@ -32,6 +36,48 @@ function blockedSubmit(res: { stdout: string }): string[] {
 }
 
 describe("sd shelf restore", () => {
+  it("rejects an edit shelf whose changed payload is missing", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      const src = await r.newCl("src");
+      await r.open("edit", ["a.txt"], { cl: src, content: "shelved\n" });
+      assert.equal((await r.runSd(["shelf", "save", src])).status, 0);
+
+      const id = await idForSource(r, src);
+      const archivePath = shelfPath(path.join(r.cwd, ".sd"), id);
+      const entries = await readArchive(archivePath);
+      const manifest = entries.get("_MANIFEST");
+      assert.ok(manifest, "shelf archive must contain a manifest");
+      const record = decodeManifest(manifest.toString("utf8")).records[0];
+      assert.ok(record, "shelf archive must contain an edit record");
+      const changedName = facetNames(facetStem(record.seqno, record.depotSpec, record.baseRev)).changed;
+      await writeArchive(
+        archivePath,
+        Array.from(entries.entries())
+          .filter(([name]) => name !== changedName)
+          .map(([name, data]) => ({ name, data })),
+      );
+      const pendingBefore = r.readPending();
+
+      const restored = await r.runSd(["shelf", "restore", id]);
+      assert.notEqual(restored.status, 0, "restore must reject an edit with no changed payload");
+      assert.equal(json(restored).error, `soda: shelf ${id} is missing changed payload for a.txt.`);
+      assert.equal(
+        json(restored).hint,
+        `Replace shelf ${id} with a complete archive, then retry. 'sd shelf show ${id}' lists its records.`,
+      );
+      assert.equal(r.readFile("a.txt"), "base\n", "failed restore must preserve the committed file");
+      assert.deepEqual(r.readPending(), pendingBefore, "failed restore must preserve pending state exactly");
+      assert.equal(await idForSource(r, src), id, "failed restore must leave the shelf enumerable");
+      const shown = json(await r.runSd(["shelf", "show", id]));
+      assert.equal(shown.data.find((row) => row.path === "a.txt")?.action, "edit");
+      const deleted = json(await r.runSd(["shelf", "delete", id]));
+      assert.equal(deleted.data[0]?.deleted, true, "the corrupt shelf must remain deletable");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("restores a shelved edit into a target changelist", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {

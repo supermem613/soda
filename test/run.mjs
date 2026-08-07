@@ -23,6 +23,15 @@ import { Worker } from "node:worker_threads";
 const DEFAULT_PATTERN = "test/**/*.test.ts";
 const DEFAULT_REPORT = "test-results/soda-tests.json";
 const DEFAULT_BUDGETS = "test/perf-budgets.json";
+// Detached server contracts own processes beyond the test-file process. Keep
+// them exclusive from other production-PAL processes while MemoryPal work runs.
+const EXCLUSIVE_FILES = new Set([
+  "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
+]);
+
+export function exclusiveFilePaths() {
+  return [...EXCLUSIVE_FILES];
+}
 
 class RunnerExit extends Error {
   constructor(code) {
@@ -74,6 +83,10 @@ function readPalManifest() {
 function manifestPathFor(file, opts) {
   const normalized = file.split("\\").join("/");
   return opts.precompiled && normalized.endsWith(".js") ? `${normalized.slice(0, -3)}.ts` : normalized;
+}
+
+function isExclusiveFile(file, opts) {
+  return EXCLUSIVE_FILES.has(manifestPathFor(file, opts));
 }
 
 export function resolveRouting(opts = {}, env = process.env) {
@@ -828,9 +841,13 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
     const startedAtIso = new Date(startedAt).toISOString();
 
     try {
-      const queues = { memory: [], production: [] };
+      const queues = { memory: [], production: [], exclusive: [] };
       for (const file of orderByPriorCost(allFiles, priorDurations)) {
-        queues[routing.palFor(file)].push(file);
+        if (isExclusiveFile(file, opts)) {
+          queues.exclusive.push(file);
+        } else {
+          queues[routing.palFor(file)].push(file);
+        }
       }
       const mixedPalRun = queues.memory.length > 0 && queues.production.length > 0;
       // Keep real Git work at four workers while memory tests are active.
@@ -840,10 +857,27 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
         : fileConcurrency;
       let running = 0;
       const runningByPal = { memory: 0, production: 0 };
+      // While a production-exclusive file runs, no other production file may
+      // start. MemoryPal work can continue because it does not spawn real Git.
+      let exclusiveRunning = false;
       let stopScheduling = false;
       let startedFiles = 0;
-      const pendingFiles = () => queues.memory.length + queues.production.length;
+      const pendingFiles = () => queues.memory.length + queues.production.length + queues.exclusive.length;
       const nextFile = () => {
+        if (exclusiveRunning) {
+          return queues.memory.length > 0
+            ? { file: queues.memory.shift(), pal: "memory" }
+            : null;
+        }
+        if (queues.exclusive.length > 0) {
+          if (runningByPal.production === 0) {
+            const file = queues.exclusive.shift();
+            return { file, pal: routing.palFor(file), exclusive: true };
+          }
+          return queues.memory.length > 0
+            ? { file: queues.memory.shift(), pal: "memory" }
+            : null;
+        }
         if (queues.production.length > 0 && runningByPal.production < productionConcurrency) {
           return { file: queues.production.shift(), pal: "production" };
         }
@@ -860,10 +894,13 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
             if (!next) {
               break;
             }
-            const { file, pal } = next;
+            const { file, pal, exclusive = false } = next;
             startedFiles++;
             running++;
             runningByPal[pal] += 1;
+            if (exclusive) {
+              exclusiveRunning = true;
+            }
             palCounts[pal] += 1;
             if (fileConcurrency === 1) {
               writeStderr(`\r\x1b[2K# running ${startedFiles}/${allFiles.length} ${normalizeOutputPath(file)}`);
@@ -898,6 +935,9 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
               }
               running--;
               runningByPal[pal] -= 1;
+              if (exclusive) {
+                exclusiveRunning = false;
+              }
               if ((pendingFiles() === 0 || stopScheduling) && running === 0) {
                 resolveAll();
               } else {

@@ -292,7 +292,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
       }
       if (!fs.existsSync(f.workspacePath)) {
         throw new SodaError({
-          sdMessage: `soda: opened file missing from workspace: ${f.depotPath}`,
+          sdMessage: `soda: opened file missing from workspace: ${depotToRepoRel(f.depotPath)}`,
         });
       }
       assertNotSymlink(f.workspacePath, f.depotPath);
