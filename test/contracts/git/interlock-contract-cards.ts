@@ -146,54 +146,64 @@ if (!uninitContractCandidate) {
 const uninitContract: ContractManifestContract = uninitContractCandidate;
 export { uninitContract };
 
-export const uninitHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
-  "uninit-harness-init": () => {
-    const init = ctx.runCommand(["init"]);
-    assert.equal(init.status, 0, "git init should succeed for contract cards");
-  },
-  "uninit-write-readme": () => {
-    ctx.writeFile("README.md", "base\n");
-  },
-  "uninit-config-user-name": () => {
-    const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
-    assert.equal(userName.status, 0, "user.name should be configured");
-  },
-  "uninit-config-user-email": () => {
-    const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
-    assert.equal(userEmail.status, 0, "user.email should be configured");
-  },
-  "uninit-add-readme": () => {
-    const staged = ctx.runCommand(["add", "README.md"]);
-    assert.equal(staged.status, 0, "the initial file should be staged");
-  },
-  "uninit-initial-commit": () => {
-    const initial = ctx.runCommand(["commit", "-m", "initial"]);
-    assert.equal(initial.status, 0, "the initial commit should succeed");
-  },
-  "uninit-install-interlock": async () => {
-    await initializeOrAdopt(ctx.repoRoot);
-  },
-  "uninit-write-tracked": () => {
-    ctx.writeFile("tracked.txt", "changed\n");
-  },
-  "uninit-add-tracked": () => {
-    const staged = ctx.runCommand(["add", "tracked.txt"]);
-    assert.equal(staged.status, 0, "the blocked change should be staged");
-  },
-  "uninit-blocked-raw-commit": () => {
-    const blocked = ctx.runUserCommand(["commit", "-m", "raw commit"]);
-    commands.push(blocked);
-    assert.equal(blocked.status, 1, "the initial raw git commit should be blocked before uninit");
-  },
-  "uninit-remove-interlock": () => {
-    uninstallGitInterlock(ctx.repoRoot);
-  },
-  "uninit-successful-raw-commit": () => {
-    const successful = ctx.runUserCommand(["commit", "-m", "raw commit after uninit"]);
-    commands.push(successful);
-    assert.equal(successful.status, 0, "the raw commit after uninit should succeed");
-  },
-});
+export const uninitHandlers: GitManifestHandlersFactory = (ctx, commands) => {
+  let blockedOutput = "";
+  return {
+    "uninit-harness-init": () => {
+      const init = ctx.runCommand(["init"]);
+      assert.equal(init.status, 0, "git init should succeed for contract cards");
+    },
+    "uninit-write-readme": () => {
+      ctx.writeFile("README.md", "base\n");
+    },
+    "uninit-config-user-name": () => {
+      const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+      assert.equal(userName.status, 0, "user.name should be configured");
+    },
+    "uninit-config-user-email": () => {
+      const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+      assert.equal(userEmail.status, 0, "user.email should be configured");
+    },
+    "uninit-add-readme": () => {
+      const staged = ctx.runCommand(["add", "README.md"]);
+      assert.equal(staged.status, 0, "the initial file should be staged");
+    },
+    "uninit-initial-commit": () => {
+      const initial = ctx.runCommand(["commit", "-m", "initial"]);
+      assert.equal(initial.status, 0, "the initial commit should succeed");
+    },
+    "uninit-install-interlock": async () => {
+      await initializeOrAdopt(ctx.repoRoot);
+    },
+    "uninit-write-tracked": () => {
+      ctx.writeFile("tracked.txt", "changed\n");
+    },
+    "uninit-add-tracked": () => {
+      const staged = ctx.runCommand(["add", "tracked.txt"]);
+      assert.equal(staged.status, 0, "the blocked change should be staged");
+    },
+    "uninit-blocked-raw-commit": () => {
+      const blocked = ctx.runUserCommand(["commit", "-m", "raw commit"]);
+      commands.push(blocked);
+      blockedOutput = combineOutput(blocked);
+      assert.equal(blocked.status, 1, "the initial raw git commit should be blocked before uninit");
+    },
+    "uninit-output-interlock": () => {
+      assert.match(blockedOutput, /raw git commit blocked/i, "the blocked commit should mention the raw commit interlock");
+    },
+    "uninit-output-guidance": () => {
+      assert.match(blockedOutput, /sd submit/i, "the blocked commit should point users to sd submit");
+    },
+    "uninit-remove-interlock": () => {
+      uninstallGitInterlock(ctx.repoRoot);
+    },
+    "uninit-successful-raw-commit": () => {
+      const successful = ctx.runUserCommand(["commit", "-m", "raw commit after uninit"]);
+      commands.push(successful);
+      assert.equal(successful.status, 0, "the raw commit after uninit should succeed");
+    },
+  };
+};
 
 export const coexistencePriorHookHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
   "coexistence-harness-init": () => {

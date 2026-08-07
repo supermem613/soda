@@ -25,6 +25,8 @@ const expectedStepIds = [
   "uninit-write-tracked",
   "uninit-add-tracked",
   "uninit-blocked-raw-commit",
+  "uninit-output-interlock",
+  "uninit-output-guidance",
   "uninit-remove-interlock",
   "uninit-successful-raw-commit",
 ] as const;
@@ -40,11 +42,35 @@ const expectedCategories = [
   "setup",
   "setup",
   "asserted",
+  "asserted",
+  "asserted",
   "product",
   "asserted",
 ] as const;
 
 const expectedHandlerKeys = [...expectedStepIds];
+const transferredHandlerAssertions = [
+  'assert.match(blockedOutput, /raw git commit blocked/i, "the blocked commit should mention the raw commit interlock");',
+  'assert.match(blockedOutput, /sd submit/i, "the blocked commit should point users to sd submit");',
+] as const;
+const transferredFacets = [
+  "output:raw git commit blocked",
+  "output:sd submit",
+] as const;
+const transferredObligations = [
+  "raw-user-git-commit-exits-1",
+  "raw-user-git-commit-reports-interlock",
+  "raw-user-git-commit-reports-sd-guidance",
+] as const;
+const expectedBlockedRawCommitFacets = [
+  "before-uninit",
+  "exit-status:1",
+  "user-git",
+] as const;
+const expectedBlockedRawCommitObligations = [
+  "raw-user-git-commit-blocks-before-uninit",
+  "raw-user-git-commit-exits-1",
+] as const;
 const expectedEvidence = [
   'ctx.runCommand(["init"])',
   'ctx.writeFile("README.md", "base\\n")',
@@ -56,6 +82,8 @@ const expectedEvidence = [
   'ctx.writeFile("tracked.txt", "changed\\n")',
   'ctx.runCommand(["add", "tracked.txt"])',
   "assert.equal(blocked.status, 1",
+  'assert.match(blockedOutput, /raw git commit blocked/i, "the blocked commit should mention the raw commit interlock");',
+  'assert.match(blockedOutput, /sd submit/i, "the blocked commit should point users to sd submit");',
   "uninstallGitInterlock(ctx.repoRoot);",
   "assert.equal(result.commands[1].status, 0",
 ] as const;
@@ -104,7 +132,15 @@ const handlerSourceRules: Readonly<Record<(typeof expectedStepIds)[number], Sour
   },
   "uninit-blocked-raw-commit": {
     required: 'ctx.runUserCommand(["commit", "-m", "raw commit"])',
-    forbidden: ["ctx.writeFile(", "ctx.runCommand(", "initializeOrAdopt("],
+    forbidden: ["ctx.writeFile(", "ctx.runCommand(", "initializeOrAdopt(", "assert.match("],
+  },
+  "uninit-output-interlock": {
+    required: "raw git commit blocked",
+    forbidden: ["ctx.writeFile(", "ctx.runCommand(", "ctx.runUserCommand(", "initializeOrAdopt(", "commands.push("],
+  },
+  "uninit-output-guidance": {
+    required: "sd submit",
+    forbidden: ["ctx.writeFile(", "ctx.runCommand(", "ctx.runUserCommand(", "initializeOrAdopt(", "commands.push("],
   },
   "uninit-remove-interlock": {
     required: "uninstallGitInterlock(ctx.repoRoot);",
@@ -127,6 +163,8 @@ const actionTokens: Readonly<Record<(typeof expectedStepIds)[number], string>> =
   "uninit-write-tracked": "ctx.writeFile(",
   "uninit-add-tracked": "ctx.runCommand(",
   "uninit-blocked-raw-commit": "ctx.runUserCommand(",
+  "uninit-output-interlock": "assert.match(",
+  "uninit-output-guidance": "assert.match(",
   "uninit-remove-interlock": "uninstallGitInterlock(",
   "uninit-successful-raw-commit": "ctx.runUserCommand(",
 };
@@ -137,10 +175,10 @@ type InterlockManifestContracts = {
 };
 
 function sourceRegion(source: string, handlerKey: string): string {
-  const marker = `  "${handlerKey}":`;
+  const marker = `"${handlerKey}":`;
   const start = source.indexOf(marker);
   assert.notEqual(start, -1, `handler source for ${handlerKey} should exist`);
-  const end = source.indexOf("\n  },", start + marker.length);
+  const end = source.indexOf("\n    },", start + marker.length);
   assert.notEqual(end, -1, `handler source for ${handlerKey} should have a boundary`);
   return source.slice(start, end);
 }
@@ -191,6 +229,62 @@ function assertUninitSourceAnchorsStayAboveRawCommit(
   );
 }
 
+function assertBlockedStepOwnsTransferredContract(contract: ContractManifestContract): void {
+  const blockedStep = contract.steps.find((step) => step.id === "uninit-blocked-raw-commit");
+  assert.ok(blockedStep, "the blocked raw commit step should exist");
+  assert.deepEqual(
+    blockedStep.facets,
+    expectedBlockedRawCommitFacets,
+    "the blocked step should own the code-unit-sorted status facet union",
+  );
+  assert.deepEqual(
+    blockedStep.obligations,
+    expectedBlockedRawCommitObligations,
+    "the blocked step should own the code-unit-sorted status obligation union",
+  );
+  const outputInterlockStep = contract.steps.find((step) => step.id === "uninit-output-interlock");
+  const outputGuidanceStep = contract.steps.find((step) => step.id === "uninit-output-guidance");
+  assert.ok(outputInterlockStep, "the output interlock step should exist");
+  assert.ok(outputGuidanceStep, "the output guidance step should exist");
+  assert.deepEqual(outputInterlockStep.facets, [transferredFacets[0]]);
+  assert.deepEqual(outputInterlockStep.obligations, [transferredObligations[1]]);
+  assert.deepEqual(outputGuidanceStep.facets, [transferredFacets[1]]);
+  assert.deepEqual(outputGuidanceStep.obligations, [transferredObligations[2]]);
+  assertOnlyOwnerWithinUninit(contract, "facets", transferredFacets[0], "uninit-output-interlock");
+  assertOnlyOwnerWithinUninit(contract, "facets", transferredFacets[1], "uninit-output-guidance");
+  assertOnlyOwnerWithinUninit(
+    contract,
+    "obligations",
+    transferredObligations[0],
+    "uninit-blocked-raw-commit",
+  );
+  assertOnlyOwnerWithinUninit(
+    contract,
+    "obligations",
+    transferredObligations[1],
+    "uninit-output-interlock",
+  );
+  assertOnlyOwnerWithinUninit(
+    contract,
+    "obligations",
+    transferredObligations[2],
+    "uninit-output-guidance",
+  );
+}
+
+function assertOnlyOwnerWithinUninit(
+  contract: ContractManifestContract,
+  field: "facets" | "obligations",
+  value: string,
+  ownerId: string,
+): void {
+  assert.deepEqual(
+    contract.steps.filter((step) => step[field].includes(value)).map((step) => step.id),
+    [ownerId],
+    `${value} should have exactly one owner within the interlock-uninit contract`,
+  );
+}
+
 function testTypeScriptSources(): string[] {
   return fs
     .readdirSync(path.resolve(process.cwd(), "test"), { recursive: true })
@@ -207,6 +301,7 @@ describe("uninit manifest wiring oracle", () => {
   it("requires the explicit ordered action map and isolated handlers", async () => {
     const { rawCommitContract, uninitContract: contract } = readContractManifests();
     assertUninitSourceAnchorsStayAboveRawCommit(contract, rawCommitContract);
+    assertBlockedStepOwnsTransferredContract(contract);
     assert.deepEqual(
       contract.steps.map((step) => step.id),
       expectedStepIds,
@@ -226,7 +321,7 @@ describe("uninit manifest wiring oracle", () => {
       );
       assert.equal(
         step.source.file,
-        index < 11
+        index < 13
           ? "test/contracts/git/interlock-contract-cards.ts"
           : "test/contracts/git/interlock-uninit-contract.test.ts",
         `step ${step.id} should name its true provenance file`,
@@ -296,6 +391,19 @@ describe("uninit manifest wiring oracle", () => {
         `${handlerKey} should contain exactly one named imperative action`,
       );
     });
+
+    const outputInterlockRegion = sourceRegion(cardsSource, "uninit-output-interlock");
+    const outputGuidanceRegion = sourceRegion(cardsSource, "uninit-output-guidance");
+    assert.equal(
+      outputInterlockRegion.includes(transferredHandlerAssertions[0]),
+      true,
+      "the uninit output interlock handler should own the transferred interlock assertion",
+    );
+    assert.equal(
+      outputGuidanceRegion.includes(transferredHandlerAssertions[1]),
+      true,
+      "the uninit output guidance handler should own the transferred guidance assertion",
+    );
 
     for (const sourcePath of testTypeScriptSources()) {
       const source = fs.readFileSync(sourcePath, "utf8");
