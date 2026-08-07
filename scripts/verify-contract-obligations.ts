@@ -20,9 +20,30 @@ import {
   type ContractReductionCapture,
   type ExactPrefixClaim,
 } from "../test/contracts/dsl/reduction.js";
+import {
+  GENESIS_EVIDENCE_ROLES,
+  deriveLaneTransitionDelta,
+  foldLaneTransitions,
+  hashLaneTransition,
+  projectLaneRunnerReport,
+  summarizeRunnerCapture,
+  validateLaneTransition,
+  validateLaneTransitionGenesis,
+  type LaneTransitionEvidence,
+  type LaneTransitionGenesis,
+  type LaneRunnerEvidence,
+  type LaneRemovedLedgerEvidence,
+  type LaneTransitionSidecar,
+  type LaneTransitionTotals,
+} from "../test/contracts/dsl/laneTransition.js";
 
 const CANONICAL_REDUCTION_DIRECTORY = "test/contracts/dsl/reductions";
 const REDUCTION_CAPTURE_SUFFIX = ".capture.json";
+const CANONICAL_LANE_TRANSITION_DIRECTORY =
+  "test/contracts/dsl/lane-transitions";
+const LANE_TRANSITION_GENESIS_PATH =
+  `${CANONICAL_LANE_TRANSITION_DIRECTORY}/genesis.json`;
+const LANE_TRANSITION_SUFFIX = ".transition.json";
 
 export class ContractReductionVerificationError extends Error {
   readonly code: string;
@@ -549,13 +570,13 @@ function verifyLedger(
   const expectedFiles = state === "pre"
     ? certificate.proof.ledger.files.expected
     : certificate.proof.ledger.files.post;
-  if (sum !== expectedSpawns) {
+  if (state === "pre" && sum !== expectedSpawns) {
     return fail(
       "REDUCTION_VERIFY_LEDGER",
       `current ledger sum does not equal proof.ledger.${state === "pre" ? "expected" : "post"}`,
     );
   }
-  if (tests !== expectedTests || count !== expectedFiles) {
+  if (state === "pre" && (tests !== expectedTests || count !== expectedFiles)) {
     return fail(
       "REDUCTION_VERIFY_LEDGER",
       "current ledger file and test totals do not equal the proof targets",
@@ -655,7 +676,7 @@ function verifyPerf(
   const expectedCeiling = state === "pre"
     ? certificate.proof.perf.expected
     : certificate.proof.perf.post;
-  if (ceiling !== expectedCeiling) {
+  if (state === "pre" && ceiling !== expectedCeiling) {
     return fail(
       "REDUCTION_VERIFY_PERF",
       `live performance ceiling does not equal proof.perf.${state === "pre" ? "expected" : "post"}`,
@@ -710,17 +731,6 @@ function verifyRunner(
       "REDUCTION_VERIFY_RUNNER",
       "captured pre-reduction runner evidence does not match proof ledger targets",
     );
-  }
-  if (state === "post" && ledger) {
-    const expectedPostFiles = certificate.runner.files.filter(
-      (file) => file !== certificate.contract.source.file,
-    );
-    if (!sameJson(expectedPostFiles, ledger.files)) {
-      return fail(
-        "REDUCTION_VERIFY_RUNNER",
-        "live post-reduction ledger files do not equal the captured lane minus the removed contract",
-      );
-    }
   }
   const runnerFiles = new Set(certificate.runner.files);
   if (allFiles.some((file) => !runnerFiles.has(file))) {
@@ -1228,6 +1238,859 @@ function repositoryRelativePath(root: string, path: string): string {
   return relativePath;
 }
 
+function readLaneTransitionJson(path: string, root: string, description: string): unknown {
+  const relativePath = assertSafeRepoRelativePath(path, description);
+  try {
+    return JSON.parse(readFileSync(resolveRepositoryPath(relativePath, root), "utf8"));
+  } catch (error) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_INPUT",
+      `${description} cannot be read as JSON: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+}
+
+function verifyLaneTransitionEvidence(
+  evidence: LaneTransitionEvidence,
+  root: string,
+  description: string,
+): ContractReductionCapture | undefined {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(resolveRepositoryPath(evidence.path, root));
+  } catch (error) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_EVIDENCE",
+      `${description} ${evidence.path} cannot be read: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+  if (evidence.role === "exact-prefix-capture") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bytes.toString("utf8"));
+    } catch (error) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_EVIDENCE",
+        `${description} ${evidence.path} is not valid reduction JSON: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    const reduction = validateContractReduction(parsed);
+    const expectedHash = hashContractReduction(reduction);
+    if (
+      reduction.proof.capture.sha256 !== expectedHash
+      || evidence.sha256 !== expectedHash
+    ) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_EVIDENCE",
+        `${description} semantic evidence hash does not match ${evidence.path}`,
+      );
+    }
+    return reduction;
+  }
+  const expectedHash = createHash("sha256").update(bytes).digest("hex");
+  if (evidence.sha256 !== expectedHash) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_EVIDENCE",
+      `${description} semantic evidence hash does not match ${evidence.path}`,
+    );
+  }
+  return undefined;
+}
+
+function sameMembers(
+  actual: readonly string[],
+  expected: readonly string[],
+): boolean {
+  const left = [...actual].sort();
+  const right = [...expected].sort();
+  return left.length === right.length
+    && left.every((value, index) => value === right[index]);
+}
+
+type RunnerRow = {
+  file: string;
+  gitSpawns: number;
+  descendantGitSpawns: number;
+  tests: number;
+  gitCallCount: number;
+};
+
+type RunnerSnapshot = {
+  parent: number;
+  descendantSpawns: number;
+  tests: number;
+  files: string[];
+  rows: RunnerRow[];
+};
+
+type LedgerRow = {
+  file: string;
+  spawns: number;
+  tests: number;
+};
+
+type LedgerSnapshot = {
+  attributedSpawns: number;
+  tests: number;
+  files: string[];
+  rows: LedgerRow[];
+};
+
+function codeUnitCompare(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function runnerSnapshotFromEvidence(evidence: LaneRunnerEvidence): RunnerSnapshot {
+  return {
+    parent: evidence.totals.parent,
+    descendantSpawns: evidence.totals.descendantSpawns,
+    tests: evidence.totals.tests,
+    files: evidence.files.map((file) => file.file).sort(codeUnitCompare),
+    rows: evidence.files.map((file) => ({
+      file: file.file,
+      gitSpawns: file.gitSpawns,
+      descendantGitSpawns: file.descendantGitSpawns,
+      tests: file.tests,
+      gitCallCount: file.gitCallCount,
+    })).sort((left, right) => codeUnitCompare(left.file, right.file)),
+  };
+}
+
+function runnerSnapshotFromReduction(reduction: ContractReductionCapture): RunnerSnapshot {
+  let report: unknown;
+  try {
+    report = JSON.parse(reduction.inputs.runnerReport.raw);
+  } catch (error) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_RUNNER_CHAIN",
+      `genesis runner report is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const projected = projectLaneRunnerReport(report, "genesis runner report");
+  const rows = projected.files;
+  return {
+    parent: projected.totals.parent,
+    descendantSpawns: projected.totals.descendantSpawns,
+    tests: projected.totals.tests,
+    files: rows.map((row) => row.file),
+    rows,
+  };
+}
+
+function readRemovedLedgerSnapshot(
+  evidence: LaneRemovedLedgerEvidence,
+  root: string,
+): LedgerSnapshot {
+  const absolute = resolveRepositoryPath(evidence.path, root);
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(absolute);
+  } catch (error) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER",
+      `${evidence.path} cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const actualHash = createHash("sha256").update(bytes).digest("hex");
+  if (actualHash !== evidence.sha256 || bytes.length !== evidence.bytes) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER",
+      "removedLedger sha256 and bytes must describe the original ledger file",
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString("utf8"));
+  } catch (error) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER",
+      `${evidence.path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const ledger = record(
+    parsed,
+    "removed ledger",
+    "LANE_TRANSITION_VERIFY_LEDGER",
+  );
+  const files = record(ledger.files, "removed ledger.files", "LANE_TRANSITION_VERIFY_LEDGER");
+  const rows = Object.entries(files).map(([file, value]) => {
+    const entry = record(value, `removed ledger.files.${file}`, "LANE_TRANSITION_VERIFY_LEDGER");
+    return {
+      file: assertSafeRepoRelativePath(file, `removed ledger.files.${file}`),
+      spawns: numberField(entry.spawns, `removed ledger.files.${file}.spawns`),
+      tests: numberField(entry.tests, `removed ledger.files.${file}.tests`),
+    };
+  }).sort((left, right) => codeUnitCompare(left.file, right.file));
+  const sum = rows.reduce((total, row) => total + row.spawns, 0);
+  const tests = rows.reduce((total, row) => total + row.tests, 0);
+  const laneSpawns = numberField(ledger.laneSpawns, "removed ledger.laneSpawns");
+  if (sum !== laneSpawns) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER",
+      `removed ledger laneSpawns ${laneSpawns} does not equal entry sum ${sum}`,
+    );
+  }
+  const removed = rows.find((row) => row.file === evidence.file);
+  if (!removed) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER",
+      `removed ledger.files.${evidence.file} is required`,
+    );
+  }
+  if (removed.spawns !== evidence.spawns || removed.tests !== evidence.tests) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER",
+      "removedLedger spawns and tests must match the original ledger row",
+    );
+  }
+  return {
+    attributedSpawns: sum,
+    tests,
+    files: rows.map((row) => row.file),
+    rows,
+  };
+}
+
+function verifyTransitionKindBindings(
+  sidecar: LaneTransitionSidecar,
+  reductions: readonly ContractReductionCapture[],
+): void {
+  const { kind, support, removedContract } = sidecar.transition;
+  if (kind === "exact-prefix") {
+    const reduction = reductions.find((item) =>
+      item.proof.removedContractId === support.removedContractId
+      && item.contract.source.file === support.removedFile
+    );
+    if (!reduction) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_EVIDENCE",
+        "exact-prefix evidence does not bind to transition support",
+      );
+    }
+    if (sidecar.transition.lifecycleId !== reduction.proof.lifecycleId) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_EVIDENCE",
+        "exact-prefix transition lifecycleId must equal proof.lifecycleId",
+      );
+    }
+    const { delta } = sidecar.transition;
+    if (
+      sidecar.transition.removedLedger.spawns !== -reduction.proof.ledger.delta
+      ||       sidecar.transition.removedLedger.tests !== -reduction.proof.ledger.tests.delta
+      || delta.attributedSpawns !== reduction.proof.ledger.delta
+      || delta.measuredSpawns !== reduction.proof.perf.delta
+      || delta.tests !== reduction.proof.ledger.tests.delta
+      || delta.files !== reduction.proof.ledger.files.delta
+    ) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_EVIDENCE",
+        "exact-prefix transition deltas must equal proof ledger, perf, test, and file deltas",
+      );
+    }
+    return;
+  }
+  if (!removedContract) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_SUPPORT",
+      "pal-relocation transition must embed removedContract",
+    );
+  }
+  if (
+    removedContract.id !== support.removedContractId
+    || removedContract.source.file !== support.removedFile
+  ) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_SUPPORT",
+      "pal-relocation removedContract does not bind to transition support",
+    );
+  }
+}
+
+function verifyLaneTransitionRunner(sidecar: LaneTransitionSidecar, root: string): void {
+  const { removedFile } = sidecar.transition.support;
+  readRemovedLedgerSnapshot(sidecar.transition.removedLedger, root);
+  const pre = summarizeRunnerCapture(sidecar.transition.preRunner);
+  const post = summarizeRunnerCapture(sidecar.transition.postRunner);
+  if (pre.unrecorded !== 0 || post.unrecorded !== 0) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_RUNNER",
+      "embedded runner evidence must not contain unrecorded git spawns",
+    );
+  }
+  if (pre.files.filter((file) => file === removedFile).length !== 1) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_RUNNER",
+      `pre runner evidence must include removed file ${removedFile}`,
+    );
+  }
+  if (post.files.includes(removedFile)) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_RUNNER",
+      `post runner evidence must omit removed file ${removedFile}`,
+    );
+  }
+  const expected: LaneTransitionTotals = {
+    ...deriveLaneTransitionDelta(
+      sidecar.transition.preRunner,
+      sidecar.transition.postRunner,
+      removedFile,
+      sidecar.transition.removedLedger,
+    ),
+  };
+  if (!sameJson(expected, sidecar.transition.delta)) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_RUNNER",
+      "embedded runner evidence does not reconcile to transition.delta, including attributedSpawns",
+    );
+  }
+}
+
+export function verifyLaneTransitionSidecar(
+  transitionPath: string,
+  root = realpathSync(process.cwd()),
+): LaneTransitionSidecar {
+  const relativePath = assertSafeRepoRelativePath(
+    transitionPath,
+    "lane transition path",
+  );
+  const sidecar = validateLaneTransition(readLaneTransitionJson(
+    relativePath,
+    root,
+    "lane transition sidecar",
+  ));
+  if (sidecar.transition.capture.path !== relativePath) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_CAPTURE_PATH",
+      `transition.capture.path must equal ${relativePath}`,
+    );
+  }
+  const expectedHash = hashLaneTransition(sidecar);
+  if (sidecar.transition.capture.sha256 !== expectedHash) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_HASH",
+      "transition.capture.sha256 does not match the canonical sidecar hash",
+    );
+  }
+  const reductions = sidecar.transition.semanticEvidence.flatMap((evidence, index) => {
+    const reduction = verifyLaneTransitionEvidence(
+      evidence,
+      root,
+      `transition.semanticEvidence[${index}]`,
+    );
+    return reduction ? [reduction] : [];
+  });
+  verifyTransitionKindBindings(sidecar, reductions);
+  verifyLaneTransitionRunner(sidecar, root);
+  return sidecar;
+}
+
+function performanceBudgetTotals(
+  value: unknown,
+  description: string,
+): {
+  effectiveCeiling: number;
+  raiseSum: number;
+  laneFileCount: number;
+  laneDescendantSpawns: number;
+} {
+  const budget = record(value, description, "LANE_TRANSITION_VERIFY_PERF");
+  const contracts = record(
+    budget.contracts,
+    `${description}.contracts`,
+    "LANE_TRANSITION_VERIFY_PERF",
+  );
+  const baseline = numberField(
+    contracts.laneSpawnBaseline,
+    `${description}.contracts.laneSpawnBaseline`,
+  );
+  if (!Array.isArray(contracts.ceilingRaises)) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_PERF",
+      `${description}.contracts.ceilingRaises must be an array`,
+    );
+  }
+  const raiseSum = contracts.ceilingRaises.reduce((sum, value, index) => {
+    const raise = record(
+      value,
+      `${description}.contracts.ceilingRaises[${index}]`,
+      "LANE_TRANSITION_VERIFY_PERF",
+    );
+    return sum + numberField(
+      raise.spawns,
+      `${description}.contracts.ceilingRaises[${index}].spawns`,
+    );
+  }, 0);
+  return {
+    effectiveCeiling: baseline + raiseSum,
+    raiseSum,
+    laneFileCount: numberField(
+      contracts.laneFileCount,
+      `${description}.contracts.laneFileCount`,
+    ),
+    laneDescendantSpawns: numberField(
+      contracts.laneDescendantSpawns,
+      `${description}.contracts.laneDescendantSpawns`,
+    ),
+  };
+}
+
+function readLaneTransitionGenesis(root: string): LaneTransitionGenesis {
+  const genesis = validateLaneTransitionGenesis(readLaneTransitionJson(
+    LANE_TRANSITION_GENESIS_PATH,
+    root,
+    "lane transition genesis",
+  ));
+  const roles = genesis.genesis.evidence.map((evidence) => evidence.role);
+  if (!sameMembers(roles, GENESIS_EVIDENCE_ROLES)) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_GENESIS",
+      `genesis evidence roles must be exactly ${GENESIS_EVIDENCE_ROLES.join(", ")}`,
+    );
+  }
+  let reduction: ContractReductionCapture | undefined;
+  for (const [index, evidence] of genesis.genesis.evidence.entries()) {
+    const verified = verifyLaneTransitionEvidence(
+      evidence,
+      root,
+      `genesis.evidence[${index}]`,
+    );
+    if (verified) {
+      reduction = verified;
+    }
+  }
+  if (!reduction) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_GENESIS",
+      "genesis evidence must reference an exact-prefix reduction capture",
+    );
+  }
+  const perfEvidence = genesis.genesis.evidence.find(
+    (evidence) => evidence.role === "perf-budget-snapshot",
+  );
+  if (!perfEvidence) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_GENESIS",
+      "genesis evidence must reference a perf-budget snapshot",
+    );
+  }
+  const snapshot = performanceBudgetTotals(
+    readLaneTransitionJson(perfEvidence.path, root, "genesis perf-budget snapshot"),
+    "genesis perf-budget snapshot",
+  );
+  const expected: LaneTransitionTotals = {
+    attributedSpawns: reduction.proof.ledger.expected,
+    measuredSpawns: snapshot.effectiveCeiling,
+    descendantSpawns: reduction.runner.descendant,
+    tests: reduction.proof.ledger.tests.expected,
+    files: reduction.proof.ledger.files.expected,
+  };
+  if (snapshot.laneDescendantSpawns !== reduction.runner.descendant) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_GENESIS",
+      "genesis perf snapshot descendant total does not match exact-prefix runner descendant total",
+    );
+  }
+  if (snapshot.laneFileCount !== reduction.proof.ledger.files.expected) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_GENESIS",
+      "genesis perf snapshot laneFileCount does not match exact-prefix file total",
+    );
+  }
+  if (reduction.proof.perf.expected !== snapshot.effectiveCeiling) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_GENESIS",
+      "genesis perf snapshot effective ceiling does not match exact-prefix perf expected",
+    );
+  }
+  const actual: LaneTransitionTotals = {
+    attributedSpawns: genesis.genesis.attributedSpawns,
+    measuredSpawns: genesis.genesis.measuredSpawns,
+    descendantSpawns: genesis.genesis.descendantSpawns,
+    tests: genesis.genesis.tests,
+    files: genesis.genesis.files,
+  };
+  if (!sameJson(actual, expected)) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_GENESIS",
+      `genesis totals ${JSON.stringify(actual)} do not match exact-prefix evidence ${
+        JSON.stringify(expected)
+      }`,
+    );
+  }
+  if (genesis.genesis.raiseSum !== snapshot.raiseSum) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_GENESIS",
+      "genesis raiseSum does not match perf-budget snapshot",
+    );
+  }
+  return genesis;
+}
+
+function findLaneTransitionSidecars(root: string): string[] {
+  const transitionsRoot = resolve(root, CANONICAL_LANE_TRANSITION_DIRECTORY);
+  if (!existsSync(transitionsRoot)) {
+    return [];
+  }
+  const result: string[] = [];
+  const visit = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = resolve(directory, entry.name);
+      if (entry.isDirectory()) {
+        visit(path);
+      } else if (entry.isFile() && entry.name.endsWith(LANE_TRANSITION_SUFFIX)) {
+        result.push(repositoryRelativePath(root, path));
+      }
+    }
+  };
+  visit(transitionsRoot);
+  return result.sort();
+}
+
+function liveLaneLedgerTotals(root: string): Pick<
+  LaneTransitionTotals,
+  "attributedSpawns" | "tests" | "files"
+> {
+  const ledger = record(
+    jsonFile("test/contracts/ledger.json", root, "contract ledger"),
+    "contract ledger",
+    "LANE_TRANSITION_VERIFY_LEDGER",
+  );
+  const files = record(ledger.files, "contract ledger.files", "LANE_TRANSITION_VERIFY_LEDGER");
+  let attributedSpawns = 0;
+  let tests = 0;
+  let count = 0;
+  for (const [file, value] of Object.entries(files)) {
+    const entry = record(value, `contract ledger.files.${file}`, "LANE_TRANSITION_VERIFY_LEDGER");
+    attributedSpawns += numberField(entry.spawns, `contract ledger.files.${file}.spawns`);
+    tests += numberField(entry.tests, `contract ledger.files.${file}.tests`);
+    count += 1;
+  }
+  const laneSpawns = numberField(ledger.laneSpawns, "contract ledger.laneSpawns");
+  if (attributedSpawns !== laneSpawns) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER",
+      `contract ledger laneSpawns ${laneSpawns} does not equal entry sum ${attributedSpawns}`,
+    );
+  }
+  return { attributedSpawns, tests, files: count };
+}
+
+function liveLaneLedgerSnapshot(root: string): LedgerSnapshot {
+  const ledger = record(
+    jsonFile("test/contracts/ledger.json", root, "contract ledger"),
+    "contract ledger",
+    "LANE_TRANSITION_VERIFY_LEDGER",
+  );
+  const files = record(ledger.files, "contract ledger.files", "LANE_TRANSITION_VERIFY_LEDGER");
+  const rows = Object.entries(files).map(([file, value]) => {
+    const entry = record(value, `contract ledger.files.${file}`, "LANE_TRANSITION_VERIFY_LEDGER");
+    return {
+      file: assertSafeRepoRelativePath(file, `contract ledger.files.${file}`),
+      spawns: numberField(entry.spawns, `contract ledger.files.${file}.spawns`),
+      tests: numberField(entry.tests, `contract ledger.files.${file}.tests`),
+    };
+  }).sort((left, right) => codeUnitCompare(left.file, right.file));
+  const attributedSpawns = rows.reduce((sum, row) => sum + row.spawns, 0);
+  const tests = rows.reduce((sum, row) => sum + row.tests, 0);
+  const laneSpawns = numberField(ledger.laneSpawns, "contract ledger.laneSpawns");
+  if (attributedSpawns !== laneSpawns) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER",
+      `contract ledger laneSpawns ${laneSpawns} does not equal entry sum ${attributedSpawns}`,
+    );
+  }
+  return {
+    attributedSpawns,
+    tests,
+    files: rows.map((row) => row.file),
+    rows,
+  };
+}
+
+function liveLaneMeasuredTotals(
+  root: string,
+  expectedFiles: number,
+): {
+  measuredSpawns: number;
+  descendantSpawns: number;
+  files: number;
+  raiseSum: number;
+} {
+  const budget = performanceBudgetTotals(
+    jsonFile("test/perf-budgets.json", root, "performance budget"),
+    "performance budget",
+  );
+  if (budget.laneFileCount !== expectedFiles) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_PERF",
+      "performance laneFileCount does not equal the live ledger file count",
+    );
+  }
+  return {
+    measuredSpawns: budget.effectiveCeiling,
+    descendantSpawns: budget.laneDescendantSpawns,
+    files: budget.laneFileCount,
+    raiseSum: budget.raiseSum,
+  };
+}
+
+function verifyLaneTransitionSupportAbsent(
+  root: string,
+  sidecars: readonly LaneTransitionSidecar[],
+  genesisFiles: readonly string[],
+): void {
+  const ledger = record(
+    jsonFile("test/contracts/ledger.json", root, "contract ledger"),
+    "contract ledger",
+    "LANE_TRANSITION_VERIFY_LEDGER",
+  );
+  const files = record(ledger.files, "contract ledger.files", "LANE_TRANSITION_VERIFY_LEDGER");
+  const liveFiles = new Set(Object.keys(files));
+  const genesisFileSet = new Set(genesisFiles);
+  for (const liveFile of liveFiles) {
+    if (!genesisFileSet.has(liveFile)) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_SUPPORT",
+        `live contract file ${liveFile} is not present in genesis runner evidence; lane-transition/v1 is exit-only`,
+      );
+    }
+  }
+  const supportByFile = new Map<string, LaneTransitionSidecar[]>();
+  for (const sidecar of sidecars) {
+    const { removedFile, removedContractId } = sidecar.transition.support;
+    if (!genesisFileSet.has(removedFile)) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_SUPPORT",
+        `removed file ${removedFile} is not present in genesis runner evidence`,
+      );
+    }
+    const owners = supportByFile.get(removedFile) ?? [];
+    owners.push(sidecar);
+    supportByFile.set(removedFile, owners);
+    if (removedFile in files) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_SUPPORT",
+        `removed file ${removedFile} is present in the live ledger`,
+      );
+    }
+    for (const manifestPath of findManifestFiles(root)) {
+      const manifest = readManifestFile(manifestPath);
+      if (manifest.contracts.some((contract) => contract.id === removedContractId)) {
+        return fail(
+          "LANE_TRANSITION_VERIFY_SUPPORT",
+          `removed contract ${removedContractId} is present in live manifests`,
+        );
+      }
+    }
+  }
+  for (const file of genesisFiles) {
+    if (liveFiles.has(file)) {
+      continue;
+    }
+    const owners = supportByFile.get(file) ?? [];
+    if (owners.length !== 1) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_SUPPORT",
+        `absent genesis file ${file} must have exactly one transition support owner`,
+      );
+    }
+  }
+}
+
+function removeRunnerFile(
+  snapshot: RunnerSnapshot,
+  removedFile: string,
+): RunnerSnapshot {
+  const rows = snapshot.rows.filter((row) => row.file !== removedFile);
+  return {
+    parent: rows.reduce((sum, row) => sum + row.gitSpawns, 0),
+    descendantSpawns: rows.reduce((sum, row) => sum + row.descendantGitSpawns, 0),
+    tests: rows.reduce((sum, row) => sum + row.tests, 0),
+    files: rows.map((row) => row.file),
+    rows,
+  };
+}
+
+function removeLedgerFile(
+  snapshot: LedgerSnapshot,
+  removedFile: string,
+): LedgerSnapshot {
+  const rows = snapshot.rows.filter((row) => row.file !== removedFile);
+  return {
+    attributedSpawns: rows.reduce((sum, row) => sum + row.spawns, 0),
+    tests: rows.reduce((sum, row) => sum + row.tests, 0),
+    files: rows.map((row) => row.file),
+    rows,
+  };
+}
+
+function assertRunnerSnapshot(
+  actual: RunnerSnapshot,
+  expected: RunnerSnapshot,
+  lifecycleId: string,
+): void {
+  if (!sameJson(actual, expected)) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_RUNNER_CHAIN",
+      `transition ${lifecycleId} preRunner does not match the expected chain state`,
+    );
+  }
+}
+
+function assertLedgerSnapshot(
+  actual: LedgerSnapshot,
+  expected: LedgerSnapshot,
+  lifecycleId: string,
+): void {
+  if (!sameJson(actual, expected)) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER_CHAIN",
+      `transition ${lifecycleId} removedLedger does not match the expected chain state`,
+    );
+  }
+}
+
+function verifyLaneTransitionChain(
+  root: string,
+  genesis: LaneTransitionGenesis,
+  genesisReduction: ContractReductionCapture,
+  sidecars: readonly LaneTransitionSidecar[],
+): LedgerSnapshot | undefined {
+  const sorted = [...sidecars].sort((left, right) =>
+    right.transition.preRunner.totals.files - left.transition.preRunner.totals.files
+  );
+  for (let index = 1; index < sorted.length; index += 1) {
+    if (
+      sorted[index - 1].transition.preRunner.totals.files
+        === sorted[index].transition.preRunner.totals.files
+    ) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_CHAIN",
+        "transition preRunner file counts are ambiguous",
+      );
+    }
+  }
+  let runnerState = runnerSnapshotFromReduction(genesisReduction);
+  if (
+    runnerState.parent !== genesis.genesis.measuredSpawns
+    || runnerState.descendantSpawns !== genesis.genesis.descendantSpawns
+    || runnerState.tests !== genesis.genesis.tests
+    || runnerState.files.length !== genesis.genesis.files
+  ) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_RUNNER_CHAIN",
+      "genesis runner report does not match genesis totals",
+    );
+  }
+  let ledgerState: LedgerSnapshot | undefined;
+  for (const sidecar of sorted) {
+    const { lifecycleId, support, removedLedger, preRunner, postRunner } = sidecar.transition;
+    const preRunnerState = runnerSnapshotFromEvidence(preRunner);
+    assertRunnerSnapshot(preRunnerState, runnerState, lifecycleId);
+    const ledgerPreState = readRemovedLedgerSnapshot(removedLedger, root);
+    if (!ledgerState) {
+      const genesisLedgerState: LedgerSnapshot = {
+        attributedSpawns: genesis.genesis.attributedSpawns,
+        tests: genesis.genesis.tests,
+        files: runnerState.files,
+        rows: ledgerPreState.rows,
+      };
+      if (
+        ledgerPreState.attributedSpawns !== genesisLedgerState.attributedSpawns
+        || ledgerPreState.tests !== genesisLedgerState.tests
+        || !sameJson(ledgerPreState.files, genesisLedgerState.files)
+      ) {
+        return fail(
+          "LANE_TRANSITION_VERIFY_LEDGER_CHAIN",
+          `transition ${lifecycleId} removedLedger does not match genesis ledger state`,
+        );
+      }
+      ledgerState = ledgerPreState;
+    } else {
+      assertLedgerSnapshot(ledgerPreState, ledgerState, lifecycleId);
+    }
+    if (!sameJson(ledgerPreState.files, runnerState.files)) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_CHAIN",
+        `transition ${lifecycleId} runner and ledger file sets differ`,
+      );
+    }
+    runnerState = removeRunnerFile(runnerState, support.removedFile);
+    const postRunnerState = runnerSnapshotFromEvidence(postRunner);
+    if (!sameJson(postRunnerState, runnerState)) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_RUNNER_CHAIN",
+        `transition ${lifecycleId} postRunner does not match the applied chain state`,
+      );
+    }
+    ledgerState = removeLedgerFile(ledgerPreState, support.removedFile);
+  }
+  return ledgerState;
+}
+
+export function verifyLaneTransitionSet(root = realpathSync(process.cwd())): void {
+  const hasGenesis = existsSync(resolveRepositoryPath(LANE_TRANSITION_GENESIS_PATH, root));
+  if (!hasGenesis) {
+    const hasLedger = existsSync(resolveRepositoryPath("test/contracts/ledger.json", root));
+    const hasPerf = existsSync(resolveRepositoryPath("test/perf-budgets.json", root));
+    if (hasLedger && hasPerf) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_GENESIS",
+        "canonical lane transition genesis is required when live ledger and perf budget exist",
+      );
+    }
+    return;
+  }
+  const genesis = readLaneTransitionGenesis(root);
+  const genesisReduction = genesis.genesis.evidence
+    .map((evidence, index) =>
+      verifyLaneTransitionEvidence(evidence, root, `genesis.evidence[${index}]`)
+    )
+    .find((reduction): reduction is ContractReductionCapture => reduction !== undefined);
+  if (!genesisReduction) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_GENESIS",
+      "genesis exact-prefix evidence is required for file ownership",
+    );
+  }
+  const sidecars = findLaneTransitionSidecars(root).map((path) =>
+    verifyLaneTransitionSidecar(path, root)
+  );
+  const terminalLedger = verifyLaneTransitionChain(root, genesis, genesisReduction, sidecars);
+  verifyLaneTransitionSupportAbsent(root, sidecars, genesisReduction.runner.files);
+  const folded = foldLaneTransitions(genesis, sidecars);
+  const ledger = liveLaneLedgerTotals(root);
+  if (terminalLedger && !sameJson(terminalLedger, liveLaneLedgerSnapshot(root))) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER_CHAIN",
+      "terminal transition ledger rows do not match the live ledger rows",
+    );
+  }
+  const measured = liveLaneMeasuredTotals(root, ledger.files);
+  const expected: LaneTransitionTotals = folded;
+  const live: LaneTransitionTotals = {
+    attributedSpawns: ledger.attributedSpawns,
+    measuredSpawns: measured.measuredSpawns,
+    descendantSpawns: measured.descendantSpawns,
+    tests: ledger.tests,
+    files: ledger.files,
+  };
+  if (!sameJson(expected, live)) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_FOLD",
+      `lane transition fold ${JSON.stringify(expected)} does not match live totals ${
+        JSON.stringify(live)
+      }`,
+    );
+  }
+}
+
 function verifyContractFileCoverage(
   root: string,
   manifests: readonly ContractManifest[],
@@ -1268,6 +2131,10 @@ function main(args: readonly string[]): void {
       verifyContractReduction(args[1], realpathSync(process.cwd()));
       return;
     }
+    if (args.length === 2 && args[0] === "--lane-transition") {
+      verifyLaneTransitionSidecar(args[1], realpathSync(process.cwd()));
+      return;
+    }
     if (
       (args.length === 1 && args[0] === "--all")
       || (args.length === 2 && args[0] === "--all" && args[1] === "--require-contract-files")
@@ -1296,10 +2163,11 @@ function main(args: readonly string[]): void {
           verifyRetainedReductionSemantics(reductionPaths[index], root);
         }
       }
+      verifyLaneTransitionSet(root);
       return;
     }
     throw new Error(
-      "usage: verify-contract-obligations.ts --manifest <path> | --reduction <path> | --all [--require-contract-files]",
+      "usage: verify-contract-obligations.ts --manifest <path> | --reduction <path> | --lane-transition <path> | --all [--require-contract-files]",
     );
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

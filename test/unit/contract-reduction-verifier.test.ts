@@ -861,7 +861,7 @@ describe("generic contract reduction verifier", () => {
     assert.doesNotThrow(() => verifyContractReduction("certificate.json", fixture.root));
   });
 
-  it("rejects post-reduction manifest, semantic, ledger, and runner mutations", () => {
+  it("rejects post-reduction semantic mutations but leaves live totals to lane transitions", () => {
     const fixture = makeFixture();
     transitionToPostState(fixture);
     const manifest = readLiveManifest(fixture);
@@ -950,11 +950,8 @@ describe("generic contract reduction verifier", () => {
         "other.test.ts": { spawns: 5, tests: 1 },
       },
     });
-    assert.throws(
-      () => verifyContractReduction("certificate.json", postFixture.root),
-      (error: unknown) =>
-        error instanceof ContractReductionVerificationError
-        && error.code === "REDUCTION_VERIFY_LEDGER",
+    assert.doesNotThrow(() =>
+      verifyContractReduction("certificate.json", postFixture.root)
     );
 
     const fileIdentityFixture = makeFixture();
@@ -966,11 +963,8 @@ describe("generic contract reduction verifier", () => {
         "replacement.test.ts": { spawns: 5, tests: 1 },
       },
     });
-    assert.throws(
-      () => verifyContractReduction("certificate.json", fileIdentityFixture.root),
-      (error: unknown) =>
-        error instanceof ContractReductionVerificationError
-        && error.code === "REDUCTION_VERIFY_RUNNER",
+    assert.doesNotThrow(() =>
+      verifyContractReduction("certificate.json", fileIdentityFixture.root)
     );
 
     const runnerFixture = makeFixture();

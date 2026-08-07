@@ -30,7 +30,8 @@
       "test/contracts/materialize/finish-blob-guarantee.test.ts": 60,
       "test/contracts/materialize/materialize-eol.test.ts": 16,
       "test/contracts/revert/haverev-recorded-forms.test.ts": 37
-    }
+    },
+    "laneDescendantSpawns": 27
   },
   "tests": [
     {
