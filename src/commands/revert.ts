@@ -9,7 +9,7 @@ import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, resetIndexToRef } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
-import { readHeadDirect } from "../git/head.js";
+import { readHeadDirect, worktreeName } from "../git/head.js";
 import { updateRefCas } from "../git/refs.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
@@ -20,6 +20,7 @@ import { dropAssignments, materializeExcludingOwnership } from "../chunks/owners
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
+import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 
 /**
  * sd revert [-a] [-c <cl>] file... — discard pending changes.
@@ -49,8 +50,58 @@ import type { SdContext } from "../context.js";
  */
 export function registerRevert(globals: SdGlobalOpts) {
   return async (filesOrArgs: string[] | string, cmdOpts: { c?: string; a?: boolean; f?: boolean }) => {
-    return runCommand("revert", globals, async (ctx) => dispatchRevert(ctx, filesOrArgs, cmdOpts));
+    const files = Array.isArray(filesOrArgs) ? filesOrArgs : [filesOrArgs];
+    const knownTargets = knownOpenedTargets(globals, files, cmdOpts);
+    return runCommand(
+      "revert",
+      globals,
+      async (ctx) => dispatchRevert(ctx, files, cmdOpts),
+      knownTargets === null
+        ? {}
+        : {
+          knownOpenedTargets: {
+            mode: "discovered-unknown-worktree-changes",
+            staleOpenedMode: "scoped-known-opened-targets",
+            targetCount: knownTargets.length,
+          },
+          staleOpenedWorkspacePaths: knownTargets,
+        },
+    );
   };
+}
+
+function knownOpenedTargets(
+  globals: SdGlobalOpts,
+  files: string[],
+  cmdOpts: { c?: string; a?: boolean },
+): string[] | null {
+  if (cmdOpts.a || files.length === 0) {
+    return null;
+  }
+  try {
+    const cwd = globals.workingDir ?? process.cwd();
+    const repoRoot = findRepoRoot(cwd);
+    const workspaceDir = repoWorkspaceDir(repoRoot);
+    const wtName = worktreeName(repoRoot);
+    const pending = readPending(workspaceDir, wtName);
+    const targets = new Map<string, string>();
+    for (const file of files) {
+      if (file.includes("*") || file.includes("?") || file.endsWith("...")) {
+        return null;
+      }
+      const abs = file.startsWith("//depot/")
+        ? path.resolve(repoRoot, depotToRepoRel(file))
+        : path.resolve(cwd, file);
+      const opened = findOpenedInCl(pending, abs, cmdOpts.c);
+      if (!opened) {
+        return null;
+      }
+      targets.set(normalizePath(opened.file.workspacePath), opened.file.workspacePath);
+    }
+    return [...targets.values()];
+  } catch {
+    return null;
+  }
 }
 
 async function dispatchRevert(
@@ -300,6 +351,11 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
     const warnings: string[] = [];
     const successes: { cl: string; file: OpenedFile }[] = [];
 
+    for (const target of targets) {
+      const rel = path.relative(ctx.repoRoot, target.file.workspacePath).split(path.sep).join("/");
+      ctx.globals.undoWorktreeRecorder?.record(rel);
+    }
+
     // Resolve every target's HEAD blob in one spawn. Each restore otherwise
     // re-reads and re-hashes HEAD just to confirm the bytes it already wrote,
     // which costs three spawns per file.
@@ -522,10 +578,19 @@ async function applyRestore(
         const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
         const headBlob = await readHeadBlobAsync(repoRoot, rel);
         if (headBlob === null) {
-          return {
-            removeFromPending: false,
-            error: `cannot read HEAD version for ${file.action}`,
-          };
+          // Impossible pair from older shelf-restore: edit with no HEAD baseline.
+          // Current HEAD has no file, so restore is add-semantics (unlink).
+          try {
+            if (fs.existsSync(file.workspacePath)) {
+              fs.unlinkSync(file.workspacePath);
+            }
+            return { removeFromPending: true };
+          } catch (err) {
+            return {
+              removeFromPending: true,
+              warning: `un-opened but could not remove workspace file: ${(err as Error).message}`,
+            };
+          }
         }
         // Compare against HEAD in the checkout form the working tree actually
         // holds, or eol and smudge filters read as a content mismatch. Both

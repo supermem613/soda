@@ -66,6 +66,34 @@ describe("undo/redo operation history", () => {
     }
   });
 
+  it("undoes and redoes a direct tracked-file submit discovered during context build", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+    try {
+      repo.writeFile("a.txt", "raw pending\n");
+      const submitted = await repo.runSd(["submit", "-d", "raw edit"]);
+      assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
+
+      const undoEventId = latestUndoEventId(repo);
+      const undo = await repo.runSd(["undo", undoEventId]);
+      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
+      assert.equal(repo.readFile("a.txt"), "raw pending\n");
+      const openedAfterUndo = parseEnvelope<{ changelists: Array<{ files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
+      assert.ok(openedAfterUndo.data.changelists.some((cl) => cl.files.some((file) => file.path === "a.txt")));
+
+      const redoEventId = latestRedoEventId(repo);
+      const redo = await repo.runSd(["redo", redoEventId]);
+      assert.equal(redo.status, 0, redo.stderr || redo.stdout);
+      assert.equal(repo.readFile("a.txt"), "raw pending\n");
+      const openedAfterRedo = parseEnvelope<{ changelists: Array<{ files: Array<{ path: string }> }> }>((await repo.runSd(["opened"])).stdout);
+      assert.equal(
+        openedAfterRedo.data.changelists.some((cl) => cl.files.some((file) => file.path === "a.txt")),
+        false,
+      );
+    } finally {
+      repo.destroy();
+    }
+  });
+
   it("undoes and redoes changelist metadata operations", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {

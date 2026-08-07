@@ -4,7 +4,7 @@ import { worktreeName, readHeadDirect, mainGitDir } from "./git/head.js";
 import { readMeta } from "./workspace/repoMeta.js";
 import { notInitialized } from "./errors.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
-import { autoDiscoverPending } from "./reconcile/autoDiscovery.js";
+import { autoDiscoverPending, autoDiscoverUnknownPending } from "./reconcile/autoDiscovery.js";
 import { refreshStaleCheckout, type StaleCheckoutResult } from "./reconcile/staleCheckout.js";
 import { retireConsumedOpened, type StaleOpenedRepairResult } from "./reconcile/selfHeal.js";
 import { productionHost } from "./platform/host.js";
@@ -48,6 +48,12 @@ export interface BuildContextOpts {
   globals: SdGlobalOpts;
   mutate?: boolean;
   refreshStaleCheckout?: boolean;
+  knownOpenedTargets?: {
+    mode: "discovered-unknown-worktree-changes";
+    staleOpenedMode: "scoped-known-opened-targets";
+    targetCount: number;
+  };
+  staleOpenedWorkspacePaths?: string[];
 }
 
 export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
@@ -92,14 +98,19 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   // It is self-gating: a clean workspace short-circuits before any lock or git
   // spawn, and a live submit is deferred to so we never race its cleanup window.
   const staleOpenedRepair = mutate
-    ? await retireConsumedOpened(workspaceDir, wtName, repoRoot)
+    ? await retireConsumedOpened(workspaceDir, wtName, repoRoot, opts.staleOpenedWorkspacePaths)
     : { removed: [], retained: [] };
 
   if (mutate) {
     // Auto-discovery: walk git status and mirror working-tree changes into
     // the workspace's default changelist. Explicit user-promised entries
     // are preserved across reconciles.
-    await autoDiscoverPending(workspaceDir, wtName, repoRoot);
+    if (opts.knownOpenedTargets) {
+      await autoDiscoverUnknownPending(workspaceDir, wtName, repoRoot);
+      opts.globals.perf?.recordEvent("runtime:auto-discovery", opts.knownOpenedTargets);
+    } else {
+      await autoDiscoverPending(workspaceDir, wtName, repoRoot);
+    }
     // The undo before-snapshot was written at begin, ahead of everything above.
     // Settle it now that reconcile and auto-discovery have mirrored raw worktree
     // changes into pending, so the snapshot covers the same state a later
