@@ -140,7 +140,14 @@ describe("push manifest execution wiring", () => {
       handlersExportStart >= 0,
       "interlock-contract-cards.ts must export rawUserGitPushHandlers",
     );
-    const handlersSource = cardsSource.slice(handlersExportStart);
+    const nextHandlersExport = cardsSource.indexOf(
+      "\nexport const ",
+      handlersExportStart + 1,
+    );
+    const handlersSource = cardsSource.slice(
+      handlersExportStart,
+      nextHandlersExport < 0 ? undefined : nextHandlersExport,
+    );
     const directSpawnCalls =
       handlersSource.match(/ctx\.run(?:User)?Command\(/g)?.length ?? 0;
     const initializeOrAdoptCalls =

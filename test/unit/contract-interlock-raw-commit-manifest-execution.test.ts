@@ -6,6 +6,7 @@ import {
   validateContractManifest,
   type ContractManifest,
   type ContractManifestContract,
+  type ContractManifestStep,
 } from "../contracts/dsl/manifest.js";
 import type {
   GitCardRunContext,
@@ -131,6 +132,11 @@ const actionTokens: Readonly<Record<(typeof expectedStepIds)[number], string>> =
   "raw-commit-output-guidance": "assert.match(",
 };
 
+type InterlockManifestContracts = {
+  rawCommitContract: ContractManifestContract;
+  uninitContract: ContractManifestContract;
+};
+
 function sourceRegion(source: string, handlerKey: string): string {
   const marker = `  "${handlerKey}":`;
   const start = source.indexOf(marker);
@@ -140,7 +146,7 @@ function sourceRegion(source: string, handlerKey: string): string {
   return source.slice(start, end);
 }
 
-function readContractManifest(): ContractManifestContract {
+function readContractManifests(): InterlockManifestContracts {
   const manifest = validateContractManifest(
     JSON.parse(
       fs.readFileSync(
@@ -149,14 +155,47 @@ function readContractManifest(): ContractManifestContract {
       ),
     ) as ContractManifest,
   );
-  const contract = manifest.contracts.find((candidate) => candidate.id === "interlock-raw-commit");
-  assert.ok(contract, "manifest contract interlock-raw-commit should exist");
-  return contract;
+  const rawCommitContract = manifest.contracts.find((candidate) => candidate.id === "interlock-raw-commit");
+  const uninitContract = manifest.contracts.find((candidate) => candidate.id === "interlock-uninit");
+  assert.ok(rawCommitContract, "manifest contract interlock-raw-commit should exist");
+  assert.ok(uninitContract, "manifest contract interlock-uninit should exist");
+  return { rawCommitContract, uninitContract };
+}
+
+function assertSourceEvidenceMatchesLiveLine(step: ContractManifestStep): void {
+  const sourceLines = fs.readFileSync(path.resolve(process.cwd(), step.source.file), "utf8").split(/\r?\n/);
+  assert.equal(
+    sourceLines[step.source.line - 1]?.trim(),
+    step.source.evidence,
+    `step ${step.id} source line should point to its exact live evidence`,
+  );
+}
+
+function sourceLinesFor(contract: ContractManifestContract, file: string): number[] {
+  return contract.steps
+    .filter((step) => step.source.file === file)
+    .map((step) => step.source.line);
+}
+
+function assertUninitSourceAnchorsStayAboveRawCommit(
+  uninitContract: ContractManifestContract,
+  rawCommitContract: ContractManifestContract,
+): void {
+  const sourceFile = "test/contracts/git/interlock-contract-cards.ts";
+  const uninitSourceLines = sourceLinesFor(uninitContract, sourceFile);
+  const rawCommitSourceLines = sourceLinesFor(rawCommitContract, sourceFile);
+  assert.ok(uninitSourceLines.length > 0, "the uninit contract should anchor live card evidence");
+  assert.ok(rawCommitSourceLines.length > 0, "the raw commit contract should anchor live card evidence");
+  assert.ok(
+    Math.max(...uninitSourceLines) < Math.min(...rawCommitSourceLines),
+    "uninit source anchors should stay above raw commit source anchors",
+  );
 }
 
 describe("raw commit manifest wiring oracle", () => {
   it("requires the explicit ordered action map and isolated handlers", async () => {
-    const contract = readContractManifest();
+    const { rawCommitContract: contract, uninitContract } = readContractManifests();
+    assertUninitSourceAnchorsStayAboveRawCommit(uninitContract, contract);
     assert.deepEqual(
       contract.steps.map((step) => step.id),
       expectedStepIds,
@@ -181,6 +220,7 @@ describe("raw commit manifest wiring oracle", () => {
           : "test/contracts/git/interlock-raw-commit-contract.test.ts",
         `step ${step.id} should name its true provenance file`,
       );
+      assertSourceEvidenceMatchesLiveLine(step);
       assert.match(
         step.source.evidence,
         new RegExp(expectedEvidence[index].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),

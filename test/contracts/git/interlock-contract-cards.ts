@@ -137,74 +137,6 @@ export const preCommitHookHandlers: GitManifestHandlersFactory = (ctx, commands)
   },
 });
 
-export const rawUserGitCommitHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
-  "raw-commit-harness-init": () => {
-    const init = ctx.runCommand(["init"]);
-    assert.equal(init.status, 0, "git init should succeed for contract cards");
-  },
-  "raw-commit-write-readme": () => {
-    ctx.writeFile("README.md", "base\n");
-  },
-  "raw-commit-config-user-name": () => {
-    const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
-    assert.equal(userName.status, 0, "user.name should be configured");
-  },
-  "raw-commit-config-user-email": () => {
-    const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
-    assert.equal(userEmail.status, 0, "user.email should be configured");
-  },
-  "raw-commit-add-readme": () => {
-    const staged = ctx.runCommand(["add", "README.md"]);
-    assert.equal(staged.status, 0, "the initial file should be staged");
-  },
-  "raw-commit-initial-commit": () => {
-    const initial = ctx.runCommand(["commit", "-m", "initial"]);
-    assert.equal(initial.status, 0, "the initial commit should succeed");
-  },
-  "raw-commit-install-interlock": async () => {
-    await initializeOrAdopt(ctx.repoRoot);
-  },
-  "raw-commit-write-tracked": () => {
-    ctx.writeFile("tracked.txt", "changed\n");
-  },
-  "raw-commit-add-tracked": () => {
-    const staged = ctx.runCommand(["add", "tracked.txt"]);
-    assert.equal(staged.status, 0, "the blocked change should be staged");
-  },
-  "raw-commit-user-git-status": () => {
-    const commit = ctx.runUserCommand(["commit", "-m", "raw commit"]);
-    commands.push(commit);
-    assert.equal(
-      commit.status,
-      1,
-      "raw-user-git-commit-is-blocked-after-sd-init command commit -m raw commit should exit 1",
-    );
-  },
-  "raw-commit-output-interlock": () => {
-    assert.match(
-      combineOutput(commands[0]),
-      /raw git commit blocked/i,
-      "the blocked commit should mention the raw commit interlock",
-    );
-  },
-  "raw-commit-output-guidance": () => {
-    assert.match(
-      combineOutput(commands[0]),
-      /sd submit/i,
-      "the blocked commit should point users to sd submit",
-    );
-  },
-});
-
-const rawUserGitCommitContractCandidate = pushManifest.contracts.find(
-  (contract) => contract.id === "interlock-raw-commit",
-);
-if (!rawUserGitCommitContractCandidate) {
-  throw new Error("manifest contract interlock-raw-commit is required");
-}
-const rawUserGitCommitContract: ContractManifestContract = rawUserGitCommitContractCandidate;
-export { rawUserGitCommitContract };
-
 const uninitContractCandidate = pushManifest.contracts.find(
   (contract) => contract.id === "interlock-uninit",
 );
@@ -511,3 +443,71 @@ export const rawUserGitPushHandlers: GitManifestHandlersFactory = (ctx, commands
     );
   },
 });
+
+export const rawUserGitCommitHandlers: GitManifestHandlersFactory = (ctx, commands) => ({
+  "raw-commit-harness-init": () => {
+    const init = ctx.runCommand(["init"]);
+    assert.equal(init.status, 0, "git init should succeed for contract cards");
+  },
+  "raw-commit-write-readme": () => {
+    ctx.writeFile("README.md", "base\n");
+  },
+  "raw-commit-config-user-name": () => {
+    const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+    assert.equal(userName.status, 0, "user.name should be configured");
+  },
+  "raw-commit-config-user-email": () => {
+    const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+    assert.equal(userEmail.status, 0, "user.email should be configured");
+  },
+  "raw-commit-add-readme": () => {
+    const staged = ctx.runCommand(["add", "README.md"]);
+    assert.equal(staged.status, 0, "the initial file should be staged");
+  },
+  "raw-commit-initial-commit": () => {
+    const initial = ctx.runCommand(["commit", "-m", "initial"]);
+    assert.equal(initial.status, 0, "the initial commit should succeed");
+  },
+  "raw-commit-install-interlock": async () => {
+    await initializeOrAdopt(ctx.repoRoot);
+  },
+  "raw-commit-write-tracked": () => {
+    ctx.writeFile("tracked.txt", "changed\n");
+  },
+  "raw-commit-add-tracked": () => {
+    const staged = ctx.runCommand(["add", "tracked.txt"]);
+    assert.equal(staged.status, 0, "the blocked change should be staged");
+  },
+  "raw-commit-user-git-status": () => {
+    const commit = ctx.runUserCommand(["commit", "-m", "raw commit"]);
+    commands.push(commit);
+    assert.equal(
+      commit.status,
+      1,
+      "raw-user-git-commit-is-blocked-after-sd-init command commit -m raw commit should exit 1",
+    );
+  },
+  "raw-commit-output-interlock": () => {
+    assert.match(
+      combineOutput(commands[0]),
+      /raw git commit blocked/i,
+      "the blocked commit should mention the raw commit interlock",
+    );
+  },
+  "raw-commit-output-guidance": () => {
+    assert.match(
+      combineOutput(commands[0]),
+      /sd submit/i,
+      "the blocked commit should point users to sd submit",
+    );
+  },
+});
+
+const rawUserGitCommitContractCandidate = pushManifest.contracts.find(
+  (contract) => contract.id === "interlock-raw-commit",
+);
+if (!rawUserGitCommitContractCandidate) {
+  throw new Error("manifest contract interlock-raw-commit is required");
+}
+const rawUserGitCommitContract: ContractManifestContract = rawUserGitCommitContractCandidate;
+export { rawUserGitCommitContract };
