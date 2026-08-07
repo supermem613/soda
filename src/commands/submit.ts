@@ -24,6 +24,7 @@ import { scratchIndexPath, ensureRepoLayout, submitAtomicDir } from "../workspac
 import { withLock, SUBMIT_LOCK_STALE_MS } from "../workspace/locks.js";
 import { awaitBarrier } from "../workspace/testBarrier.js";
 import { assertPathNotStaged, stagedIndexPaths } from "./stagedIndex.js";
+import { assertNoMissingWorkspaceOpened } from "../reconcile/missingWorkspaceOpened.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import type { MergeTransaction } from "../domain/types.js";
@@ -136,6 +137,10 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         sdMessage: `soda: changelist ${cl} has no files to submit.`,
       });
     }
+
+    // Fail all ghost opens in one shot before hashing or index work. Deletes
+    // are allowed to be missing on disk; add/edit are not.
+    assertNoMissingWorkspaceOpened(lockedCh.files);
 
     const lockedSubmitBlocked = Array.isArray(lockedCh.blocks)
       ? lockedCh.blocks.some((block) => block?.op === "submit")
@@ -289,11 +294,6 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         }
         records.push({ depotPath: f.depotPath, rel, action: "delete" });
         continue;
-      }
-      if (!fs.existsSync(f.workspacePath)) {
-        throw new SodaError({
-          sdMessage: `soda: opened file missing from workspace: ${depotToRepoRel(f.depotPath)}`,
-        });
       }
       assertNotSymlink(f.workspacePath, f.depotPath);
       // headBlobs holds a blob only for a text edit that has chunk ownership.
