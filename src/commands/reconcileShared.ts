@@ -44,7 +44,9 @@ import type { CarryConflict, SideRef, MergeTransaction, ConflictOrigin, ChunkDec
 import {
   reconcileBranch,
   fetchUpstream,
+  fetchUpstreamAsync,
   pushFf,
+  pushFfAsync,
   pushFailedMessage,
   ReconcileError,
   inspectReconcilePlan,
@@ -997,12 +999,23 @@ async function reconcileDefaultStreamBinding(
   target: string,
 ): Promise<ResultSet> {
   const upstream = `${remote}/${target}`;
+  const label = opts.label;
+  // Bound-default sync/pull must announce remote work the same way reconcileBranch does.
+  // Without these events the progress renderer stays silent for the whole fetch/push.
+  const emit = (
+    phase: ProgressEvent["phase"],
+    message: string,
+    details: Pick<ProgressEvent, "fraction" | "current" | "total" | "attempt"> = {},
+  ): void => {
+    opts.onProgress?.({ command: label, phase, message, ...details });
+  };
   const ours = revParse("HEAD", ctx.repoRoot);
   if (!ours) {
     throw new SodaError({ sdMessage: `soda: local branch ${branch} has no commits.` });
   }
 
-  const fr = fetchUpstream(remote, target, ctx.repoRoot);
+  emit("fetch", `fetching ${upstream}`);
+  const fr = await fetchUpstreamAsync(remote, target, ctx.repoRoot);
   if (fr.kind === "fatal") {
     throw new SodaError({
       sdMessage: `soda: sd ${opts.label}: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
@@ -1019,6 +1032,7 @@ async function reconcileDefaultStreamBinding(
     return upToDate(opts.label, branch, upstream);
   }
 
+  emit("classify", `comparing local branch with ${upstream}`);
   const theirs = fr.tip;
   const detail = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
   const streams = readStreams(ctx.workspaceDir);
@@ -1046,7 +1060,9 @@ async function reconcileDefaultStreamBinding(
   }
 
   if (action === "ahead") {
-    const published = opts.publish ? await publishDefaultStreamBinding(ctx, remote, target, ours) : false;
+    const published = opts.publish
+      ? await publishDefaultStreamBinding(ctx, remote, target, ours, emit)
+      : false;
     await mutateStreams(ctx.workspaceDir, (s) => {
       const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
       st.remote = remote;
@@ -1071,7 +1087,7 @@ async function reconcileDefaultStreamBinding(
 
   if (action === "up-to-date") {
     if (opts.publish) {
-      await publishDefaultStreamBinding(ctx, remote, target, ours);
+      await publishDefaultStreamBinding(ctx, remote, target, ours, emit);
     }
     await mutateStreams(ctx.workspaceDir, (s) => {
       const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
@@ -1109,7 +1125,9 @@ async function reconcileDefaultStreamBinding(
   }
   recordHookEntry(ctx, opts);
 
-  const published = opts.publish ? await publishDefaultStreamBinding(ctx, remote, target, theirs) : false;
+  const published = opts.publish
+    ? await publishDefaultStreamBinding(ctx, remote, target, theirs, emit)
+    : false;
   await mutateStreams(ctx.workspaceDir, (s) => {
     const st = s.streams[DEFAULT_STREAM] ?? { name: DEFAULT_STREAM, createdAt: new Date().toISOString() };
     st.remote = remote;
@@ -1136,8 +1154,15 @@ async function reconcileDefaultStreamBinding(
   );
 }
 
-async function publishDefaultStreamBinding(ctx: SdContext, remote: string, target: string, ours: string): Promise<boolean> {
-  const pr = pushFf(remote, ours, target, ctx.repoRoot);
+async function publishDefaultStreamBinding(
+  ctx: SdContext,
+  remote: string,
+  target: string,
+  ours: string,
+  emit?: (phase: ProgressEvent["phase"], message: string) => void,
+): Promise<boolean> {
+  emit?.("push", `publishing to ${remote}/${target}`);
+  const pr = await pushFfAsync(remote, ours, target, ctx.repoRoot);
   if (pr.kind === "retry") {
     throw new SodaError({
       sdMessage: `soda: push to ${remote}/${target} was rejected: the remote advanced.`,
