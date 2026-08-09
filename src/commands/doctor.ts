@@ -7,6 +7,7 @@ import { writeJournalEnd } from "../runtime.js";
 import { auditBrokenSidequests, auditOrphanedWorktreeLedgers, auditProfileSd, auditRepoSd, type AuditIssue } from "../doctor/audit.js";
 import { repairBrokenSidequests, repairProfileSd, repairRepoSd, type RepairResult } from "../doctor/repair.js";
 import { auditSidequestIdentity, repairSidequestIdentity } from "../doctor/identityBackfill.js";
+import { auditSidequestMetadata, repairSidequestMetadata } from "../doctor/metadataHygiene.js";
 import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
@@ -490,6 +491,44 @@ async function checkSidequestIdentity(globals: SdGlobalOpts, fix: boolean): Prom
   };
 }
 
+async function checkSidequestMetadata(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  const homeDir = globals.host?.homeDir?.();
+  const findings = auditSidequestMetadata(homeDir);
+  if (!fix) {
+    if (findings.length === 0) {
+      return { name: "sidequest-metadata", ok: true, detail: "sidequest metadata bags are valid" };
+    }
+    return {
+      name: "sidequest-metadata",
+      ok: false,
+      detail: `${findings.length} sidequest metadata finding(s)`,
+      hint: "run `sd doctor --fix` to drop invalid pairs and clear orphan bags",
+      records: findings.map((finding) => ({
+        recordType: "issue",
+        name: "sidequest-metadata",
+        ok: false,
+        path: finding.entryName,
+        detail: `${finding.className}: ${finding.detail}`,
+        action: "run `sd doctor --fix` to repair metadata",
+      })),
+    };
+  }
+  const repair = await repairSidequestMetadata(homeDir);
+  return {
+    name: "sidequest-metadata",
+    ok: true,
+    detail: `repaired metadata on ${repair.repaired.length} sidequest(s)`,
+    records: repair.repaired.map((entryName) => ({
+      recordType: "fix",
+      name: "sidequest-metadata",
+      ok: true,
+      path: entryName,
+      detail: "dropped invalid/oversized metadata pairs or cleared orphan bags",
+      fixStatus: "fixed",
+    })),
+  };
+}
+
 
 function schemaAction(descriptor: { doctorAction: string }, status: string, fix: boolean): string {
   if (status === "future") {
@@ -871,6 +910,7 @@ export async function runChecks(
     await checkRepoMeta(globals, fix),
     await checkRepoIdentity(globals, fix),
     await checkSidequestIdentity(globals, fix),
+    await checkSidequestMetadata(globals, fix),
     await checkSidequestIntegrity(globals, fix),
     await checkWorktreeLedgers(globals, fix),
     await checkSidequestRoot(globals, fix),

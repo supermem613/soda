@@ -18,10 +18,38 @@ refresh/finish path as a substitute for target reconciliation.
 ```text
 sd status
 sd sidequest start <name>
+sd sidequest start <name> --owner <id>
+sd sidequest start <name> --metadata run.host=claude --metadata run.sessionRef=<id>
 sd sidequest path <name>
 ```
 
 Start from the worktree and stream that should receive the work later. The sidequest records that origin, and finish must run from that same origin worktree or from inside the sidequest itself.
+
+### Opaque metadata for AI session recovery
+
+soda stores opaque string pairs only. Skills own key meaning. Canonical keys:
+
+| Key | Meaning |
+| --- | --- |
+| `run.host` | Host product: `copilot`, `claude`, or `codex` |
+| `run.sessionRef` | Host session id used by that product's resume flag |
+| `run.attemptId` | Pre-launch attempt id (bind before the host process starts) |
+| `run.updatedAt` | ISO timestamp of the last metadata write by the skill |
+
+Update after launch or on rebind:
+
+```text
+sd sidequest metadata <name> --set run.sessionRef=<id> --if-match run.sessionRef=<old>
+sd sidequest list
+```
+
+Resume same session when possible (host-specific):
+
+- Copilot: `copilot --resume=<run.sessionRef>`
+- Claude: `claude --resume <run.sessionRef>`
+- Codex: `codex resume <run.sessionRef>`
+
+If resume fails (missing/expired session), cold-start a new host session, then CAS-update `run.sessionRef`. Agency crash watchers and GC policy stay outside soda.
 
 Use a custom root when you need a predictable location:
 

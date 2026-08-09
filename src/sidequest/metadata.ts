@@ -132,3 +132,66 @@ export function metadataFieldForWrite(metadata: SidequestMetadata | undefined): 
   }
   return metadata;
 }
+
+export interface MetadataMutation {
+  set?: SidequestMetadata;
+  unset?: string[];
+  clear?: boolean;
+  /** CAS: each pair must already equal the current bag value. */
+  ifMatch?: SidequestMetadata;
+}
+
+export type MetadataMutationResult =
+  | { ok: true; metadata: SidequestMetadata | undefined }
+  | { ok: false; reason: string; casFailed?: boolean };
+
+/**
+ * Apply a mutation to the current bag. CAS failures refuse the whole write.
+ * Result is re-validated against the same bounds as create-time writes.
+ */
+export function applyMetadataMutation(
+  current: SidequestMetadata | undefined,
+  mutation: MetadataMutation,
+): MetadataMutationResult {
+  const base = { ...(current ?? {}) };
+  if (mutation.ifMatch) {
+    for (const [key, expected] of Object.entries(mutation.ifMatch)) {
+      const actual = base[key];
+      if (actual !== expected) {
+        return {
+          ok: false,
+          casFailed: true,
+          reason: `sidequest metadata CAS failed for key ${key}: expected ${JSON.stringify(expected)}, found ${actual === undefined ? "<absent>" : JSON.stringify(actual)}`,
+        };
+      }
+    }
+  }
+  let next: SidequestMetadata = mutation.clear ? {} : { ...base };
+  if (mutation.unset) {
+    for (const key of mutation.unset) {
+      delete next[key];
+    }
+  }
+  if (mutation.set) {
+    next = { ...next, ...mutation.set };
+  }
+  const validated = validateSidequestMetadata(next);
+  if (!validated.ok) {
+    return validated;
+  }
+  return { ok: true, metadata: validated.metadata };
+}
+
+/** Stable JSON object for list/show emission (sorted keys). */
+export function metadataForEmit(metadata: SidequestMetadata | undefined): SidequestMetadata | null {
+  const bag = metadata ?? {};
+  const keys = Object.keys(bag).sort((a, b) => a.localeCompare(b));
+  if (keys.length === 0) {
+    return null;
+  }
+  const out: SidequestMetadata = {};
+  for (const key of keys) {
+    out[key] = bag[key];
+  }
+  return out;
+}

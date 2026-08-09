@@ -162,7 +162,8 @@ It never pulls the PR integration target; use the explicit target-pull workflow
 instead.
 
 For sidequest discovery and review, use the built-in sidequest workflow:
-- `sd sidequest list` to list active sidequests.
+- `sd sidequest list` to list active sidequests (includes opaque `metadata`).
+- `sd sidequest metadata <name> --set k=v` / `--if-match k=v` / `--clear` to update the bag.
 - `sd sidequest path <name>` to locate an active sidequest.
 - `sd sidequest review <name>` to review an active sidequest.
 - `sd sidequest finish <name> --dry-run` to preview the finish flow before acting.
