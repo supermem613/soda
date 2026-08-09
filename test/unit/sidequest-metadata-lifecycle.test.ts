@@ -14,7 +14,9 @@ describe("sidequest metadata lifecycle helpers", () => {
       { set: { k1: "new" }, ifMatch: { k1: "stale" } },
     );
     assert.equal(result.ok, false);
-    if (result.ok) return;
+    if (result.ok) {
+      return;
+    }
     assert.equal(result.casFailed, true);
     assert.match(result.reason, /CAS failed/i);
   });
@@ -25,21 +27,27 @@ describe("sidequest metadata lifecycle helpers", () => {
       { set: { k1: "new" }, ifMatch: { k1: "old" } },
     );
     assert.equal(result.ok, true);
-    if (!result.ok) return;
+    if (!result.ok) {
+      return;
+    }
     assert.deepEqual(result.metadata, { k1: "new", k2: "keep" });
   });
 
   it("clear removes the bag", () => {
     const result = applyMetadataMutation({ k1: "v" }, { clear: true });
     assert.equal(result.ok, true);
-    if (!result.ok) return;
+    if (!result.ok) {
+      return;
+    }
     assert.equal(result.metadata, undefined);
   });
 
   it("unset drops keys and normalizes empty bags away", () => {
     const result = applyMetadataMutation({ k1: "v" }, { unset: ["k1"] });
     assert.equal(result.ok, true);
-    if (!result.ok) return;
+    if (!result.ok) {
+      return;
+    }
     assert.equal(result.metadata, undefined);
   });
 
@@ -58,7 +66,9 @@ describe("sidequest metadata lifecycle helpers", () => {
     const huge = "x".repeat(1025);
     const result = applyMetadataMutation({}, { set: { k: huge } });
     assert.equal(result.ok, false);
-    if (result.ok) return;
+    if (result.ok) {
+      return;
+    }
     assert.match(result.reason, /per-value byte cap/i);
   });
 

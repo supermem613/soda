@@ -28,7 +28,9 @@ describe("validateSidequestMetadata bounds", () => {
     const value = "v1";
     const result = validateSidequestMetadata({ [key]: value });
     assert.equal(result.ok, true);
-    if (!result.ok) return;
+    if (!result.ok) {
+      return;
+    }
     assert.deepEqual(result.metadata, { [key]: value });
   });
 
@@ -39,7 +41,9 @@ describe("validateSidequestMetadata bounds", () => {
     assert.equal(Buffer.byteLength(value, "utf8"), SIDEQUEST_METADATA_MAX_VALUE_BYTES + 1);
     const result = validateSidequestMetadata({ k1: value });
     assert.equal(result.ok, false);
-    if (result.ok) return;
+    if (result.ok) {
+      return;
+    }
     assert.match(result.reason, /value|byte|cap|limit|1024/i);
   });
 
@@ -49,7 +53,9 @@ describe("validateSidequestMetadata bounds", () => {
     assert.equal(Buffer.byteLength(key, "utf8"), SIDEQUEST_METADATA_MAX_KEY_BYTES + 1);
     const result = validateSidequestMetadata({ [key]: "ok" });
     assert.equal(result.ok, false);
-    if (result.ok) return;
+    if (result.ok) {
+      return;
+    }
     assert.match(result.reason, /key|byte|cap|limit|1024/i);
   });
 
@@ -61,7 +67,9 @@ describe("validateSidequestMetadata bounds", () => {
     assert.equal(Object.keys(bag).length, SIDEQUEST_METADATA_MAX_PAIRS + 1);
     const result = validateSidequestMetadata(bag);
     assert.equal(result.ok, false);
-    if (result.ok) return;
+    if (result.ok) {
+      return;
+    }
     assert.match(result.reason, /pair|count|budget|limit/i);
   });
 
@@ -82,7 +90,9 @@ describe("validateSidequestMetadata bounds", () => {
     assert.ok(Object.keys(pairs).length <= SIDEQUEST_METADATA_MAX_PAIRS);
     const result = validateSidequestMetadata(pairs);
     assert.equal(result.ok, false);
-    if (result.ok) return;
+    if (result.ok) {
+      return;
+    }
     assert.match(result.reason, /total|budget|byte/i);
   });
 
@@ -94,7 +104,9 @@ describe("validateSidequestMetadata bounds", () => {
   it("is key-agnostic: placeholder keys only, no reserved-name behavior", () => {
     const result = validateSidequestMetadata({ alpha: "1", beta: "2" });
     assert.equal(result.ok, true);
-    if (!result.ok) return;
+    if (!result.ok) {
+      return;
+    }
     assert.deepEqual(result.metadata, { alpha: "1", beta: "2" });
   });
 });
