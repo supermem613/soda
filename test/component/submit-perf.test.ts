@@ -1,7 +1,8 @@
 import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { fs } from "../../src/platform/hostFs.js";
+import { beginUndoCapture } from "../../src/journal/undo.js";
+import { fs, getHostFs } from "../../src/platform/hostFs.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
 
@@ -16,6 +17,63 @@ interface PerfReport {
 }
 
 describe("submit perf breakdown", () => {
+  it("captures only durable workspace state in submit's before snapshot", async () => {
+    const repo = new TestRepo({
+      seed: [["a.txt", "a\n", "base a"]],
+    });
+    const backend = getHostFs();
+    const originalCopy = backend.copyFileSync.bind(backend);
+    const capturedKinds = new Set<string>();
+    const capturedCopies: string[] = [];
+    try {
+      const pendingWorktreeFiles = Array.from({ length: 200 }, (_, index) => `pending-${index}.txt`);
+      for (const rel of pendingWorktreeFiles) {
+        repo.writeFile(rel, "pending\n");
+      }
+      const add = await repo.runSd(["assign", "-c", "default", ...pendingWorktreeFiles]);
+      assert.equal(add.status, 0, add.stderr || add.stdout);
+      const workspaceDir = repoWorkspaceDir(repo.cwd);
+
+      backend.copyFileSync = ((src: Parameters<typeof originalCopy>[0], dest: Parameters<typeof originalCopy>[1], mode?: number): void => {
+        if (typeof src === "string") {
+          if (path.resolve(src).startsWith(`${path.resolve(workspaceDir)}${path.sep}`)) {
+            capturedKinds.add("workspace");
+            capturedCopies.push("workspace");
+          } else if (path.resolve(src).startsWith(`${path.resolve(repo.cwd)}${path.sep}`)) {
+            capturedKinds.add("worktree");
+            capturedCopies.push("worktree");
+          }
+        }
+        originalCopy(src, dest, mode);
+      }) as typeof backend.copyFileSync;
+
+      const capture = beginUndoCapture(
+        { repoRoot: repo.cwd, workspaceDir, wtName: "main", homeDir: repo.home },
+        "submit",
+        ["submit", "-d", "snapshot scope"],
+        "submit-snapshot-scope",
+      );
+      assert.equal(capture.eligible, true, capture.reason);
+      assert.ok(capture.before);
+      const manifest = JSON.parse(fs.readFileSync(path.join(capture.before.file, "manifest.json"), "utf8")) as {
+        workspaceFiles: number;
+        worktreeFiles: number;
+      };
+      const observed = { workspaceFiles: manifest.workspaceFiles, worktreeFiles: manifest.worktreeFiles };
+      const expectedWorkspaceFiles = capturedCopies.filter((kind) => kind === "workspace").length;
+      assert.deepEqual(
+        [...capturedKinds].sort(),
+        ["workspace"],
+        `captured kinds ${JSON.stringify([...capturedKinds].sort())} against expected ["workspace"]; manifest.worktreeFiles reported as ${manifest.worktreeFiles} where 0 was expected; observed ${JSON.stringify(observed)}`,
+      );
+      assert.equal(manifest.worktreeFiles, 0, `observed ${JSON.stringify(observed)}`);
+      assert.equal(manifest.workspaceFiles, expectedWorkspaceFiles, `observed ${JSON.stringify(observed)}`);
+    } finally {
+      backend.copyFileSync = originalCopy;
+      repo.destroy();
+    }
+  });
+
   it("captures git:<verb> and runtime:* spans for submit with no submit code change", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
     try {

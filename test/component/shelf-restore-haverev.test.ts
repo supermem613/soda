@@ -77,4 +77,42 @@ describe("sd shelf restore preserves have-rev", () => {
       r.destroy();
     }
   });
+
+  it("treats a restored edit as an add when the path is absent from current HEAD", async () => {
+    const r = new TestRepo({ seed: [["removed.txt", "base\n", "seed removed"]] });
+    try {
+      const src = await r.newCl("src-removed");
+      await r.open("edit", ["removed.txt"], { cl: src, content: "shelved\n" });
+      assert.equal((await r.runSd(["shelf", "save", src])).status, 0);
+      const shelfId = await idForSource(r, src);
+
+      r.runGit(["rm", "removed.txt"]);
+      r.runGit(["commit", "-qm", "remove file before shelf restore"]);
+
+      const dst = await r.newCl("dst-removed");
+      const restore = await r.runSd(["shelf", "restore", shelfId, "-c", dst]);
+      assert.equal(restore.status, 0, restore.stderr);
+      assert.equal(r.readFile("removed.txt"), "shelved\n");
+      const restored = JSON.parse((await r.runSd(["status"])).stdout) as {
+        data: { files: Array<{ path: string; action: string }> };
+      };
+      const restoredEntry = restored.data.files.find((f) => f.path === "removed.txt");
+
+      const rev = await r.runSd(["revert", "-c", dst, "removed.txt"]);
+      assert.equal(rev.status, 0, `revert failed: ${rev.stdout}\n${rev.stderr}`);
+      assert.equal(restoredEntry?.action, "add", "restore must classify the path against current HEAD");
+      assert.equal(r.exists("removed.txt"), false, "revert must restore the current HEAD state");
+
+      const after = JSON.parse((await r.runSd(["status"])).stdout) as {
+        data: { files: Array<{ path: string; action: string }> };
+      };
+      assert.equal(
+        after.data.files.some((f) => f.path === "removed.txt"),
+        false,
+        "revert must clear the restored path from pending state",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
 });

@@ -25,10 +25,12 @@ describe("vdiff subprocess smoke", () => {
       const elapsedMs = Date.now() - startedAt;
 
       assert.equal(first.status, 0, first.stderr || first.stdout);
-      assert.ok(elapsedMs <= foregroundReturnBudgetMs, `foreground vdiff should return without waiting for the server lifecycle, took ${elapsedMs}ms`);
-
       const firstRecord = parseFirstRecord(first.stdout);
       manuallyManagedWorkerUrls.push(firstRecord.url);
+      const firstPid = Number(firstRecord.workerPid);
+      manuallyManagedWorkerPids.push(firstPid);
+
+      assert.ok(elapsedMs <= foregroundReturnBudgetMs, `foreground vdiff should return without waiting for the server lifecycle, took ${elapsedMs}ms`);
       assert.equal(firstRecord.mode, undefined);
       assert.equal(firstRecord.window, "skipped");
       assert.equal(firstRecord.recordCount, undefined);
@@ -38,9 +40,7 @@ describe("vdiff subprocess smoke", () => {
       assert.match(firstRecord.sessionPath, /\.sd-vdiff-vdiff-worker-\d+\.json$/);
       assert.equal(path.dirname(firstRecord.logPath), path.join(repo.cwd, ".sd", "vdiff"));
       assert.equal(path.dirname(firstRecord.sessionPath), path.join(repo.cwd, ".sd", "vdiff"));
-      const firstPid = Number(firstRecord.workerPid);
       assert.ok(firstPid > 0);
-      manuallyManagedWorkerPids.push(firstPid);
 
       assert.equal(await healthz(firstRecord.url), true);
 
@@ -48,8 +48,8 @@ describe("vdiff subprocess smoke", () => {
       assert.equal(second.status, 0, second.stderr || second.stdout);
       const secondRecord = parseFirstRecord(second.stdout);
       const secondPid = Number(secondRecord.workerPid);
-      assert.ok(secondPid > 0);
       discoveredPid = secondPid;
+      assert.ok(secondPid > 0);
       assert.notEqual(secondRecord.url, firstRecord.url);
       assert.notEqual(secondRecord.sessionId, firstRecord.sessionId);
       assert.notEqual(secondRecord.workerPid, firstRecord.workerPid);
@@ -66,15 +66,39 @@ describe("vdiff subprocess smoke", () => {
       await waitForWorkerExit(discoveredPid);
       assert.equal(fs.existsSync(repo.cwd), false, `expected temp cwd to be removed after destroy, but ${repo.cwd} still exists`);
     } finally {
-      await Promise.all(manuallyManagedWorkerPids.map((pid) => terminateWorkerIfRunning(pid)));
-      if (discoveredPid !== undefined) {
-        await terminateWorkerIfRunning(discoveredPid);
-      }
+      const cleanupPids = new Set([
+        ...manuallyManagedWorkerPids,
+        ...sessionWorkerPids(repo.cwd),
+        ...(discoveredPid === undefined ? [] : [discoveredPid]),
+      ]);
+      await Promise.all([...cleanupPids].map((pid) => terminateWorkerIfRunning(pid)));
       if (!repoDestroyed) {
         await repo.destroy();
       }
     }
   });
+
+  function sessionWorkerPids(repoRoot: string): number[] {
+    const sessionDir = path.join(repoRoot, ".sd", "vdiff");
+    try {
+      return fs.readdirSync(sessionDir)
+        .filter((entry) => entry.startsWith(".sd-vdiff-") && entry.endsWith(".json"))
+        .flatMap((entry) => {
+          try {
+            const record = JSON.parse(fs.readFileSync(path.join(sessionDir, entry), "utf8")) as {
+              workerPid?: unknown;
+              pid?: unknown;
+            };
+            const pid = Number(record.workerPid ?? record.pid);
+            return Number.isInteger(pid) && pid > 0 ? [pid] : [];
+          } catch {
+            return [];
+          }
+        });
+    } catch {
+      return [];
+    }
+  }
 });
 
 function parseFirstRecord(stdout: string): Record<string, string> {

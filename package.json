@@ -1,6 +1,6 @@
 {
   "name": "soda",
-  "version": "0.43.1",
+  "version": "0.43.2",
   "description": "Agent-first version control for ordinary git repos: the sd CLI wraps git with chunk-level changelists, branchless streams, first-class conflicts, and JSON-only output.",
   "type": "module",
   "bin": {
@@ -55,5 +55,14 @@
     "tsx": "^4.21.0",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.20.0"
+  },
+  "overrides": {
+    "js-yaml": "^5.2.2",
+    "minimatch@3": {
+      "brace-expansion": "^1.1.18"
+    },
+    "minimatch": {
+      "brace-expansion": "^5.0.9"
+    }
   }
 }

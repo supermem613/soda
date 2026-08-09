@@ -53,11 +53,17 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
     }
     const head = readHeadDirect(ctx.repoRoot);
 
-    // Pass 1: validate every file against the three-way overwrite guard
-    // before touching disk or the workspace. A late conflict must not leave
-    // earlier files half-applied, so all refusals fire before any write.
+    // Pass 1 rejects incomplete payloads and unsafe overwrites before touching
+    // disk or pending state. A late refusal must not leave earlier files
+    // half-applied or consume the only remaining shelf archive.
     const steps: { f: ShelfFile; abs: string }[] = [];
     for (const f of shelf.files) {
+      if (f.action !== "delete" && f.content === null) {
+        throw new SodaError({
+          sdMessage: `soda: shelf ${src} is missing changed payload for ${depotToRepoRel(f.depotPath)}.`,
+          hint: `Replace shelf ${src} with a complete archive, then retry. 'sd shelf show ${src}' lists its records.`,
+        });
+      }
       const abs = depotToWorkspace(f.depotPath, ctx.repoRoot);
       if (fs.existsSync(abs) && f.action !== "delete") {
         const current = fs.readFileSync(abs);
@@ -94,17 +100,17 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
           fs.mkdirSync(path.dirname(abs), { recursive: true });
           writeWorktreeFiltered(ctx.repoRoot, rel, { bytes: f.content });
         }
-        // Record the real HEAD have-revision so a later revert can rebuild HEAD
-        // content. An added file has no HEAD blob, so it keeps "0". Edit and
-        // delete resolve the HEAD blob sha and fall back to "0" when the file is
-        // absent at HEAD, letting revert's workspace==HEAD path handle it.
+        // Classify against current HEAD so the restored pending action has a
+        // valid baseline. A historical edit becomes an add when the path was
+        // removed after shelving.
         const headBlob =
           head.sha && f.action !== "add" ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
-        const haveRev = headBlob ?? "0";
+        const action = f.action === "edit" && headBlob === null ? "add" : f.action;
+        const haveRev = action === "add" ? "0" : headBlob ?? "0";
         state.changelists[dst].files.push({
           workspacePath: abs,
           depotPath: f.depotPath,
-          action: f.action,
+          action,
           type: f.type,
           haveRev,
           openedAt: now,
@@ -114,7 +120,7 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
         rs.addRecord(
           [
             { tag: "path", value: depotToRepoRel(f.depotPath) },
-            { tag: "action", value: f.action },
+            { tag: "action", value: action },
             { tag: "cl", value: dst },
           ],
           `${f.depotPath} - restored from shelf into change ${dst}`,

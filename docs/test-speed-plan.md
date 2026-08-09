@@ -28,14 +28,18 @@ and repeated `util.ts` basenames at multiple target depths. Measurement
 provenance is tracked inline in `test/contracts/ledger.json` and
 `test/perf-budgets.json`, not by a test-results path.
 
-At concurrency 8 the makespan is bounded by `sumDur / 8`, so aggregate work is
-what matters, not the length of any single file.
+At concurrency 8 the parallel makespan is bounded by `sumDur / 8`, so aggregate
+work is what matters outside explicit production-PAL serial sections. The
+detached-worker `vdiff-nonblocking-subprocess` contract runs without another
+production contract because concurrent real-process load made readiness timing
+nondeterministic and leaked workers after assertion failures. MemoryPal tests
+continue in parallel, so the isolation does not add a global serial section.
 
 ## What a target costs
 
 Non-contract work alone is 342s, so a 45s target leaves **18s of aggregate work
 for all 49 contract files**, about 0.36s each. At the measured ~460ms per git
-spawn under suite load that is under one spawn per file, against 910 today.
+spawn under suite load that is under one spawn per file, against 892 today.
 
 | Contract lane | sumDur | Makespan |
 | ---: | ---: | ---: |
@@ -139,6 +143,29 @@ switch back needed no new state, a second pull does.
 
 Look for the same shape elsewhere: **repeated fixture construction across tests
 in one file that observe the same state progression.**
+
+Measured 2026-08-07 on `reconcile/lifecycle-hook-config-journal.test.ts` with
+three interleaved rounds. Baseline elapsed times were **11,628/12,981/9,339ms**
+(median **11,628ms**); candidate elapsed times were **20,613/8,388/8,627ms**
+(median **8,627ms**), a median improvement of **3,001ms / 25.81%**. Spawns
+fell from **36 to 26**; the candidate median duration was **8,623ms** and
+production git time was **7,569ms**. All runs passed. One noisy candidate
+outlier is why the median is authoritative. Hook and journal assertions were
+unchanged.
+
+Measured 2026-08-07 on `revert/large-blob-restore-contract.test.ts` with three
+interleaved rounds. Setup-only `sd assign`/`sd submit` were replaced with direct Git
+add/commit, while `sd status`, `sd revert`, the **257 MiB** size assertion,
+and the lead/tail sentinel assertions remain. Baseline elapsed times were
+**13,232/12,131/16,065 ms** (median **13,232 ms**); candidate elapsed times were
+**6,530/8,826/13,069 ms** (median **8,826 ms**), an improvement of **4,406 ms /
+33.30%**. Spawns fell from **28 to 16**; the candidate median duration was
+**8,821 ms** and `gitMs` was **4,566 ms**. All runs passed. The entry was
+reclassified from debt to boundary, and the scenario waiver was removed.
+
+Measured 2026-08-06 on `reconcile/lifecycle-hook-boundary.test.ts`:
+**57 spawns, 85.958s solo, 74.595s git**, with the exact post-merge hook title
+used by the targeted report.
 
 ## How to prove a change
 

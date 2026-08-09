@@ -57,10 +57,6 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     count: 4,
     reason: "10.7s/2 tests -> 5.1s/1; the assign-side and pack-side form checks share one repository, and the assign side now covers an edit, an add and a delete rather than a single edit",
   },
-  "test/contracts/revert/large-blob-restore-contract.test.ts": {
-    count: 4,
-    reason: "large-blob restore lifecycle; the boundary is the sync buffer cap, the rest is scenario",
-  },
   "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
     count: 4,
     reason: "spawns a real detached child; likely reclassifies to INTENTIONAL_BOUNDARY once trimmed",
@@ -80,12 +76,12 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     reason: "36.1s/2 tests -> 24.6s/1 and 76 spawns -> 44, measured by alternating same-scope A/B over 3 rounds each with non-overlapping ranges. Both halves now ride one fixture and one stream, because a moving switch out and a moving switch back are a single state progression; the nonzero-exit half runs first so it still ends on the default branch. What remains is real sh.exe post-checkout hook processes, which cannot move to MemoryPal",
   },
   "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-    count: 5,
-    reason: "91 spawns -> 68 and 26.3s -> 21.9s solo. All four arms now ride one fixture and one pull progression: a fast-forward pull, an up-to-date pull, then a second fast-forward pull with the hook body swapped for one that exits nonzero. Rebuilding a whole repository, bare remote and clone to change one hook body was the cost; a second upstream advance is not. What remains is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal",
+    count: 4,
+    reason: "91 spawns -> 57 after moving the already-up-to-date pull policy arm to MemoryPal. The production contract keeps one fast-forward pull and a second fast-forward pull after the hook body is swapped for one that exits nonzero; rebuilding a whole repository, bare remote and clone to change one hook body was the cost, while the up-to-date no-hook-entry policy is not. What remains is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal",
   },
   "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": {
-    count: 4,
-    reason: "27.9s/3 tests -> 8.8s/1; the config-list and config-disabled cases moved to test/component/lifecycle-hook-policy.test.ts. What remains drives a real pull to prove the hook process runs and is journalled with its exit code",
+    count: 3,
+    reason: "27.9s/3 tests -> 8.8s/1; the config-list and config-disabled cases moved to test/component/lifecycle-hook-policy.test.ts. Setup-only sd push was replaced by direct bare clone, reducing 36 to 26 Git spawns, while the real pull and journalled hook exit-code boundary remain. What remains drives a real pull to prove the hook process runs and is journalled with its exit code",
   },
 };
 

@@ -65,8 +65,11 @@ const hashObjectHandlers: GitManifestHandlersFactory = (ctx) => {
       // promise on the microtask queue, which drains before any macrotask, so
       // the hash would win. Requiring the loop to win pins the async path.
       const loopTurn = new Promise<string>((resolve) => setImmediate(() => resolve("loop")));
+      // The harness removes repoRoot after this assertion, so every spawned
+      // Git process must be awaited before the side effect returns.
+      const asyncHash = hashObjectWriteBatchAsync(rels, ctx.repoRoot);
       const winner = await Promise.race([
-        hashObjectWriteBatchAsync(rels, ctx.repoRoot).then(() => "hash"),
+        asyncHash.then(() => "hash"),
         loopTurn,
       ]);
       assert.equal(
@@ -74,6 +77,7 @@ const hashObjectHandlers: GitManifestHandlersFactory = (ctx) => {
         "loop",
         "the event loop must get a turn before the batch hash resolves",
       );
+      await asyncHash;
     },
     "hash-object-async-repeat-product": async () => {
       asyncOids = await hashObjectWriteBatchAsync(rels, ctx.repoRoot);

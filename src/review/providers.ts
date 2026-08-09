@@ -81,7 +81,13 @@ export function createVdiffProviders(options: VdiffProviderOptions): VdiffProvid
       const finishDiffResultSet = operations.startPerfMilestone(perf, "vdiff:diff-result-set");
       let diffRecords: VdiffRecord[];
       try {
-        diffRecords = operations.resultSetToRecords(await operations.buildDiffResultSet(ctx, [], activeDiffOptions, true, { fullText: true, perf }));
+        diffRecords = operations.resultSetToRecords(await operations.buildDiffResultSet(
+          ctx,
+          [],
+          activeDiffOptions,
+          true,
+          { fullText: true, inProcessFullContext: true, perf },
+        ));
       } finally {
         finishDiffResultSet?.();
       }
@@ -128,7 +134,13 @@ export function createVdiffProviders(options: VdiffProviderOptions): VdiffProvid
       if (activeDiffOptions.stream) {
         return [await operations.buildStreamPreviewFileRecords(ctx, activeDiffOptions.stream, requestedPath, perf)];
       }
-      const records = operations.resultSetToRecords(await operations.buildDiffResultSet(ctx, [requestedPath], { c: cl, stream: activeDiffOptions.stream }, true, { fullText: true }));
+      const records = operations.resultSetToRecords(await operations.buildDiffResultSet(
+        ctx,
+        [requestedPath],
+        { c: cl, stream: activeDiffOptions.stream },
+        true,
+        { fullText: true, inProcessFullContext: true },
+      ));
       return operations.expandVdiffRecords(records).filter((record) => record.kind === "file" && String(record.path ?? "") === requestedPath);
     };
 
@@ -162,7 +174,13 @@ export function createVdiffProviders(options: VdiffProviderOptions): VdiffProvid
   const getSource = ellipsisAlias
     ? async (id: string): Promise<VdiffRecord[]> =>
       operations.applyVdiffSourceMeta(
-        operations.enrichVdiffMeta(operations.resultSetToRecords(await operations.buildDiffResultSet(ctx, [], { c: id }, true, { fullText: true, perf })), ctx),
+        operations.enrichVdiffMeta(operations.resultSetToRecords(await operations.buildDiffResultSet(
+          ctx,
+          [],
+          { c: id },
+          true,
+          { fullText: true, inProcessFullContext: true, perf },
+        )), ctx),
         { kind: "commit", id, c: id },
       )
     : undefined;

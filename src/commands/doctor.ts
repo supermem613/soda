@@ -11,6 +11,7 @@ import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
 import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
+import { auditMissingWorkspaceOpened, repairMissingWorkspaceOpened } from "../reconcile/missingWorkspaceOpened.js";
 import { phantomDirtyPaths, healPhantomDirtyPaths } from "../reconcile/phantomHeal.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { repoIdentity } from "../workspace/repoIdentity.js";
@@ -875,6 +876,7 @@ export async function runChecks(
     await checkSidequestRoot(globals, fix),
     await checkPerfReports(globals, fix),
     await checkStaleOpened(globals, fix),
+    await checkMissingWorkspaceOpened(globals, fix),
     await checkPhantomDirty(globals, fix),
     await checkCaseCollision(globals, fix),
     await checkGitInterlock(globals, fix),
@@ -1134,6 +1136,67 @@ async function checkSidequestRoot(globals: SdGlobalOpts, fix: boolean): Promise<
     detail: `${audit.reclaimable.length} reclaimable sidequest dir(s)`,
     hint: "run `sd doctor --fix` to reclaim them",
     records: sidequestRootRecords(audit, false),
+  };
+}
+
+function missingWorkspaceOpenedRecords(
+  records: Array<{ clName: string; workspacePath: string; depotPath: string; action: string; heal: string; repoRel: string }>,
+  fix: boolean,
+): DoctorRecord[] {
+  return records.map((record) => ({
+    recordType: "issue",
+    name: "missing-workspace-opened",
+    ok: fix,
+    issueKind: "missing-workspace-opened",
+    path: record.repoRel,
+    detail: `${record.depotPath} in change ${record.clName} is opened for ${record.action} but missing from the workspace`,
+    action: fix
+      ? (record.heal === "restore-head" ? "restored-from-head" : "removed")
+      : "run sd doctor --fix",
+    fixStatus: fix
+      ? (record.heal === "restore-head" ? "restored" : "removed")
+      : undefined,
+  }));
+}
+
+async function checkMissingWorkspaceOpened(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "missing-workspace-opened", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  if (!fs.existsSync(workspaceDir)) {
+    return { name: "missing-workspace-opened", ok: true, detail: "not a soda workspace; skipped" };
+  }
+  const wtName = worktreeName(repoRoot);
+  const audit = auditMissingWorkspaceOpened(workspaceDir, wtName, repoRoot);
+
+  if (!fix) {
+    if (audit.records.length === 0) {
+      return { name: "missing-workspace-opened", ok: true, detail: "no missing workspace opened files" };
+    }
+    return {
+      name: "missing-workspace-opened",
+      ok: false,
+      detail: `${audit.records.length} opened file(s) missing from workspace`,
+      hint: "run `sd doctor --fix` to drop ghost adds and restore or drop missing edits",
+      records: missingWorkspaceOpenedRecords(audit.records, false),
+    };
+  }
+
+  const repair = await repairMissingWorkspaceOpened(workspaceDir, wtName, repoRoot);
+  const fixed = [...repair.dropped, ...repair.restored];
+  return {
+    name: "missing-workspace-opened",
+    ok: repair.retained.length === 0,
+    detail: `dropped ${repair.dropped.length}, restored ${repair.restored.length}, retained ${repair.retained.length} missing workspace opened file(s)`,
+    hint: repair.retained.length > 0
+      ? "some missing edits could not be restored from HEAD; restore or revert them manually"
+      : undefined,
+    records: missingWorkspaceOpenedRecords(fixed, true),
   };
 }
 

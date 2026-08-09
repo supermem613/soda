@@ -20,11 +20,11 @@ describe("sd revert large blob contract", () => {
       buf[buf.length - 1] = TAIL_SENTINEL;
       nodeFs.writeFileSync(path.join(r.cwd, "big.bin"), buf);
 
-      const asg = await r.runSd(["assign", "-c", "default", "big.bin"]);
-      assert.equal(asg.status, 0, `setup: sd assign must succeed: ${asg.stdout}${asg.stderr}`);
+      const add = r.git(["add", "big.bin"]);
+      assert.equal(add.status, 0, `setup: git add must succeed: ${add.stdout}${add.stderr}`);
 
-      const submit = await r.runSd(["submit", "-d", "large blob"]);
-      assert.equal(submit.status, 0, `setup: sd submit must succeed: ${submit.stdout}${submit.stderr}`);
+      const commit = r.git(["commit", "-qm", "large blob"]);
+      assert.equal(commit.status, 0, `setup: git commit must succeed: ${commit.stdout}${commit.stderr}`);
 
       nodeFs.rmSync(path.join(r.cwd, "big.bin"));
 

@@ -49,7 +49,18 @@ export class VdiffContractRepo {
 
   async destroy(): Promise<void> {
     await this.reapDetachedWorkers();
-    removeTempDir(this.cwd);
+    try {
+      removeTempDir(this.cwd);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EBUSY" && code !== "ENOTEMPTY" && code !== "EPERM") {
+        throw error;
+      }
+      // A worker can publish its session record after the first directory scan.
+      // Reap that late record before surfacing a cleanup failure.
+      await this.reapDetachedWorkers();
+      removeTempDir(this.cwd);
+    }
     removeTempDir(this.home);
   }
 

@@ -44,6 +44,10 @@ function shPath(filePath: string): string {
   return filePath.replace(/\\/g, "/");
 }
 
+function shFixturePath(filePath: string): string {
+  return shPath(filePath).replace(/^([A-Za-z]):\//, (_, drive: string) => `/${drive.toLowerCase()}/`);
+}
+
 function shQuote(value: string): string {
   return `'${shPath(value).replace(/'/g, "'\\''")}'`;
 }
@@ -61,27 +65,39 @@ function resolveShExecutable(): string {
 function runHookScript(hookPath: string, cwd: string, input: string, args: string[] = []): CommandResult {
   const inputPath = path.join(path.dirname(hookPath), `stdin-${Math.random().toString(16).slice(2)}.txt`);
   writeFileSync(inputPath, input, "utf8");
-  return realRunCheck(resolveShExecutable(), ["-c", `${shQuote(hookPath)} "$@" < ${shQuote(inputPath)}`, "hook-runner", ...args], cwd);
+  const gitFixtureDir = shFixturePath(path.join(path.dirname(hookPath), "git-fixture"));
+  return realRunCheck(resolveShExecutable(), ["-c", `PATH=${gitFixtureDir}:$PATH ${shQuote(hookPath)} "$@" < ${shQuote(inputPath)}`, "hook-runner", ...args], cwd);
 }
 
 test("managed hook body delegates only when allowed and guards recursion", () => {
   const tempDir = mkdtempSync(path.join(tmpdir(), "git-interlock-dispatch-"));
   const hookPath = createHookScript(tempDir);
+  const gitFixtureDir = path.join(tempDir, "git-fixture");
+  const gitAllowMarkerPath = path.join(gitFixtureDir, "allow");
   const repoRoot = path.join(tempDir, "repo");
   const priorLogPath = path.join(tempDir, "prior.log");
   const stdinPath = path.join(tempDir, "stdin.txt");
 
   try {
+    mkdirSync(gitFixtureDir, { recursive: true });
+    makeExecutable(path.join(gitFixtureDir, "git"), [
+      "#!/bin/sh",
+      `if [ "$1" = "config" ] && [ "$2" = "--bool" ] && [ "$3" = "--get" ] && [ "$4" = "soda.gitInterlock.allow" ]; then`,
+      `  if [ -f ${shQuote(gitAllowMarkerPath)} ]; then`,
+      "    printf '%s\\n' true",
+      "  fi",
+      "  exit 0",
+      "fi",
+      "printf '%s\\n' \"unexpected git arguments: $*\" >&2",
+      "exit 2",
+    ].join("\n"));
     mkdirSync(repoRoot, { recursive: true });
-    const initResult = realRunCheck("git", ["init"], repoRoot);
-    assert.equal(initResult.status, 0, initResult.stderr || initResult.stdout);
 
     const notAllowed = runHookScript(hookPath, repoRoot, "blocked-payload", ["alpha", "beta"]);
     assert.equal(notAllowed.status, 1, `raw git should be blocked, got ${String(notAllowed.status)}\n${notAllowed.stderr}`);
     assert.equal(existsSync(priorLogPath), false, "expected no prior hook delegation");
 
-    const allowResult = realRunCheck("git", ["config", "--local", "soda.gitInterlock.allow", "true"], repoRoot);
-    assert.equal(allowResult.status, 0, allowResult.stderr || allowResult.stdout);
+    writeFileSync(gitAllowMarkerPath, "true", "utf8");
 
     const priorHookPath = createStubPriorHook(tempDir, hookPath, { recurse: false, exitCode: 7, logPath: priorLogPath, stdinPath });
     const delegated = runHookScript(hookPath, repoRoot, "allowed-payload", ["gamma", "delta"]);
