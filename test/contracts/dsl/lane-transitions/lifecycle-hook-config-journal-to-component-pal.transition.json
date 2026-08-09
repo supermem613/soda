@@ -7,7 +7,7 @@
     "lifecycleId": "pal-relocate-lifecycle-hook-config-journal",
     "capture": {
       "path": "test/contracts/dsl/lane-transitions/lifecycle-hook-config-journal-to-component-pal.transition.json",
-      "sha256": "1d66ab141a7a8b74c015f3bfa797f32d51e28ade924e1e30c6c592eb70783851"
+      "sha256": "717303c975b90f13cfa406eead16d069d4f183de0d933edf601886e19bc7a172"
     },
     "support": {
       "removedContractId": "reconcile-lifecycle-hook-config-journal",
@@ -356,12 +356,12 @@
       {
         "role": "residual-real-git-boundary",
         "path": "test/contracts/reconcile/lifecycle-hook-boundary.test.ts",
-        "sha256": "767d24671db42381b7a6e9c4cbcf925724bf2c4c245b22b1fbfe5706e4da750f"
+        "sha256": "6830e484a207d45285114c6ae935dac5f4a5dc0c611ca38296f2aed9c096dd11"
       },
       {
         "role": "relocation-oracle",
         "path": "test/unit/no-scenario-in-contracts.test.ts",
-        "sha256": "a13c4cdc37fc55bd00374437fd991d2d57d8c5e207bbd74874561f5a0d48105c"
+        "sha256": "de5eae84f88650cdd308f583442190d9f3d2a14a04a1640c8668c3b8c8ce954d"
       }
     ],
     "removedLedger": {

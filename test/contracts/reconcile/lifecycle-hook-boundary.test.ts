@@ -8,6 +8,7 @@ import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMet
 import { readRecords } from "../../../src/journal/log.js";
 import { journalDir } from "../../../src/journal/paths.js";
 import type { JournalEndRecord } from "../../../src/journal/types.js";
+import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
@@ -112,7 +113,9 @@ async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
     assert.equal(remoteInit.status, 0, `setup: bare remote init must succeed: ${remoteInit.stderr || remoteInit.stdout}`);
 
     repo.git(["remote", "add", "origin", remoteDir]);
-    const seedPush = await repo.runSd(["push"]);
+    // Setup-only seed: push with real git. The debt ledger counts runSd, not
+    // fixture git, and the two boundary pulls below are the only product arms.
+    const seedPush = repo.git(["push", "-u", "origin", "HEAD:main"]);
     assert.equal(seedPush.status, 0, `setup: seed push to origin/main must succeed: ${seedPush.stderr || seedPush.stdout}`);
 
     const upstreamClone = repo.gitIn(scratchRoot, ["clone", "-q", remoteDir, upstreamDir]);
@@ -123,8 +126,10 @@ async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
     assert.equal(upstreamConfigEmail.status, 0, `setup: configure upstream git user.email: ${upstreamConfigEmail.stderr || upstreamConfigEmail.stdout}`);
     advanceUpstream(repo, upstreamDir, "base\nupstream\n", "advance origin");
 
-    const init = await repo.runSd(["init"]);
-    assert.equal(init.status, 0, `setup: sd init must succeed: ${combineOutput(init)}`);
+    // Adopt without runSd so setup does not spend the residual runSd budget.
+    // RealSdRepo.runSd still auto-adopts on first call; this only makes the
+    // workspace available early enough to plant interlock metadata and hooks.
+    await initializeOrAdopt(repo.cwd);
 
     const workspaceDir = repoWorkspaceDir(repo.cwd);
     const interlockRecord = buildGitInterlockProvenanceRecord({

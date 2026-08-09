@@ -92,10 +92,9 @@ be classed `lean`, while still being among the most expensive in the lane. Git i
 
 Each item is independent. Take one, prove it, land it, stop.
 
-1. **`reconcile/lifecycle-hook-boundary.test.ts`** — still the largest debt item
-   after its fold. Journal projection and durable lifecycleHooks residual are
-   already relocated; the next lever is the number of fast-forward pulls, not
-   the assertions.
+1. **`git/lifecycle-hook-checkout-boundary.test.ts`** — now the top remaining
+   debt item. Remaining cost is real sh.exe post-checkout hook processes; next
+   lever is fewer moving switches, not the assertions.
 2. **`revert/large-blob-restore-contract.test.ts`** — the boundary is the sync
    buffer cap; the restore lifecycle around it is scenario.
 3. **`revert/haverev-recorded-forms.test.ts`** and
@@ -109,6 +108,11 @@ Each item is independent. Take one, prove it, land it, stop.
    waiver, so none was previously visible as work, yet each costs about as much
    as a mid-sized debt item. Check whether each is doing more setup than its
    assertion needs before reclassifying it.
+
+`reconcile/lifecycle-hook-boundary.test.ts` exited KNOWN_DEFERRED on 2026-08-09
+via setup-trim (runSd 4 -> 2, solo measure spawns 57 -> 41 and ~86s -> ~18s) and
+is now class `boundary`. Sealed attributed spawns stay 57 until productized
+setup-trim absorption.
 
 Three files are permanently pinned and are **not** work items:
 `phantom-dirty-fast-forward`, `finish-blob-guarantee`, and
