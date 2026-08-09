@@ -77,15 +77,11 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   },
   "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
     count: 4,
-    reason: "91 spawns -> 57 after moving the already-up-to-date pull policy arm to MemoryPal. The production contract keeps one fast-forward pull and a second fast-forward pull after the hook body is swapped for one that exits nonzero; rebuilding a whole repository, bare remote and clone to change one hook body was the cost, while the up-to-date no-hook-entry policy is not. What remains is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal",
-  },
-  "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": {
-    count: 3,
-    reason: "27.9s/3 tests -> 8.8s/1; the config-list and config-disabled cases moved to test/component/lifecycle-hook-policy.test.ts. Setup-only sd push was replaced by direct bare clone, reducing 36 to 26 Git spawns, while the real pull and journalled hook exit-code boundary remain. What remains drives a real pull to prove the hook process runs and is journalled with its exit code",
+    reason: "91 spawns -> 57 after moving the already-up-to-date pull policy arm to MemoryPal. The production contract keeps one fast-forward pull and a second fast-forward pull after the hook body is swapped for one that exits nonzero; rebuilding a whole repository, bare remote and clone to change one hook body was the cost, while the up-to-date no-hook-entry policy is not. Durable journal lifecycleHooks are asserted by reading the on-disk journal ring (zero extra runSd). What remains is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal",
   },
 };
 
-const EXPECTED_DEFERRED = 8;
+const EXPECTED_DEFERRED = 6;
 
 // Matches both runSd and its working-directory variant runSdIn.
 const RUNSD_CALL = /\brunSd(?:In)?\s*\(/g;

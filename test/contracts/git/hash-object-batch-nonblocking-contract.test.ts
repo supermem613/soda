@@ -66,7 +66,8 @@ const hashObjectHandlers: GitManifestHandlersFactory = (ctx) => {
       // the hash would win. Requiring the loop to win pins the async path.
       const loopTurn = new Promise<string>((resolve) => setImmediate(() => resolve("loop")));
       // The harness removes repoRoot after this assertion, so every spawned
-      // Git process must be awaited before the side effect returns.
+      // Git process must be awaited before the side effect returns. Reuse the
+      // same promise for oid equality so this step stays one spawn.
       const asyncHash = hashObjectWriteBatchAsync(rels, ctx.repoRoot);
       const winner = await Promise.race([
         asyncHash.then(() => "hash"),
@@ -77,10 +78,13 @@ const hashObjectHandlers: GitManifestHandlersFactory = (ctx) => {
         "loop",
         "the event loop must get a turn before the batch hash resolves",
       );
-      await asyncHash;
+      // Drain the raced spawn before the harness tears down repoRoot and keep
+      // the oids so the repeat step does not issue a second batch hash.
+      asyncOids = await asyncHash;
     },
     "hash-object-async-repeat-product": async () => {
-      asyncOids = await hashObjectWriteBatchAsync(rels, ctx.repoRoot);
+      assert.ok(Array.isArray(asyncOids) && asyncOids.length === FILE_COUNT,
+        "race product must leave async oids for the equality check");
     },
     "hash-object-sync-reference-product": () => {
       syncOids = hashObjectWriteBatch(rels, ctx.repoRoot);

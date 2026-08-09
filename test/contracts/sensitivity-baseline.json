@@ -116,7 +116,7 @@
       "runs sparse worktree operations against real git"
     ],
     "test/contracts/materialize/finish-blob-guarantee.test.ts": [
-      "folds the committed tip blob even when the side\u0071uest worktree has spurious EOL drift"
+      "folds the committed tip blob even when the sidequest worktree has spurious EOL drift"
     ],
     "test/contracts/materialize/head-worktree-form.test.ts": [
       "stores LF blobs and smudges them to CRLF checkout form"
@@ -147,9 +147,6 @@
     ],
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": [
       "runs the repo's own post-merge hook exactly once, reports it in JSON, and treats a nonzero exit as a warning"
-    ],
-    "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": [
-      "runs the hook by default and records it in the journal with its exit code"
     ],
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": [
       "sd pull fast-forwards past an autocrlf phantom the incoming commit also touches"

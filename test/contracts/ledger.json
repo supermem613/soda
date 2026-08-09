@@ -4,7 +4,7 @@
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
   "measuredOn": "2026-08-07",
-  "laneSpawns": 876,
+  "laneSpawns": 809,
   "debtSoloMs": 234318,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
@@ -46,14 +46,6 @@
       "tests": 1,
       "plan": "Assign-side and pack-side form checks already share one repository. Remaining sd lifecycle driving should move to MemoryPal.",
       "gitMs": 28830
-    },
-    "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": {
-      "class": "debt",
-      "spawns": 26,
-      "soloMs": 8623,
-      "tests": 1,
-      "plan": "Only the journalled hook exit code needs real git. Move any remaining flag and config policy to test/component/lifecycle-hook-policy.test.ts.",
-      "gitMs": 7569
     },
     "test/contracts/revert/apply-revert-haverev.test.ts": {
       "class": "debt",
