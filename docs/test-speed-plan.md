@@ -189,6 +189,18 @@ debt campaign must leave a measured outcome receipt.
 | `test/contracts/campaign-outcomes.json` | named KNOWN_DEFERRED exits plus measured `debtSoloMs` and/or `laneSpawns` movement |
 | `test/unit/campaign-outcome-kpi.test.ts` | live deferred count and ledger tops match the latest campaign receipt |
 
+### Proven exit shapes
+
+Three productized exits. Prefer them in this order. Do not invent a fourth process layer.
+
+| Shape | When | What moves |
+| --- | --- | --- |
+| `exact-prefix` | Whole contract is an exact prefix of a kept card | File removed; lane-transition kind `exact-prefix` |
+| `pal-relocation` | Scenario can move to MemoryPal; residual real-git card stays | File removed; kind `pal-relocation` with replacement + residual + oracle |
+| `setup-trim` | Residual stays on real git; only setup cost drops | File kept; kind `setup-trim` lowers attributed spawns on that file and ratchets baseline |
+
+`lifecycle-hook-boundary` is the standing `setup-trim` proof: runSd setup left, then attributed residual sealed 57 to 41.
+
 **Adding a contract test fails the build** until it is entered in the ledger with
 a class and either a `why` (boundary) or a `plan` (debt). **Deleting one fails**
 until its entry is removed. The lane cannot grow, or silently rot, by accident.

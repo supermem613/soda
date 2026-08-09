@@ -383,10 +383,10 @@ export function parseArgs(args: readonly string[]): CaptureContractLaneTransitio
     switch (flag) {
       case "--kind": {
         const value = next();
-        if (value !== "exact-prefix" && value !== "pal-relocation") {
+        if (value !== "exact-prefix" && value !== "pal-relocation" && value !== "setup-trim") {
           return fail(
             "CAPTURE_LANE_TRANSITION_CLI",
-            "--kind must be exact-prefix or pal-relocation",
+            "--kind must be exact-prefix, pal-relocation, or setup-trim",
           );
         }
         options.kind = value;
@@ -488,7 +488,9 @@ export function captureContractLaneTransition(
   const removedFile = safePath(options.removedFile, "removed file");
   const removedContractId = identifier(options.removedContractId, "removed contract id");
   const lifecycleId = identifier(options.lifecycleId, "lifecycle id");
-  removedRunnerFile(preRunner, removedFile);
+  if (kind !== "setup-trim") {
+    removedRunnerFile(preRunner, removedFile);
+  }
   assertLaneTransitionEvidencePaths(kind, options.semanticEvidence);
   const semantic = options.semanticEvidence.map((evidence) =>
     semanticEvidenceHash(evidence, root)
@@ -497,7 +499,7 @@ export function captureContractLaneTransition(
   let exactReduction: ContractReductionCapture | undefined;
   if (kind === "exact-prefix") {
     exactReduction = exactPrefixReduction(semantic, removedContractId, removedFile);
-  } else {
+  } else if (kind === "pal-relocation") {
     removedContract = readRemovedContract(
       options.removedManifest,
       removedContractId,
@@ -509,7 +511,7 @@ export function captureContractLaneTransition(
     inputBytes(options.preLedger, root, "pre ledger"),
     removedFile,
   );
-  const delta = deriveLaneTransitionDelta(preRunner, postRunner, removedFile, removedLedger);
+  const delta = deriveLaneTransitionDelta(preRunner, postRunner, removedFile, removedLedger, kind);
   if (
     exactReduction
     && (

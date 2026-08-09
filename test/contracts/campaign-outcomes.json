@@ -15,11 +15,11 @@
         "expectedDeferred": 6
       },
       "after": {
-        "laneSpawns": 809,
+        "laneSpawns": 793,
         "debtSoloMs": 140152,
         "expectedDeferred": 5
       },
-      "note": "Slice A setup-trim: runSd 4->2, measured solo ~86s->~18s and gitSpawns 57->41. Attributed laneSpawns stay sealed at 809 (residual file spawns 57) until setup-trim productization or a new lane-transition absorbs the runner delta. Campaign success is the named deferred exit plus debtSoloMs drop from reclass out of the debt sum."
+      "note": "Slice A setup-trim exited KNOWN_DEFERRED (runSd 4->2, solo ~86s->~12s, gitSpawns 57->41). Slice D productized setup-trim lane-transition kind and sealed attributed residual 57->41 so laneSpawns 809->793 and baseline 790->774."
     }
   ]
 }
