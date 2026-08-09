@@ -2,7 +2,15 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import { runGitCard, type GitCardDefinition } from "./harness.js";
+import {
+  runGitManifestContract,
+  type GitManifestHandlersFactory,
+} from "./harness.js";
+import {
+  validateContractManifest,
+  type ContractManifest,
+  type ContractManifestContract,
+} from "../dsl/manifest.js";
 import { setMaxGitBuffer } from "../../../src/platform/proc.js";
 import { readBlobsAtBatch } from "../../../src/git/plumbing.js";
 
@@ -24,43 +32,85 @@ const OVER_SYNC_BUFFER_BYTES = 2 * 1024 * 1024;
 const LEAD_SENTINEL = 0x41;
 const TAIL_SENTINEL = 0x5a;
 
-const largeBlobBatchCard: GitCardDefinition = {
-  name: "catfile-batch-large-blob",
-  setup: (ctx) => {
-    const buf = Buffer.alloc(OVER_SYNC_BUFFER_BYTES, 0x61);
-    buf[0] = LEAD_SENTINEL;
-    buf[buf.length - 1] = TAIL_SENTINEL;
-    fs.writeFileSync(path.join(ctx.repoRoot, "big.bin"), buf);
-    assert.equal(ctx.runCommand(["config", "--local", "user.name", "Contract Card"]).status, 0);
-    assert.equal(ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]).status, 0);
-  },
-  commands: [
-    { args: ["add", "big.bin"], expectStatus: 0 },
-    { args: ["commit", "-m", "large blob"], expectStatus: 0 },
-  ],
-  sideEffects: [
-    {
-      name: "readBlobsAtBatch returns a blob larger than the sync git buffer intact",
-      assert: async (ctx) => {
-        const head = ctx.runCommand(["rev-parse", "HEAD"]).stdout.trim();
-        setMaxGitBuffer(SYNC_BUFFER_LIMIT_BYTES);
-        try {
-          const blobs = await readBlobsAtBatch(head, ["big.bin"], ctx.repoRoot);
-          const blob = blobs.get("big.bin");
-          assert.ok(blob, "the large blob should be returned, not dropped");
-          assert.equal(blob!.length, OVER_SYNC_BUFFER_BYTES, "the full blob content should stream through");
-          assert.equal(blob![0], LEAD_SENTINEL, "the leading byte should survive the round trip");
-          assert.equal(blob![blob!.length - 1], TAIL_SENTINEL, "the trailing byte should survive the round trip");
-        } finally {
-          setMaxGitBuffer();
-        }
-      },
+const largeBlobManifest = validateContractManifest(
+  JSON.parse(
+    fs.readFileSync(
+      path.resolve(process.cwd(), "test/contracts/dsl/manifests/m04-basic-c.manifest.json"),
+      "utf8",
+    ),
+  ) as ContractManifest,
+);
+const largeBlobContractCandidate = largeBlobManifest.contracts.find(
+  (contract) => contract.id === "catfile-batch-large-blob",
+);
+if (!largeBlobContractCandidate) {
+  throw new Error("manifest contract catfile-batch-large-blob is required");
+}
+const largeBlobContract: ContractManifestContract = largeBlobContractCandidate;
+
+const largeBlobHandlers: GitManifestHandlersFactory = (ctx, commands) => {
+  let head: string | undefined;
+  let blob: Buffer | undefined;
+
+  return {
+    "catfile-large-harness-init": () => {
+      const init = ctx.runCommand(["init"]);
+      assert.equal(init.status, 0, "git init should succeed for contract cards");
     },
-  ],
+    "catfile-large-write-blob": () => {
+      const buf = Buffer.alloc(OVER_SYNC_BUFFER_BYTES, 0x61);
+      buf[0] = LEAD_SENTINEL;
+      buf[buf.length - 1] = TAIL_SENTINEL;
+      fs.writeFileSync(path.join(ctx.repoRoot, "big.bin"), buf);
+    },
+    "catfile-large-config-user-name": () => {
+      const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
+      assert.equal(userName.status, 0, "user.name should be configured");
+    },
+    "catfile-large-config-user-email": () => {
+      const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
+      assert.equal(userEmail.status, 0, "user.email should be configured");
+    },
+    "catfile-large-stage-blob": () => {
+      const add = ctx.runCommand(["add", "big.bin"]);
+      commands.push(add);
+      assert.equal(add.status, 0, "catfile-batch-large-blob command add big.bin should exit 0");
+    },
+    "catfile-large-commit-blob": () => {
+      const commit = ctx.runCommand(["commit", "-m", "large blob"]);
+      commands.push(commit);
+      assert.equal(commit.status, 0, "catfile-batch-large-blob command commit -m large blob should exit 0");
+    },
+    "catfile-large-resolve-head": () => {
+      const result = ctx.runCommand(["rev-parse", "HEAD"]);
+      assert.equal(result.status, 0, "HEAD should resolve");
+      head = result.stdout.trim();
+    },
+    "catfile-large-read-batch": async () => {
+      setMaxGitBuffer(SYNC_BUFFER_LIMIT_BYTES);
+      try {
+        const blobs = await readBlobsAtBatch(head!, ["big.bin"], ctx.repoRoot);
+        blob = blobs.get("big.bin") ?? undefined;
+      } catch (error) {
+        setMaxGitBuffer();
+        throw error;
+      }
+    },
+    "catfile-large-output-assertions": () => {
+      try {
+        assert.ok(blob, "the large blob should be returned, not dropped");
+        assert.equal(blob!.length, OVER_SYNC_BUFFER_BYTES, "the full blob content should stream through");
+        assert.equal(blob![0], LEAD_SENTINEL, "the leading byte should survive the round trip");
+        assert.equal(blob![blob!.length - 1], TAIL_SENTINEL, "the trailing byte should survive the round trip");
+      } finally {
+        setMaxGitBuffer();
+      }
+    },
+  };
 };
 
 describe("git contract: cat-file --batch large blob", () => {
   it("streams a blob larger than the sync git buffer through readBlobsAtBatch", { concurrency: false }, async () => {
-    await runGitCard(largeBlobBatchCard);
+    await runGitManifestContract(largeBlobContract, largeBlobHandlers);
   });
 });

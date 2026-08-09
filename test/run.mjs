@@ -29,6 +29,43 @@ const EXCLUSIVE_FILES = new Set([
   "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
 ]);
 
+const DESCENDANT_GIT_TRACE_ENV = "SODA_TEST_DESCENDANT_GIT_TRACE";
+
+function readDescendantGitTrace(tracePath) {
+  if (!existsSync(tracePath)) {
+    return [];
+  }
+  const contents = readFileSync(tracePath, "utf8");
+  if (contents.trim() === "") {
+    return [];
+  }
+  return contents.split(/\r?\n/).filter(Boolean).map((line, index) => {
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch (error) {
+      throw new Error(`invalid descendant git trace record ${index + 1}: ${error.message}`);
+    }
+    if (
+      !record ||
+      !Array.isArray(record.argv) ||
+      !record.argv.every((arg) => typeof arg === "string") ||
+      typeof record.cwd !== "string" ||
+      !Number.isInteger(record.status) ||
+      !Number.isInteger(record.stdoutBytes) ||
+      record.stdoutBytes < 0 ||
+      !Number.isInteger(record.stderrBytes) ||
+      record.stderrBytes < 0 ||
+      !Number.isFinite(record.elapsedMs) ||
+      record.elapsedMs < 0
+    ) {
+      throw new Error(`invalid descendant git trace record ${index + 1}`);
+    }
+    return record;
+  });
+}
+
+
 export function exclusiveFilePaths() {
   return [...EXCLUSIVE_FILES];
 }
@@ -511,9 +548,12 @@ function runFileInProcess(file, opts, env) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const startedAt = Date.now();
+    const traceDirectory = mkdtempSync(join(tmpdir(), "soda-descendant-git-"));
+    const tracePath = join(traceDirectory, "trace.jsonl");
     const workerEnv = {
       ...process.env,
       ...env,
+      [DESCENDANT_GIT_TRACE_ENV]: tracePath,
       NODE_OPTIONS: [process.env.NODE_OPTIONS, opts.precompiled ? null : "--import", opts.precompiled ? null : "tsx"].filter(Boolean).join(" "),
     };
     const worker = new Worker(
@@ -688,28 +728,42 @@ reporter.on("end", () => {
       callback();
     };
 
+    const cleanupTrace = () => {
+      rmSync(traceDirectory, { recursive: true, force: true });
+    };
+
     worker.on("message", (message) => {
       if (message.type === "result") {
         finish(() => {
-          const rawOutput = [message.result.rawStdout, message.result.rawStderr].filter(Boolean).join("");
-          const stdout = message.result.code === 0 || !rawOutput ? message.result.stdout : `${message.result.stdout}\n${rawOutput}`;
-          resolve({
-            file,
-            stdout,
-            code: message.result.code,
-            tests: message.result.tests,
-            pass: message.result.pass,
-            fail: message.result.fail,
-            testTimings: parseTapTestTimings(message.result.stdout, file),
-            durationMs: Date.now() - startedAt,
-            gitSpawns: Number(message.result.gitSpawns ?? 0),
-            gitMs: Number(message.result.gitMs ?? 0),
-            gitVerbs: message.result.gitVerbs ?? [],
-            gitCalls: message.result.gitCalls ?? [],
-          });
+          try {
+            const descendantGitCalls = readDescendantGitTrace(tracePath);
+            const rawOutput = [message.result.rawStdout, message.result.rawStderr].filter(Boolean).join("");
+            const stdout = message.result.code === 0 || !rawOutput ? message.result.stdout : `${message.result.stdout}\n${rawOutput}`;
+            cleanupTrace();
+            resolve({
+              file,
+              stdout,
+              code: message.result.code,
+              tests: message.result.tests,
+              pass: message.result.pass,
+              fail: message.result.fail,
+              testTimings: parseTapTestTimings(message.result.stdout, file),
+              durationMs: Date.now() - startedAt,
+              gitSpawns: Number(message.result.gitSpawns ?? 0),
+              gitMs: Number(message.result.gitMs ?? 0),
+              gitVerbs: message.result.gitVerbs ?? [],
+              gitCalls: message.result.gitCalls ?? [],
+              descendantGitSpawns: descendantGitCalls.length,
+              descendantGitCalls,
+            });
+          } catch (error) {
+            cleanupTrace();
+            reject(error);
+          }
         });
       } else if (message.type === "error") {
         finish(() => {
+          cleanupTrace();
           reject(new Error(message.error));
         });
       }
@@ -717,6 +771,7 @@ reporter.on("end", () => {
 
     worker.on("error", (err) => {
       finish(() => {
+        cleanupTrace();
         reject(err);
       });
     });
@@ -724,6 +779,7 @@ reporter.on("end", () => {
     worker.on("exit", (code) => {
       if (!settled && code !== 0) {
         finish(() => {
+          cleanupTrace();
           reject(new Error(`worker exited with code ${code}`));
         });
       }

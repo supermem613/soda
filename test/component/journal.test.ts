@@ -38,6 +38,13 @@ interface JournalOperation {
     head?: string;
     ref?: string | null;
   };
+  lifecycleHooks?: Array<{
+    hook: string;
+    ran: boolean;
+    exitCode: number;
+    durationMs?: number;
+    skipped?: string;
+  }>;
 };
 
 function parseEnvelope(stdout: string): Envelope {
@@ -103,6 +110,64 @@ describe("journal read verbs", () => {
     }
   });
 
+
+  it("projects seeded lifecycleHooks on list and event detail", async () => {
+    const repo = new TestRepo();
+    try {
+      const bootstrap = await repo.runSd(["change", "journal-hooks-seed"]);
+      assert.equal(bootstrap.status, 0, bootstrap.stderr || bootstrap.stdout);
+
+      const captureHost = makeCaptureHost({ homeDir: repo.home });
+      const capture = beginJournalCapture(
+        "pull",
+        { workingDir: repo.cwd, host: captureHost.host },
+        { force: true },
+      );
+      assert.ok(capture, "journal capture started for pull lifecycleHooks seed");
+
+      writeJournalEnd(capture, {
+        status: "ok",
+        exitCode: 0,
+        lifecycleHooks: [
+          {
+            hook: "post-merge",
+            ran: true,
+            exitCode: 0,
+            durationMs: 1,
+          },
+        ],
+      }, captureHost.host);
+
+      const list = await repo.runSd(["journal", "--command", "pull", "--limit", "1"]);
+      assert.equal(list.status, 0, list.stderr || list.stdout);
+      const listEnvelope = parseEnvelope(list.stdout);
+      assert.equal(listEnvelope.ok, true);
+      assert.equal(listEnvelope.data.operations?.length, 1, "list returns the seeded pull end");
+      const listed = listEnvelope.data.operations![0] as JournalOperation & {
+        lifecycleHooks?: Array<{ hook: string; ran: boolean; exitCode: number }>;
+      };
+      assert.ok(Array.isArray(listed.lifecycleHooks), "list projects lifecycleHooks");
+      assert.equal(listed.lifecycleHooks!.length, 1);
+      assert.equal(listed.lifecycleHooks![0].hook, "post-merge");
+      assert.equal(listed.lifecycleHooks![0].ran, true);
+      assert.equal(listed.lifecycleHooks![0].exitCode, 0);
+
+      const detail = await repo.runSd(["journal", listed.eventId]);
+      assert.equal(detail.status, 0, detail.stderr || detail.stdout);
+      const detailEnvelope = parseEnvelope(detail.stdout);
+      const operation = detailEnvelope.data.operation as JournalOperation & {
+        lifecycleHooks?: Array<{ hook: string; ran: boolean; exitCode: number }>;
+      } | null | undefined;
+      assert.ok(operation, "detail returns the seeded operation");
+      assert.ok(Array.isArray(operation!.lifecycleHooks), "detail projects lifecycleHooks");
+      assert.equal(operation!.lifecycleHooks!.length, 1);
+      assert.equal(operation!.lifecycleHooks![0].hook, "post-merge");
+      assert.equal(operation!.lifecycleHooks![0].ran, true);
+      assert.equal(operation!.lifecycleHooks![0].exitCode, 0);
+    } finally {
+      repo.destroy();
+    }
+  });
   it("reports end-state recovery after an erroring command moves HEAD", async () => {
     const repo = new TestRepo({ seed: [["base.txt", "base\n", "base"]] });
     try {

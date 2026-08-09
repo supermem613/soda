@@ -1,0 +1,909 @@
+{
+  "schemaVersion": 1,
+  "contracts": [
+    {
+      "id": "finish-blob-guarantee",
+      "source": {
+        "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+        "test": "sd sidequest finish propagates committed blobs, tolerating worktree drift"
+      },
+      "steps": [
+        {
+          "id": "finish-base-setup",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 19,
+            "evidence": "new RealSdRepo({ gitConfig: { \"core.autocrlf\": \"true\" } })"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "core.autocrlf",
+              "role": "facet",
+              "value": "true"
+            }
+          ],
+          "facets": [
+            "eol"
+          ],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "finish-start-sidequest",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 28,
+            "evidence": "r.runSd([\"sidequest\", \"start\", \"feat\", \"--root\", root])"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "stream",
+              "role": "semantic",
+              "value": "feat"
+            },
+            {
+              "name": "root",
+              "role": "generated",
+              "value": "temporary sidequest root"
+            }
+          ],
+          "facets": [
+            "sidequest-lifecycle"
+          ],
+          "dependsOn": [
+            "finish-base-setup"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "finish-start-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 29,
+            "evidence": "assert.equal(start.status, 0, start.stderr || start.stdout)"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "status",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "sidequest-lifecycle",
+            "cleanliness"
+          ],
+          "dependsOn": [
+            "finish-start-sidequest"
+          ],
+          "obligations": [
+            "sidequest start succeeds and produces a sidequest worktree"
+          ]
+        },
+        {
+          "id": "finish-tip-commit-setup",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 34,
+            "evidence": "r.gitIn(sqPath, [\"config\", \"soda.gitInterlock.allow\", \"true\"]); r.gitIn(sqPath, [\"add\", \"conf.txt\"]); r.gitIn(sqPath, [\"commit\", \"-m\", \"sidequest work\"])"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "conf.txt"
+            },
+            {
+              "name": "content",
+              "role": "facet",
+              "value": "sidequest\\r\\nkeep\\r\\n"
+            }
+          ],
+          "facets": [
+            "eol",
+            "blob-identity"
+          ],
+          "dependsOn": [
+            "finish-start-observation"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "finish-tip-commit-git-assertion",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 40,
+            "evidence": "const tipCommit = (await r.gitIn(sqPath, [\"rev-parse\", \"HEAD\"])).stdout.trim()"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "revision",
+              "role": "semantic",
+              "value": "HEAD"
+            }
+          ],
+          "facets": [
+            "git-identity"
+          ],
+          "dependsOn": [
+            "finish-tip-commit-setup"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "finish-tip-commit-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 41,
+            "evidence": "assert.match(tipCommit, /^[0-9a-f]{40}$/, \"resolved the sidequest commit\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "commit-id-shape",
+              "role": "facet",
+              "value": "40 lowercase hexadecimal characters"
+            }
+          ],
+          "facets": [
+            "git-identity"
+          ],
+          "dependsOn": [
+            "finish-tip-commit-git-assertion"
+          ],
+          "obligations": [
+            "the sidequest tip resolves to a commit identity"
+          ]
+        },
+        {
+          "id": "finish-worktree-drift-setup",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 52,
+            "evidence": "nodeFs.writeFileSync(path.join(sqPath, \"conf.txt\"), \"sidequest\\nkeep\\n\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "worktree-content",
+              "role": "facet",
+              "value": "sidequest\\nkeep\\n"
+            }
+          ],
+          "facets": [
+            "eol",
+            "worktree-form",
+            "cleanliness"
+          ],
+          "dependsOn": [
+            "finish-tip-commit-observation"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "finish-sidequest",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 54,
+            "evidence": "r.runSd([\"sidequest\", \"finish\", \"feat\"])"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "stream",
+              "role": "semantic",
+              "value": "feat"
+            }
+          ],
+          "facets": [
+            "sidequest-lifecycle",
+            "blob-identity"
+          ],
+          "dependsOn": [
+            "finish-worktree-drift-setup"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "finish-cleanliness-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 55,
+            "evidence": "assert.equal(finish.status, 0, `finish must tolerate a byte-drifted path that hashes back to HEAD: ${finish.stderr || finish.stdout}`)"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "status",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "cleanliness",
+            "eol",
+            "worktree-form"
+          ],
+          "dependsOn": [
+            "finish-sidequest"
+          ],
+          "obligations": [
+            "finish tolerates worktree EOL drift whose clean-filtered content matches HEAD"
+          ]
+        },
+        {
+          "id": "finish-merged-blob-git-assertion",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 63,
+            "evidence": "const mergedOid = r.git([\"rev-parse\", \"HEAD:conf.txt\"]).stdout.trim()"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "revision",
+              "role": "semantic",
+              "value": "HEAD:conf.txt"
+            }
+          ],
+          "facets": [
+            "blob-identity"
+          ],
+          "dependsOn": [
+            "finish-cleanliness-observation"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "finish-merged-blob-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+            "line": 64,
+            "evidence": "assert.equal(mergedOid, tipOid, \"finish propagates the committed tip blob, not worktree bytes\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "identity",
+              "role": "facet",
+              "value": "merged HEAD:conf.txt equals committed sidequest tip blob"
+            }
+          ],
+          "facets": [
+            "blob-identity",
+            "worktree-form",
+            "eol"
+          ],
+          "dependsOn": [
+            "finish-merged-blob-git-assertion"
+          ],
+          "obligations": [
+            "finish propagates the committed tip blob rather than raw worktree bytes"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "head-worktree-form",
+      "source": {
+        "file": "test/contracts/materialize/head-worktree-form.test.ts",
+        "test": "real-git clean/smudge boundary for head materialize"
+      },
+      "steps": [
+        {
+          "id": "head-form-repo-setup",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/materialize/head-worktree-form.test.ts",
+            "line": 9,
+            "evidence": "new RealSdRepo({ gitConfig: { \"core.autocrlf\": \"true\" } })"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "core.autocrlf",
+              "role": "facet",
+              "value": "true"
+            }
+          ],
+          "facets": [
+            "eol"
+          ],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "head-form-seed-setup",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/materialize/head-worktree-form.test.ts",
+            "line": 15,
+            "evidence": "r.writeFile(\"f.txt\", worktreeBytes); r.git([\"add\", \"f.txt\"]); r.git([\"commit\", \"-qm\", \"seed head\"])"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "f.txt"
+            },
+            {
+              "name": "worktree-bytes",
+              "role": "facet",
+              "value": "1\\r\\n2\\r\\n3\\r\\n4\\r\\n5\\r\\n"
+            },
+            {
+              "name": "stored-bytes",
+              "role": "facet",
+              "value": "1\\n2\\n3\\n4\\n5\\n"
+            }
+          ],
+          "facets": [
+            "eol",
+            "worktree-form"
+          ],
+          "dependsOn": [
+            "head-form-repo-setup"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "head-form-blob-git-assertion",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/materialize/head-worktree-form.test.ts",
+            "line": 18,
+            "evidence": "r.git([\"rev-parse\", \"HEAD:f.txt\"]).stdout.trim()"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "revision",
+              "role": "semantic",
+              "value": "HEAD:f.txt"
+            }
+          ],
+          "facets": [
+            "blob-identity"
+          ],
+          "dependsOn": [
+            "head-form-seed-setup"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "head-form-stored-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/head-worktree-form.test.ts",
+            "line": 20,
+            "evidence": "assert.equal(storedBlob, storedBytes, \"committed blob should be LF-normalized\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "stored-form",
+              "role": "facet",
+              "value": "LF"
+            }
+          ],
+          "facets": [
+            "eol",
+            "blob-identity"
+          ],
+          "dependsOn": [
+            "head-form-blob-git-assertion"
+          ],
+          "obligations": [
+            "the committed blob is LF-normalized"
+          ]
+        },
+        {
+          "id": "head-form-smudge-git-assertion",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/materialize/head-worktree-form.test.ts",
+            "line": 22,
+            "evidence": "r.git([\"cat-file\", \"--filters\", \"--path=f.txt\", blobOid]).stdout"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "filter-path",
+              "role": "semantic",
+              "value": "f.txt"
+            }
+          ],
+          "facets": [
+            "worktree-form",
+            "eol"
+          ],
+          "dependsOn": [
+            "head-form-stored-observation"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "head-form-smudge-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/head-worktree-form.test.ts",
+            "line": 23,
+            "evidence": "assert.equal(smudged, worktreeBytes, \"smudged checkout form should remain CRLF\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "checkout-form",
+              "role": "facet",
+              "value": "CRLF"
+            }
+          ],
+          "facets": [
+            "eol",
+            "worktree-form"
+          ],
+          "dependsOn": [
+            "head-form-smudge-git-assertion"
+          ],
+          "obligations": [
+            "the filtered checkout form is CRLF"
+          ]
+        },
+        {
+          "id": "head-form-hash-git-assertion",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/materialize/head-worktree-form.test.ts",
+            "line": 24,
+            "evidence": "r.git([\"hash-object\", \"--path=f.txt\", \"--stdin\"], { input: Buffer.from(worktreeBytes, \"utf8\") }).stdout.trim()"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "f.txt"
+            }
+          ],
+          "facets": [
+            "blob-identity",
+            "eol"
+          ],
+          "dependsOn": [
+            "head-form-smudge-observation"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "head-form-hash-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/head-worktree-form.test.ts",
+            "line": 27,
+            "evidence": "assert.equal(hashed, blobOid, \"hash-object should match the stored LF blob OID\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "hash-equivalence",
+              "role": "facet",
+              "value": "worktree hash equals stored blob OID"
+            }
+          ],
+          "facets": [
+            "blob-identity",
+            "eol",
+            "worktree-form"
+          ],
+          "dependsOn": [
+            "head-form-hash-git-assertion"
+          ],
+          "obligations": [
+            "hashing the worktree form yields the stored blob OID"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "materialize-blob-id-guard",
+      "source": {
+        "file": "test/contracts/materialize/materialize-blob-id-guard.test.ts",
+        "test": "worktreeForm guards blobSha against non-blob revisions"
+      },
+      "steps": [
+        {
+          "id": "blob-guard-repo-setup",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/materialize/materialize-blob-id-guard.test.ts",
+            "line": 10,
+            "evidence": "r.commit(\"a.txt\", \"real content\\n\", \"init\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "a.txt"
+            },
+            {
+              "name": "content",
+              "role": "facet",
+              "value": "real content\\n"
+            }
+          ],
+          "facets": [
+            "blob-identity"
+          ],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "blob-guard-reject-product",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/materialize/materialize-blob-id-guard.test.ts",
+            "line": 11,
+            "evidence": "worktreeForm(r.cwd, \"a.txt\", { blobSha: \"head\" })"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "blobSha",
+              "role": "semantic",
+              "value": "head"
+            }
+          ],
+          "facets": [
+            "blob-identity",
+            "worktree-form"
+          ],
+          "dependsOn": [
+            "blob-guard-repo-setup"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "blob-guard-reject-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/materialize-blob-id-guard.test.ts",
+            "line": 11,
+            "evidence": "assert.throws(() => worktreeForm(r.cwd, \"a.txt\", { blobSha: \"head\" }), /blob/i, \"worktreeForm must reject the non-blob have-revision\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "error",
+              "role": "facet",
+              "value": "message matches /blob/i"
+            }
+          ],
+          "facets": [
+            "blob-identity",
+            "worktree-form"
+          ],
+          "dependsOn": [
+            "blob-guard-reject-product"
+          ],
+          "obligations": [
+            "worktreeForm rejects a non-blob revision before materialization"
+          ]
+        },
+        {
+          "id": "blob-guard-real-blob-setup",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/materialize/materialize-blob-id-guard.test.ts",
+            "line": 20,
+            "evidence": "r.commit(\"a.txt\", \"real content\\n\", \"init\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "core.autocrlf",
+              "role": "facet",
+              "value": "false"
+            }
+          ],
+          "facets": [
+            "eol",
+            "blob-identity"
+          ],
+          "dependsOn": [
+            "blob-guard-reject-observation"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "blob-guard-real-blob-git-assertion",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/materialize/materialize-blob-id-guard.test.ts",
+            "line": 22,
+            "evidence": "r.git([\"rev-parse\", \"HEAD:a.txt\"]).stdout.trim()"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "revision",
+              "role": "semantic",
+              "value": "HEAD:a.txt"
+            }
+          ],
+          "facets": [
+            "blob-identity"
+          ],
+          "dependsOn": [
+            "blob-guard-real-blob-setup"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "blob-guard-real-blob-sha-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/materialize-blob-id-guard.test.ts",
+            "line": 23,
+            "evidence": "assert.match(sha, /^[0-9a-f]{40}$/, `setup: rev-parse must yield a blob sha, got: ${sha}`)"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "blob-id-shape",
+              "role": "facet",
+              "value": "40 lowercase hexadecimal characters"
+            }
+          ],
+          "facets": [
+            "blob-identity"
+          ],
+          "dependsOn": [
+            "blob-guard-real-blob-git-assertion"
+          ],
+          "obligations": [
+            "HEAD:a.txt resolves to a blob SHA"
+          ]
+        },
+        {
+          "id": "blob-guard-real-blob-product",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/materialize/materialize-blob-id-guard.test.ts",
+            "line": 24,
+            "evidence": "worktreeForm(r.cwd, \"a.txt\", { blobSha: sha }).toString(\"utf8\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "blobSha",
+              "role": "generated",
+              "value": "sha"
+            }
+          ],
+          "facets": [
+            "blob-identity",
+            "worktree-form"
+          ],
+          "dependsOn": [
+            "blob-guard-real-blob-sha-observation"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "blob-guard-real-blob-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/materialize-blob-id-guard.test.ts",
+            "line": 25,
+            "evidence": "assert.equal(got, \"real content\\n\", \"a real blob id must still materialize its content\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "materialized-content",
+              "role": "facet",
+              "value": "real content\\n"
+            }
+          ],
+          "facets": [
+            "blob-identity",
+            "worktree-form"
+          ],
+          "dependsOn": [
+            "blob-guard-real-blob-product"
+          ],
+          "obligations": [
+            "a real blob id materializes its committed content"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "materialize-eol",
+      "source": {
+        "file": "test/contracts/materialize/materialize-eol.test.ts",
+        "test": "worktree materialization matches a native git checkout under autocrlf"
+      },
+      "steps": [
+        {
+          "id": "materialize-eol-repo-setup",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/materialize/materialize-eol.test.ts",
+            "line": 9,
+            "evidence": "new RealSdRepo({ gitConfig: { \"core.autocrlf\": \"true\" } })"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "core.autocrlf",
+              "role": "facet",
+              "value": "true"
+            }
+          ],
+          "facets": [
+            "eol"
+          ],
+          "dependsOn": [],
+          "obligations": []
+        },
+        {
+          "id": "materialize-eol-dirty-setup",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/materialize/materialize-eol.test.ts",
+            "line": 17,
+            "evidence": "r.commit(\"f.txt\", \"line1\\r\\nline2\\r\\nline3\\r\\n\", \"seed\"); r.writeFile(\"f.txt\", \"line1 changed\\r\\nline2\\r\\nline3\\r\\n\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "f.txt"
+            },
+            {
+              "name": "worktree-form",
+              "role": "facet",
+              "value": "CRLF"
+            }
+          ],
+          "facets": [
+            "eol",
+            "worktree-form",
+            "cleanliness"
+          ],
+          "dependsOn": [
+            "materialize-eol-repo-setup"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "materialize-eol-revert",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/materialize/materialize-eol.test.ts",
+            "line": 20,
+            "evidence": "r.runSd([\"revert\", \"f.txt\"])"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "f.txt"
+            }
+          ],
+          "facets": [
+            "sidequest-lifecycle",
+            "worktree-form",
+            "eol"
+          ],
+          "dependsOn": [
+            "materialize-eol-dirty-setup"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "materialize-eol-revert-status-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/materialize-eol.test.ts",
+            "line": 21,
+            "evidence": "assert.equal(rv.status, 0, rv.stderr || rv.stdout)"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "status",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "sidequest-lifecycle",
+            "cleanliness"
+          ],
+          "dependsOn": [
+            "materialize-eol-revert"
+          ],
+          "obligations": [
+            "revert succeeds"
+          ]
+        },
+        {
+          "id": "materialize-eol-cleanliness-git-assertion",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/materialize/materialize-eol.test.ts",
+            "line": 23,
+            "evidence": "r.porcelain(\"f.txt\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "f.txt"
+            }
+          ],
+          "facets": [
+            "cleanliness",
+            "worktree-form",
+            "eol"
+          ],
+          "dependsOn": [
+            "materialize-eol-revert-status-observation"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "materialize-eol-cleanliness-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/materialize/materialize-eol.test.ts",
+            "line": 23,
+            "evidence": "assert.equal(r.porcelain(\"f.txt\"), \"\", \"revert must leave a filter-clean worktree matching a native checkout\")"
+          },
+          "fixtureId": "real-sd-repo",
+          "parameters": [
+            {
+              "name": "porcelain",
+              "role": "facet",
+              "value": ""
+            }
+          ],
+          "facets": [
+            "cleanliness",
+            "worktree-form",
+            "eol"
+          ],
+          "dependsOn": [
+            "materialize-eol-cleanliness-git-assertion"
+          ],
+          "obligations": [
+            "revert leaves a filter-clean worktree matching native checkout form"
+          ]
+        }
+      ]
+    }
+  ]
+}

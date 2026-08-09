@@ -1,11 +1,18 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { runGitCard } from "./harness.js";
-import { combineOutput, rawUserGitPushBlockedCard } from "./interlock-contract-cards.js";
+import { runGitManifestContract } from "./harness.js";
+import {
+  combineOutput,
+  rawUserGitPushContract,
+  rawUserGitPushHandlers,
+} from "./interlock-contract-cards.js";
 
 describe("git interlock contracts", () => {
   it("runs a raw user git push card against the runner-selected production backend", async () => {
-    const result = await runGitCard(rawUserGitPushBlockedCard);
+    const result = await runGitManifestContract(
+      rawUserGitPushContract,
+      rawUserGitPushHandlers,
+    );
     assert.equal(result.commands.length, 1, "the raw-user-git-push card should run the blocked push command");
     const [pushCommand] = result.commands;
     assert.equal(pushCommand.status, 1, "the blocked push should fail");

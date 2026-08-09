@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 
 /**
@@ -19,6 +20,13 @@ import { createHash } from "node:crypto";
 
 export type GitCallOrigin = "backend" | "direct";
 
+export interface ContractCallProvenance {
+  contractId: string;
+  stepId: string;
+  obligationId: string;
+  reviewer: string;
+}
+
 export interface GitCallRecord {
   /** Argv with volatile tokens redacted; the "git command" of the triple. */
   argv: string[];
@@ -38,6 +46,8 @@ export interface GitCallRecord {
   repo: string;
   /** Sanctioned fixture builder this call came from, when one declared itself. */
   builder: string | null;
+  /** Reviewed semantic provenance for this call, when one declared itself. */
+  provenance: ContractCallProvenance | null;
 }
 
 const HEX_40 = /^[0-9a-f]{40}$/i;
@@ -62,6 +72,18 @@ let records: GitCallRecord[] = [];
 const repoStates = new Map<string, string>();
 const builderStack: string[] = [];
 const resetListeners = new Set<() => void>();
+const contractCallProvenance = new AsyncLocalStorage<ContractCallProvenance>();
+
+export function withContractCallProvenance<T>(
+  provenance: ContractCallProvenance,
+  body: () => T,
+): T {
+  return contractCallProvenance.run(provenance, body);
+}
+
+export function currentContractCallProvenance(): ContractCallProvenance | null {
+  return contractCallProvenance.getStore() ?? null;
+}
 
 function sha1(value: string): string {
   return createHash("sha1").update(value, "utf8").digest("hex").slice(0, 12);
@@ -200,6 +222,7 @@ export function recordGitCall(input: {
     origin: input.origin,
     repo: sha1(key),
     builder: builderStack.length ? builderStack[builderStack.length - 1] : null,
+    provenance: currentContractCallProvenance(),
   });
 
   // The next call's input is this call's aftermath, so state advances over the

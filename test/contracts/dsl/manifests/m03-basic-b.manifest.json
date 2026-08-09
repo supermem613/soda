@@ -1,0 +1,1871 @@
+{
+  "schemaVersion": 1,
+  "contracts": [
+    {
+      "id": "basic-minimal",
+      "source": {
+        "file": "test/contracts/git/basic-minimal-contract.test.ts",
+        "test": "runs a minimal card on the runner-selected production backend"
+      },
+      "steps": [
+        {
+          "id": "minimal.init",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/harness.ts",
+            "line": 125,
+            "evidence": "assert.equal(initResult.status, 0, \"git init should succeed for contract cards\")"
+          },
+          "fixtureId": "minimal-commit",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "init"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "git init succeeds before the minimal card setup"
+          ]
+        },
+        {
+          "id": "minimal.write-hello",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 18,
+            "evidence": "ctx.writeFile(\"hello.txt\", \"hello\\n\");"
+          },
+          "fixtureId": "minimal-commit",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "hello\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "minimal.init"
+          ],
+          "obligations": [
+            "the minimal fixture writes hello.txt with hello\\n"
+          ]
+        },
+        {
+          "id": "minimal.config-user-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 18,
+            "evidence": "assert.equal(userName.status, 0, \"user.name should be configured\")"
+          },
+          "fixtureId": "minimal-commit",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "config"
+            },
+            {
+              "name": "scope",
+              "role": "facet",
+              "value": "--local"
+            },
+            {
+              "name": "key",
+              "role": "semantic",
+              "value": "user.name"
+            },
+            {
+              "name": "value",
+              "role": "incidental",
+              "value": "Contract Card"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "minimal.write-hello"
+          ],
+          "obligations": [
+            "the local user.name configuration succeeds"
+          ]
+        },
+        {
+          "id": "minimal.config-user-email",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 20,
+            "evidence": "assert.equal(userEmail.status, 0, \"user.email should be configured\")"
+          },
+          "fixtureId": "minimal-commit",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "config"
+            },
+            {
+              "name": "scope",
+              "role": "facet",
+              "value": "--local"
+            },
+            {
+              "name": "key",
+              "role": "semantic",
+              "value": "user.email"
+            },
+            {
+              "name": "value",
+              "role": "incidental",
+              "value": "contract@example.com"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "minimal.config-user-name"
+          ],
+          "obligations": [
+            "the local user.email configuration succeeds"
+          ]
+        },
+        {
+          "id": "minimal.add-hello",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 24,
+            "evidence": "{ args: [\"add\", \"hello.txt\"], expectStatus: 0 }"
+          },
+          "fixtureId": "minimal-commit",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "add"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "hello.txt"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "minimal.config-user-email"
+          ],
+          "obligations": [
+            "the minimal card stages its fixture file successfully"
+          ]
+        },
+        {
+          "id": "minimal.commit-initial",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 25,
+            "evidence": "{ args: [\"commit\", \"-m\", \"initial\"], expectStatus: 0 }"
+          },
+          "fixtureId": "minimal-commit",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "commit"
+            },
+            {
+              "name": "message",
+              "role": "incidental",
+              "value": "initial"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "minimal.add-hello"
+          ],
+          "obligations": [
+            "the minimal card completes the initial commit"
+          ]
+        },
+        {
+          "id": "minimal.observe-head",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 33,
+            "evidence": "assert.ok(head.stdout.trim().length > 0, \"HEAD should point at a commit\")"
+          },
+          "fixtureId": "minimal-commit",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "rev-parse"
+            },
+            {
+              "name": "ref",
+              "role": "semantic",
+              "value": "HEAD"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "commit-ref"
+          ],
+          "dependsOn": [
+            "minimal.commit-initial"
+          ],
+          "obligations": [
+            "HEAD resolves to a non-empty commit reference"
+          ]
+        },
+        {
+          "id": "minimal.observe-clean-worktree",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 40,
+            "evidence": "assert.equal(status.stdout, \"\", \"working tree should be clean\")"
+          },
+          "fixtureId": "minimal-commit",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "status"
+            },
+            {
+              "name": "format",
+              "role": "facet",
+              "value": "--short"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "clean-worktree"
+          ],
+          "dependsOn": [
+            "minimal.observe-head"
+          ],
+          "obligations": [
+            "the working tree status is empty after the commit"
+          ]
+        },
+        {
+          "id": "minimal.capture-git-version",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/harness.ts",
+            "line": 115,
+            "evidence": "assert.equal(result.status, 0, \"git --version should run for contract cards\")"
+          },
+          "fixtureId": "minimal-commit",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "--version"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "version"
+          ],
+          "dependsOn": [
+            "minimal.observe-clean-worktree"
+          ],
+          "obligations": [
+            "the production Git version is captured for the minimal contract"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "basic-phantom",
+      "source": {
+        "file": "test/contracts/git/basic-phantom-contract.test.ts",
+        "test": "runs a phantom-status card"
+      },
+      "steps": [
+        {
+          "id": "phantom.init",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/harness.ts",
+            "line": 139,
+            "evidence": "assert.equal(initResult.status, 0, \"git init should succeed for contract cards\")"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "init"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "git init succeeds before the phantom fixture setup"
+          ]
+        },
+        {
+          "id": "phantom.write-attributes",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 334,
+            "evidence": "ctx.writeFile(\".gitattributes\", \"* text=auto\\n\");"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": ".gitattributes"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "* text=auto\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "phantom.init"
+          ],
+          "obligations": [
+            "the phantom fixture writes .gitattributes with automatic text normalization"
+          ]
+        },
+        {
+          "id": "phantom.write-phantom-baseline",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 336,
+            "evidence": "ctx.writeFile(\"phantom.txt\", lf);"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "phantom.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "alpha\\nbeta\\ngamma\\ndelta\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "phantom.write-attributes"
+          ],
+          "obligations": [
+            "the phantom fixture writes phantom.txt with the LF baseline"
+          ]
+        },
+        {
+          "id": "phantom.write-real-baseline",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 337,
+            "evidence": "ctx.writeFile(\"real.txt\", lf);"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "real.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "alpha\\nbeta\\ngamma\\ndelta\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "phantom.write-phantom-baseline"
+          ],
+          "obligations": [
+            "the phantom fixture writes real.txt with the LF baseline"
+          ]
+        },
+        {
+          "id": "phantom.config-user-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 35,
+            "evidence": "const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "config"
+            },
+            {
+              "name": "scope",
+              "role": "facet",
+              "value": "--local"
+            },
+            {
+              "name": "key",
+              "role": "semantic",
+              "value": "user.name"
+            },
+            {
+              "name": "value",
+              "role": "incidental",
+              "value": "Contract Card"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "phantom.write-real-baseline"
+          ],
+          "obligations": [
+            "the phantom fixture configures a local user.name"
+          ]
+        },
+        {
+          "id": "phantom.config-user-email",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 37,
+            "evidence": "const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "config"
+            },
+            {
+              "name": "scope",
+              "role": "facet",
+              "value": "--local"
+            },
+            {
+              "name": "key",
+              "role": "semantic",
+              "value": "user.email"
+            },
+            {
+              "name": "value",
+              "role": "incidental",
+              "value": "contract@example.com"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "phantom.config-user-name"
+          ],
+          "obligations": [
+            "the phantom fixture configures a local user.email"
+          ]
+        },
+        {
+          "id": "phantom.add-baseline",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 341,
+            "evidence": "assert.equal(add.status, 0, \"the initial files should be staged\")"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "add"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "."
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "phantom.config-user-email"
+          ],
+          "obligations": [
+            "the phantom baseline files are staged"
+          ]
+        },
+        {
+          "id": "phantom.commit-base",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 343,
+            "evidence": "assert.equal(commit.status, 0, \"the baseline commit should succeed\")"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "commit"
+            },
+            {
+              "name": "message",
+              "role": "incidental",
+              "value": "base"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "phantom.add-baseline"
+          ],
+          "obligations": [
+            "the phantom baseline commit succeeds"
+          ]
+        },
+        {
+          "id": "phantom.write-phantom-crlf",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 346,
+            "evidence": "fs.writeFileSync(path.join(ctx.repoRoot, \"phantom.txt\"), crlf);"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFileSync"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "phantom.txt"
+            },
+            {
+              "name": "content",
+              "role": "generated",
+              "value": "crlf"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "phantom-path"
+          ],
+          "dependsOn": [
+            "phantom.commit-base"
+          ],
+          "obligations": [
+            "the phantom worktree copy is rewritten with CRLF bytes before staging"
+          ]
+        },
+        {
+          "id": "phantom.stage-crlf",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 348,
+            "evidence": "assert.equal(stage.status, 0, \"the CRLF copy should be staged\")"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "add"
+            },
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "phantom.txt"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "phantom-path"
+          ],
+          "dependsOn": [
+            "phantom.write-phantom-crlf"
+          ],
+          "obligations": [
+            "the phantom path is staged with its CRLF representation"
+          ]
+        },
+        {
+          "id": "phantom.write-phantom-lf",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 349,
+            "evidence": "fs.writeFileSync(path.join(ctx.repoRoot, \"phantom.txt\"), lf);"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFileSync"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "phantom.txt"
+            },
+            {
+              "name": "content",
+              "role": "generated",
+              "value": "lf"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "phantom-path"
+          ],
+          "dependsOn": [
+            "phantom.stage-crlf"
+          ],
+          "obligations": [
+            "the phantom worktree copy is restored to LF bytes after staging"
+          ]
+        },
+        {
+          "id": "phantom.write-real-edit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 350,
+            "evidence": "fs.writeFileSync(path.join(ctx.repoRoot, \"real.txt\"), \"alpha\\nBETA\\ngamma\\ndelta\\n\");"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFileSync"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "real.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "alpha\\nBETA\\ngamma\\ndelta\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "real-edit-path"
+          ],
+          "dependsOn": [
+            "phantom.write-phantom-lf"
+          ],
+          "obligations": [
+            "the phantom fixture writes the genuine real.txt edit"
+          ]
+        },
+        {
+          "id": "phantom.product-status",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 352,
+            "evidence": "commands: [{ args: [\"status\", \"--porcelain=v1\"], expectStatus: 0 }]"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "status"
+            },
+            {
+              "name": "format",
+              "role": "facet",
+              "value": "--porcelain=v1"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "porcelain-v1"
+          ],
+          "dependsOn": [
+            "phantom.write-real-edit"
+          ],
+          "obligations": [
+            "the phantom status command exits successfully"
+          ]
+        },
+        {
+          "id": "phantom.observe-status",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 359,
+            "evidence": "assert.ok(status.stdout.includes(\"phantom.txt\"), \"status should mention the phantom path\")"
+          },
+          "fixtureId": "phantom-status-and-empty-diff",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "status"
+            },
+            {
+              "name": "format",
+              "role": "facet",
+              "value": "--porcelain=v1"
+            },
+            {
+              "name": "paths",
+              "role": "semantic",
+              "value": [
+                "phantom.txt",
+                "real.txt"
+              ]
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "phantom-path",
+            "real-edit-path"
+          ],
+          "dependsOn": [
+            "phantom.product-status"
+          ],
+          "obligations": [
+            "status reports phantom.txt and real.txt"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "basic-side-effect",
+      "source": {
+        "file": "test/contracts/git/basic-side-effect-contract.test.ts",
+        "test": "runs a side-effect card and compares committed command output"
+      },
+      "steps": [
+        {
+          "id": "side-effect.init",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/harness.ts",
+            "line": 139,
+            "evidence": "assert.equal(initResult.status, 0, \"git init should succeed for contract cards\")"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "init"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "git init succeeds before the side-effect fixture setup"
+          ]
+        },
+        {
+          "id": "side-effect.write-hello",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 85,
+            "evidence": "ctx.writeFile(\"hello.txt\", \"hello\\n\");"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "hello\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "side-effect.init"
+          ],
+          "obligations": [
+            "the side-effect fixture writes hello.txt with hello\\n"
+          ]
+        },
+        {
+          "id": "side-effect.config-user-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 35,
+            "evidence": "const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "config"
+            },
+            {
+              "name": "scope",
+              "role": "facet",
+              "value": "--local"
+            },
+            {
+              "name": "key",
+              "role": "semantic",
+              "value": "user.name"
+            },
+            {
+              "name": "value",
+              "role": "incidental",
+              "value": "Contract Card"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "side-effect.write-hello"
+          ],
+          "obligations": [
+            "the side-effect fixture configures a local user.name"
+          ]
+        },
+        {
+          "id": "side-effect.config-user-email",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 37,
+            "evidence": "const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "config"
+            },
+            {
+              "name": "scope",
+              "role": "facet",
+              "value": "--local"
+            },
+            {
+              "name": "key",
+              "role": "semantic",
+              "value": "user.email"
+            },
+            {
+              "name": "value",
+              "role": "incidental",
+              "value": "contract@example.com"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "side-effect.config-user-name"
+          ],
+          "obligations": [
+            "the side-effect fixture configures a local user.email"
+          ]
+        },
+        {
+          "id": "side-effect.product-init",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 92,
+            "evidence": "{ args: [\"init\", \"--quiet\"], expectStatus: 0 }"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "init"
+            },
+            {
+              "name": "quiet",
+              "role": "facet",
+              "value": "--quiet"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "side-effect.config-user-email"
+          ],
+          "obligations": [
+            "the product init command succeeds"
+          ]
+        },
+        {
+          "id": "side-effect.product-add",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 93,
+            "evidence": "{ args: [\"add\", \"hello.txt\"], expectStatus: 0 }"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "add"
+            },
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "hello.txt"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "side-effect.product-init"
+          ],
+          "obligations": [
+            "hello.txt is staged for the side-effect commit"
+          ]
+        },
+        {
+          "id": "side-effect.product-commit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 94,
+            "evidence": "{ args: [\"commit\", \"-m\", \"initial\"], expectStatus: 0 }"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "commit"
+            },
+            {
+              "name": "message",
+              "role": "incidental",
+              "value": "initial"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "side-effect.product-add"
+          ],
+          "obligations": [
+            "the side-effect file is committed"
+          ]
+        },
+        {
+          "id": "side-effect.product-rev-parse",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 95,
+            "evidence": "{ args: [\"rev-parse\", \"HEAD\"], expectStatus: 0 }"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "rev-parse"
+            },
+            {
+              "name": "ref",
+              "role": "semantic",
+              "value": "HEAD"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "commit-ref"
+          ],
+          "dependsOn": [
+            "side-effect.product-commit"
+          ],
+          "obligations": [
+            "the product rev-parse command succeeds"
+          ]
+        },
+        {
+          "id": "side-effect.product-ls-tree",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 96,
+            "evidence": "{ args: [\"ls-tree\", \"-r\", \"HEAD\"], expectStatus: 0 }"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "ls-tree"
+            },
+            {
+              "name": "recursive",
+              "role": "facet",
+              "value": "-r"
+            },
+            {
+              "name": "ref",
+              "role": "semantic",
+              "value": "HEAD"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "tree"
+          ],
+          "dependsOn": [
+            "side-effect.product-rev-parse"
+          ],
+          "obligations": [
+            "the product ls-tree command succeeds"
+          ]
+        },
+        {
+          "id": "side-effect.product-show",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 97,
+            "evidence": "{ args: [\"show\", \"HEAD:hello.txt\"], expectStatus: 0 }"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "show"
+            },
+            {
+              "name": "object",
+              "role": "semantic",
+              "value": "HEAD:hello.txt"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "blob-content"
+          ],
+          "dependsOn": [
+            "side-effect.product-ls-tree"
+          ],
+          "obligations": [
+            "the product show command succeeds"
+          ]
+        },
+        {
+          "id": "side-effect.observe-symbolic-head",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 105,
+            "evidence": "assert.ok(headRef.stdout.trim().startsWith(\"refs/heads/\"), \"HEAD should point at a local branch ref\");"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "symbolic-ref"
+            },
+            {
+              "name": "ref",
+              "role": "semantic",
+              "value": "HEAD"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "branch-ref"
+          ],
+          "dependsOn": [
+            "side-effect.product-show"
+          ],
+          "obligations": [
+            "HEAD resolves to a local branch reference"
+          ]
+        },
+        {
+          "id": "side-effect.observe-head-commit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 108,
+            "evidence": "assert.equal(headCommit.status, 0, \"HEAD should resolve to a commit\");"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "rev-parse"
+            },
+            {
+              "name": "ref",
+              "role": "semantic",
+              "value": "HEAD"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "commit-ref"
+          ],
+          "dependsOn": [
+            "side-effect.observe-symbolic-head"
+          ],
+          "obligations": [
+            "HEAD resolves successfully after the side-effect commit"
+          ]
+        },
+        {
+          "id": "side-effect.observe-symbolic-commit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 112,
+            "evidence": "assert.equal(refCommit.stdout.trim(), headCommit.stdout.trim(), \"HEAD ref and HEAD commit should match\");"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "rev-parse"
+            },
+            {
+              "name": "ref",
+              "role": "generated",
+              "value": "headRef.stdout.trim()"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "commit-ref",
+            "same-commit"
+          ],
+          "dependsOn": [
+            "side-effect.observe-head-commit"
+          ],
+          "obligations": [
+            "the symbolic HEAD ref resolves to the same commit as HEAD"
+          ]
+        },
+        {
+          "id": "side-effect.observe-tree",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 120,
+            "evidence": "assert.ok(lsTree.stdout.includes(\"hello.txt\"), \"the committed tree should include hello.txt\");"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "ls-tree"
+            },
+            {
+              "name": "recursive",
+              "role": "facet",
+              "value": "-r"
+            },
+            {
+              "name": "ref",
+              "role": "semantic",
+              "value": "HEAD"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "tree-entry"
+          ],
+          "dependsOn": [
+            "side-effect.observe-symbolic-commit"
+          ],
+          "obligations": [
+            "the committed tree contains hello.txt"
+          ]
+        },
+        {
+          "id": "side-effect.observe-blob",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 128,
+            "evidence": "assert.equal(show.stdout, \"hello\\n\", \"the committed blob should preserve the file content\");"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "show"
+            },
+            {
+              "name": "object",
+              "role": "semantic",
+              "value": "HEAD:hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "semantic",
+              "value": "hello\\n"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "blob-content"
+          ],
+          "dependsOn": [
+            "side-effect.observe-tree"
+          ],
+          "obligations": [
+            "the committed HEAD blob equals hello\\n"
+          ]
+        },
+        {
+          "id": "side-effect.observe-worktree-bytes",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 137,
+            "evidence": "assert.ok(actual.equals(expected), \"the worktree should still contain the committed bytes\");"
+          },
+          "fixtureId": "basic-side-effects",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "semantic",
+              "value": "hello\\n"
+            }
+          ],
+          "facets": [
+            "worktree-content",
+            "committed-bytes"
+          ],
+          "dependsOn": [
+            "side-effect.observe-blob"
+          ],
+          "obligations": [
+            "the worktree still contains the committed bytes"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "basic-staged-diff",
+      "source": {
+        "file": "test/contracts/git/basic-staged-diff-contract.test.ts",
+        "test": "runs a staged-index diff-names card"
+      },
+      "steps": [
+        {
+          "id": "staged.init",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/harness.ts",
+            "line": 139,
+            "evidence": "assert.equal(initResult.status, 0, \"git init should succeed for contract cards\")"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "init"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "git init succeeds before the staged-diff fixture setup"
+          ]
+        },
+        {
+          "id": "staged.write-worktree-only-baseline",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 376,
+            "evidence": "ctx.writeFile(\"worktree-only.txt\", \"base\\n\");"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "worktree-only.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "base\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "staged.init"
+          ],
+          "obligations": [
+            "the staged-diff fixture writes worktree-only.txt with the baseline content"
+          ]
+        },
+        {
+          "id": "staged.write-staged-baseline",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 377,
+            "evidence": "ctx.writeFile(\"staged.txt\", \"base\\n\");"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "staged.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "base\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content"
+          ],
+          "dependsOn": [
+            "staged.write-worktree-only-baseline"
+          ],
+          "obligations": [
+            "the staged-diff fixture writes staged.txt with the baseline content"
+          ]
+        },
+        {
+          "id": "staged.config-user-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 35,
+            "evidence": "const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "config"
+            },
+            {
+              "name": "scope",
+              "role": "facet",
+              "value": "--local"
+            },
+            {
+              "name": "key",
+              "role": "semantic",
+              "value": "user.name"
+            },
+            {
+              "name": "value",
+              "role": "incidental",
+              "value": "Contract Card"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "staged.write-staged-baseline"
+          ],
+          "obligations": [
+            "the staged-diff fixture configures a local user.name"
+          ]
+        },
+        {
+          "id": "staged.config-user-email",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 37,
+            "evidence": "const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "config"
+            },
+            {
+              "name": "scope",
+              "role": "facet",
+              "value": "--local"
+            },
+            {
+              "name": "key",
+              "role": "semantic",
+              "value": "user.email"
+            },
+            {
+              "name": "value",
+              "role": "incidental",
+              "value": "contract@example.com"
+            }
+          ],
+          "facets": [
+            "exit-status"
+          ],
+          "dependsOn": [
+            "staged.config-user-name"
+          ],
+          "obligations": [
+            "the staged-diff fixture configures a local user.email"
+          ]
+        },
+        {
+          "id": "staged.add-baseline",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 381,
+            "evidence": "assert.equal(add.status, 0, \"the baseline files should be staged\")"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "add"
+            },
+            {
+              "name": "paths",
+              "role": "semantic",
+              "value": [
+                "worktree-only.txt",
+                "staged.txt"
+              ]
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "index-baseline"
+          ],
+          "dependsOn": [
+            "staged.config-user-email"
+          ],
+          "obligations": [
+            "the baseline worktree-only and staged paths are staged"
+          ]
+        },
+        {
+          "id": "staged.commit-baseline",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 383,
+            "evidence": "assert.equal(commit.status, 0, \"the baseline commit should succeed\")"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "commit"
+            },
+            {
+              "name": "message",
+              "role": "incidental",
+              "value": "baseline"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "index-baseline"
+          ],
+          "dependsOn": [
+            "staged.add-baseline"
+          ],
+          "obligations": [
+            "the staged-diff baseline commit succeeds"
+          ]
+        },
+        {
+          "id": "staged.write-worktree-only-edit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 386,
+            "evidence": "ctx.writeFile(\"worktree-only.txt\", \"worktree edit\\n\");"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "worktree-only.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "worktree edit\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "worktree-only"
+          ],
+          "dependsOn": [
+            "staged.commit-baseline"
+          ],
+          "obligations": [
+            "the worktree-only path is edited without changing the index"
+          ]
+        },
+        {
+          "id": "staged.write-staged-edit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 388,
+            "evidence": "ctx.writeFile(\"staged.txt\", \"staged edit\\n\");"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "staged.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "staged edit\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "index-change"
+          ],
+          "dependsOn": [
+            "staged.write-worktree-only-edit"
+          ],
+          "obligations": [
+            "the staged path is edited before it enters the index"
+          ]
+        },
+        {
+          "id": "staged.add-index-change",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 390,
+            "evidence": "assert.equal(stage.status, 0, \"the staged change should enter the index\")"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "add"
+            },
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "staged.txt"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "index-change"
+          ],
+          "dependsOn": [
+            "staged.write-staged-edit"
+          ],
+          "obligations": [
+            "the staged.txt change enters the index"
+          ]
+        },
+        {
+          "id": "staged.write-untracked",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 392,
+            "evidence": "ctx.writeFile(\"untracked.txt\", \"new\\n\");"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "untracked.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "new\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "file-content",
+            "untracked-path"
+          ],
+          "dependsOn": [
+            "staged.add-index-change"
+          ],
+          "obligations": [
+            "the untracked path exists outside both the index and HEAD"
+          ]
+        },
+        {
+          "id": "staged.product-diff-names",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 395,
+            "evidence": "{ args: [\"diff\", \"--cached\", \"--name-only\", \"-z\", \"--no-renames\", \"--ignore-submodules=all\"], expectStatus: 0 }"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "diff"
+            },
+            {
+              "name": "scope",
+              "role": "facet",
+              "value": "--cached"
+            },
+            {
+              "name": "format",
+              "role": "facet",
+              "value": "--name-only"
+            },
+            {
+              "name": "delimiter",
+              "role": "facet",
+              "value": "-z"
+            },
+            {
+              "name": "renames",
+              "role": "facet",
+              "value": "--no-renames"
+            },
+            {
+              "name": "submodules",
+              "role": "facet",
+              "value": "--ignore-submodules=all"
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "index-vs-head",
+            "nul-delimited-names"
+          ],
+          "dependsOn": [
+            "staged.write-untracked"
+          ],
+          "obligations": [
+            "the staged-index diff command exits successfully"
+          ]
+        },
+        {
+          "id": "staged.observe-diff-names",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 413,
+            "evidence": "[\"staged.txt\"],"
+          },
+          "fixtureId": "staged-diff-names-lists-only-index-vs-head",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "diff"
+            },
+            {
+              "name": "scope",
+              "role": "facet",
+              "value": "--cached"
+            },
+            {
+              "name": "format",
+              "role": "facet",
+              "value": "--name-only"
+            },
+            {
+              "name": "delimiter",
+              "role": "facet",
+              "value": "-z"
+            },
+            {
+              "name": "expected-paths",
+              "role": "semantic",
+              "value": [
+                "staged.txt"
+              ]
+            }
+          ],
+          "facets": [
+            "exit-status",
+            "index-vs-head",
+            "exact-path-set"
+          ],
+          "dependsOn": [
+            "staged.product-diff-names"
+          ],
+          "obligations": [
+            "the staged-index diff names exactly staged.txt"
+          ]
+        }
+      ]
+    }
+  ]
+}

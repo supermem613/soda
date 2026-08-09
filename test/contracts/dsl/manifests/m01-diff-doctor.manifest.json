@@ -1,0 +1,1322 @@
+{
+  "schemaVersion": 1,
+  "contracts": [
+    {
+      "id": "diff-gitattributes-drivers",
+      "source": {
+        "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+        "test": "applies path-matched funcname and binary rendering attributes; carries them through soda's own render"
+      },
+      "steps": [
+        {
+          "id": "gitattrs-direct-config",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 45,
+            "evidence": "r.writeFile(\".gitattributes\", \"*.py diff=python\\n*.lock -diff\\n\")"
+          },
+          "fixtureId": "gitattributes-direct-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": ".gitattributes"
+            },
+            {
+              "name": "attributes",
+              "role": "semantic",
+              "value": "*.py diff=python\\n*.lock -diff\\n"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "git:attributes",
+            "path-matched-driver"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "Configure the python funcname driver and the lock binary rule in the fixture's repository attributes."
+          ]
+        },
+        {
+          "id": "gitattrs-direct-python-files",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 46,
+            "evidence": "r.writeFile(\"left/src/thing.py\", PYTHON_SOURCE); r.writeFile(\"right/src/thing.py\", PYTHON_SOURCE.replace(\"return OLD\", \"return NEW\"))"
+          },
+          "fixtureId": "gitattributes-direct-fixture",
+          "parameters": [
+            {
+              "name": "pathPair",
+              "role": "semantic",
+              "value": [
+                "left/src/thing.py",
+                "right/src/thing.py"
+              ]
+            },
+            {
+              "name": "change",
+              "role": "generated",
+              "value": "return OLD -> return NEW"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "python-driver",
+            "matched-path"
+          ],
+          "dependsOn": [
+            "gitattrs-direct-config"
+          ],
+          "obligations": [
+            "Provide a matched .py pair whose enclosing Python function can appear in the diff hunk heading."
+          ]
+        },
+        {
+          "id": "gitattrs-direct-lock-files",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 48,
+            "evidence": "r.writeFile(\"left/deps.lock\", \"alpha\\nbeta\\n\"); r.writeFile(\"right/deps.lock\", \"alpha\\ngamma\\n\")"
+          },
+          "fixtureId": "gitattributes-direct-fixture",
+          "parameters": [
+            {
+              "name": "pathPair",
+              "role": "semantic",
+              "value": [
+                "left/deps.lock",
+                "right/deps.lock"
+              ]
+            },
+            {
+              "name": "change",
+              "role": "generated",
+              "value": "beta -> gamma"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "binary-driver",
+            "matched-path"
+          ],
+          "dependsOn": [
+            "gitattrs-direct-python-files"
+          ],
+          "obligations": [
+            "Provide a matched .lock pair whose text bytes must render as a binary difference."
+          ]
+        },
+        {
+          "id": "gitattrs-direct-unmatched-python-files",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 50,
+            "evidence": "r.writeFile(\"left/py-without-attribute\", PYTHON_SOURCE); r.writeFile(\"right/py-without-attribute\", PYTHON_SOURCE.replace(\"return OLD\", \"return NEW\"))"
+          },
+          "fixtureId": "gitattributes-direct-fixture",
+          "parameters": [
+            {
+              "name": "pathPair",
+              "role": "semantic",
+              "value": [
+                "left/py-without-attribute",
+                "right/py-without-attribute"
+              ]
+            },
+            {
+              "name": "change",
+              "role": "generated",
+              "value": "return OLD -> return NEW"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "unmatched-path-control",
+            "python-driver"
+          ],
+          "dependsOn": [
+            "gitattrs-direct-lock-files"
+          ],
+          "obligations": [
+            "Provide identical Python content under names that do not match the .py attribute pattern."
+          ]
+        },
+        {
+          "id": "gitattrs-direct-unmatched-lock-files",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 52,
+            "evidence": "r.writeFile(\"left/lock-without-attribute\", \"alpha\\nbeta\\n\"); r.writeFile(\"right/lock-without-attribute\", \"alpha\\ngamma\\n\")"
+          },
+          "fixtureId": "gitattributes-direct-fixture",
+          "parameters": [
+            {
+              "name": "pathPair",
+              "role": "semantic",
+              "value": [
+                "left/lock-without-attribute",
+                "right/lock-without-attribute"
+              ]
+            },
+            {
+              "name": "change",
+              "role": "generated",
+              "value": "beta -> gamma"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "unmatched-path-control",
+            "text-diff"
+          ],
+          "dependsOn": [
+            "gitattrs-direct-unmatched-python-files"
+          ],
+          "obligations": [
+            "Provide identical lock content under names that do not match the .lock attribute pattern."
+          ]
+        },
+        {
+          "id": "gitattrs-direct-python-diff",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 56,
+            "evidence": "r.git([\"diff\", \"--no-index\", \"--no-color\", \"--\", \"left/src/thing.py\", \"right/src/thing.py\"])"
+          },
+          "fixtureId": "gitattributes-direct-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "diff",
+                "--no-index",
+                "--no-color",
+                "--",
+                "left/src/thing.py",
+                "right/src/thing.py"
+              ]
+            },
+            {
+              "name": "expectedHunkContext",
+              "role": "facet",
+              "value": "def inner(self):"
+            }
+          ],
+          "facets": [
+            "git:diff",
+            "git:no-index",
+            "python-driver",
+            "matched-path"
+          ],
+          "dependsOn": [
+            "gitattrs-direct-unmatched-lock-files"
+          ],
+          "obligations": [
+            "Git's path-matched Python driver must name def inner(self) in the hunk heading."
+          ]
+        },
+        {
+          "id": "gitattrs-direct-lock-diff",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 66,
+            "evidence": "r.git([\"diff\", \"--no-index\", \"--no-color\", \"--\", \"left/deps.lock\", \"right/deps.lock\"])"
+          },
+          "fixtureId": "gitattributes-direct-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "diff",
+                "--no-index",
+                "--no-color",
+                "--",
+                "left/deps.lock",
+                "right/deps.lock"
+              ]
+            },
+            {
+              "name": "expectedOutput",
+              "role": "facet",
+              "value": "Binary files ... differ"
+            }
+          ],
+          "facets": [
+            "git:diff",
+            "git:no-index",
+            "binary-driver",
+            "matched-path"
+          ],
+          "dependsOn": [
+            "gitattrs-direct-python-diff"
+          ],
+          "obligations": [
+            "Git's matched -diff rule must render the lock pair as binary despite text bytes."
+          ]
+        },
+        {
+          "id": "gitattrs-direct-unmatched-python-diff",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 76,
+            "evidence": "r.git([\"diff\", \"--no-index\", \"--no-color\", \"--\", \"left/py-without-attribute\", \"right/py-without-attribute\"])"
+          },
+          "fixtureId": "gitattributes-direct-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "diff",
+                "--no-index",
+                "--no-color",
+                "--",
+                "left/py-without-attribute",
+                "right/py-without-attribute"
+              ]
+            },
+            {
+              "name": "expectedHunkContext",
+              "role": "facet",
+              "value": "not def inner(self):"
+            }
+          ],
+          "facets": [
+            "git:diff",
+            "git:no-index",
+            "unmatched-path-control",
+            "default-funcname"
+          ],
+          "dependsOn": [
+            "gitattrs-direct-lock-diff"
+          ],
+          "obligations": [
+            "The unmatched Python names must not receive the path-selected Python funcname heading."
+          ]
+        },
+        {
+          "id": "gitattrs-direct-unmatched-lock-diff",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 86,
+            "evidence": "r.git([\"diff\", \"--no-index\", \"--no-color\", \"--\", \"left/lock-without-attribute\", \"right/lock-without-attribute\"])"
+          },
+          "fixtureId": "gitattributes-direct-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "diff",
+                "--no-index",
+                "--no-color",
+                "--",
+                "left/lock-without-attribute",
+                "right/lock-without-attribute"
+              ]
+            },
+            {
+              "name": "expectedOutput",
+              "role": "facet",
+              "value": "text lines -beta and +gamma"
+            }
+          ],
+          "facets": [
+            "git:diff",
+            "git:no-index",
+            "unmatched-path-control",
+            "text-diff"
+          ],
+          "dependsOn": [
+            "gitattrs-direct-unmatched-python-diff"
+          ],
+          "obligations": [
+            "The unmatched lock names must render beta and gamma as ordinary text additions and removals."
+          ]
+        },
+        {
+          "id": "gitattrs-sd-config",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 107,
+            "evidence": "r.writeFile(\".gitattributes\", \"*.py diff=python\\n*.lock -diff\\n\")"
+          },
+          "fixtureId": "gitattributes-sd-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": ".gitattributes"
+            },
+            {
+              "name": "attributes",
+              "role": "semantic",
+              "value": "*.py diff=python\\n*.lock -diff\\n"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "git:attributes",
+            "sd:diff"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "Configure the repository attributes before the soda-rendered diff is requested."
+          ]
+        },
+        {
+          "id": "gitattrs-sd-python-seed",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 108,
+            "evidence": "r.writeFile(\"src/thing.py\", PYTHON_SOURCE)"
+          },
+          "fixtureId": "gitattributes-sd-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "src/thing.py"
+            },
+            {
+              "name": "content",
+              "role": "generated",
+              "value": "PYTHON_SOURCE with return OLD"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "python-driver",
+            "tracked-baseline"
+          ],
+          "dependsOn": [
+            "gitattrs-sd-config"
+          ],
+          "obligations": [
+            "Seed a tracked Python file whose later edit exposes the path-matched hunk heading."
+          ]
+        },
+        {
+          "id": "gitattrs-sd-lock-seed",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 109,
+            "evidence": "r.writeFile(\"deps.lock\", \"alpha\\nbeta\\n\")"
+          },
+          "fixtureId": "gitattributes-sd-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "deps.lock"
+            },
+            {
+              "name": "content",
+              "role": "generated",
+              "value": "alpha\\nbeta\\n"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "binary-driver",
+            "tracked-baseline"
+          ],
+          "dependsOn": [
+            "gitattrs-sd-python-seed"
+          ],
+          "obligations": [
+            "Seed a tracked lock file whose changed text must remain binary when soda renders it."
+          ]
+        },
+        {
+          "id": "gitattrs-sd-add",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 110,
+            "evidence": "r.git([\"add\", \"-A\"])"
+          },
+          "fixtureId": "gitattributes-sd-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "add",
+                "-A"
+              ]
+            }
+          ],
+          "facets": [
+            "git:staging",
+            "fixture"
+          ],
+          "dependsOn": [
+            "gitattrs-sd-lock-seed"
+          ],
+          "obligations": [
+            "Stage the attributes and both baseline files before committing the tracked fixture."
+          ]
+        },
+        {
+          "id": "gitattrs-sd-commit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 111,
+            "evidence": "r.git([\"commit\", \"-qm\", \"seed attribute-driven paths\"])"
+          },
+          "fixtureId": "gitattributes-sd-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-qm",
+                "seed attribute-driven paths"
+              ]
+            }
+          ],
+          "facets": [
+            "git:baseline",
+            "git:attributes"
+          ],
+          "dependsOn": [
+            "gitattrs-sd-add"
+          ],
+          "obligations": [
+            "Commit the attribute-aware baseline before editing either tracked file."
+          ]
+        },
+        {
+          "id": "gitattrs-sd-python-edit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 113,
+            "evidence": "r.writeFile(\"src/thing.py\", PYTHON_SOURCE.replace(\"return OLD\", \"return NEW\"))"
+          },
+          "fixtureId": "gitattributes-sd-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "src/thing.py"
+            },
+            {
+              "name": "change",
+              "role": "generated",
+              "value": "return OLD -> return NEW"
+            }
+          ],
+          "facets": [
+            "working-tree",
+            "python-driver",
+            "matched-path"
+          ],
+          "dependsOn": [
+            "gitattrs-sd-commit"
+          ],
+          "obligations": [
+            "Edit the tracked Python file without changing the path selected by the repository attribute."
+          ]
+        },
+        {
+          "id": "gitattrs-sd-lock-edit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 114,
+            "evidence": "r.writeFile(\"deps.lock\", \"alpha\\ngamma\\n\")"
+          },
+          "fixtureId": "gitattributes-sd-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "deps.lock"
+            },
+            {
+              "name": "change",
+              "role": "generated",
+              "value": "beta -> gamma"
+            }
+          ],
+          "facets": [
+            "working-tree",
+            "binary-driver",
+            "matched-path"
+          ],
+          "dependsOn": [
+            "gitattrs-sd-python-edit"
+          ],
+          "obligations": [
+            "Edit the tracked lock file so soda must preserve the matched binary rendering attribute."
+          ]
+        },
+        {
+          "id": "gitattrs-sd-diff",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+            "line": 116,
+            "evidence": "const out = await r.runSd([\"diff\"])"
+          },
+          "fixtureId": "gitattributes-sd-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "diff"
+              ]
+            },
+            {
+              "name": "records",
+              "role": "facet",
+              "value": [
+                "src/thing.py",
+                "deps.lock"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:diff",
+            "materialized-path",
+            "python-driver",
+            "binary-driver"
+          ],
+          "dependsOn": [
+            "gitattrs-sd-lock-edit"
+          ],
+          "obligations": [
+            "Soda's rendered records must retain the path-matched Python hunk heading and binary lock output."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doctor-case-collision",
+      "source": {
+        "file": "test/contracts/doctor/case-collision.test.ts",
+        "test": "flags the collision and refuses to auto-resolve it, with or without --fix"
+      },
+      "steps": [
+        {
+          "id": "case-collision-seed-file",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/doctor/case-collision.test.ts",
+            "line": 20,
+            "evidence": "r.commit(\"dir/README.md\", \"AAA\\n\", \"seed readme\")"
+          },
+          "fixtureId": "doctor-case-collision-fixture",
+          "parameters": [
+            {
+              "name": "relativePath",
+              "role": "semantic",
+              "value": "dir/README.md"
+            },
+            {
+              "name": "content",
+              "role": "generated",
+              "value": "AAA\\n"
+            },
+            {
+              "name": "message",
+              "role": "incidental",
+              "value": "seed readme"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "git:baseline"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "Create the committed uppercase path that will coexist with a case-only index sibling."
+          ]
+        },
+        {
+          "id": "case-collision-hash-blob",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/doctor/case-collision.test.ts",
+            "line": 21,
+            "evidence": "const blob = r.git([\"hash-object\", \"-w\", \"--stdin\"], { input: Buffer.from(\"BBB\\n\") }).stdout.trim()"
+          },
+          "fixtureId": "doctor-case-collision-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "hash-object",
+                "-w",
+                "--stdin"
+              ]
+            },
+            {
+              "name": "input",
+              "role": "generated",
+              "value": "BBB\\n"
+            },
+            {
+              "name": "blob",
+              "role": "generated",
+              "value": "Git blob object id"
+            }
+          ],
+          "facets": [
+            "git:object-database",
+            "case-collision"
+          ],
+          "dependsOn": [
+            "case-collision-seed-file"
+          ],
+          "obligations": [
+            "Store the alternate BBB blob so the case-only index entry has content distinct from README.md."
+          ]
+        },
+        {
+          "id": "case-collision-index-entry",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/doctor/case-collision.test.ts",
+            "line": 22,
+            "evidence": "r.git([\"update-index\", \"--add\", \"--cacheinfo\", `100644,${blob},dir/readme.md`])"
+          },
+          "fixtureId": "doctor-case-collision-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "100644,<blob>,dir/readme.md"
+              ]
+            },
+            {
+              "name": "indexPath",
+              "role": "facet",
+              "value": "dir/readme.md"
+            }
+          ],
+          "facets": [
+            "git:index",
+            "case-collision",
+            "case-only-sibling"
+          ],
+          "dependsOn": [
+            "case-collision-hash-blob"
+          ],
+          "obligations": [
+            "Add dir/readme.md to the index beside dir/README.md without resolving the collision."
+          ]
+        },
+        {
+          "id": "case-collision-commit-sibling",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/doctor/case-collision.test.ts",
+            "line": 23,
+            "evidence": "r.git([\"commit\", \"-qm\", \"add case-only sibling\"])"
+          },
+          "fixtureId": "doctor-case-collision-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-qm",
+                "add case-only sibling"
+              ]
+            }
+          ],
+          "facets": [
+            "git:baseline",
+            "case-collision"
+          ],
+          "dependsOn": [
+            "case-collision-index-entry"
+          ],
+          "obligations": [
+            "Commit the unresolved case-only sibling so doctor inspects a stable collision in HEAD."
+          ]
+        },
+        {
+          "id": "case-collision-head-before-report",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/doctor/case-collision.test.ts",
+            "line": 39,
+            "evidence": "const head = r.git([\"rev-parse\", \"HEAD\"]).stdout.trim()"
+          },
+          "fixtureId": "doctor-case-collision-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            },
+            {
+              "name": "capturedHead",
+              "role": "generated",
+              "value": "current HEAD object id"
+            }
+          ],
+          "facets": [
+            "git:observation",
+            "git:head",
+            "case-collision"
+          ],
+          "dependsOn": [
+            "case-collision-commit-sibling"
+          ],
+          "obligations": [
+            "Capture HEAD before doctor --fix so any history rewrite would be observable."
+          ]
+        },
+        {
+          "id": "case-collision-doctor-report",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/doctor/case-collision.test.ts",
+            "line": 41,
+            "evidence": "const report = await r.runSd([\"doctor\"])"
+          },
+          "fixtureId": "doctor-case-collision-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "doctor"
+              ]
+            },
+            {
+              "name": "issueKind",
+              "role": "facet",
+              "value": "case-collision"
+            }
+          ],
+          "facets": [
+            "sd:doctor",
+            "read-only",
+            "case-collision"
+          ],
+          "dependsOn": [
+            "case-collision-head-before-report"
+          ],
+          "obligations": [
+            "Report the case-collision path as an unresolved doctor issue with ok:false."
+          ]
+        },
+        {
+          "id": "case-collision-worktree-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/doctor/case-collision.test.ts",
+            "line": 46,
+            "evidence": "assert.notEqual(r.porcelain(\"dir/readme.md\"), \"\", \"sd doctor must not mutate the worktree\")"
+          },
+          "fixtureId": "doctor-case-collision-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "dir/readme.md"
+            },
+            {
+              "name": "porcelain",
+              "role": "semantic",
+              "value": "non-empty"
+            }
+          ],
+          "facets": [
+            "git:observation",
+            "git:status",
+            "read-only",
+            "case-collision"
+          ],
+          "dependsOn": [
+            "case-collision-doctor-report"
+          ],
+          "obligations": [
+            "The read-only doctor report must leave the colliding path dirty in native Git porcelain."
+          ]
+        },
+        {
+          "id": "case-collision-doctor-fix",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/doctor/case-collision.test.ts",
+            "line": 50,
+            "evidence": "const fix = await r.runSd([\"doctor\", \"--fix\"])"
+          },
+          "fixtureId": "doctor-case-collision-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "doctor",
+                "--fix"
+              ]
+            },
+            {
+              "name": "issueKind",
+              "role": "facet",
+              "value": "case-collision"
+            }
+          ],
+          "facets": [
+            "sd:doctor",
+            "fix-requested",
+            "read-only",
+            "head-preservation"
+          ],
+          "dependsOn": [
+            "case-collision-worktree-observation"
+          ],
+          "obligations": [
+            "Doctor --fix must still refuse to resolve the case collision because only explicit sd revert -f may rewrite HEAD."
+          ]
+        },
+        {
+          "id": "case-collision-head-after-fix",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/doctor/case-collision.test.ts",
+            "line": 54,
+            "evidence": "assert.equal(r.git([\"rev-parse\", \"HEAD\"]).stdout.trim(), head, \"sd doctor --fix must not rewrite HEAD\")"
+          },
+          "fixtureId": "doctor-case-collision-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            },
+            {
+              "name": "expectedHead",
+              "role": "facet",
+              "value": "unchanged from case-collision-head-before-report"
+            }
+          ],
+          "facets": [
+            "git:observation",
+            "git:head",
+            "read-only",
+            "head-preservation"
+          ],
+          "dependsOn": [
+            "case-collision-doctor-fix"
+          ],
+          "obligations": [
+            "The HEAD object id after doctor --fix must equal the captured pre-report HEAD."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doctor-phantom-dirty-repair",
+      "source": {
+        "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+        "test": "detects and restores an autocrlf phantom under --fix; reports a phantom-dirty worktree without --fix and leaves it untouched"
+      },
+      "steps": [
+        {
+          "id": "phantom-fix-production-fixture",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+            "line": 25,
+            "evidence": "const r = new RealSdRepo({ gitConfig: { \"core.autocrlf\": \"true\" } })"
+          },
+          "fixtureId": "doctor-phantom-fix-fixture",
+          "parameters": [
+            {
+              "name": "gitConfig",
+              "role": "facet",
+              "value": {
+                "core.autocrlf": "true"
+              }
+            },
+            {
+              "name": "pal",
+              "role": "facet",
+              "value": "production"
+            }
+          ],
+          "facets": [
+            "real-git-harness",
+            "pal:production-only",
+            "git:autocrlf"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "Run the phantom fixture under the production real-Git harness with core.autocrlf=true."
+          ]
+        },
+        {
+          "id": "phantom-fix-seed-commit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+            "line": 29,
+            "evidence": "r.commit(\"conf.txt\", \"a\\r\\nb\\r\\n\", \"seed\")"
+          },
+          "fixtureId": "doctor-phantom-fix-fixture",
+          "parameters": [
+            {
+              "name": "relativePath",
+              "role": "facet",
+              "value": "conf.txt"
+            },
+            {
+              "name": "content",
+              "role": "generated",
+              "value": "a\\r\\nb\\r\\n"
+            },
+            {
+              "name": "message",
+              "role": "incidental",
+              "value": "seed"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "git:baseline",
+            "git:autocrlf"
+          ],
+          "dependsOn": [
+            "phantom-fix-production-fixture"
+          ],
+          "obligations": [
+            "Commit CRLF content so Git stores an LF-normalized blob while the native checkout uses CRLF."
+          ]
+        },
+        {
+          "id": "phantom-fix-status-precondition",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+            "line": 34,
+            "evidence": "assert.notEqual(r.porcelain(\"conf.txt\"), \"\", \"precondition: git must report the phantom path as modified\")"
+          },
+          "fixtureId": "doctor-phantom-fix-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "conf.txt"
+            },
+            {
+              "name": "porcelain",
+              "role": "semantic",
+              "value": "non-empty"
+            }
+          ],
+          "facets": [
+            "git:observation",
+            "git:status",
+            "git:autocrlf",
+            "phantom-dirty"
+          ],
+          "dependsOn": [
+            "phantom-fix-seed-commit"
+          ],
+          "obligations": [
+            "Native Git must report conf.txt modified after the raw-LF worktree write."
+          ]
+        },
+        {
+          "id": "phantom-fix-empty-diff-precondition",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+            "line": 36,
+            "evidence": "r.git([\"diff\", \"--quiet\", \"HEAD\", \"--\", \"conf.txt\"]).status"
+          },
+          "fixtureId": "doctor-phantom-fix-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "diff",
+                "--quiet",
+                "HEAD",
+                "--",
+                "conf.txt"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "facet",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "git:observation",
+            "git:diff",
+            "git:autocrlf",
+            "phantom-dirty"
+          ],
+          "dependsOn": [
+            "phantom-fix-status-precondition"
+          ],
+          "obligations": [
+            "The phantom path must have an empty native diff against HEAD despite its non-empty porcelain status."
+          ]
+        },
+        {
+          "id": "phantom-fix-doctor",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+            "line": 41,
+            "evidence": "const fix = await r.runSd([\"doctor\", \"--fix\"])"
+          },
+          "fixtureId": "doctor-phantom-fix-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "doctor",
+                "--fix"
+              ]
+            },
+            {
+              "name": "issueKind",
+              "role": "facet",
+              "value": "phantom-dirty"
+            },
+            {
+              "name": "fixStatus",
+              "role": "facet",
+              "value": "restored"
+            }
+          ],
+          "facets": [
+            "sd:doctor",
+            "fix-requested",
+            "phantom-dirty",
+            "git:autocrlf"
+          ],
+          "dependsOn": [
+            "phantom-fix-empty-diff-precondition"
+          ],
+          "obligations": [
+            "sd doctor --fix must report the phantom-dirty conf.txt record as repaired with fixStatus restored."
+          ]
+        },
+        {
+          "id": "phantom-fix-clean-status",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+            "line": 58,
+            "evidence": "assert.equal(r.porcelain(\"conf.txt\"), \"\", \"the worktree must be clean after sd doctor --fix\")"
+          },
+          "fixtureId": "doctor-phantom-fix-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "conf.txt"
+            },
+            {
+              "name": "porcelain",
+              "role": "semantic",
+              "value": ""
+            }
+          ],
+          "facets": [
+            "git:observation",
+            "git:status",
+            "phantom-dirty",
+            "repair-complete"
+          ],
+          "dependsOn": [
+            "phantom-fix-doctor"
+          ],
+          "obligations": [
+            "The worktree must be clean after doctor --fix restores the phantom path."
+          ]
+        },
+        {
+          "id": "phantom-report-production-fixture",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+            "line": 51,
+            "evidence": "const r = new RealSdRepo({ gitConfig: { \"core.autocrlf\": \"true\" } })"
+          },
+          "fixtureId": "doctor-phantom-report-fixture",
+          "parameters": [
+            {
+              "name": "gitConfig",
+              "role": "facet",
+              "value": {
+                "core.autocrlf": "true"
+              }
+            },
+            {
+              "name": "pal",
+              "role": "facet",
+              "value": "production"
+            }
+          ],
+          "facets": [
+            "real-git-harness",
+            "pal:production-only",
+            "git:autocrlf"
+          ],
+          "dependsOn": [
+            "phantom-fix-clean-status"
+          ],
+          "obligations": [
+            "Start a separate no-fix scenario under the same isolated autocrlf real-Git configuration."
+          ]
+        },
+        {
+          "id": "phantom-report-seed-commit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+            "line": 60,
+            "evidence": "r.commit(\"conf.txt\", \"a\\r\\nb\\r\\n\", \"seed\")"
+          },
+          "fixtureId": "doctor-phantom-report-fixture",
+          "parameters": [
+            {
+              "name": "relativePath",
+              "role": "facet",
+              "value": "conf.txt"
+            },
+            {
+              "name": "content",
+              "role": "generated",
+              "value": "a\\r\\nb\\r\\n"
+            },
+            {
+              "name": "message",
+              "role": "incidental",
+              "value": "seed"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "git:baseline",
+            "git:autocrlf"
+          ],
+          "dependsOn": [
+            "phantom-report-production-fixture"
+          ],
+          "obligations": [
+            "Commit the same CRLF baseline before observing the un-fixed phantom-dirty report."
+          ]
+        },
+        {
+          "id": "phantom-report-doctor",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+            "line": 63,
+            "evidence": "const report = await r.runSd([\"doctor\"])"
+          },
+          "fixtureId": "doctor-phantom-report-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "doctor"
+              ]
+            },
+            {
+              "name": "issueKind",
+              "role": "facet",
+              "value": "phantom-dirty"
+            }
+          ],
+          "facets": [
+            "sd:doctor",
+            "no-fix",
+            "phantom-dirty",
+            "read-only"
+          ],
+          "dependsOn": [
+            "phantom-report-seed-commit"
+          ],
+          "obligations": [
+            "sd doctor without --fix must report the phantom-dirty path with ok:false and perform no repair."
+          ]
+        },
+        {
+          "id": "phantom-report-untouched-status",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+            "line": 68,
+            "evidence": "assert.notEqual(r.porcelain(\"conf.txt\"), \"\", \"sd doctor without --fix must not mutate the worktree\")"
+          },
+          "fixtureId": "doctor-phantom-report-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "conf.txt"
+            },
+            {
+              "name": "porcelain",
+              "role": "semantic",
+              "value": "non-empty"
+            }
+          ],
+          "facets": [
+            "git:observation",
+            "git:status",
+            "no-fix",
+            "phantom-dirty"
+          ],
+          "dependsOn": [
+            "phantom-report-doctor"
+          ],
+          "obligations": [
+            "The no-fix doctor invocation must leave conf.txt reported dirty in the native worktree."
+          ]
+        }
+      ]
+    }
+  ]
+}

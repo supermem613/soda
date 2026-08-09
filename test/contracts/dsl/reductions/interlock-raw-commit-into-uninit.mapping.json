@@ -1,0 +1,63 @@
+{
+  "lifecycleId": "interlock-raw-commit-into-uninit",
+  "removedContractId": "interlock-raw-commit",
+  "survivorContractId": "interlock-uninit",
+  "stepMappings": [
+    {
+      "removed": "raw-commit-harness-init",
+      "survivor": "uninit-harness-init"
+    },
+    {
+      "removed": "raw-commit-write-readme",
+      "survivor": "uninit-write-readme"
+    },
+    {
+      "removed": "raw-commit-config-user-name",
+      "survivor": "uninit-config-user-name"
+    },
+    {
+      "removed": "raw-commit-config-user-email",
+      "survivor": "uninit-config-user-email"
+    },
+    {
+      "removed": "raw-commit-add-readme",
+      "survivor": "uninit-add-readme"
+    },
+    {
+      "removed": "raw-commit-initial-commit",
+      "survivor": "uninit-initial-commit"
+    },
+    {
+      "removed": "raw-commit-install-interlock",
+      "survivor": "uninit-install-interlock"
+    },
+    {
+      "removed": "raw-commit-write-tracked",
+      "survivor": "uninit-write-tracked"
+    },
+    {
+      "removed": "raw-commit-add-tracked",
+      "survivor": "uninit-add-tracked"
+    },
+    {
+      "removed": "raw-commit-user-git-status",
+      "survivor": "uninit-blocked-raw-commit"
+    },
+    {
+      "removed": "raw-commit-output-interlock",
+      "survivor": "uninit-output-interlock"
+    },
+    {
+      "removed": "raw-commit-output-guidance",
+      "survivor": "uninit-output-guidance"
+    }
+  ],
+  "exactMappings": [],
+  "aliasMappings": [],
+  "ledgerPath": "test/contracts/ledger.json",
+  "ledgerDelta": -10,
+  "perfPath": "test/perf-budgets.json",
+  "perfDelta": -10,
+  "predecessors": [],
+  "supersedes": []
+}
