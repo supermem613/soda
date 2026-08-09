@@ -177,7 +177,8 @@ during this investigation.
 
 ## Regression control
 
-Three files, each with a different job. All three must agree.
+Five surfaces, each with a different job. The ledger trio must agree, and a
+debt campaign must leave a measured outcome receipt.
 
 | File | Enforces |
 | --- | --- |
@@ -185,6 +186,8 @@ Three files, each with a different job. All three must agree.
 | `test/unit/contract-ledger.test.ts` | the ledger matches disk exactly, in both directions |
 | `test/run.mjs` | measured spawns match the ledger exactly, per file |
 | `test/perf-budgets.json` | per-file and lane spawn ceilings |
+| `test/contracts/campaign-outcomes.json` | named KNOWN_DEFERRED exits plus measured `debtSoloMs` and/or `laneSpawns` movement |
+| `test/unit/campaign-outcome-kpi.test.ts` | live deferred count and ledger tops match the latest campaign receipt |
 
 **Adding a contract test fails the build** until it is entered in the ledger with
 a class and either a `why` (boundary) or a `plan` (debt). **Deleting one fails**

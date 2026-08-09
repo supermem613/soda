@@ -154,7 +154,11 @@ reads durable `lifecycleHooks` from the on-disk journal ring.
 `lifecycle-hook-boundary` exited KNOWN_DEFERRED via setup-trim: seed push and
 adopt no longer spend `runSd`, leaving two boundary `sd pull` arms; solo measure
 57 -> 41 git spawns and ~86s -> ~18s. Sealed attributed residual stays 57 until a
-later transition absorbs the runner delta.
+later transition absorbs the runner delta. Campaign exits are receipts in
+`test/contracts/campaign-outcomes.json` and are gated by
+`test/unit/campaign-outcome-kpi.test.ts`: each exit must name the removed
+`KNOWN_DEFERRED` key and prove measured `debtSoloMs` and/or `laneSpawns`
+movement against the live ledger.
 
 ## Explicit subprocess rationale
 

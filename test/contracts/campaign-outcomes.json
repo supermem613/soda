@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Standing receipts for debt-campaign exits. Each outcome must name the KNOWN_DEFERRED key(s) removed and prove measured movement on debtSoloMs and/or laneSpawns. Process-only work is not success. Enforced by test/unit/campaign-outcome-kpi.test.ts.",
+  "outcomes": [
+    {
+      "id": "lifecycle-hook-boundary-setup-trim",
+      "date": "2026-08-09",
+      "removedDeferredKeys": [
+        "test/contracts/reconcile/lifecycle-hook-boundary.test.ts"
+      ],
+      "expectedDeferredAfter": 5,
+      "before": {
+        "laneSpawns": 809,
+        "debtSoloMs": 234318,
+        "expectedDeferred": 6
+      },
+      "after": {
+        "laneSpawns": 809,
+        "debtSoloMs": 140152,
+        "expectedDeferred": 5
+      },
+      "note": "Slice A setup-trim: runSd 4->2, measured solo ~86s->~18s and gitSpawns 57->41. Attributed laneSpawns stay sealed at 809 (residual file spawns 57) until setup-trim productization or a new lane-transition absorbs the runner delta. Campaign success is the named deferred exit plus debtSoloMs drop from reclass out of the debt sum."
+    }
+  ]
+}
