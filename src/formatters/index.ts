@@ -3,7 +3,8 @@ import { StructuredResult } from "../domain/StructuredResult.js";
 import { SodaError } from "../errors.js";
 import { jsonFragments } from "../util/streamingJsonHash.js";
 
-type JsonScalar = string | number | boolean | null;
+/** Matches ResultValue: scalars plus opaque string maps (e.g. sidequest metadata). */
+type JsonScalar = string | number | boolean | null | Readonly<Record<string, string>>;
 
 export interface SuccessEnvelopeMeta {
   undoCaptureGap?: {

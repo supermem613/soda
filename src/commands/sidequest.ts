@@ -11,6 +11,15 @@ import { readStreams, currentStream, mutateStreams, recordTipHistory, reviewRef 
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { migrateRepoSidequests } from "../sidequest/migrate.js";
 import { runSidequestSetup, runSidequestCheck, planSidequestCheck, type SetupMode, type SetupOutcome } from "../sidequest/setup.js";
+import {
+  applyMetadataMutation,
+  metadataFieldForWrite,
+  metadataForEmit,
+  metadataFromAssignments,
+  parseMetadataAssignment,
+  readSidequestMetadata,
+  type SidequestMetadata,
+} from "../sidequest/metadata.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { assertSidequestsEnabledForRepo, sidequestsEnabledForRepo } from "../sidequest/policy.js";
 import { readConflicts } from "../workspace/conflicts.js";
@@ -66,12 +75,15 @@ export function registerSidequest(globals: SdGlobalOpts) {
   return async (
     op: string | undefined,
     name: string | undefined,
-    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[]; fromStream?: string; description?: string; abandoned?: boolean },
+    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[]; fromStream?: string; description?: string; abandoned?: boolean; metadata?: string[] },
   ) => {
     const verb = op ?? "";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
     const all = Boolean(cmdOpts.all) || parseAllFromArgv(process.argv);
     const sparsePathsOpt = verb === "start" ? (cmdOpts.sparse ?? parseSparsePathsFromArgv(process.argv)) : undefined;
+    const metadataPairsOpt = verb === "start"
+      ? [...(cmdOpts.metadata ?? []), ...parseMetadataPairsFromArgv(process.argv)]
+      : undefined;
     if (verb === "") {
       const io = globals.host ?? productionHost;
       io.out(
@@ -96,7 +108,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir, ctx.homeDir);
         if (verb === "start") {
           requireName(verb, name);
-          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePathsOpt, cmdOpts.fromStream);
+          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePathsOpt, cmdOpts.fromStream, metadataPairsOpt);
         }
         if (verb === "finish") {
           return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force), owner, all, cmdOpts.description);
@@ -152,6 +164,9 @@ export function registerSidequest(globals: SdGlobalOpts) {
       switch (verb) {
         case "list":
           return runWithDisabledState(disabled, () => listSidequests(gctx, owner));
+        case "metadata":
+          requireName(verb, name);
+          return runWithDisabledState(disabled, () => updateSidequestMetadataCommand(gctx, name!, process.argv));
         case "abandon":
           return runWithDisabledState(
             disabled,
@@ -171,7 +186,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         default:
           throw new SodaError({
             sdMessage: verb === "sync" ? "soda: unknown sidequest sync subcommand." : `soda: unknown 'sd sidequest' subcommand '${verb}'.`,
-            hint: "Use: sd sidequest start <name> | sd sidequest list | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]. Use ordinary 'sd sync' inside bound sidequests for remote updates.",
+            hint: "Use: sd sidequest start <name> | sd sidequest list | sd sidequest metadata <name> | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]. Use ordinary 'sd sync' inside bound sidequests for remote updates.",
           });
       }
     });
@@ -267,6 +282,26 @@ function parseSparsePathsFromArgv(argv: string[]): string[] | undefined {
     paths.push(current);
   }
   return paths.length > 0 ? paths : undefined;
+}
+
+/** Collect repeatable `--metadata key=value` / `--metadata=key=value` tokens. */
+function parseMetadataPairsFromArgv(argv: string[]): string[] {
+  const pairs: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--metadata") {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        pairs.push(next);
+        i += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith("--metadata=")) {
+      pairs.push(arg.slice("--metadata=".length));
+    }
+  }
+  return pairs;
 }
 
 function validateSparsePaths(repoRoot: string, sparsePaths: string[] | undefined): void {
@@ -390,6 +425,7 @@ async function startSidequest(
   owner?: string,
   sparseOpt?: string[],
   fromStreamOpt?: string,
+  metadataPairs?: string[],
 ): Promise<ResultSet> {
   // Reclaim any orphaned husk this repo left behind before minting new work.
   // Best-effort and registry-scoped: a still-pinned husk must never fail start.
@@ -520,6 +556,25 @@ async function startSidequest(
   }
   const wtName = worktreeName(sqPath);
   const createdAt = new Date().toISOString();
+  let startMetadata: SidequestEntry["metadata"];
+  if (metadataPairs && metadataPairs.length > 0) {
+    let validated;
+    try {
+      validated = metadataFromAssignments(metadataPairs);
+    } catch (err) {
+      throw new SodaError({
+        sdMessage: `soda: ${(err as Error).message}`,
+        hint: "Pass --metadata key=value (repeatable).",
+      });
+    }
+    if (!validated.ok) {
+      throw new SodaError({
+        sdMessage: `soda: ${validated.reason}.`,
+        hint: "Shrink or drop metadata pairs and retry start.",
+      });
+    }
+    startMetadata = metadataFieldForWrite(validated.metadata);
+  }
 
   await mutateStreams(ctx.workspaceDir, (s) => {
     if (!fromStreamOpt && !s.streams[name]) {
@@ -541,6 +596,7 @@ async function startSidequest(
     originRef,
     baseSha,
     ...(owner !== undefined ? { owner } : {}),
+    ...(startMetadata !== undefined ? { metadata: startMetadata } : {}),
     state: sidequestState,
     createdAt,
   };
@@ -864,10 +920,127 @@ function listSidequests(gctx: GlobalCtx, owner: string | undefined): ResultSet {
         { tag: "originAhead", value: originAhead(e) },
         { tag: "repoRoot", value: e.repoRoot },
         { tag: "scope", value: scope },
+        { tag: "metadata", value: metadataForEmit(readSidequestMetadata(e)) },
       ],
       `${e.name} -> ${e.path}`,
     );
   }
+  return rs;
+}
+
+function parseRepeatableFlagValues(argv: string[], flag: string): string[] {
+  const values: string[] = [];
+  const equalsPrefix = `${flag}=`;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === flag) {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        values.push(next);
+        i += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith(equalsPrefix)) {
+      values.push(arg.slice(equalsPrefix.length));
+    }
+  }
+  return values;
+}
+
+async function updateSidequestMetadataCommand(gctx: GlobalCtx, name: string, argv: string[]): Promise<ResultSet> {
+  const setRaw = parseRepeatableFlagValues(argv, "--set");
+  const unsetKeys = parseRepeatableFlagValues(argv, "--unset");
+  const ifMatchRaw = parseRepeatableFlagValues(argv, "--if-match");
+  const clear = argv.includes("--clear");
+  if (!clear && setRaw.length === 0 && unsetKeys.length === 0) {
+    throw new SodaError({
+      sdMessage: "soda: 'sd sidequest metadata' needs --set, --unset, and/or --clear.",
+      hint: "Example: sd sidequest metadata <name> --set run.host=claude --if-match run.host=old",
+    });
+  }
+
+  let setPairs: SidequestMetadata | undefined;
+  let ifMatch: SidequestMetadata | undefined;
+  try {
+    if (setRaw.length > 0) {
+      const parsed = metadataFromAssignments(setRaw);
+      if (!parsed.ok) {
+        throw new SodaError({ sdMessage: `soda: ${parsed.reason}.` });
+      }
+      setPairs = parsed.metadata ?? {};
+    }
+    if (ifMatchRaw.length > 0) {
+      ifMatch = {};
+      for (const raw of ifMatchRaw) {
+        const pair = parseMetadataAssignment(raw);
+        ifMatch[pair.key] = pair.value;
+      }
+    }
+  } catch (err) {
+    if (err instanceof SodaError) {
+      throw err;
+    }
+    throw new SodaError({
+      sdMessage: `soda: ${(err as Error).message}`,
+      hint: "Pass --set key=value / --if-match key=value.",
+    });
+  }
+
+  let nextMetadata: SidequestMetadata | undefined;
+  let casFailed = false;
+  let failReason: string | undefined;
+  await mutateGlobalSidequests(gctx.homeDir, (registry) => {
+    const entry = registry.sidequests[name];
+    if (!entry) {
+      failReason = `no such sidequest ${name}`;
+      return;
+    }
+    if (gctx.mainRepoRoot) {
+      const hereIdentity = tryRepoIdentity(gctx.mainRepoRoot);
+      if (!hereIdentity || !belongsToRepo(entry, hereIdentity)) {
+        failReason = `sidequest ${name} is outside the current scope`;
+        return;
+      }
+    }
+    const result = applyMetadataMutation(readSidequestMetadata(entry), {
+      set: setPairs,
+      unset: unsetKeys,
+      clear,
+      ifMatch,
+    });
+    if (!result.ok) {
+      casFailed = Boolean(result.casFailed);
+      failReason = result.reason;
+      return;
+    }
+    nextMetadata = result.metadata;
+    const written = metadataFieldForWrite(result.metadata);
+    if (written === undefined) {
+      delete entry.metadata;
+    } else {
+      entry.metadata = written;
+    }
+  });
+  if (failReason) {
+    throw new SodaError({
+      sdMessage: `soda: ${failReason}.`,
+      hint: casFailed
+        ? "Re-read metadata with 'sd sidequest list' and retry with matching --if-match values."
+        : "Run 'sd sidequest list' to inspect sidequests.",
+      ...(casFailed ? { code: "metadata-cas-failed" } : {}),
+    });
+  }
+
+  const rs = new ResultSet("sidequest");
+  rs.addRecord(
+    [
+      { tag: "name", value: name },
+      { tag: "status", value: "updated" },
+      { tag: "metadata", value: metadataForEmit(nextMetadata) },
+    ],
+    `Updated metadata for sidequest ${name}.`,
+  );
   return rs;
 }
 
@@ -2237,6 +2410,8 @@ async function markOrphaned(entry: SidequestEntry, homeDir: string, mergedCommit
     const e = s.sidequests[entry.name];
     if (e) {
       e.state = "orphaned";
+      // Run metadata must not outlive a finished/abandoned fold as a live binding.
+      delete e.metadata;
       if (mergedCommit) {
         e.mergedCommit = mergedCommit;
       }
