@@ -47,6 +47,11 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("--from-stream <stream>", "start: create the sidequest worktree from an existing bound stream instead of forking a new child stream")
     .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
     .option("--owner <id>", "associate an opaque owner id with the sidequest for owner-scoped list/abandon/finish")
+    .option("--metadata <key=value>", "start: set an opaque metadata pair (repeatable); soda stores bounds only")
+    .option("--set <key=value>", "metadata: set an opaque pair (repeatable)")
+    .option("--unset <key>", "metadata: remove a key (repeatable)")
+    .option("--if-match <key=value>", "metadata: CAS gate; each pair must equal the current bag value")
+    .option("--clear", "metadata: remove the entire opaque bag")
     .option("--all", "finish: fold every sidequest in this repo")
     .option("-d, --description <text>", "finish: use this authored description as the merge subject and body")
     .option("--sparse <paths...>", "start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse")
@@ -56,11 +61,16 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("../commands/sidequest.js");
       const command = registerSidequest(globals) as CommandAction;
-      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean } = {}, invokedCommand?: Command) => {
+      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean; metadata?: string | string[] } = {}, invokedCommand?: Command) => {
         const rawArgs = parseRootArgs(invokedCommand);
         const owner = parseOwnerFromRemaining(rawArgs);
         const all = Boolean(cmdOpts.all) || parseAllFromRemaining(rawArgs);
-        return command(op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner, all, description: cmdOpts.description });
+        const metadata = cmdOpts.metadata === undefined
+          ? undefined
+          : Array.isArray(cmdOpts.metadata)
+            ? cmdOpts.metadata
+            : [cmdOpts.metadata];
+        return command(op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner, all, description: cmdOpts.description, metadata });
       }) as CommandAction;
     }));
   sidequestCmd.helpInformation = () => renderSidequestHelp();

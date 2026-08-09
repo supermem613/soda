@@ -411,7 +411,7 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
   the JSON envelope. A CLI can't change the parent shell's cwd, so this is the
   `cd` / agent-chaining primitive: `cd "$(sd sidequest path x | jq -r .data[0].path)"`.
 - **`sd sidequest list`** reports each sidequest's name,
-  path, stream, origin stream, state, tip, **`originAhead`**, **`owner`**, **`lastActivity`**, **`repoRoot`**, and **`scope`**.
+  path, stream, origin stream, state, tip, **`originAhead`**, **`owner`**, **`lastActivity`**, **`repoRoot`**, **`scope`**, and **`metadata`**.
   `scope` is derived from the listing context: an entry matching the current repo
   identity is `repo-local`, and an entry listed from outside any repo is `global`.
   `originAhead` is the number of commits the origin line has gained since the
@@ -426,6 +426,27 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
   scopes to that repo; run outside any repo it lists every sidequest. Bare `sd
   sidequest` with no subcommand prints the subcommand help instead of listing; use
   `sd sidequest list` for the JSON list.
+
+### Opaque metadata bag
+
+soda stores an optional opaque string key/value bag on each sidequest entry for
+skills and agency (session refs, host ids). Product code never interprets keys.
+
+| Bound | Value | Notes |
+| --- | --- | --- |
+| Per-key UTF-8 bytes | 1024 | Provisional A4 default |
+| Per-value UTF-8 bytes | 1024 | Provisional A4 default |
+| Pair count | 32 | Provisional until measured |
+| Total key+value UTF-8 bytes | 16384 | Provisional until measured |
+
+- **Create:** `sd sidequest start <name> --metadata key=value` (repeatable).
+- **Update:** `sd sidequest metadata <name> --set key=value` / `--unset key` / `--clear`, with optional `--if-match key=value` CAS. A CAS miss refuses the whole write.
+- **Read:** missing `metadata` is an empty bag. Empty bags are not persisted.
+- **Clear:** finish/abandon that orphan a husk delete the bag; full prune/reclaim delete the entry (and the bag with it).
+- **Registry version:** stays at **2**. Additive field only (migrate-on-read / normalize-on-write). Do not bump the global registry version for this bag.
+- **Doctor:** `sd doctor` check `sidequest-metadata` reports `invalid-pair`, `oversized-bag`, and `orphan-bag`. `sd doctor --fix` drops offending pairs or clears orphan bags; it never deletes a sidequest entry, worktree, or stream.
+
+Reserved key conventions for AI hosts live in the sd skill, not in soda.
 
 ---
 

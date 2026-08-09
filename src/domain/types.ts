@@ -487,6 +487,13 @@ export interface SidequestEntry {
    * later instead of only in the one-time start output.
    */
   setup?: "installed" | "skipped" | "failed";
+  /**
+   * Opaque string key/value bag for skills/agency (session refs, host ids).
+   * soda stores and bounds pairs only; it never interprets keys. Absent on
+   * pre-metadata entries; read path treats missing as empty. Empty bags are
+   * not persisted.
+   */
+  metadata?: Record<string, string>;
 }
 
 /**

@@ -7,9 +7,12 @@
  * but is not emitted in JSON.
  */
 
+/** Field value on the wire. Nested string maps are allowed for opaque bags (sidequest metadata). */
+export type ResultValue = string | number | boolean | null | Readonly<Record<string, string>>;
+
 export interface ResultField {
   tag: string;
-  value: string | number | boolean | null;
+  value: ResultValue;
 }
 
 export interface ResultRecord {
