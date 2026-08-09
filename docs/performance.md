@@ -16,10 +16,11 @@ reviewed manifest ids `basic-minimal`, `basic-blame`, `basic-conflict`,
 `basic-exec-bit`, `basic-merge-revert`, `basic-phantom`, `basic-side-effect`,
 `basic-staged-diff`, and `basic-status-tracked-file`. Each migration is checked
 against its frozen recording with `verify-contract-pilot-parity`. The measured
-post-relocation PAL lane is 869 parent Git spawns, 27 descendant spawns, 81
-tests, 47 files, and zero unrecorded spawns; six retained files account for the
-7-spawn attributed-versus-enforced gap. The measurement provenance is tracked
-inline in `test/contracts/ledger.json` and `test/perf-budgets.json`.
+post-relocation PAL lane is 809 parent Git spawns, 27 descendant spawns, 80
+tests, 46 files, and zero unrecorded spawns after the lifecycle-hook-config-journal
+exit (prior post-diff-batched state was 869/27/81/47). The measurement
+provenance is tracked inline in `test/contracts/ledger.json` and
+`test/perf-budgets.json`.
 
 Filter-coupled contracts are split rather than deleted. A minimal contract card
 keeps the real-git boundary assertion, and the sd lifecycle moves to a
@@ -282,9 +283,9 @@ scenario from the production PAL to a component PAL. The exact-prefix
 certificate remains authoritative for its sealed post totals: post ledger,
 performance, test, and file targets are explicit certificate values and are not
 recomputed from a later live lane or replaced by a newly measured baseline.
-The baseline is `850` everywhere in the post-relocation record; the effective
-ceiling is `850 + 19 = 869`, with 27 descendant spawns, 81 tests, 47 files, and
-zero unrecorded spawns.
+The diff-batched PAL record froze baseline `850` and post totals
+`869/27/81/47/0`. The later lifecycle-hook-config-journal PAL exit ratcheted the
+live lane to baseline `790` and measured `809/27/80/46/0` (`790 + 19` ceiling).
 
 The canonical genesis is
 `test/contracts/dsl/lane-transitions/genesis.json`. It binds the exact-prefix
@@ -323,6 +324,14 @@ and contract cannot return to the live ledger or manifests. Transitions are
 applied in descending `preRunner` file count, with no ties, so each pre/post
 runner pair and removed-ledger snapshot is the next state in one deterministic
 chain.
+
+Shared relocation-oracle evidence (`test/unit/no-scenario-in-contracts.test.ts`)
+can advance when a later PAL exit mutates that file. Older sealed transitions may
+refresh only that evidence `sha256` and recompute `capture.sha256`
+(`refreshLaneTransitionEvidenceHash`); delta, runners, ledger, and lifecycleId
+stay fixed. Absolute parent totals between non-adjacent exits may also jump when
+residual file spawn counts fall outside a PAL. Those gaps are not rewritten into
+history: a future `lane-checkpoint/v1` frontier absorbs them with attribution.
 
 Standing verification reads genesis, validates every sidecar hash and evidence
 file, checks the runner and ledger chain, folds the transitions, and compares

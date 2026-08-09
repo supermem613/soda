@@ -19,9 +19,9 @@ Measured 2026-07-31 on a 22-core Windows machine at concurrency 8.
 
 The two lanes are almost perfectly additive: 43s + 88s ≈ 127s observed.
 
-The measured 2026-08-07 post-relocation PAL result is 869 parent Git spawns, 27
-descendant spawns, 81 tests, 47 files, and zero unrecorded spawns. Six retained
-files account for the 7-spawn attributed-versus-enforced gap. The combined
+The measured 2026-08-09 post-config-journal PAL result is 809 parent Git spawns,
+27 descendant spawns, 80 tests, 46 files, and zero unrecorded spawns. The prior
+2026-08-07 post-diff-batched state was 869/27/81/47. The combined
 `diff-dir-nested` case in `test/contracts/git/diff-noindex-parity.test.ts` is
 the residual real-Git parity boundary, covering the nested line-count append
 and repeated `util.ts` basenames at multiple target depths. Measurement

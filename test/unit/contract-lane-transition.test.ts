@@ -1546,3 +1546,232 @@ describe("contract lane transition sidecars", () => {
     }
   });
 });
+
+describe("lane-checkpoint/v1 and shared-oracle refresh (wave 1)", () => {
+  it("validates and hashes lane-checkpoint/v1 with optional gap attribution", async () => {
+    const mod = await laneTransitionModule();
+    assert.equal(mod.LANE_CHECKPOINT_TYPE, "lane-checkpoint/v1");
+
+    const unsigned = {
+      schemaVersion: 1 as const,
+      generatedAt: "2026-04-08T00:00:00.000Z",
+      checkpoint: {
+        type: "lane-checkpoint/v1" as const,
+        lifecycleId: "checkpoint-gap-869-to-835",
+        capture: {
+          path: "test/contracts/dsl/lane-transitions/gap-869-to-835.checkpoint.json",
+          sha256: "0".repeat(64),
+        },
+        predecessors: [
+          {
+            kind: "lane-transition" as const,
+            lifecycleId: "pal-relocate-diff-batched-attribution",
+            path:
+              "test/contracts/dsl/lane-transitions/diff-batched-attribution-to-memory-pal.transition.json",
+            sha256: "a".repeat(64),
+          },
+        ],
+        frontier: {
+          attributedSpawns: 835,
+          measuredSpawns: 835,
+          descendantSpawns: 27,
+          tests: 81,
+          files: 47,
+          raiseSum: 0,
+        },
+        gapAttribution: {
+          path: "test/contracts/dsl/lane-transitions/gap-869-to-835.attribution.json",
+          sha256: "b".repeat(64),
+        },
+      },
+    };
+    const digest = mod.hashLaneCheckpoint(unsigned);
+    const sealed = {
+      ...unsigned,
+      checkpoint: {
+        ...unsigned.checkpoint,
+        capture: {
+          ...unsigned.checkpoint.capture,
+          sha256: digest,
+        },
+      },
+    };
+    const validated = mod.validateLaneCheckpoint(sealed);
+    assert.equal(validated.checkpoint.capture.sha256, digest);
+    mod.assertLaneCheckpointHash(validated);
+    assert.equal(validated.checkpoint.frontier.raiseSum, 0);
+    assert.equal(
+      validated.checkpoint.gapAttribution?.path,
+      "test/contracts/dsl/lane-transitions/gap-869-to-835.attribution.json",
+    );
+
+    assert.throws(
+      () =>
+        mod.validateLaneCheckpoint({
+          ...sealed,
+          checkpoint: { ...sealed.checkpoint, type: "lane-transition/v1" },
+        }),
+      /LANE_CHECKPOINT_INPUT|type/u,
+    );
+    assert.throws(
+      () =>
+        mod.validateLaneCheckpoint({
+          ...sealed,
+          checkpoint: { ...sealed.checkpoint, predecessors: [] },
+        }),
+      /predecessors/u,
+    );
+  });
+
+  it("refreshLaneTransitionEvidenceHash updates only evidence sha and capture hash", async () => {
+    const mod = await laneTransitionModule();
+    const transitionPath = join(
+      repositoryRoot,
+      "test/contracts/dsl/lane-transitions/diff-batched-attribution-to-memory-pal.transition.json",
+    );
+    const original = mod.validateLaneTransition(
+      JSON.parse(readFileSync(transitionPath, "utf8")),
+    );
+    const oraclePath = "test/unit/no-scenario-in-contracts.test.ts";
+    const beforeOracle = original.transition.semanticEvidence.find(
+      (item) => item.path === oraclePath,
+    );
+    assert.ok(beforeOracle, "diff-batched sidecar must pin relocation-oracle path");
+    const beforeCapture = original.transition.capture.sha256;
+    const beforeDelta = structuredClone(original.transition.delta);
+    const beforePre = structuredClone(original.transition.preRunner);
+    const beforePost = structuredClone(original.transition.postRunner);
+    const beforeLifecycle = original.transition.lifecycleId;
+
+    const nextOracleSha = "c".repeat(64);
+    const refreshed = mod.refreshLaneTransitionEvidenceHash(
+      original,
+      oraclePath,
+      nextOracleSha,
+    );
+    assert.notEqual(refreshed.transition.capture.sha256, beforeCapture);
+    assert.equal(refreshed.transition.capture.sha256, mod.hashLaneTransition(refreshed));
+    const afterOracle = refreshed.transition.semanticEvidence.find(
+      (item) => item.path === oraclePath,
+    );
+    assert.equal(afterOracle?.sha256, nextOracleSha);
+    assert.deepEqual(refreshed.transition.delta, beforeDelta);
+    assert.deepEqual(refreshed.transition.preRunner, beforePre);
+    assert.deepEqual(refreshed.transition.postRunner, beforePost);
+    assert.equal(refreshed.transition.lifecycleId, beforeLifecycle);
+    for (const item of refreshed.transition.semanticEvidence) {
+      if (item.path === oraclePath) continue;
+      const prior = original.transition.semanticEvidence.find((entry) => entry.path === item.path);
+      assert.equal(item.sha256, prior?.sha256);
+    }
+    mod.assertLaneTransitionHash(refreshed);
+  });
+
+  it("gap-869-to-835 attribution fileDeltaSum equals parentDelta (-34)", () => {
+    const path = join(
+      repositoryRoot,
+      "test/contracts/dsl/lane-transitions/gap-869-to-835.attribution.json",
+    );
+    const attribution = JSON.parse(readFileSync(path, "utf8")) as {
+      parentDelta: number;
+      fileDeltas: Array<{ delta: number }>;
+      sumCheck: { fileDeltaSum: number; equalsParentDelta: boolean };
+      from: { totals: { parent: number } };
+      to: { totals: { parent: number } };
+    };
+    const fileDeltaSum = attribution.fileDeltas.reduce((sum, row) => sum + row.delta, 0);
+    assert.equal(attribution.parentDelta, -34);
+    assert.equal(fileDeltaSum, -34);
+    assert.equal(attribution.sumCheck.fileDeltaSum, fileDeltaSum);
+    assert.equal(attribution.sumCheck.equalsParentDelta, true);
+    assert.equal(
+      attribution.to.totals.parent - attribution.from.totals.parent,
+      attribution.parentDelta,
+    );
+  });
+
+  it("captures lane-checkpoint/v1 roundtrip and refuses overwrite without force", async () => {
+    const capture = await import("../../scripts/capture-contract-lane-checkpoint.js");
+    const output =
+      "test/contracts/dsl/lane-transitions/_tmp-capture-roundtrip.checkpoint.json";
+    const absolute = join(repositoryRoot, output);
+    try {
+      if (existsSync(absolute)) rmSync(absolute, { force: true });
+      const sealed = capture.captureContractLaneCheckpoint({
+        lifecycleId: "checkpoint-capture-roundtrip",
+        output,
+        predecessors: [
+          {
+            kind: "lane-transition",
+            lifecycleId: "pal-relocate-diff-batched-attribution",
+            path:
+              "test/contracts/dsl/lane-transitions/diff-batched-attribution-to-memory-pal.transition.json",
+          },
+        ],
+        frontier: {
+          attributedSpawns: 835,
+          measuredSpawns: 835,
+          descendantSpawns: 27,
+          tests: 81,
+          files: 47,
+        },
+        gapAttributionPath:
+          "test/contracts/dsl/lane-transitions/gap-869-to-835.attribution.json",
+        force: true,
+        root: repositoryRoot,
+      });
+      assert.equal(sealed.checkpoint.type, "lane-checkpoint/v1");
+      assert.equal(sealed.checkpoint.capture.sha256.length, 64);
+      assert.equal(existsSync(absolute), true);
+      assert.throws(
+        () =>
+          capture.captureContractLaneCheckpoint({
+            lifecycleId: "checkpoint-capture-roundtrip",
+            output,
+            predecessors: [
+              {
+                kind: "lane-transition",
+                lifecycleId: "pal-relocate-diff-batched-attribution",
+                path:
+                  "test/contracts/dsl/lane-transitions/diff-batched-attribution-to-memory-pal.transition.json",
+              },
+            ],
+            frontier: {
+              attributedSpawns: 835,
+              measuredSpawns: 835,
+              descendantSpawns: 27,
+              tests: 81,
+              files: 47,
+            },
+            root: repositoryRoot,
+          }),
+        /CAPTURE_LANE_CHECKPOINT_EXISTS|exists/u,
+      );
+    } finally {
+      if (existsSync(absolute)) rmSync(absolute, { force: true });
+    }
+  });
+
+  it("rejects checkpoint hash and gap sum mutations on the standing set", async () => {
+    const verifier = await verifierModule();
+    const checkpointPath = join(
+      repositoryRoot,
+      "test/contracts/dsl/lane-transitions/gap-869-to-835.checkpoint.json",
+    );
+    const original = readFileSync(checkpointPath, "utf8");
+    try {
+      const tampered = JSON.parse(original) as {
+        checkpoint: { capture: { sha256: string } };
+      };
+      tampered.checkpoint.capture.sha256 = "0".repeat(64);
+      writeFileSync(checkpointPath, json(tampered), "utf8");
+      assert.throws(
+        () => verifier.verifyLaneTransitionSet(repositoryRoot),
+        /LANE_CHECKPOINT_VERIFY_HASH|does not match/u,
+      );
+    } finally {
+      writeFileSync(checkpointPath, original, "utf8");
+    }
+    assert.doesNotThrow(() => verifier.verifyLaneTransitionSet(repositoryRoot));
+  });
+});

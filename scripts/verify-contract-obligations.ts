@@ -24,11 +24,15 @@ import {
   GENESIS_EVIDENCE_ROLES,
   deriveLaneTransitionDelta,
   foldLaneTransitions,
+  hashLaneCheckpoint,
   hashLaneTransition,
   projectLaneRunnerReport,
+  selectLaneCheckpointBridge,
   summarizeRunnerCapture,
+  validateLaneCheckpoint,
   validateLaneTransition,
   validateLaneTransitionGenesis,
+  type LaneCheckpointSidecar,
   type LaneTransitionEvidence,
   type LaneTransitionGenesis,
   type LaneRunnerEvidence,
@@ -44,6 +48,7 @@ const CANONICAL_LANE_TRANSITION_DIRECTORY =
 const LANE_TRANSITION_GENESIS_PATH =
   `${CANONICAL_LANE_TRANSITION_DIRECTORY}/genesis.json`;
 const LANE_TRANSITION_SUFFIX = ".transition.json";
+const LANE_CHECKPOINT_SUFFIX = ".checkpoint.json";
 
 export class ContractReductionVerificationError extends Error {
   readonly code: string;
@@ -1752,6 +1757,115 @@ function findLaneTransitionSidecars(root: string): string[] {
   return result.sort();
 }
 
+function findLaneCheckpointSidecars(root: string): string[] {
+  const transitionsRoot = resolve(root, CANONICAL_LANE_TRANSITION_DIRECTORY);
+  if (!existsSync(transitionsRoot)) {
+    return [];
+  }
+  const result: string[] = [];
+  const visit = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = resolve(directory, entry.name);
+      if (entry.isDirectory()) {
+        visit(path);
+      } else if (entry.isFile() && entry.name.endsWith(LANE_CHECKPOINT_SUFFIX)) {
+        result.push(repositoryRelativePath(root, path));
+      }
+    }
+  };
+  visit(transitionsRoot);
+  return result.sort();
+}
+
+function verifyLaneCheckpointSidecar(relativePath: string, root: string): LaneCheckpointSidecar {
+  const absolute = resolveRepositoryPath(relativePath, root);
+  const sidecar = validateLaneCheckpoint(JSON.parse(readFileSync(absolute, "utf8")));
+  if (sidecar.checkpoint.capture.path !== relativePath.replace(/\\/gu, "/")) {
+    return fail(
+      "LANE_CHECKPOINT_VERIFY_CAPTURE_PATH",
+      `checkpoint capture path ${sidecar.checkpoint.capture.path} does not match ${relativePath}`,
+    );
+  }
+  const expected = hashLaneCheckpoint(sidecar);
+  if (sidecar.checkpoint.capture.sha256 !== expected) {
+    return fail(
+      "LANE_CHECKPOINT_VERIFY_HASH",
+      `checkpoint.capture.sha256 ${sidecar.checkpoint.capture.sha256} does not match ${expected}`,
+    );
+  }
+  for (const predecessor of sidecar.checkpoint.predecessors) {
+    const predecessorAbsolute = resolveRepositoryPath(predecessor.path, root);
+    if (!existsSync(predecessorAbsolute)) {
+      return fail(
+        "LANE_CHECKPOINT_VERIFY_PREDECESSOR",
+        `predecessor path missing: ${predecessor.path}`,
+      );
+    }
+    if (predecessor.kind === "lane-transition") {
+      const prior = validateLaneTransition(JSON.parse(readFileSync(predecessorAbsolute, "utf8")));
+      if (prior.transition.lifecycleId !== predecessor.lifecycleId) {
+        return fail(
+          "LANE_CHECKPOINT_VERIFY_PREDECESSOR",
+          `predecessor lifecycleId ${predecessor.lifecycleId} does not match ${prior.transition.lifecycleId}`,
+        );
+      }
+      if (prior.transition.capture.sha256 !== predecessor.sha256) {
+        return fail(
+          "LANE_CHECKPOINT_VERIFY_PREDECESSOR",
+          `predecessor ${predecessor.path} capture sha256 mismatch`,
+        );
+      }
+    } else {
+      const bytes = readFileSync(predecessorAbsolute);
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      if (digest !== predecessor.sha256) {
+        return fail(
+          "LANE_CHECKPOINT_VERIFY_PREDECESSOR",
+          `predecessor ${predecessor.path} sha256 mismatch`,
+        );
+      }
+    }
+  }
+  if (sidecar.checkpoint.gapAttribution) {
+    const gapAbsolute = resolveRepositoryPath(sidecar.checkpoint.gapAttribution.path, root);
+    if (!existsSync(gapAbsolute)) {
+      return fail(
+        "LANE_CHECKPOINT_VERIFY_GAP",
+        `gap attribution path missing: ${sidecar.checkpoint.gapAttribution.path}`,
+      );
+    }
+    const digest = createHash("sha256").update(readFileSync(gapAbsolute)).digest("hex");
+    if (digest !== sidecar.checkpoint.gapAttribution.sha256) {
+      return fail(
+        "LANE_CHECKPOINT_VERIFY_GAP",
+        `gap attribution sha256 mismatch for ${sidecar.checkpoint.gapAttribution.path}`,
+      );
+    }
+    const gap = JSON.parse(readFileSync(gapAbsolute, "utf8")) as {
+      parentDelta?: number;
+      fileDeltas?: Array<{ delta?: number }>;
+      sumCheck?: { fileDeltaSum?: number; equalsParentDelta?: boolean };
+    };
+    if (!Array.isArray(gap.fileDeltas) || typeof gap.parentDelta !== "number") {
+      return fail("LANE_CHECKPOINT_VERIFY_GAP", "gap attribution must declare parentDelta and fileDeltas");
+    }
+    const fileDeltaSum = gap.fileDeltas.reduce(
+      (sum, row) => sum + (typeof row.delta === "number" ? row.delta : Number.NaN),
+      0,
+    );
+    if (fileDeltaSum !== gap.parentDelta) {
+      return fail(
+        "LANE_CHECKPOINT_VERIFY_GAP",
+        `gap fileDeltaSum ${fileDeltaSum} does not equal parentDelta ${gap.parentDelta}`,
+      );
+    }
+    if (gap.sumCheck?.fileDeltaSum !== fileDeltaSum || gap.sumCheck.equalsParentDelta !== true) {
+      return fail("LANE_CHECKPOINT_VERIFY_GAP", "gap sumCheck does not confirm fileDeltaSum");
+    }
+  }
+  return sidecar;
+}
+
 function liveLaneLedgerTotals(root: string): Pick<
   LaneTransitionTotals,
   "attributedSpawns" | "tests" | "files"
@@ -1961,6 +2075,7 @@ function verifyLaneTransitionChain(
   genesis: LaneTransitionGenesis,
   genesisReduction: ContractReductionCapture,
   sidecars: readonly LaneTransitionSidecar[],
+  checkpoints: readonly LaneCheckpointSidecar[],
 ): LedgerSnapshot | undefined {
   const sorted = [...sidecars].sort((left, right) =>
     right.transition.preRunner.totals.files - left.transition.preRunner.totals.files
@@ -1989,10 +2104,53 @@ function verifyLaneTransitionChain(
     );
   }
   let ledgerState: LedgerSnapshot | undefined;
+  const usedCheckpoints = new Set<string>();
+  const appliedTransitionIds = new Set<string>();
   for (const sidecar of sorted) {
     const { lifecycleId, support, removedLedger, preRunner, postRunner } = sidecar.transition;
     const preRunnerState = runnerSnapshotFromEvidence(preRunner);
-    assertRunnerSnapshot(preRunnerState, runnerState, lifecycleId);
+    if (!sameJson(preRunnerState, runnerState)) {
+      const bridge = selectLaneCheckpointBridge(
+        checkpoints,
+        usedCheckpoints,
+        preRunner.totals as {
+          parent: number;
+          descendantSpawns: number;
+          tests: number;
+          files: number;
+          unrecorded: number;
+        },
+        appliedTransitionIds,
+      );
+      if (!bridge) {
+        return fail(
+          "LANE_TRANSITION_VERIFY_RUNNER_CHAIN",
+          `transition ${lifecycleId} preRunner does not match the expected chain state`,
+        );
+      }
+      usedCheckpoints.add(bridge.checkpoint.lifecycleId);
+      // Checkpoint authorizes residual spawn drift on the retained file set without rewriting history.
+      if (!sameJson(preRunnerState.files, runnerState.files)) {
+        return fail(
+          "LANE_CHECKPOINT_VERIFY_CHAIN",
+          `checkpoint ${bridge.checkpoint.lifecycleId} cannot change the retained runner file set`,
+        );
+      }
+      if (
+        preRunnerState.parent !== bridge.checkpoint.frontier.measuredSpawns
+        || preRunnerState.descendantSpawns !== bridge.checkpoint.frontier.descendantSpawns
+        || preRunnerState.tests !== bridge.checkpoint.frontier.tests
+        || preRunnerState.files.length !== bridge.checkpoint.frontier.files
+      ) {
+        return fail(
+          "LANE_CHECKPOINT_VERIFY_CHAIN",
+          `checkpoint ${bridge.checkpoint.lifecycleId} frontier does not match transition ${lifecycleId} preRunner`,
+        );
+      }
+      runnerState = preRunnerState;
+    } else {
+      assertRunnerSnapshot(preRunnerState, runnerState, lifecycleId);
+    }
     const ledgerPreState = readRemovedLedgerSnapshot(removedLedger, root);
     if (!ledgerState) {
       const genesisLedgerState: LedgerSnapshot = {
@@ -2012,8 +2170,11 @@ function verifyLaneTransitionChain(
         );
       }
       ledgerState = ledgerPreState;
-    } else {
+    } else if (!sameJson(ledgerPreState.files, ledgerState.files)) {
+      // File-set ledger chain stays strict; residual spawn edits on retained files are runner-only.
       assertLedgerSnapshot(ledgerPreState, ledgerState, lifecycleId);
+    } else {
+      ledgerState = ledgerPreState;
     }
     if (!sameJson(ledgerPreState.files, runnerState.files)) {
       return fail(
@@ -2030,6 +2191,13 @@ function verifyLaneTransitionChain(
       );
     }
     ledgerState = removeLedgerFile(ledgerPreState, support.removedFile);
+    appliedTransitionIds.add(lifecycleId);
+  }
+  if (usedCheckpoints.size !== checkpoints.length) {
+    return fail(
+      "LANE_CHECKPOINT_UNUSED",
+      "every lane-checkpoint must bridge exactly one transition discontinuity",
+    );
   }
   return ledgerState;
 }
@@ -2062,9 +2230,18 @@ export function verifyLaneTransitionSet(root = realpathSync(process.cwd())): voi
   const sidecars = findLaneTransitionSidecars(root).map((path) =>
     verifyLaneTransitionSidecar(path, root)
   );
-  const terminalLedger = verifyLaneTransitionChain(root, genesis, genesisReduction, sidecars);
+  const checkpoints = findLaneCheckpointSidecars(root).map((path) =>
+    verifyLaneCheckpointSidecar(path, root)
+  );
+  const terminalLedger = verifyLaneTransitionChain(
+    root,
+    genesis,
+    genesisReduction,
+    sidecars,
+    checkpoints,
+  );
   verifyLaneTransitionSupportAbsent(root, sidecars, genesisReduction.runner.files);
-  const folded = foldLaneTransitions(genesis, sidecars);
+  const folded = foldLaneTransitions(genesis, sidecars, checkpoints);
   const ledger = liveLaneLedgerTotals(root);
   if (terminalLedger && !sameJson(terminalLedger, liveLaneLedgerSnapshot(root))) {
     return fail(

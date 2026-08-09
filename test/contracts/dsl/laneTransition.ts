@@ -8,8 +8,15 @@ import {
 
 export const LANE_TRANSITION_TYPE = "lane-transition/v1" as const;
 export const LANE_TRANSITION_GENESIS_TYPE = "lane-transition-genesis/v1" as const;
+export const LANE_CHECKPOINT_TYPE = "lane-checkpoint/v1" as const;
 export const LANE_TRANSITION_KINDS = ["exact-prefix", "pal-relocation"] as const;
 export type LaneTransitionKind = typeof LANE_TRANSITION_KINDS[number];
+export const LANE_CHECKPOINT_PREDECESSOR_KINDS = [
+  "lane-transition-genesis",
+  "lane-transition",
+] as const;
+export type LaneCheckpointPredecessorKind =
+  typeof LANE_CHECKPOINT_PREDECESSOR_KINDS[number];
 export const GENESIS_EVIDENCE_ROLES = [
   "exact-prefix-capture",
   "perf-budget-snapshot",
@@ -117,6 +124,34 @@ export interface RemovedRunnerFile {
   gitSpawns: number;
   descendantGitSpawns: number;
   tests: number;
+}
+
+export interface LaneCheckpointPredecessor {
+  kind: LaneCheckpointPredecessorKind;
+  lifecycleId: string;
+  path: string;
+  sha256: string;
+}
+
+export interface LaneCheckpointSidecar {
+  schemaVersion: 1;
+  generatedAt: string;
+  checkpoint: {
+    type: typeof LANE_CHECKPOINT_TYPE;
+    lifecycleId: string;
+    capture: {
+      path: string;
+      sha256: string;
+    };
+    predecessors: LaneCheckpointPredecessor[];
+    frontier: LaneTransitionTotals & {
+      raiseSum: number;
+    };
+    gapAttribution?: {
+      path: string;
+      sha256: string;
+    };
+  };
 }
 
 export class LaneTransitionValidationError extends Error {
@@ -755,6 +790,182 @@ export function assertLaneTransitionHash(value: LaneTransitionSidecar | unknown)
   }
 }
 
+/**
+ * Refresh one semantic-evidence file hash on a sealed transition and recompute
+ * capture.sha256. Delta, runners, ledger, roles, and lifecycleId stay byte-stable
+ * aside from the evidence sha and capture hash. Used when a shared relocation-oracle
+ * file advances under a later PAL exit.
+ */
+export function refreshLaneTransitionEvidenceHash(
+  value: LaneTransitionSidecar | unknown,
+  evidencePath: string,
+  nextSha256: string,
+): LaneTransitionSidecar {
+  const sidecar = validateLaneTransition(value);
+  const path = safePath(evidencePath, "evidence path");
+  const digest = sha256(nextSha256, "evidence sha256");
+  const matches = sidecar.transition.semanticEvidence.filter((item) => item.path === path);
+  if (matches.length !== 1) {
+    return fail(
+      "LANE_TRANSITION_EVIDENCE_REFRESH",
+      `semantic evidence path ${path} must appear exactly once`,
+    );
+  }
+  const next: LaneTransitionSidecar = {
+    ...sidecar,
+    transition: {
+      ...sidecar.transition,
+      semanticEvidence: sidecar.transition.semanticEvidence.map((item) =>
+        item.path === path ? { ...item, sha256: digest } : item
+      ),
+      capture: {
+        ...sidecar.transition.capture,
+        sha256: "0".repeat(64),
+      },
+    },
+  };
+  next.transition.capture.sha256 = hashLaneTransition(next);
+  return validateLaneTransition(next);
+}
+
+export function validateLaneCheckpoint(value: unknown): LaneCheckpointSidecar {
+  const item = record(value, "lane checkpoint");
+  exactKeys(item, ["schemaVersion", "generatedAt", "checkpoint"], "lane checkpoint");
+  requiredKeys(item, ["schemaVersion", "generatedAt", "checkpoint"], "lane checkpoint");
+  if (item.schemaVersion !== 1) {
+    return fail("LANE_CHECKPOINT_INPUT", "lane checkpoint schemaVersion must be 1");
+  }
+  const checkpoint = record(item.checkpoint, "checkpoint");
+  const allowed = [
+    "type",
+    "lifecycleId",
+    "capture",
+    "predecessors",
+    "frontier",
+    "gapAttribution",
+  ];
+  exactKeys(checkpoint, allowed, "checkpoint");
+  requiredKeys(
+    checkpoint,
+    ["type", "lifecycleId", "capture", "predecessors", "frontier"],
+    "checkpoint",
+  );
+  if (checkpoint.type !== LANE_CHECKPOINT_TYPE) {
+    return fail("LANE_CHECKPOINT_INPUT", `checkpoint.type must be ${LANE_CHECKPOINT_TYPE}`);
+  }
+  const capture = record(checkpoint.capture, "checkpoint.capture");
+  exactKeys(capture, ["path", "sha256"], "checkpoint.capture");
+  requiredKeys(capture, ["path", "sha256"], "checkpoint.capture");
+  if (!Array.isArray(checkpoint.predecessors) || checkpoint.predecessors.length === 0) {
+    return fail("LANE_CHECKPOINT_INPUT", "checkpoint.predecessors must be a non-empty array");
+  }
+  const predecessors = checkpoint.predecessors.map((entry, index) => {
+    const predecessor = record(entry, `checkpoint.predecessors[${index}]`);
+    exactKeys(predecessor, ["kind", "lifecycleId", "path", "sha256"], `checkpoint.predecessors[${index}]`);
+    requiredKeys(predecessor, ["kind", "lifecycleId", "path", "sha256"], `checkpoint.predecessors[${index}]`);
+    const kindText = text(predecessor.kind, `checkpoint.predecessors[${index}].kind`);
+    if (!LANE_CHECKPOINT_PREDECESSOR_KINDS.includes(kindText as LaneCheckpointPredecessorKind)) {
+      return fail(
+        "LANE_CHECKPOINT_INPUT",
+        `checkpoint.predecessors[${index}].kind must be lane-transition-genesis or lane-transition`,
+      );
+    }
+    return {
+      kind: kindText as LaneCheckpointPredecessorKind,
+      lifecycleId: identifier(
+        predecessor.lifecycleId,
+        `checkpoint.predecessors[${index}].lifecycleId`,
+      ),
+      path: safePath(predecessor.path, `checkpoint.predecessors[${index}].path`),
+      sha256: sha256(predecessor.sha256, `checkpoint.predecessors[${index}].sha256`),
+    };
+  });
+  const frontier = record(checkpoint.frontier, "checkpoint.frontier");
+  exactKeys(
+    frontier,
+    [
+      "attributedSpawns",
+      "measuredSpawns",
+      "descendantSpawns",
+      "tests",
+      "files",
+      "raiseSum",
+    ],
+    "checkpoint.frontier",
+  );
+  requiredKeys(
+    frontier,
+    [
+      "attributedSpawns",
+      "measuredSpawns",
+      "descendantSpawns",
+      "tests",
+      "files",
+      "raiseSum",
+    ],
+    "checkpoint.frontier",
+  );
+  const totals = validateTotals(frontier, "checkpoint.frontier", "genesis");
+  let gapAttribution: LaneCheckpointSidecar["checkpoint"]["gapAttribution"];
+  if ("gapAttribution" in checkpoint) {
+    const gap = record(checkpoint.gapAttribution, "checkpoint.gapAttribution");
+    exactKeys(gap, ["path", "sha256"], "checkpoint.gapAttribution");
+    requiredKeys(gap, ["path", "sha256"], "checkpoint.gapAttribution");
+    gapAttribution = {
+      path: safePath(gap.path, "checkpoint.gapAttribution.path"),
+      sha256: sha256(gap.sha256, "checkpoint.gapAttribution.sha256"),
+    };
+  }
+  return {
+    schemaVersion: 1,
+    generatedAt: dateText(item.generatedAt, "generatedAt"),
+    checkpoint: {
+      type: LANE_CHECKPOINT_TYPE,
+      lifecycleId: identifier(checkpoint.lifecycleId, "checkpoint.lifecycleId"),
+      capture: {
+        path: safePath(capture.path, "checkpoint.capture.path"),
+        sha256: sha256(capture.sha256, "checkpoint.capture.sha256"),
+      },
+      predecessors,
+      frontier: {
+        ...totals,
+        raiseSum: nonNegativeInteger(frontier.raiseSum, "checkpoint.frontier.raiseSum"),
+      },
+      ...(gapAttribution ? { gapAttribution } : {}),
+    },
+  };
+}
+
+/** The sole hash recipe for a lane-checkpoint sidecar. */
+export function hashLaneCheckpoint(value: LaneCheckpointSidecar | unknown): string {
+  const sidecar = validateLaneCheckpoint(value);
+  const unsigned = {
+    schemaVersion: sidecar.schemaVersion,
+    generatedAt: sidecar.generatedAt,
+    checkpoint: {
+      ...sidecar.checkpoint,
+      capture: {
+        ...sidecar.checkpoint.capture,
+        sha256: "0".repeat(64),
+      },
+    },
+  };
+  return createHash("sha256")
+    .update(JSON.stringify(stableJsonValue(unsigned)))
+    .digest("hex");
+}
+
+export function assertLaneCheckpointHash(value: LaneCheckpointSidecar | unknown): void {
+  const sidecar = validateLaneCheckpoint(value);
+  const expected = hashLaneCheckpoint(sidecar);
+  if (sidecar.checkpoint.capture.sha256 !== expected) {
+    return fail(
+      "LANE_CHECKPOINT_HASH",
+      `checkpoint.capture.sha256 ${sidecar.checkpoint.capture.sha256} does not match ${expected}`,
+    );
+  }
+}
+
 export function summarizeRunnerCapture(capture: LaneRunnerEvidence): RunnerSummary {
   return {
     parent: capture.totals.parent,
@@ -850,6 +1061,7 @@ export function deriveLaneTransitionDelta(
 export function foldLaneTransitions(
   genesis: LaneTransitionGenesis | unknown,
   transitions: readonly unknown[],
+  checkpoints: readonly unknown[] = [],
 ): LaneTransitionTotals {
   const root = validateLaneTransitionGenesis(genesis);
   const totals: LaneTransitionTotals = {
@@ -862,10 +1074,66 @@ export function foldLaneTransitions(
   const lifecycleIds = new Set<string>();
   const removedContractIds = new Set<string>();
   const removedFiles = new Set<string>();
-  for (const value of transitions) {
+  const checkpointIds = new Set<string>();
+  const sealedCheckpoints = checkpoints.map((value) => {
+    const checkpoint = validateLaneCheckpoint(value);
+    assertLaneCheckpointHash(checkpoint);
+    if (checkpointIds.has(checkpoint.checkpoint.lifecycleId)) {
+      return fail(
+        "LANE_CHECKPOINT_DUPLICATE_ID",
+        `duplicate checkpoint lifecycle id ${checkpoint.checkpoint.lifecycleId}`,
+      );
+    }
+    checkpointIds.add(checkpoint.checkpoint.lifecycleId);
+    return checkpoint;
+  });
+  const sealedTransitions = transitions.map((value) => {
     const sidecar = validateLaneTransition(value);
     assertLaneTransitionHash(sidecar);
-    const { lifecycleId, support, delta } = sidecar.transition;
+    return sidecar;
+  });
+  // No checkpoints: commutative delta sum (historical contract). Checkpoints force
+  // ordered fold so a frontier can absorb residual spawn drift between exits.
+  if (sealedCheckpoints.length === 0) {
+    for (const sidecar of sealedTransitions) {
+      const { lifecycleId, support, delta } = sidecar.transition;
+      if (lifecycleIds.has(lifecycleId)) {
+        return fail("LANE_TRANSITION_DUPLICATE_ID", `duplicate lifecycle id ${lifecycleId}`);
+      }
+      if (removedContractIds.has(support.removedContractId)) {
+        return fail(
+          "LANE_TRANSITION_OVERLAP",
+          `removed contract ${support.removedContractId} has multiple transition owners`,
+        );
+      }
+      if (removedFiles.has(support.removedFile)) {
+        return fail(
+          "LANE_TRANSITION_OVERLAP",
+          `removed file ${support.removedFile} has multiple transition owners`,
+        );
+      }
+      lifecycleIds.add(lifecycleId);
+      removedContractIds.add(support.removedContractId);
+      removedFiles.add(support.removedFile);
+      totals.attributedSpawns += delta.attributedSpawns;
+      totals.measuredSpawns += delta.measuredSpawns;
+      totals.descendantSpawns += delta.descendantSpawns;
+      totals.tests += delta.tests;
+      totals.files += delta.files;
+    }
+    if (Object.values(totals).some((value) => value < 0)) {
+      return fail("LANE_TRANSITION_FOLD", "lane transition fold produced a negative total");
+    }
+    return totals;
+  }
+  const sorted = [...sealedTransitions].sort(
+    (left, right) =>
+      right.transition.preRunner.totals.files - left.transition.preRunner.totals.files,
+  );
+  const usedCheckpoints = new Set<string>();
+  const appliedTransitionIds = new Set<string>();
+  for (const sidecar of sorted) {
+    const { lifecycleId, support, delta, preRunner } = sidecar.transition;
     if (lifecycleIds.has(lifecycleId)) {
       return fail("LANE_TRANSITION_DUPLICATE_ID", `duplicate lifecycle id ${lifecycleId}`);
     }
@@ -881,17 +1149,109 @@ export function foldLaneTransitions(
         `removed file ${support.removedFile} has multiple transition owners`,
       );
     }
+    if (!foldStateMatchesPreRunner(totals, preRunner.totals)) {
+      const bridge = takeCheckpointBridge(
+        sealedCheckpoints,
+        usedCheckpoints,
+        preRunner.totals,
+        appliedTransitionIds,
+      );
+      if (!bridge) {
+        return fail(
+          "LANE_TRANSITION_FOLD",
+          `no lane-checkpoint bridges into transition ${lifecycleId}`,
+        );
+      }
+      totals.attributedSpawns = bridge.checkpoint.frontier.attributedSpawns;
+      totals.measuredSpawns = bridge.checkpoint.frontier.measuredSpawns;
+      totals.descendantSpawns = bridge.checkpoint.frontier.descendantSpawns;
+      totals.tests = bridge.checkpoint.frontier.tests;
+      totals.files = bridge.checkpoint.frontier.files;
+      if (!foldStateMatchesPreRunner(totals, preRunner.totals)) {
+        return fail(
+          "LANE_TRANSITION_FOLD",
+          `checkpoint ${bridge.checkpoint.lifecycleId} frontier does not match transition ${lifecycleId} preRunner totals`,
+        );
+      }
+    }
     lifecycleIds.add(lifecycleId);
     removedContractIds.add(support.removedContractId);
     removedFiles.add(support.removedFile);
+    appliedTransitionIds.add(lifecycleId);
     totals.attributedSpawns += delta.attributedSpawns;
     totals.measuredSpawns += delta.measuredSpawns;
     totals.descendantSpawns += delta.descendantSpawns;
     totals.tests += delta.tests;
     totals.files += delta.files;
   }
+  if (usedCheckpoints.size !== sealedCheckpoints.length) {
+    return fail(
+      "LANE_CHECKPOINT_UNUSED",
+      "every lane-checkpoint must bridge exactly one transition discontinuity",
+    );
+  }
   if (Object.values(totals).some((value) => value < 0)) {
     return fail("LANE_TRANSITION_FOLD", "lane transition fold produced a negative total");
   }
   return totals;
+}
+
+type RunnerTotals = LaneRunnerEvidence["totals"];
+
+function foldStateMatchesPreRunner(
+  fold: LaneTransitionTotals,
+  pre: RunnerTotals,
+): boolean {
+  return (
+    fold.measuredSpawns === pre.parent
+    && fold.descendantSpawns === pre.descendantSpawns
+    && fold.tests === pre.tests
+    && fold.files === pre.files
+  );
+}
+
+function checkpointMatchesPreRunner(
+  frontier: LaneTransitionTotals,
+  pre: RunnerTotals,
+): boolean {
+  return (
+    frontier.measuredSpawns === pre.parent
+    && frontier.descendantSpawns === pre.descendantSpawns
+    && frontier.tests === pre.tests
+    && frontier.files === pre.files
+  );
+}
+
+function takeCheckpointBridge(
+  checkpoints: readonly LaneCheckpointSidecar[],
+  used: Set<string>,
+  target: RunnerTotals,
+  appliedTransitionIds: ReadonlySet<string>,
+): LaneCheckpointSidecar | undefined {
+  for (const checkpoint of checkpoints) {
+    const id = checkpoint.checkpoint.lifecycleId;
+    if (used.has(id)) continue;
+    if (!checkpointMatchesPreRunner(checkpoint.checkpoint.frontier, target)) continue;
+    const predecessorsOk = checkpoint.checkpoint.predecessors.every((predecessor) => {
+      if (predecessor.kind === "lane-transition-genesis") {
+        return true;
+      }
+      return appliedTransitionIds.has(predecessor.lifecycleId);
+    });
+    if (!predecessorsOk) continue;
+    used.add(id);
+    return checkpoint;
+  }
+  return undefined;
+}
+
+/** Exported for standing verifier chain jumps. */
+export function selectLaneCheckpointBridge(
+  checkpoints: readonly LaneCheckpointSidecar[],
+  usedLifecycleIds: ReadonlySet<string>,
+  target: RunnerTotals,
+  appliedTransitionIds: ReadonlySet<string>,
+): LaneCheckpointSidecar | undefined {
+  const used = new Set(usedLifecycleIds);
+  return takeCheckpointBridge(checkpoints, used, target, appliedTransitionIds);
 }
