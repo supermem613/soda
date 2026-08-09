@@ -17,6 +17,8 @@ interface RunnerBackendExtras {
 
 class RecordingGitBackend implements GitBackend {
   private readonly calls: RecordedCall[] = [];
+  private readonly inner: GitBackend;
+  private readonly timed: boolean;
   private readonly innerRecordsCalls: boolean;
   private spawns = 0;
   private ms = 0;
@@ -27,8 +29,13 @@ class RecordingGitBackend implements GitBackend {
    * performance.now() reads is free against it. MemGitBackend calls are orders
    * of magnitude cheaper and far more numerous, and instrumenting the lane we
    * are trying to keep fast is not worth microsecond attribution on a fake git.
+   *
+   * Keep constructor params erasable for Node strip-only. Nested source runners
+   * may load this file without tsx (CI Node 22 hit parameter-property syntax).
    */
-  constructor(private readonly inner: GitBackend, private readonly timed: boolean) {
+  constructor(inner: GitBackend, timed: boolean) {
+    this.inner = inner;
+    this.timed = timed;
     const candidate = inner as GitBackend & Partial<RunnerBackendExtras>;
     this.innerRecordsCalls = typeof candidate.drainCalls === "function";
   }

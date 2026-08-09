@@ -16,13 +16,33 @@ import {
 } from "node:fs";
 import { tmpdir, cpus } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { minimatch } from "minimatch";
 import { Worker } from "node:worker_threads";
 
 const DEFAULT_PATTERN = "test/**/*.test.ts";
 const DEFAULT_REPORT = "test-results/soda-tests.json";
 const DEFAULT_BUDGETS = "test/perf-budgets.json";
+const runnerDirectory = dirname(fileURLToPath(import.meta.url));
+
+// Bare "tsx" can fail to resolve inside eval workers; pin an absolute loader URL.
+// tsx does not export dist/loader.mjs through package exports, so resolve by path.
+// Walk up from this file so both source and compiled copies of run.mjs work.
+function resolveTsxLoaderUrl() {
+  let cursor = runnerDirectory;
+  for (;;) {
+    const candidate = join(cursor, "node_modules", "tsx", "dist", "loader.mjs");
+    if (existsSync(candidate)) {
+      return pathToFileURL(candidate).href;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      break;
+    }
+    cursor = parent;
+  }
+  return pathToFileURL(join(process.cwd(), "node_modules", "tsx", "dist", "loader.mjs")).href;
+}
 // Detached server contracts own processes beyond the test-file process. Keep
 // them exclusive from other production-PAL processes while MemoryPal work runs.
 const EXCLUSIVE_FILES = new Set([
@@ -293,6 +313,8 @@ function enterPrecompiledRoot() {
 }
 
 // Compiled-root runs must load emitted support modules, but nested fixture paths may still stay .ts so source fixtures resolve from the original tree.
+// Do not mix an emitted installer with source fixtures: that splits module
+// identity and leaves the git backend unset in the fixture graph.
 function resolveBackendInstallerUrl(cwd) {
   const supportRoot = join(cwd, "test", "support");
   const compiledInstallerPath = join(supportRoot, "testBackend.js");
@@ -554,7 +576,11 @@ function runFileInProcess(file, opts, env) {
       ...process.env,
       ...env,
       [DESCENDANT_GIT_TRACE_ENV]: tracePath,
-      NODE_OPTIONS: [process.env.NODE_OPTIONS, opts.precompiled ? null : "--import", opts.precompiled ? null : "tsx"].filter(Boolean).join(" "),
+      NODE_OPTIONS: [
+        process.env.NODE_OPTIONS,
+        opts.precompiled ? null : "--import",
+        opts.precompiled ? null : resolveTsxLoaderUrl(),
+      ].filter(Boolean).join(" "),
     };
     const worker = new Worker(
       String.raw`
