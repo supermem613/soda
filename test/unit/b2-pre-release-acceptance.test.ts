@@ -84,7 +84,7 @@ describe("b2 pre-release acceptance matrix", () => {
             assert.match(
               unitSource,
               new RegExp(
-                `it\\(\\s*[\"']${proof.value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\"']`,
+                `it\\(\\s*["']${proof.value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']`,
                 "u",
               ),
               `${row.id}: missing unit proof ${proof.value}`,
@@ -138,22 +138,22 @@ describe("b2 pre-release acceptance matrix", () => {
     const perf = readJson<{
           contracts?: { laneFileCount?: number; laneDescendantSpawns?: number };
         }>("test/perf-budgets.json");
-        const ledger = readJson<{
+    const ledger = readJson<{
           laneSpawns?: number;
           files?: Record<string, { tests?: number }>;
         }>("test/contracts/ledger.json");
-        assert.equal(perf.contracts?.laneFileCount, matrix.liveTargets.files);
-        assert.equal(
-          perf.contracts?.laneDescendantSpawns,
-          matrix.liveTargets.descendantSpawns,
-        );
-        assert.equal(ledger.laneSpawns, matrix.liveTargets.parentSpawns);
-        const ledgerFiles = ledger.files ? Object.keys(ledger.files).length : 0;
-        assert.equal(ledgerFiles, matrix.liveTargets.files);
-        const ledgerTests = Object.values(ledger.files ?? {}).reduce(
-          (sum, row) => sum + (row.tests ?? 0),
-          0,
-        );
-        assert.equal(ledgerTests, matrix.liveTargets.tests);
-      });
-    });
+    assert.equal(perf.contracts?.laneFileCount, matrix.liveTargets.files);
+    assert.equal(
+      perf.contracts?.laneDescendantSpawns,
+      matrix.liveTargets.descendantSpawns,
+    );
+    assert.equal(ledger.laneSpawns, matrix.liveTargets.parentSpawns);
+    const ledgerFiles = ledger.files ? Object.keys(ledger.files).length : 0;
+    assert.equal(ledgerFiles, matrix.liveTargets.files);
+    const ledgerTests = Object.values(ledger.files ?? {}).reduce(
+      (sum, row) => sum + (row.tests ?? 0),
+      0,
+    );
+    assert.equal(ledgerTests, matrix.liveTargets.tests);
+  });
+});

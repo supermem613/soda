@@ -1230,15 +1230,21 @@ function takeCheckpointBridge(
 ): LaneCheckpointSidecar | undefined {
   for (const checkpoint of checkpoints) {
     const id = checkpoint.checkpoint.lifecycleId;
-    if (used.has(id)) continue;
-    if (!checkpointMatchesPreRunner(checkpoint.checkpoint.frontier, target)) continue;
+    if (used.has(id)) {
+      continue;
+    }
+    if (!checkpointMatchesPreRunner(checkpoint.checkpoint.frontier, target)) {
+      continue;
+    }
     const predecessorsOk = checkpoint.checkpoint.predecessors.every((predecessor) => {
       if (predecessor.kind === "lane-transition-genesis") {
         return true;
       }
       return appliedTransitionIds.has(predecessor.lifecycleId);
     });
-    if (!predecessorsOk) continue;
+    if (!predecessorsOk) {
+      continue;
+    }
     used.add(id);
     return checkpoint;
   }

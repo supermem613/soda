@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
 import { readRecords } from "../../../src/journal/log.js";
 import { journalDir } from "../../../src/journal/paths.js";
+import type { JournalEndRecord } from "../../../src/journal/types.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
@@ -185,7 +186,7 @@ describe("lifecycle hook boundary", () => {
       // End records omit command; pair begin+end by eventId the same way sd journal does.
       const journalRoot = journalDir(repoWorkspaceDir(fixture.repo.cwd));
       const journalRecords = readRecords(journalRoot);
-      const byEvent = new Map<string, { begin?: { command?: string }; end?: { lifecycleHooks?: Array<Record<string, unknown>> } }>();
+      const byEvent = new Map<string, { begin?: { command?: string }; end?: JournalEndRecord }>();
       for (const record of journalRecords) {
         const group = byEvent.get(record.eventId) ?? {};
         if (record.type === "begin") {

@@ -1660,7 +1660,9 @@ describe("lane-checkpoint/v1 and shared-oracle refresh (wave 1)", () => {
     assert.deepEqual(refreshed.transition.postRunner, beforePost);
     assert.equal(refreshed.transition.lifecycleId, beforeLifecycle);
     for (const item of refreshed.transition.semanticEvidence) {
-      if (item.path === oraclePath) continue;
+      if (item.path === oraclePath) {
+        continue;
+      }
       const prior = original.transition.semanticEvidence.find((entry) => entry.path === item.path);
       assert.equal(item.sha256, prior?.sha256);
     }
@@ -1696,7 +1698,9 @@ describe("lane-checkpoint/v1 and shared-oracle refresh (wave 1)", () => {
       "test/contracts/dsl/lane-transitions/_tmp-capture-roundtrip.checkpoint.json";
     const absolute = join(repositoryRoot, output);
     try {
-      if (existsSync(absolute)) rmSync(absolute, { force: true });
+      if (existsSync(absolute)) {
+        rmSync(absolute, { force: true });
+      }
       const sealed = capture.captureContractLaneCheckpoint({
         lifecycleId: "checkpoint-capture-roundtrip",
         output,
@@ -1748,7 +1752,9 @@ describe("lane-checkpoint/v1 and shared-oracle refresh (wave 1)", () => {
         /CAPTURE_LANE_CHECKPOINT_EXISTS|exists/u,
       );
     } finally {
-      if (existsSync(absolute)) rmSync(absolute, { force: true });
+      if (existsSync(absolute)) {
+        rmSync(absolute, { force: true });
+      }
     }
   });
 

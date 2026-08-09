@@ -207,7 +207,9 @@ export function captureContractLaneCheckpoint(
 
 function readFlag(args: readonly string[], name: string): string | undefined {
   const index = args.indexOf(name);
-  if (index === -1) return undefined;
+  if (index === -1) {
+    return undefined;
+  }
   const value = args[index + 1];
   if (value === undefined || value.startsWith("--")) {
     return fail("CAPTURE_LANE_CHECKPOINT_INPUT", `${name} requires a value`);
@@ -226,24 +228,26 @@ function readRequired(args: readonly string[], name: string): string {
 function parseArgs(args: readonly string[]): CaptureContractLaneCheckpointOptions {
   const predecessorsRaw = readRequired(args, "--predecessor");
   // kind:lifecycleId:path  (repeatable via comma)
-  const predecessors = predecessorsRaw.split(",").map((part) => {
-    const [kind, lifecycleId, ...pathParts] = part.split(":");
-    if (
-      (kind !== "lane-transition" && kind !== "lane-transition-genesis")
-      || !lifecycleId
-      || pathParts.length === 0
-    ) {
-      return fail(
-        "CAPTURE_LANE_CHECKPOINT_INPUT",
-        "--predecessor entries must be kind:lifecycleId:path",
-      );
-    }
-    return {
-      kind,
-      lifecycleId,
-      path: pathParts.join(":"),
-    };
-  });
+  const predecessors: CaptureContractLaneCheckpointOptions["predecessors"] =
+    predecessorsRaw.split(",").map((part) => {
+      const [kindRaw, lifecycleId, ...pathParts] = part.split(":");
+      if (
+        (kindRaw !== "lane-transition" && kindRaw !== "lane-transition-genesis")
+        || !lifecycleId
+        || pathParts.length === 0
+      ) {
+        return fail(
+          "CAPTURE_LANE_CHECKPOINT_INPUT",
+          "--predecessor entries must be kind:lifecycleId:path",
+        );
+      }
+      const predecessor: CaptureContractLaneCheckpointOptions["predecessors"][number] = {
+        kind: kindRaw,
+        lifecycleId,
+        path: pathParts.join(":"),
+      };
+      return predecessor;
+    });
   return {
     lifecycleId: readRequired(args, "--lifecycle-id"),
     output: readRequired(args, "--output"),

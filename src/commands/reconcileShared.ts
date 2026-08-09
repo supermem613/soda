@@ -45,7 +45,6 @@ import {
   reconcileBranch,
   fetchUpstream,
   fetchUpstreamAsync,
-  pushFf,
   pushFfAsync,
   pushFailedMessage,
   ReconcileError,
