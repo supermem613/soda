@@ -73,10 +73,11 @@ export function registerPull(globals: SdGlobalOpts) {
           hookEntries,
         };
 
-        if (cmdOpts.n || cmdOpts.fetchOnly) {
+        if (cmdOpts.n) {
           return runReconcile(ctx, reconcileOpts);
         }
 
+        // fetch-only still does remote work; keep the progress renderer so status is not silent.
         const io = ctx.globals.host ?? productionHost;
         const renderer = createProgressRenderer({
           err: {
