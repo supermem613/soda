@@ -500,42 +500,44 @@ describe("generic contract reduction verifier", () => {
     });
   });
 
-  it("rejects prefix order at schema validation and every live record field", () => {
+  it("rejects prefix order at schema validation", () => {
     expectFailure("REDUCTION_INPUT", (fixture, certificate) => {
       const report = clone(certificate.baselines.survivor);
       report.gitCalls[0].order = 1;
       certificate.baselines.survivor = report;
       replaceInput(fixture, certificate, "survivorBaseline", report);
     });
-    const fields = [
-      "argv",
-      "stateId",
-      "outputId",
-      "key",
-      "status",
-      "stdoutBytes",
-      "stderrBytes",
-      "origin",
-      "builder",
-    ] as const;
-    for (const field of fields) {
-      it(`checks prefix ${field}`, () => {
-        expectFailure(`REDUCTION_VERIFY_PREFIX_${field.replace(/[A-Z]/gu, (letter) => `_${letter}`).toUpperCase()}`, (fixture, certificate) => {
-          const report = clone(certificate.baselines.survivor);
-          const first = report.gitCalls[0];
-          if (field === "argv") {
-            first.argv = ["git", "changed"];
-          } else if (field === "stdoutBytes" || field === "stderrBytes") {
-            Object.assign(first, { [field]: Number(first[field]) + 1 });
-          } else {
-            Object.assign(first, { [field]: `${String(first[field])}-changed` });
-          }
-          certificate.baselines.survivor = report;
-          replaceInput(fixture, certificate, "survivorBaseline", report);
-        });
-      });
-    }
   });
+
+  // Keep these as sibling tests, not nested it() under a parent it(). Nested
+  // it() registration can cancel unfinished children on Node 22 Windows CI.
+  for (const field of [
+    "argv",
+    "stateId",
+    "outputId",
+    "key",
+    "status",
+    "stdoutBytes",
+    "stderrBytes",
+    "origin",
+    "builder",
+  ] as const) {
+    it(`checks prefix ${field}`, () => {
+      expectFailure(`REDUCTION_VERIFY_PREFIX_${field.replace(/[A-Z]/gu, (letter) => `_${letter}`).toUpperCase()}`, (fixture, certificate) => {
+        const report = clone(certificate.baselines.survivor);
+        const first = report.gitCalls[0];
+        if (field === "argv") {
+          first.argv = ["git", "changed"];
+        } else if (field === "stdoutBytes" || field === "stderrBytes") {
+          Object.assign(first, { [field]: Number(first[field]) + 1 });
+        } else {
+          Object.assign(first, { [field]: `${String(first[field])}-changed` });
+        }
+        certificate.baselines.survivor = report;
+        replaceInput(fixture, certificate, "survivorBaseline", report);
+      });
+    });
+  }
 
   for (const [field, value] of [
     ["category", "setup"],
