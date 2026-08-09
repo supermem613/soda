@@ -1,0 +1,134 @@
+/**
+ * Opaque sidequest metadata bag. soda stores string pairs and enforces size
+ * bounds only. Key meaning belongs to skills/agency, never to soda product code.
+ *
+ * Caps below are provisional A4 defaults (1 KiB key/value). phase-3 measures
+ * list cost and may replace the numbers; keep the measurement note beside any
+ * changed constant.
+ */
+
+/** Provisional per-key UTF-8 byte cap (A4: ~1KB). Measured in phase-3 budget. */
+export const SIDEQUEST_METADATA_MAX_KEY_BYTES = 1024;
+/** Provisional per-value UTF-8 byte cap (A4: ~1KB). Measured in phase-3 budget. */
+export const SIDEQUEST_METADATA_MAX_VALUE_BYTES = 1024;
+/** Provisional pair-count budget until phase-3 measurement lands. */
+export const SIDEQUEST_METADATA_MAX_PAIRS = 32;
+/** Provisional total UTF-8 key+value budget until phase-3 measurement lands. */
+export const SIDEQUEST_METADATA_MAX_TOTAL_BYTES = 16 * 1024;
+
+export type SidequestMetadata = Record<string, string>;
+
+export type ValidateSidequestMetadataResult =
+  | { ok: true; metadata: SidequestMetadata | undefined }
+  | { ok: false; reason: string };
+
+function utf8Bytes(text: string): number {
+  return Buffer.byteLength(text, "utf8");
+}
+
+/**
+ * Validate an opaque metadata bag. Missing/null/empty normalizes to undefined
+ * (do not persist an empty object). Any violation refuses the whole write.
+ */
+export function validateSidequestMetadata(input: unknown): ValidateSidequestMetadataResult {
+  if (input === undefined || input === null) {
+    return { ok: true, metadata: undefined };
+  }
+  if (typeof input !== "object" || Array.isArray(input)) {
+    return { ok: false, reason: "sidequest metadata must be an object of string pairs" };
+  }
+
+  const entries = Object.entries(input as Record<string, unknown>);
+  if (entries.length === 0) {
+    return { ok: true, metadata: undefined };
+  }
+  if (entries.length > SIDEQUEST_METADATA_MAX_PAIRS) {
+    return {
+      ok: false,
+      reason: `sidequest metadata pair count ${entries.length} exceeds limit ${SIDEQUEST_METADATA_MAX_PAIRS}`,
+    };
+  }
+
+  const metadata: SidequestMetadata = {};
+  let total = 0;
+  for (const [key, value] of entries) {
+    if (typeof key !== "string" || key.length === 0) {
+      return { ok: false, reason: "sidequest metadata keys must be non-empty strings" };
+    }
+    if (typeof value !== "string") {
+      return { ok: false, reason: `sidequest metadata value for key ${key} must be a string` };
+    }
+    const keyBytes = utf8Bytes(key);
+    if (keyBytes > SIDEQUEST_METADATA_MAX_KEY_BYTES) {
+      return {
+        ok: false,
+        reason: `sidequest metadata key exceeds per-key byte cap ${SIDEQUEST_METADATA_MAX_KEY_BYTES}`,
+      };
+    }
+    const valueBytes = utf8Bytes(value);
+    if (valueBytes > SIDEQUEST_METADATA_MAX_VALUE_BYTES) {
+      return {
+        ok: false,
+        reason: `sidequest metadata value exceeds per-value byte cap ${SIDEQUEST_METADATA_MAX_VALUE_BYTES}`,
+      };
+    }
+    total += keyBytes + valueBytes;
+    if (total > SIDEQUEST_METADATA_MAX_TOTAL_BYTES) {
+      return {
+        ok: false,
+        reason: `sidequest metadata total UTF-8 bytes exceed budget ${SIDEQUEST_METADATA_MAX_TOTAL_BYTES}`,
+      };
+    }
+    metadata[key] = value;
+  }
+  return { ok: true, metadata };
+}
+
+/** Parse one CLI `key=value` token. First `=` separates key from value. */
+export function parseMetadataAssignment(raw: string): { key: string; value: string } {
+  const eq = raw.indexOf("=");
+  if (eq <= 0) {
+    throw new Error(`invalid metadata pair '${raw}'; expected key=value`);
+  }
+  return { key: raw.slice(0, eq), value: raw.slice(eq + 1) };
+}
+
+/**
+ * Build a bag from CLI pairs. Later pairs win on duplicate keys. Validates once.
+ */
+export function metadataFromAssignments(rawPairs: string[]): ValidateSidequestMetadataResult {
+  if (rawPairs.length === 0) {
+    return { ok: true, metadata: undefined };
+  }
+  const bag: SidequestMetadata = {};
+  for (const raw of rawPairs) {
+    const { key, value } = parseMetadataAssignment(raw);
+    bag[key] = value;
+  }
+  return validateSidequestMetadata(bag);
+}
+
+/** Read path: missing field is an empty bag. Never throws on absence. */
+export function readSidequestMetadata(entry: { metadata?: SidequestMetadata } | null | undefined): SidequestMetadata {
+  if (!entry || entry.metadata === undefined || entry.metadata === null) {
+    return {};
+  }
+  if (typeof entry.metadata !== "object" || Array.isArray(entry.metadata)) {
+    return {};
+  }
+  const out: SidequestMetadata = {};
+  for (const [key, value] of Object.entries(entry.metadata)) {
+    if (typeof key === "string" && typeof value === "string") {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/** Write path: omit empty bags so the registry stays tidy. */
+export function metadataFieldForWrite(metadata: SidequestMetadata | undefined): SidequestMetadata | undefined {
+  if (!metadata || Object.keys(metadata).length === 0) {
+    return undefined;
+  }
+  return metadata;
+}

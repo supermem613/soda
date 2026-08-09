@@ -11,6 +11,7 @@ import { readStreams, currentStream, mutateStreams, recordTipHistory, reviewRef 
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { migrateRepoSidequests } from "../sidequest/migrate.js";
 import { runSidequestSetup, runSidequestCheck, planSidequestCheck, type SetupMode, type SetupOutcome } from "../sidequest/setup.js";
+import { metadataFieldForWrite, metadataFromAssignments } from "../sidequest/metadata.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { assertSidequestsEnabledForRepo, sidequestsEnabledForRepo } from "../sidequest/policy.js";
 import { readConflicts } from "../workspace/conflicts.js";
@@ -66,12 +67,15 @@ export function registerSidequest(globals: SdGlobalOpts) {
   return async (
     op: string | undefined,
     name: string | undefined,
-    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[]; fromStream?: string; description?: string; abandoned?: boolean },
+    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[]; fromStream?: string; description?: string; abandoned?: boolean; metadata?: string[] },
   ) => {
     const verb = op ?? "";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
     const all = Boolean(cmdOpts.all) || parseAllFromArgv(process.argv);
     const sparsePathsOpt = verb === "start" ? (cmdOpts.sparse ?? parseSparsePathsFromArgv(process.argv)) : undefined;
+    const metadataPairsOpt = verb === "start"
+      ? [...(cmdOpts.metadata ?? []), ...parseMetadataPairsFromArgv(process.argv)]
+      : undefined;
     if (verb === "") {
       const io = globals.host ?? productionHost;
       io.out(
@@ -96,7 +100,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         await migrateRepoSidequests(ctx.repoRoot, ctx.workspaceDir, ctx.homeDir);
         if (verb === "start") {
           requireName(verb, name);
-          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePathsOpt, cmdOpts.fromStream);
+          return startSidequest(ctx, name!, cmdOpts.root, cmdOpts.setup, owner, sparsePathsOpt, cmdOpts.fromStream, metadataPairsOpt);
         }
         if (verb === "finish") {
           return finishSidequest(ctx, name, Boolean(cmdOpts.dryRun), Boolean(cmdOpts.force), owner, all, cmdOpts.description);
@@ -269,6 +273,26 @@ function parseSparsePathsFromArgv(argv: string[]): string[] | undefined {
   return paths.length > 0 ? paths : undefined;
 }
 
+/** Collect repeatable `--metadata key=value` / `--metadata=key=value` tokens. */
+function parseMetadataPairsFromArgv(argv: string[]): string[] {
+  const pairs: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--metadata") {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        pairs.push(next);
+        i += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith("--metadata=")) {
+      pairs.push(arg.slice("--metadata=".length));
+    }
+  }
+  return pairs;
+}
+
 function validateSparsePaths(repoRoot: string, sparsePaths: string[] | undefined): void {
   if (!sparsePaths || sparsePaths.length === 0) {
     return;
@@ -390,6 +414,7 @@ async function startSidequest(
   owner?: string,
   sparseOpt?: string[],
   fromStreamOpt?: string,
+  metadataPairs?: string[],
 ): Promise<ResultSet> {
   // Reclaim any orphaned husk this repo left behind before minting new work.
   // Best-effort and registry-scoped: a still-pinned husk must never fail start.
@@ -520,6 +545,25 @@ async function startSidequest(
   }
   const wtName = worktreeName(sqPath);
   const createdAt = new Date().toISOString();
+  let startMetadata: SidequestEntry["metadata"];
+  if (metadataPairs && metadataPairs.length > 0) {
+    let validated;
+    try {
+      validated = metadataFromAssignments(metadataPairs);
+    } catch (err) {
+      throw new SodaError({
+        sdMessage: `soda: ${(err as Error).message}`,
+        hint: "Pass --metadata key=value (repeatable).",
+      });
+    }
+    if (!validated.ok) {
+      throw new SodaError({
+        sdMessage: `soda: ${validated.reason}.`,
+        hint: "Shrink or drop metadata pairs and retry start.",
+      });
+    }
+    startMetadata = metadataFieldForWrite(validated.metadata);
+  }
 
   await mutateStreams(ctx.workspaceDir, (s) => {
     if (!fromStreamOpt && !s.streams[name]) {
@@ -541,6 +585,7 @@ async function startSidequest(
     originRef,
     baseSha,
     ...(owner !== undefined ? { owner } : {}),
+    ...(startMetadata !== undefined ? { metadata: startMetadata } : {}),
     state: sidequestState,
     createdAt,
   };

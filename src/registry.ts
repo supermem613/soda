@@ -496,6 +496,7 @@ const rawCommandSpecs: RawCommandSpec[] = [
       flags: [
         { name: "--root", type: "string", summary: "Directory to create the sidequest worktree under (default: config sidequest.root, else the global ~/.sd/sidequests dir)." },
         { name: "--owner", type: "string", summary: "Start: assign an owner id to the sidequest. List: filter sidequests by owner. Abandon/Finish: target only sidequests owned by this id." },
+        { name: "--metadata", type: "string", value: "<key=value>", summary: "Start: set an opaque string metadata pair (repeatable). soda stores and bounds pairs only; it does not interpret keys." },
         { name: "--setup", type: "string", summary: "Start: dependency bootstrap mode (auto|install|off); default from config sidequest.setup." },
         { name: "--from-stream", type: "string", summary: "Start: create the sidequest from an existing PR-bound stream instead of forking a new child stream." },
         { name: "--sparse", type: "string", value: "<paths...>", summary: "Start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse." },
