@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,16 +13,34 @@ function repositoryRoot(): string {
     : current;
 }
 
+function endsWithContract(file: unknown, suffixWithoutExt: string): boolean {
+  const normalized = String(file).replace(/\\/g, "/");
+  return normalized.endsWith(`${suffixWithoutExt}.ts`) || normalized.endsWith(`${suffixWithoutExt}.js`);
+}
+
 describe("descendant Git accounting", () => {
   it("runner reports descendant git from child sd contracts", async () => {
     const reportDir = await mkdtemp(path.join(tmpdir(), "soda-descendant-accounting-"));
     const reportPath = path.join(reportDir, "runner-report.json");
     const root = repositoryRoot();
-
-    try {
-      const result = await runChild(
-        process.execPath,
-        [
+    // Prefer the precompiled runner when the outer suite already emitted it.
+    // That matches CI and avoids depending on worker tsx loading for nested source.
+    const compiledRunner = path.join(root, "test-results", "compiled", "test", "run.mjs");
+    const usePrecompiled = existsSync(compiledRunner);
+    const runnerArgs = usePrecompiled
+      ? [
+          compiledRunner,
+          "--precompiled",
+          "--mode",
+          "prod",
+          "--concurrency",
+          "1",
+          "--report",
+          reportPath,
+          "test/contracts/git/init-non-empty-dir-contract.test.js",
+          "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.js",
+        ]
+      : [
           path.join(root, "test", "run.mjs"),
           "--mode",
           "prod",
@@ -31,7 +50,12 @@ describe("descendant Git accounting", () => {
           reportPath,
           "test/contracts/git/init-non-empty-dir-contract.test.ts",
           "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
-        ],
+        ];
+
+    try {
+      const result = await runChild(
+        process.execPath,
+        runnerArgs,
         root,
       );
       assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -44,10 +68,10 @@ describe("descendant Git accounting", () => {
         }>;
       };
       const contract = report.files?.find((entry) =>
-        String(entry.file).replace(/\\/g, "/").endsWith("test/contracts/git/init-non-empty-dir-contract.test.ts"),
+        endsWithContract(entry.file, "test/contracts/git/init-non-empty-dir-contract.test"),
       );
       const vdiffContract = report.files?.find((entry) =>
-        String(entry.file).replace(/\\/g, "/").endsWith("test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts"),
+        endsWithContract(entry.file, "test/contracts/vdiff/vdiff-nonblocking-subprocess.test"),
       );
       assert.ok(contract, "nested contract report should include the init-non-empty-dir contract");
       assert.ok(

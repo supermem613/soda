@@ -576,12 +576,12 @@ function runFileInProcess(file, opts, env) {
       ...process.env,
       ...env,
       [DESCENDANT_GIT_TRACE_ENV]: tracePath,
-      NODE_OPTIONS: [
-        process.env.NODE_OPTIONS,
-        opts.precompiled ? null : "--import",
-        opts.precompiled ? null : resolveTsxLoaderUrl(),
-      ].filter(Boolean).join(" "),
     };
+    // NODE_OPTIONS --import is not reliable for eval workers on Node 22 Windows.
+    // Pass the loader on execArgv so source fixtures always get tsx transforms.
+    const workerExecArgv = opts.precompiled
+      ? [...process.execArgv]
+      : [...process.execArgv.filter((arg) => arg !== "--import" && !/tsx[/\\]dist[/\\]loader\.mjs$/i.test(arg)), "--import", resolveTsxLoaderUrl()];
     const worker = new Worker(
       String.raw`
 import { parentPort, workerData } from "node:worker_threads";
@@ -735,6 +735,7 @@ reporter.on("end", () => {
         eval: true,
         type: "module",
         env: workerEnv,
+        execArgv: workerExecArgv,
         workerData: {
           cwd: process.cwd(),
           file,

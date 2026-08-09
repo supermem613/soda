@@ -24,17 +24,19 @@ describe("nested source-runner TypeScript load path", () => {
     );
   });
 
-  it("pins the runner worker tsx loader to an absolute file URL", () => {
+  it("pins the runner worker tsx loader to an absolute file URL on execArgv", () => {
     const runnerSource = readFileSync(runnerPath, "utf8");
     assert.match(runnerSource, /function resolveTsxLoaderUrl\s*\(/);
     assert.match(
       runnerSource,
       /join\(cursor, ["']node_modules["'], ["']tsx["'], ["']dist["'], ["']loader\.mjs["']\)/,
     );
+    assert.match(runnerSource, /execArgv:\s*workerExecArgv/);
+    assert.match(runnerSource, /"--import",\s*resolveTsxLoaderUrl\(\)/);
     assert.doesNotMatch(
       runnerSource,
-      /NODE_OPTIONS:[\s\S]{0,200}opts\.precompiled \? null : ["']tsx["']/,
-      "worker NODE_OPTIONS must not rely on bare tsx resolution",
+      /NODE_OPTIONS:[\s\S]{0,220}resolveTsxLoaderUrl/,
+      "worker must not depend on NODE_OPTIONS for the tsx loader",
     );
 
     assert.equal(existsSync(tsxLoaderPath), true, `missing tsx loader at ${tsxLoaderPath}`);
