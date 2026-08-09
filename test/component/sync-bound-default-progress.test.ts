@@ -58,4 +58,30 @@ describe("bound default-stream sync progress", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("emits stderr status while fetching on bound default pull", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "base\n", "seed"]] });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-bound-pull-progress-")));
+    try {
+      const remote = path.join(tmp, "remote.git");
+      assert.equal(repo.runGit(["init", "--bare", "-b", "main", remote]).status, 0, "bare remote");
+      repo.runGit(["remote", "remove", "origin"]);
+      assert.equal(repo.runGit(["remote", "add", "origin", remote]).status, 0, "add origin");
+      assert.equal(repo.runGit(["push", "-q", "origin", "main"]).status, 0, "seed push");
+
+      assert.equal((await repo.runSdRaw(["opened"])).status, 0, "initialize workspace");
+      writeDefaultBinding(repo, "origin", "main");
+
+      const pull = await repo.runSdRaw(["pull"]);
+      assert.equal(pull.status, 0, `sd pull must succeed: ${pull.stderr || pull.stdout}`);
+      assert.match(
+        pull.stderr,
+        /sd pull .*fetching origin\/main/,
+        `bound default-stream pull must emit fetch progress on stderr; got ${JSON.stringify(pull.stderr)}`,
+      );
+    } finally {
+      repo.destroy();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

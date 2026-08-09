@@ -3,7 +3,8 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readHeadDirect } from "../git/head.js";
-import { pushFfAsync, pushForceWithLeaseAsync, pushFailedMessage, fetchUpstream } from "../git/divergence.js";
+import { pushFfAsync, pushForceWithLeaseAsync, pushFailedMessage, fetchUpstream,
+  fetchUpstreamAsync } from "../git/divergence.js";
 import { productionHost } from "../platform/host.js";
 import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
 import { readStreams, currentStream, mutateStreams, updateStreamPrBinding } from "../workspace/streams.js";
@@ -223,7 +224,7 @@ export async function publishStream(
   });
   try {
     renderer.emit({ command: "push", phase: "fetch", message: `fetching ${remote}/${target}`, attempt: 1 });
-    const fr = fetchUpstream(remote, target, ctx.repoRoot);
+    const fr = await fetchUpstreamAsync(remote, target, ctx.repoRoot);
     if (fr.kind === "fatal") {
       throw new SodaError({
         sdMessage: `soda: sd push: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
