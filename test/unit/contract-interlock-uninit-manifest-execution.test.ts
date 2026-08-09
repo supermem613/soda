@@ -7,10 +7,13 @@ import {
   type ContractManifest,
   type ContractManifestContract,
 } from "../contracts/dsl/manifest.js";
-import type {
-  GitCardRunContext,
-  GitManifestHandlersFactory,
-} from "../contracts/git/harness.js";
+
+// Local stubs only — unit tests must not import the contract harness module.
+type GitCardRunContext = object;
+type GitManifestHandlersFactory = (
+  ctx: GitCardRunContext,
+  commands: unknown[],
+) => Record<string, unknown>;
 
 type StepExpectation = {
   id: string;
