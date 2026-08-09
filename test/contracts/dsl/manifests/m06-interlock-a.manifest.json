@@ -1,0 +1,1586 @@
+{
+  "schemaVersion": 1,
+  "contracts": [
+    {
+      "id": "interlock-coexistence-prior-hook",
+      "source": {
+        "file": "test/contracts/git/interlock-coexistence-contract.test.ts",
+        "test": "runs a coexistence prior-hook card against the runner-selected production backend"
+      },
+      "steps": [
+        {
+          "id": "coexistence-harness-init",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/harness.ts",
+            "line": 140,
+            "evidence": "requireGitBackend().init?.(repoRoot, { cwd: repoRoot })"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "init"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [],
+          "obligations": [
+            "coexistence-repository-initialized"
+          ]
+        },
+        {
+          "id": "coexistence-config-user-name",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 9,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"])"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [],
+          "obligations": [
+            "coexistence-user-name-configured"
+          ]
+        },
+        {
+          "id": "coexistence-config-user-email",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 11,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"])"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "coexistence-config-user-name"
+          ],
+          "obligations": [
+            "coexistence-user-email-configured"
+          ]
+        },
+        {
+          "id": "coexistence-create-hooks-directory",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 149,
+            "evidence": "fs.mkdirSync(hooksDir, { recursive: true })"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "custom-hooks"
+            },
+            {
+              "name": "recursive",
+              "role": "incidental",
+              "value": true
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "coexistence-config-user-email"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "coexistence-write-prior-hook",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 151,
+            "evidence": "fs.writeFileSync(hookPath, prior hook script, \"utf8\")"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "custom-hooks/pre-commit"
+            },
+            {
+              "name": "content",
+              "role": "semantic",
+              "value": "#!/bin/sh\nrepo_root=$(git rev-parse --show-toplevel)\nprintf 'ran\\n' >> \"$repo_root/.hook-marker\"\nexit 0\n"
+            },
+            {
+              "name": "encoding",
+              "role": "incidental",
+              "value": "utf8"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "coexistence-create-hooks-directory"
+          ],
+          "obligations": [
+            "coexistence-prior-hook-created"
+          ]
+        },
+        {
+          "id": "coexistence-enable-prior-hook",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 156,
+            "evidence": "fs.chmodSync(hookPath, 0o755)"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "custom-hooks/pre-commit"
+            },
+            {
+              "name": "mode",
+              "role": "semantic",
+              "value": "755"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "coexistence-write-prior-hook"
+          ],
+          "obligations": [
+            "coexistence-prior-hook-executable"
+          ]
+        },
+        {
+          "id": "coexistence-configure-hooks-path",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 159,
+            "evidence": "ctx.runUserCommand([\"config\", \"core.hooksPath\", hooksDir])"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "config",
+                "core.hooksPath",
+                "custom-hooks"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "core.hooksPath"
+          ],
+          "dependsOn": [
+            "coexistence-enable-prior-hook"
+          ],
+          "obligations": [
+            "coexistence-custom-hooks-path-configured"
+          ]
+        },
+        {
+          "id": "coexistence-install-interlock",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 164,
+            "evidence": "installGitInterlock(ctx.repoRoot, { adoptPriorHooks: true })"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "repoRoot",
+              "role": "generated",
+              "value": "repoRoot"
+            },
+            {
+              "name": "adoptPriorHooks",
+              "role": "semantic",
+              "value": true
+            }
+          ],
+          "facets": [
+            "git-interlock",
+            "prior-hook-adoption",
+            "core.hooksPath"
+          ],
+          "dependsOn": [
+            "coexistence-configure-hooks-path"
+          ],
+          "obligations": [
+            "coexistence-interlock-installed"
+          ]
+        },
+        {
+          "id": "coexistence-raw-user-commit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 167,
+            "evidence": "{ args: [\"commit\", \"--allow-empty\", \"-m\", \"raw commit\"], expectStatus: 1, user: true }"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "--allow-empty",
+                "-m",
+                "raw commit"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 1
+            }
+          ],
+          "facets": [
+            "raw-user-git",
+            "configured-hooks-path"
+          ],
+          "dependsOn": [
+            "coexistence-install-interlock"
+          ],
+          "obligations": [
+            "coexistence-raw-commit-blocked"
+          ]
+        },
+        {
+          "id": "coexistence-trusted-product-commit",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 168,
+            "evidence": "{ args: [\"commit\", \"--allow-empty\", \"-m\", \"trusted commit\"], expectStatus: 0 }"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "--allow-empty",
+                "-m",
+                "trusted commit"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "trusted-product-git"
+          ],
+          "dependsOn": [
+            "coexistence-raw-user-commit"
+          ],
+          "obligations": [
+            "coexistence-trusted-commit-allowed"
+          ]
+        },
+        {
+          "id": "coexistence-prior-hook-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 173,
+            "evidence": "assert.equal(fs.existsSync(markerPath), true) and assert.equal(fs.readFileSync(markerPath, \"utf8\"), \"ran\\n\")"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "markerPath",
+              "role": "semantic",
+              "value": ".hook-marker"
+            },
+            {
+              "name": "content",
+              "role": "semantic",
+              "value": "ran\n"
+            }
+          ],
+          "facets": [
+            "captured-prior-hook-executed",
+            "trusted-commit-only"
+          ],
+          "dependsOn": [
+            "coexistence-trusted-product-commit"
+          ],
+          "obligations": [
+            "coexistence-prior-hook-ran",
+            "coexistence-prior-hook-ran-once"
+          ]
+        },
+        {
+          "id": "coexistence-command-count-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-coexistence-contract.test.ts",
+            "line": 10,
+            "evidence": "assert.equal(result.commands.length, 2, \"the coexistence card should run the blocked and trusted commit commands\")"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "commandCount",
+              "role": "semantic",
+              "value": 2
+            }
+          ],
+          "facets": [
+            "blocked-and-trusted-commands"
+          ],
+          "dependsOn": [
+            "coexistence-trusted-product-commit"
+          ],
+          "obligations": [
+            "coexistence-two-commit-commands"
+          ]
+        },
+        {
+          "id": "coexistence-blocked-status-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-coexistence-contract.test.ts",
+            "line": 11,
+            "evidence": "assert.equal(result.commands[0].status, 1, \"the coexistence card should observe the blocked raw user commit\")"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "commandIndex",
+              "role": "incidental",
+              "value": 0
+            },
+            {
+              "name": "status",
+              "role": "semantic",
+              "value": 1
+            }
+          ],
+          "facets": [
+            "raw-user-commit-blocked"
+          ],
+          "dependsOn": [
+            "coexistence-command-count-observation"
+          ],
+          "obligations": [
+            "coexistence-observed-blocked-status"
+          ]
+        },
+        {
+          "id": "coexistence-trusted-status-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-coexistence-contract.test.ts",
+            "line": 12,
+            "evidence": "assert.equal(result.commands[1].status, 0, \"the coexistence card should allow the trusted commit to proceed\")"
+          },
+          "fixtureId": "coexistence-prior-hook-is-preserved",
+          "parameters": [
+            {
+              "name": "commandIndex",
+              "role": "incidental",
+              "value": 1
+            },
+            {
+              "name": "status",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "trusted-commit-allowed"
+          ],
+          "dependsOn": [
+            "coexistence-command-count-observation"
+          ],
+          "obligations": [
+            "coexistence-observed-trusted-status"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "interlock-hook-path",
+      "source": {
+        "file": "test/contracts/git/interlock-hook-path-contract.test.ts",
+        "test": "runs a user-git hook-path card against the runner-selected production backend"
+      },
+      "steps": [
+        {
+          "id": "hook-path-harness-init",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/harness.ts",
+            "line": 140,
+            "evidence": "requireGitBackend().init?.(repoRoot, { cwd: repoRoot })"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "init"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [],
+          "obligations": [
+            "hook-path-repository-initialized"
+          ]
+        },
+        {
+          "id": "hook-path-write-initial-file",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 113,
+            "evidence": "ctx.writeFile(\"hello.txt\", \"hello\\n\")"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "hello\n"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "hook-path-harness-init"
+          ],
+          "obligations": [
+            "hook-path-initial-file-created"
+          ]
+        },
+        {
+          "id": "hook-path-user-config-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 114,
+            "evidence": "ctx.runUserCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"])"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "asserted-user-git"
+          ],
+          "dependsOn": [
+            "hook-path-write-initial-file"
+          ],
+          "obligations": [
+            "hook-path-user-name-configured"
+          ]
+        },
+        {
+          "id": "hook-path-user-config-email",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 115,
+            "evidence": "ctx.runUserCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"])"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "asserted-user-git"
+          ],
+          "dependsOn": [
+            "hook-path-user-config-name"
+          ],
+          "obligations": [
+            "hook-path-user-email-configured"
+          ]
+        },
+        {
+          "id": "hook-path-user-stage-initial-file",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 116,
+            "evidence": "ctx.runUserCommand([\"add\", \"hello.txt\"])"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "add",
+                "hello.txt"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "asserted-user-git"
+          ],
+          "dependsOn": [
+            "hook-path-user-config-email"
+          ],
+          "obligations": [
+            "hook-path-initial-file-staged"
+          ]
+        },
+        {
+          "id": "hook-path-user-initial-commit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 117,
+            "evidence": "ctx.runUserCommand([\"commit\", \"-m\", \"initial\"])"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-m",
+                "initial"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "asserted-user-git"
+          ],
+          "dependsOn": [
+            "hook-path-user-stage-initial-file"
+          ],
+          "obligations": [
+            "hook-path-initial-commit-succeeds"
+          ]
+        },
+        {
+          "id": "hook-path-create-hooks-directory",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 120,
+            "evidence": "fs.mkdirSync(hooksDir, { recursive: true })"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "custom-hooks"
+            },
+            {
+              "name": "recursive",
+              "role": "incidental",
+              "value": true
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "hook-path-user-initial-commit"
+          ],
+          "obligations": []
+        },
+        {
+          "id": "hook-path-write-blocking-hook",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 122,
+            "evidence": "fs.writeFileSync(hookPath, \"#!/bin/sh\\nexit 1\\n\", \"utf8\")"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "custom-hooks/pre-commit"
+            },
+            {
+              "name": "content",
+              "role": "semantic",
+              "value": "#!/bin/sh\nexit 1\n"
+            },
+            {
+              "name": "encoding",
+              "role": "incidental",
+              "value": "utf8"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "hook-path-create-hooks-directory"
+          ],
+          "obligations": [
+            "hook-path-blocking-hook-created"
+          ]
+        },
+        {
+          "id": "hook-path-enable-blocking-hook",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 123,
+            "evidence": "fs.chmodSync(hookPath, 0o755)"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "custom-hooks/pre-commit"
+            },
+            {
+              "name": "mode",
+              "role": "semantic",
+              "value": "755"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "hook-path-write-blocking-hook"
+          ],
+          "obligations": [
+            "hook-path-blocking-hook-executable"
+          ]
+        },
+        {
+          "id": "hook-path-configure-hooks-path",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 126,
+            "evidence": "ctx.runUserCommand([\"config\", \"core.hooksPath\", hooksDir])"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "config",
+                "core.hooksPath",
+                "custom-hooks"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "asserted-user-git",
+            "core.hooksPath"
+          ],
+          "dependsOn": [
+            "hook-path-enable-blocking-hook"
+          ],
+          "obligations": [
+            "hook-path-custom-hooks-path-configured"
+          ]
+        },
+        {
+          "id": "hook-path-write-modified-file",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 129,
+            "evidence": "ctx.writeFile(\"hello.txt\", \"hello again\\n\")"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "hello again\n"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "hook-path-configure-hooks-path"
+          ],
+          "obligations": [
+            "hook-path-file-modified"
+          ]
+        },
+        {
+          "id": "hook-path-blocked-user-commit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 132,
+            "evidence": "{ args: [\"commit\", \"-m\", \"blocked\"], expectStatus: 1, user: true }"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "commit",
+                "-m",
+                "blocked"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 1
+            }
+          ],
+          "facets": [
+            "raw-user-git",
+            "configured-hooks-path"
+          ],
+          "dependsOn": [
+            "hook-path-write-modified-file"
+          ],
+          "obligations": [
+            "hook-path-user-commit-blocked"
+          ]
+        },
+        {
+          "id": "hook-path-trusted-product-commit",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 133,
+            "evidence": "{ args: [\"commit\", \"--allow-empty\", \"-m\", \"trusted\"], expectStatus: 0 }"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "--allow-empty",
+                "-m",
+                "trusted"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "trusted-product-git"
+          ],
+          "dependsOn": [
+            "hook-path-blocked-user-commit"
+          ],
+          "obligations": [
+            "hook-path-trusted-commit-allowed"
+          ]
+        },
+        {
+          "id": "hook-path-preservation-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 138,
+            "evidence": "ctx.runUserCommand([\"config\", \"--get\", \"core.hooksPath\"]) and asserted normalized output"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "config",
+                "--get",
+                "asserted-user-git",
+                "core.hooksPath"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            },
+            {
+              "name": "expectedPath",
+              "role": "semantic",
+              "value": "custom-hooks"
+            }
+          ],
+          "facets": [
+            "core.hooksPath-preserved"
+          ],
+          "dependsOn": [
+            "hook-path-trusted-product-commit"
+          ],
+          "obligations": [
+            "hook-path-configured-path-preserved"
+          ]
+        },
+        {
+          "id": "hook-path-command-count-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-hook-path-contract.test.ts",
+            "line": 10,
+            "evidence": "assert.equal(result.commands.length, 2, \"the hook-path card should run the blocked and trusted commit commands\")"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "commandCount",
+              "role": "semantic",
+              "value": 2
+            }
+          ],
+          "facets": [
+            "blocked-and-trusted-commands"
+          ],
+          "dependsOn": [
+            "hook-path-trusted-product-commit"
+          ],
+          "obligations": [
+            "hook-path-two-commit-commands"
+          ]
+        },
+        {
+          "id": "hook-path-blocked-status-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-hook-path-contract.test.ts",
+            "line": 11,
+            "evidence": "assert.equal(result.commands[0].status, 1, \"the hook-path card should observe the blocked user git commit\")"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "commandIndex",
+              "role": "incidental",
+              "value": 0
+            },
+            {
+              "name": "status",
+              "role": "semantic",
+              "value": 1
+            }
+          ],
+          "facets": [
+            "user-commit-blocked"
+          ],
+          "dependsOn": [
+            "hook-path-command-count-observation"
+          ],
+          "obligations": [
+            "hook-path-observed-blocked-status"
+          ]
+        },
+        {
+          "id": "hook-path-trusted-status-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-hook-path-contract.test.ts",
+            "line": 12,
+            "evidence": "assert.equal(result.commands[1].status, 0, \"the hook-path card should allow the trusted commit to proceed\")"
+          },
+          "fixtureId": "user-git-hook-path-is-honored",
+          "parameters": [
+            {
+              "name": "commandIndex",
+              "role": "incidental",
+              "value": 1
+            },
+            {
+              "name": "status",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "trusted-commit-allowed"
+          ],
+          "dependsOn": [
+            "hook-path-command-count-observation"
+          ],
+          "obligations": [
+            "hook-path-observed-trusted-status"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "interlock-pre-commit",
+      "source": {
+        "file": "test/contracts/git/interlock-pre-commit-contract.test.ts",
+        "test": "runs a pre-commit hook card"
+      },
+      "steps": [
+        {
+            "id": "pre-commit-harness-init",
+            "category": "setup",
+            "source": {
+              "file": "test/contracts/git/harness.ts",
+              "line": 140,
+              "evidence": "requireGitBackend().init?.(repoRoot, { cwd: repoRoot })"
+            },
+            "fixtureId": "pre-commit-hook",
+            "parameters": [
+              {
+                "name": "args",
+                "role": "incidental",
+                "value": [
+                  "init"
+                ]
+              },
+              {
+                "name": "expectedStatus",
+                "role": "incidental",
+                "value": 0
+              }
+            ],
+            "facets": [],
+            "dependsOn": [],
+            "obligations": [
+              "pre-commit-repository-initialized"
+            ]
+          },
+          {
+            "id": "pre-commit-config-user-name",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 9,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"])"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "pre-commit-harness-init"
+          ],
+          "obligations": [
+            "pre-commit-user-name-configured"
+          ]
+        },
+        {
+          "id": "pre-commit-config-user-email",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 11,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"])"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "pre-commit-config-user-name"
+          ],
+          "obligations": [
+            "pre-commit-user-email-configured"
+          ]
+        },
+        {
+          "id": "pre-commit-write-initial-file",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 27,
+            "evidence": "ctx.writeFile(\"hello.txt\", \"hello\\n\")"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "hello\n"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "pre-commit-config-user-email"
+          ],
+          "obligations": [
+            "pre-commit-initial-file-created"
+          ]
+        },
+        {
+          "id": "pre-commit-stage-initial-file",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 28,
+            "evidence": "ctx.runCommand([\"add\", \"hello.txt\"])"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "add",
+                "hello.txt"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "pre-commit-write-initial-file"
+          ],
+          "obligations": [
+            "pre-commit-initial-file-staged"
+          ]
+        },
+        {
+          "id": "pre-commit-create-initial-commit",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 29,
+            "evidence": "ctx.runCommand([\"commit\", \"-m\", \"initial\"])"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "commit",
+                "-m",
+                "initial"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "incidental",
+              "value": 0
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "pre-commit-stage-initial-file"
+          ],
+          "obligations": [
+            "pre-commit-initial-commit-created"
+          ]
+        },
+        {
+          "id": "pre-commit-capture-initial-head",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 30,
+            "evidence": "const initialHead = ctx.runCommand([\"rev-parse\", \"HEAD\"]) and assert.equal(initialHead.status, 0)"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            },
+            {
+              "name": "capturedValue",
+              "role": "semantic",
+              "value": "initialHead"
+            }
+          ],
+          "facets": [
+            "baseline-head"
+          ],
+          "dependsOn": [
+            "pre-commit-create-initial-commit"
+          ],
+          "obligations": [
+            "pre-commit-initial-head-resolves"
+          ]
+        },
+        {
+          "id": "pre-commit-write-blocking-hook",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 34,
+            "evidence": "ctx.writeFile(\".git/hooks/pre-commit\", \"#!/bin/sh\\nexit 1\\n\")"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": ".git/hooks/pre-commit"
+            },
+            {
+              "name": "content",
+              "role": "semantic",
+              "value": "#!/bin/sh\nexit 1\n"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "pre-commit-capture-initial-head"
+          ],
+          "obligations": [
+            "pre-commit-blocking-hook-created"
+          ]
+        },
+        {
+          "id": "pre-commit-enable-blocking-hook",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 35,
+            "evidence": "fs.chmodSync(path.join(ctx.repoRoot, \".git\", \"hooks\", \"pre-commit\"), 0o755)"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": ".git/hooks/pre-commit"
+            },
+            {
+              "name": "mode",
+              "role": "semantic",
+              "value": "755"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "pre-commit-write-blocking-hook"
+          ],
+          "obligations": [
+            "pre-commit-blocking-hook-executable"
+          ]
+        },
+        {
+          "id": "pre-commit-write-modified-file",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 36,
+            "evidence": "ctx.writeFile(\"hello.txt\", \"hello again\\n\")"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "hello.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "hello again\n"
+            }
+          ],
+          "facets": [],
+          "dependsOn": [
+            "pre-commit-enable-blocking-hook"
+          ],
+          "obligations": [
+            "pre-commit-modified-file-created"
+          ]
+        },
+        {
+          "id": "pre-commit-product-stage-modified-file",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 39,
+            "evidence": "{ args: [\"add\", \"hello.txt\"], expectStatus: 0 }"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "add",
+                "hello.txt"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "product-git"
+          ],
+          "dependsOn": [
+            "pre-commit-write-modified-file"
+          ],
+          "obligations": [
+            "pre-commit-modified-file-staged"
+          ]
+        },
+        {
+          "id": "pre-commit-blocked-user-commit",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 40,
+            "evidence": "{ args: [\"commit\", \"-m\", \"blocked\"], expectStatus: 1, user: true }"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "commit",
+                "-m",
+                "blocked"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 1
+            }
+          ],
+          "facets": [
+            "raw-user-git"
+          ],
+          "dependsOn": [
+            "pre-commit-product-stage-modified-file"
+          ],
+          "obligations": [
+            "pre-commit-user-commit-blocked"
+          ]
+        },
+        {
+          "id": "pre-commit-head-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 46,
+            "evidence": "assert.equal(head.stdout.trim(), preCommitBlockedInitialHead, \"the failed commit should not advance HEAD\")"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            },
+            {
+              "name": "expectedValue",
+              "role": "semantic",
+              "value": "initialHead"
+            }
+          ],
+          "facets": [
+            "head-unchanged"
+          ],
+          "dependsOn": [
+            "pre-commit-blocked-user-commit"
+          ],
+          "obligations": [
+            "pre-commit-failed-hook-does-not-advance-head"
+          ]
+        },
+        {
+          "id": "pre-commit-staged-work-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 54,
+            "evidence": "assert.ok(status.stdout.includes(\"hello.txt\"), \"the blocked commit should leave the modified file pending\")"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "status",
+                "--short"
+              ]
+            },
+            {
+              "name": "expectedStatus",
+              "role": "semantic",
+              "value": 0
+            },
+            {
+              "name": "expectedOutput",
+              "role": "semantic",
+              "value": "hello.txt"
+            }
+          ],
+          "facets": [
+            "staged-work-pending"
+          ],
+          "dependsOn": [
+            "pre-commit-head-observation"
+          ],
+          "obligations": [
+            "pre-commit-failed-hook-leaves-work-pending"
+          ]
+        },
+        {
+          "id": "pre-commit-command-count-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-pre-commit-contract.test.ts",
+            "line": 10,
+            "evidence": "assert.equal(result.commands.length, 2, \"the hook card should stage and attempt the blocked commit\")"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "commandCount",
+              "role": "semantic",
+              "value": 2
+            }
+          ],
+          "facets": [
+            "stage-and-blocked-commit"
+          ],
+          "dependsOn": [
+            "pre-commit-blocked-user-commit"
+          ],
+          "obligations": [
+            "pre-commit-two-commands"
+          ]
+        },
+        {
+          "id": "pre-commit-stage-status-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-pre-commit-contract.test.ts",
+            "line": 11,
+            "evidence": "assert.equal(result.commands[0].status, 0, \"the hook card should stage the modified file\")"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "commandIndex",
+              "role": "incidental",
+              "value": 0
+            },
+            {
+              "name": "status",
+              "role": "semantic",
+              "value": 0
+            }
+          ],
+          "facets": [
+            "modified-file-staged"
+          ],
+          "dependsOn": [
+            "pre-commit-command-count-observation"
+          ],
+          "obligations": [
+            "pre-commit-observed-stage-success"
+          ]
+        },
+        {
+          "id": "pre-commit-blocked-status-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/git/interlock-pre-commit-contract.test.ts",
+            "line": 12,
+            "evidence": "assert.equal(result.commands[1].status, 1, \"the hook card should observe the blocked commit\")"
+          },
+          "fixtureId": "pre-commit-hook",
+          "parameters": [
+            {
+              "name": "commandIndex",
+              "role": "incidental",
+              "value": 1
+            },
+            {
+              "name": "status",
+              "role": "semantic",
+              "value": 1
+            }
+          ],
+          "facets": [
+            "blocked-commit"
+          ],
+          "dependsOn": [
+            "pre-commit-command-count-observation"
+          ],
+          "obligations": [
+            "pre-commit-observed-blocked-status"
+          ]
+        }
+      ]
+    }
+  ]
+}

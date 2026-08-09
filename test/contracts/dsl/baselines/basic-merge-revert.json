@@ -1,0 +1,191 @@
+{
+  "testCounts": {
+    "total": 1,
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0
+  },
+  "spawnCounts": {
+    "parent": 11,
+    "descendant": 0
+  },
+  "gitCalls": [
+    {
+      "order": 0,
+      "argv": [
+        "init"
+      ],
+      "stateId": "empty",
+      "outputId": "9f81437fb12a",
+      "key": "b932e7c3aea0",
+      "status": 0,
+      "stdoutBytes": 94,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 1,
+      "argv": [
+        "config",
+        "--local",
+        "user.name",
+        "Contract Card"
+      ],
+      "stateId": "6a9474c036ba",
+      "outputId": "bbe0b447f3ad",
+      "key": "5834dc473651",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 2,
+      "argv": [
+        "config",
+        "--local",
+        "user.email",
+        "contract@example.com"
+      ],
+      "stateId": "5834dc473651",
+      "outputId": "bbe0b447f3ad",
+      "key": "01c6fd1795fc",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 3,
+      "argv": [
+        "add",
+        "base.txt"
+      ],
+      "stateId": "01c6fd1795fc",
+      "outputId": "e0952447e95a",
+      "key": "351f186529b7",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 101,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 4,
+      "argv": [
+        "commit",
+        "-m",
+        "base"
+      ],
+      "stateId": "351f186529b7",
+      "outputId": "7c674653087c",
+      "key": "8927d030f338",
+      "status": 0,
+      "stdoutBytes": 97,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 5,
+      "argv": [
+        "add",
+        "base.txt"
+      ],
+      "stateId": "1c65d57c6aa4",
+      "outputId": "e0952447e95a",
+      "key": "d32e1d96fc35",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 101,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 6,
+      "argv": [
+        "commit",
+        "-m",
+        "feature"
+      ],
+      "stateId": "d32e1d96fc35",
+      "outputId": "8c2c965a78e6",
+      "key": "1c8d4ee6d683",
+      "status": 0,
+      "stdoutBytes": 72,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 7,
+      "argv": [
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD~1",
+        "-p",
+        "HEAD",
+        "-m",
+        "merge"
+      ],
+      "stateId": "1c8d4ee6d683",
+      "outputId": "21ba45656bb3",
+      "key": "cd7f689e125a",
+      "status": 0,
+      "stdoutBytes": 41,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 8,
+      "argv": [
+        "revert",
+        "--no-edit",
+        "<oid>"
+      ],
+      "stateId": "cd7f689e125a",
+      "outputId": "cf9d741ad566",
+      "key": "4e78cf45cc86",
+      "status": 128,
+      "stdoutBytes": 0,
+      "stderrBytes": 115,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 9,
+      "argv": [
+        "rev-parse",
+        "HEAD"
+      ],
+      "stateId": "4e78cf45cc86",
+      "outputId": "21ba45656bb3",
+      "key": "1963d9908915",
+      "status": 0,
+      "stdoutBytes": 41,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 10,
+      "argv": [
+        "status",
+        "--short"
+      ],
+      "stateId": "1963d9908915",
+      "outputId": "bbe0b447f3ad",
+      "key": "607cd870890a",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    }
+  ]
+}

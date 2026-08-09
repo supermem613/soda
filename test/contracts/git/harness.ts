@@ -6,6 +6,8 @@ import type { ProcResult } from "../../../src/platform/proc.js";
 import { requireGitBackend } from "../../../src/platform/proc.js";
 import { removeTempDir } from "../../support/temp.js";
 import { recordWorktreeMutation } from "../../support/testBackend.js";
+import type { ContractManifestContract } from "../dsl/manifest.js";
+import { runManifestContract, type ManifestStepHandlers } from "../dsl/runtime.js";
 
 // This harness is for production-only git card-runner contracts. It exercises
 // the production git backend directly and intentionally avoids the MemoryPal
@@ -21,13 +23,6 @@ export interface GitCardCommandSpec {
 export interface GitCardSideEffectAssertion {
   name: string;
   assert: (ctx: GitCardRunContext) => void | Promise<void>;
-}
-
-export interface GitCardDefinition {
-  name: string;
-  setup?: (ctx: GitCardRunContext) => void | Promise<void>;
-  commands: GitCardCommandSpec[];
-  sideEffects?: GitCardSideEffectAssertion[];
 }
 
 export interface GitCommandResult {
@@ -53,6 +48,18 @@ export interface GitCardRunContext {
 export interface GitCardRunResult {
   cardName: string;
   metadata: GitCardMetadata;
+  commands: GitCommandResult[];
+}
+
+export type GitManifestHandlersFactory = (
+  ctx: GitCardRunContext,
+  commands: GitCommandResult[],
+) => ManifestStepHandlers;
+
+export interface GitManifestRunResult {
+  contractId: string;
+  metadata: GitCardMetadata;
+  completedStepIds: string[];
   commands: GitCommandResult[];
 }
 
@@ -118,13 +125,12 @@ function captureGitVersion(): string {
   return cachedGitVersion;
 }
 
-export async function runGitCard(card: GitCardDefinition): Promise<GitCardRunResult> {
+export async function runGitManifestContract(
+  contract: ContractManifestContract,
+  handlersFactory: GitManifestHandlersFactory,
+): Promise<GitManifestRunResult> {
   const repoRoot = createTempDir("git-card-");
   try {
-    const initResult = requireGitBackend().init?.(repoRoot, { cwd: repoRoot })
-      ?? { status: requireGitBackend().run(["init"], { cwd: repoRoot }).status, stdout: "", stderr: "" };
-    assert.equal(initResult.status, 0, "git init should succeed for contract cards");
-
     const metadata: GitCardMetadata = {
       platform: process.platform,
       get gitVersion() {
@@ -133,26 +139,17 @@ export async function runGitCard(card: GitCardDefinition): Promise<GitCardRunRes
     };
 
     const ctx = createRunContext(repoRoot, metadata);
-    if (card.setup) {
-      await card.setup(ctx);
-    }
-
     const commands: GitCommandResult[] = [];
-    for (const command of card.commands) {
-      const run = command.user ? ctx.runUserCommand : ctx.runCommand;
-      const result = run(command.args, { stdin: command.stdin });
-      commands.push(result);
-      const expectedStatus = command.expectStatus ?? 0;
-      assert.equal(result.status, expectedStatus, `${card.name} command ${command.args.join(" ")} should exit ${expectedStatus}`);
-    }
-
-    for (const sideEffect of card.sideEffects ?? []) {
-      await sideEffect.assert(ctx);
-    }
+    const completedStepIds = await runManifestContract(
+      contract,
+      handlersFactory(ctx, commands),
+      { reviewer: "semantic-review" },
+    );
 
     return {
-      cardName: card.name,
+      contractId: contract.id,
       metadata,
+      completedStepIds,
       commands,
     };
   } finally {

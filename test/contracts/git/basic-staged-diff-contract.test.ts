@@ -1,11 +1,11 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { runGitCard } from "./harness.js";
-import { stagedDiffNamesCard } from "./basic-contract-cards.js";
+import { runGitManifestContract } from "./harness.js";
+import { basicStagedDiffContract, stagedDiffNamesHandlers } from "./basic-contract-cards.js";
 
 describe("git contract cards", () => {
   it("runs a staged-index diff-names card", { concurrency: true }, async () => {
-    const result = await runGitCard(stagedDiffNamesCard);
+    const result = await runGitManifestContract(basicStagedDiffContract, stagedDiffNamesHandlers);
     assert.equal(result.commands.length, 1, "the staged-diff card should run the diff verification command");
     const [diffCommand] = result.commands;
     assert.equal(diffCommand.status, 0, "the staged-diff card should inspect the cached diff");

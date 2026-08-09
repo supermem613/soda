@@ -1,0 +1,546 @@
+{
+  "testCounts": {
+    "total": 28,
+    "passed": 28,
+    "failed": 0,
+    "skipped": 0
+  },
+  "spawnCounts": {
+    "parent": 28,
+    "descendant": 0
+  },
+  "gitCalls": [
+    {
+      "order": 0,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "fede965d044f",
+      "key": "d7ddb3cd676a",
+      "status": 1,
+      "stdoutBytes": 480,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 1,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "c8aa05d44e49",
+      "key": "726048a58d6d",
+      "status": 1,
+      "stdoutBytes": 404,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 2,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "be4d53f4c972",
+      "key": "a89a7e457339",
+      "status": 1,
+      "stdoutBytes": 409,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 3,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "be4d53f4c972",
+      "key": "a89a7e457339",
+      "status": 1,
+      "stdoutBytes": 409,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 4,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "d1377cc08dbd",
+      "key": "894b17ff1436",
+      "status": 1,
+      "stdoutBytes": 402,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 5,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "53669461c609",
+      "key": "2ec23f591133",
+      "status": 1,
+      "stdoutBytes": 412,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 6,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "fe10edaf5de6",
+      "key": "d14f3f90dbb7",
+      "status": 1,
+      "stdoutBytes": 412,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 7,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "f26a50a13d65",
+      "key": "f54821b37f55",
+      "status": 1,
+      "stdoutBytes": 412,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 8,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "89d718a3a074",
+      "key": "79d54d55a3ee",
+      "status": 1,
+      "stdoutBytes": 374,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 9,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "e27d5d526277",
+      "key": "b55dd05ab240",
+      "status": 1,
+      "stdoutBytes": 374,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 10,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "bbe0b447f3ad",
+      "key": "673dd069802b",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 11,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "92d951863c2c",
+      "key": "4b3a54ea2cb6",
+      "status": 1,
+      "stdoutBytes": 500,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 12,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "30aff94b71bc",
+      "key": "1c601dc31998",
+      "status": 1,
+      "stdoutBytes": 393,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 13,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "7f548c783e93",
+      "key": "73e323602bed",
+      "status": 1,
+      "stdoutBytes": 357,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 14,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "e298cf2f3625",
+      "key": "07bcea79eb39",
+      "status": 1,
+      "stdoutBytes": 366,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 15,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "8e6cb8f6d40e",
+      "key": "c217aab45eb9",
+      "status": 1,
+      "stdoutBytes": 365,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 16,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "716a8a8406fe",
+      "key": "f59fd55b7ec3",
+      "status": 1,
+      "stdoutBytes": 377,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 17,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "4d3cf0c6efd1",
+      "key": "c212133c1c35",
+      "status": 1,
+      "stdoutBytes": 479,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 18,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "f0af4f60f7d4",
+      "key": "b50b26843645",
+      "status": 1,
+      "stdoutBytes": 479,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 19,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "8460490ef2a7",
+      "key": "c0f3422b0772",
+      "status": 1,
+      "stdoutBytes": 924,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 20,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "bbe0b447f3ad",
+      "key": "673dd069802b",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 21,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "7f548c783e93",
+      "key": "73e323602bed",
+      "status": 1,
+      "stdoutBytes": 445,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 22,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "7595af18b9e8",
+      "key": "01d6c52fe542",
+      "status": 1,
+      "stdoutBytes": 377,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 23,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "2537f05f3a9c",
+      "key": "b26d4bdb5896",
+      "status": 1,
+      "stdoutBytes": 382,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 24,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "33933ea2ba75",
+      "key": "ff1edbcc2578",
+      "status": 1,
+      "stdoutBytes": 430,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 25,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "9214d7e62b2d",
+      "key": "e0d38dea88df",
+      "status": 1,
+      "stdoutBytes": 838,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 26,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "817faa3a2534",
+      "key": "282cc5064755",
+      "status": 1,
+      "stdoutBytes": 241,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    },
+    {
+      "order": 27,
+      "argv": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--",
+        "<path>",
+        "<path>"
+      ],
+      "stateId": "empty",
+      "outputId": "9e7f490025e0",
+      "key": "f8af9683b06d",
+      "status": 1,
+      "stdoutBytes": 241,
+      "stderrBytes": 0,
+      "origin": "direct",
+      "builder": null
+    }
+  ]
+}

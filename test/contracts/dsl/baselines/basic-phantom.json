@@ -1,0 +1,138 @@
+{
+  "testCounts": {
+    "total": 1,
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0
+  },
+  "spawnCounts": {
+    "parent": 8,
+    "descendant": 0
+  },
+  "gitCalls": [
+    {
+      "order": 0,
+      "argv": [
+        "init"
+      ],
+      "stateId": "empty",
+      "outputId": "9f81437fb12a",
+      "key": "b932e7c3aea0",
+      "status": 0,
+      "stdoutBytes": 94,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 1,
+      "argv": [
+        "config",
+        "--local",
+        "user.name",
+        "Contract Card"
+      ],
+      "stateId": "ed50a6f5962b",
+      "outputId": "bbe0b447f3ad",
+      "key": "f0c570f5cb55",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 2,
+      "argv": [
+        "config",
+        "--local",
+        "user.email",
+        "contract@example.com"
+      ],
+      "stateId": "f0c570f5cb55",
+      "outputId": "bbe0b447f3ad",
+      "key": "2ddf4183a110",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 3,
+      "argv": [
+        "add",
+        "."
+      ],
+      "stateId": "2ddf4183a110",
+      "outputId": "4c18de9e3fa3",
+      "key": "703449a0c8a5",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 312,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 4,
+      "argv": [
+        "commit",
+        "-m",
+        "base"
+      ],
+      "stateId": "703449a0c8a5",
+      "outputId": "bda3c27ad8c2",
+      "key": "13891ce91ccc",
+      "status": 0,
+      "stdoutBytes": 166,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 5,
+      "argv": [
+        "add",
+        "phantom.txt"
+      ],
+      "stateId": "13891ce91ccc",
+      "outputId": "bbe0b447f3ad",
+      "key": "2baf00871123",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 6,
+      "argv": [
+        "status",
+        "--porcelain=v1"
+      ],
+      "stateId": "2baf00871123",
+      "outputId": "ce0442e9edb8",
+      "key": "7e6353daf021",
+      "status": 0,
+      "stdoutBytes": 27,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 7,
+      "argv": [
+        "status",
+        "--porcelain=v1"
+      ],
+      "stateId": "7e6353daf021",
+      "outputId": "ce0442e9edb8",
+      "key": "ea0ba8f1a709",
+      "status": 0,
+      "stdoutBytes": 27,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    }
+  ]
+}

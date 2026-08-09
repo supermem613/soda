@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { recordDirectGitSpawn } from "../../support/testBackend.js";
 
@@ -15,6 +15,8 @@ export interface InteropResult {
 const MAX_BUFFER = 256 * 1024 * 1024;
 const SUPPORT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_ROOT = path.resolve(SUPPORT_DIR, "..", "..", "..");
+const CHILD_GIT_TRACE_ENV = "SODA_TEST_DESCENDANT_GIT_TRACE";
+const CHILD_GIT_TRACE_LOADER = path.join(RUNNER_ROOT, "test", "support", "childGitTraceLoader.mjs");
 let disabledHooksDir: string | null = null;
 
 export function mkTempDir(prefix: string): string {
@@ -44,6 +46,9 @@ function runProcess(tool: string, args: readonly string[], cwd: string, env: Nod
   delete childEnv.NODE_OPTIONS;
   delete childEnv.NODE_TEST_CONTEXT;
   delete childEnv.NODE_TEST_WORKER_ID;
+  if (childEnv[CHILD_GIT_TRACE_ENV]) {
+    childEnv.NODE_OPTIONS = `--import ${pathToFileURL(CHILD_GIT_TRACE_LOADER).href}`;
+  }
   const result = spawnSync(tool, args, {
     cwd,
     encoding: "utf8",

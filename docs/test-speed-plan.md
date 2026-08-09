@@ -19,6 +19,15 @@ Measured 2026-07-31 on a 22-core Windows machine at concurrency 8.
 
 The two lanes are almost perfectly additive: 43s + 88s ≈ 127s observed.
 
+The measured 2026-08-09 post-config-journal PAL result is 809 parent Git spawns,
+27 descendant spawns, 80 tests, 46 files, and zero unrecorded spawns. The prior
+2026-08-07 post-diff-batched state was 869/27/81/47. The combined
+`diff-dir-nested` case in `test/contracts/git/diff-noindex-parity.test.ts` is
+the residual real-Git parity boundary, covering the nested line-count append
+and repeated `util.ts` basenames at multiple target depths. Measurement
+provenance is tracked inline in `test/contracts/ledger.json` and
+`test/perf-budgets.json`, not by a test-results path.
+
 At concurrency 8 the parallel makespan is bounded by `sumDur / 8`, so aggregate
 work is what matters outside explicit production-PAL serial sections. The
 detached-worker `vdiff-nonblocking-subprocess` contract runs without another
@@ -84,20 +93,17 @@ be classed `lean`, while still being among the most expensive in the lane. Git i
 Each item is independent. Take one, prove it, land it, stop.
 
 1. **`reconcile/lifecycle-hook-boundary.test.ts`** — still the largest debt item
-   after its fold. All four arms already ride one fixture and one pull
-   progression, so the next lever is the number of fast-forward pulls, not the
-   assertions.
-2. **`reconcile/lifecycle-hook-config-journal.test.ts`** — only the journalled
-   hook exit code needs real git; move remaining flag/config policy to
-   `test/component/lifecycle-hook-policy.test.ts`.
-3. **`revert/large-blob-restore-contract.test.ts`** — the boundary is the sync
+   after its fold. Journal projection and durable lifecycleHooks residual are
+   already relocated; the next lever is the number of fast-forward pulls, not
+   the assertions.
+2. **`revert/large-blob-restore-contract.test.ts`** — the boundary is the sync
    buffer cap; the restore lifecycle around it is scenario.
-4. **`revert/haverev-recorded-forms.test.ts`** and
+3. **`revert/haverev-recorded-forms.test.ts`** and
    **`revert/apply-revert-haverev.test.ts`** — trim the sd lifecycle driving.
-5. **`revert/case-collision.test.ts`**, **`diff/batched-attribution.test.ts`**,
+4. **`revert/case-collision.test.ts`** and
    **`vdiff/vdiff-nonblocking-subprocess.test.ts`** — smaller; the vdiff one
    likely reclassifies to `boundary` once trimmed.
-6. **The expensive `lean` files** — `materialize/pack-facet-form`,
+5. **The expensive `lean` files** — `materialize/pack-facet-form`,
    `git/sparse-contract`, `doctor/case-collision`,
    `git/basic-conflict-contract`, `materialize/materialize-eol`. None carries a
    waiver, so none was previously visible as work, yet each costs about as much
@@ -135,14 +141,9 @@ switch back needed no new state, a second pull does.
 Look for the same shape elsewhere: **repeated fixture construction across tests
 in one file that observe the same state progression.**
 
-Measured 2026-08-07 on `reconcile/lifecycle-hook-config-journal.test.ts` with
-three interleaved rounds. Baseline elapsed times were **11,628/12,981/9,339ms**
-(median **11,628ms**); candidate elapsed times were **20,613/8,388/8,627ms**
-(median **8,627ms**), a median improvement of **3,001ms / 25.81%**. Spawns
-fell from **36 to 26**; the candidate median duration was **8,623ms** and
-production git time was **7,569ms**. All runs passed. One noisy candidate
-outlier is why the median is authoritative. Hook and journal assertions were
-unchanged.
+Landed 2026-08-09 PAL exit for `reconcile/lifecycle-hook-config-journal.test.ts`:
+component journal projection plus residual on-disk journal lifecycleHooks on the
+boundary contract. The deferred contract file is gone; scenario debt is 6.
 
 Measured 2026-08-07 on `revert/large-blob-restore-contract.test.ts` with three
 interleaved rounds. Setup-only `sd assign`/`sd submit` were replaced with direct Git

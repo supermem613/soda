@@ -1,8 +1,5 @@
 {
   "files": {
-    "test/contracts/diff/batched-attribution.test.ts": [
-      "keeps nested paths, a wide changelist and a large file apart in one batch"
-    ],
     "test/contracts/diff/gitattributes-drivers.test.ts": [
       "applies path-matched funcname and binary rendering attributes",
       "carries the path-matched funcname and binary attributes through soda's own render"
@@ -67,7 +64,7 @@
       "matches git: heading with trailing spaces in a CRLF file",
       "matches git: identical files",
       "matches git: line appended without a trailing newline",
-      "matches git: nested paths under per-target directories",
+      "matches git: nested paths preserve a line-count append and repeated util.ts basenames across target depths",
       "matches git: single line replaced",
       "matches git: trailing newline added",
       "matches git: trailing newline removed",
@@ -99,9 +96,6 @@
     "test/contracts/git/interlock-push-contract.test.ts": [
       "runs a raw user git push card against the runner-selected production backend"
     ],
-    "test/contracts/git/interlock-raw-commit-contract.test.ts": [
-      "runs a raw user git commit card against the runner-selected production backend"
-    ],
     "test/contracts/git/interlock-uninit-contract.test.ts": [
       "runs a raw user git commit after uninit card against the runner-selected production backend"
     ],
@@ -122,7 +116,7 @@
       "runs sparse worktree operations against real git"
     ],
     "test/contracts/materialize/finish-blob-guarantee.test.ts": [
-      "folds the committed tip blob even when the side\u0071uest worktree has spurious EOL drift"
+      "folds the committed tip blob even when the sidequest worktree has spurious EOL drift"
     ],
     "test/contracts/materialize/head-worktree-form.test.ts": [
       "stores LF blobs and smudges them to CRLF checkout form"
@@ -153,9 +147,6 @@
     ],
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": [
       "runs the repo's own post-merge hook exactly once, reports it in JSON, and treats a nonzero exit as a warning"
-    ],
-    "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts": [
-      "runs the hook by default and records it in the journal with its exit code"
     ],
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": [
       "sd pull fast-forwards past an autocrlf phantom the incoming commit also touches"

@@ -1,0 +1,123 @@
+{
+  "testCounts": {
+    "total": 1,
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0
+  },
+  "spawnCounts": {
+    "parent": 7,
+    "descendant": 0
+  },
+  "gitCalls": [
+    {
+      "order": 0,
+      "argv": [
+        "init"
+      ],
+      "stateId": "empty",
+      "outputId": "9f81437fb12a",
+      "key": "b932e7c3aea0",
+      "status": 0,
+      "stdoutBytes": 94,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 1,
+      "argv": [
+        "config",
+        "--local",
+        "user.name",
+        "Contract Card"
+      ],
+      "stateId": "283e797ae76f",
+      "outputId": "bbe0b447f3ad",
+      "key": "2a5fbb33cf5e",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 2,
+      "argv": [
+        "config",
+        "--local",
+        "user.email",
+        "contract@example.com"
+      ],
+      "stateId": "2a5fbb33cf5e",
+      "outputId": "bbe0b447f3ad",
+      "key": "ef1a7a255982",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 3,
+      "argv": [
+        "add",
+        "hello.txt"
+      ],
+      "stateId": "ef1a7a255982",
+      "outputId": "c13f5eafdc53",
+      "key": "2d7fbbbadd47",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 102,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 4,
+      "argv": [
+        "commit",
+        "-m",
+        "baseline"
+      ],
+      "stateId": "2d7fbbbadd47",
+      "outputId": "260771631a8b",
+      "key": "6122d0312225",
+      "status": 0,
+      "stdoutBytes": 103,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 5,
+      "argv": [
+        "status",
+        "--short"
+      ],
+      "stateId": "114babfc07a1",
+      "outputId": "7000bada10ee",
+      "key": "3a39d4cbf048",
+      "status": 0,
+      "stdoutBytes": 13,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 6,
+      "argv": [
+        "status",
+        "--short"
+      ],
+      "stateId": "3a39d4cbf048",
+      "outputId": "7000bada10ee",
+      "key": "f22d0ed59bd3",
+      "status": 0,
+      "stdoutBytes": 13,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    }
+  ]
+}

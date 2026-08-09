@@ -1,0 +1,76 @@
+{
+  "testCounts": {
+    "total": 1,
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0
+  },
+  "spawnCounts": {
+    "parent": 4,
+    "descendant": 0
+  },
+  "gitCalls": [
+    {
+      "order": 0,
+      "argv": [
+        "init"
+      ],
+      "stateId": "empty",
+      "outputId": "9f81437fb12a",
+      "key": "b932e7c3aea0",
+      "status": 0,
+      "stdoutBytes": 94,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 1,
+      "argv": [
+        "hash-object",
+        "-w",
+        "--stdin-paths"
+      ],
+      "stateId": "b932e7c3aea0",
+      "outputId": "84d910bd838d",
+      "key": "7b97e8941c7d",
+      "status": 0,
+      "stdoutBytes": 164,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 2,
+      "argv": [
+        "hash-object",
+        "-w",
+        "--stdin-paths"
+      ],
+      "stateId": "7b97e8941c7d",
+      "outputId": "84d910bd838d",
+      "key": "941a58c2d29d",
+      "status": 0,
+      "stdoutBytes": 164,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 3,
+      "argv": [
+        "hash-object",
+        "-w",
+        "--stdin-paths"
+      ],
+      "stateId": "941a58c2d29d",
+      "outputId": "84d910bd838d",
+      "key": "01b5da420a87",
+      "status": 0,
+      "stdoutBytes": 164,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    }
+  ]
+}

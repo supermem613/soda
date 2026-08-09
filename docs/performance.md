@@ -9,6 +9,19 @@ Large-repo sidequests can be started sparsely to avoid materializing the full wo
 
 ## Coverage classification
 
+### Manifest-executed contracts
+
+The basic Git contract cards execute through `runGitManifestContract` using the
+reviewed manifest ids `basic-minimal`, `basic-blame`, `basic-conflict`,
+`basic-exec-bit`, `basic-merge-revert`, `basic-phantom`, `basic-side-effect`,
+`basic-staged-diff`, and `basic-status-tracked-file`. Each migration is checked
+against its frozen recording with `verify-contract-pilot-parity`. The measured
+post-relocation PAL lane is 809 parent Git spawns, 27 descendant spawns, 80
+tests, 46 files, and zero unrecorded spawns after the lifecycle-hook-config-journal
+exit (prior post-diff-batched state was 869/27/81/47). The measurement
+provenance is tracked inline in `test/contracts/ledger.json` and
+`test/perf-budgets.json`.
+
 Filter-coupled contracts are split rather than deleted. A minimal contract card
 keeps the real-git boundary assertion, and the sd lifecycle moves to a
 MemoryPal component test constructed with
@@ -30,6 +43,10 @@ The current split cases are:
 - `test/contracts/materialize/head-worktree-form.test.ts` keeps the real-git
   clean/smudge inversion card for head materialization bytes; the sd head
   lifecycle now lives in `test/component/head-worktree-form-eol.test.ts`.
+- `test/contracts/git/diff-noindex-parity.test.ts` remains the residual real-Git
+  parity boundary; one combined `diff-dir-nested` case covers nested paths with
+  a line-count-changing append and repeated `util.ts` basenames at multiple
+  target depths using full-output assertions.
 
 ## Coverage status
 
@@ -82,19 +99,23 @@ wall time, because identical full runs on this machine varied by 53 percent. A
 spawn is every git process a test file starts, whether soda asked for it or the
 fixture spawned it directly. The enforced lane ceiling is
 `contracts.laneSpawnBaseline` in `test/perf-budgets.json` plus the sum of every
-`contracts.ceilingRaises` entry. The baseline is currently `884`. It only ever
+`contracts.ceilingRaises` entry. The baseline is currently `850`. It only ever
 ratchets down, and must be re-measured over the whole lane rather than copied,
 because migration slices can land in any order.
 
 That baseline was `683` under the old unit. It moved to 946 on 2026-07-31
 because the counter started seeing fixture-owned git, not because any contract
 grew: 263 real processes per full run had simply been invisible, so the lane was
-under-reported by 38 percent. It then ratcheted down to `914`, and now to `884`,
-as real spawns were removed. Every per-file `spawnWaivers` number was
+under-reported by 38 percent. It then ratcheted down to `914`, `884`, `874`, and
+now `850`, as real spawns were removed. Every per-file `spawnWaivers` number was
 re-measured in the same change for the same reason. One class of process is
 still uncounted, and deliberately so: a test that launches the sd CLI as a child
 process pays for the git that child spawns, but that happens in another process
 and cannot be observed from the runner.
+
+The dated 2026-07-31 performance note records `batched-attribution 24 -> 24`;
+the card's real-git cost remains attributable even though its lifecycle later
+moved to the component PAL.
 
 The lane grows only by appending a `ceilingRaises` entry carrying `spawns`,
 `date`, `reason`, and `approver`. That exists because a baseline that is pinned
@@ -121,22 +142,204 @@ Canonical roots are built once per test-file worker and copied thereafter.
 scoped to one test file, and per-file spawn attribution stays deterministic. A
 wider cache would make per-file counts depend on scheduling order.
 
-`EXPECTED_DEFERRED` is 9, and its target is 0. The remaining `KNOWN_DEFERRED`
+`EXPECTED_DEFERRED` is 6, and its target is 0. The remaining `KNOWN_DEFERRED`
 contracts are `test/contracts/revert/apply-revert-haverev.test.ts`,
-`test/contracts/diff/batched-attribution.test.ts`,
 `test/contracts/revert/haverev-recorded-forms.test.ts`,
-`test/contracts/revert/large-blob-restore-contract.test.ts`,
 `test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts`,
 `test/contracts/revert/case-collision.test.ts`,
-`test/contracts/git/lifecycle-hook-checkout-boundary.test.ts`,
-`test/contracts/reconcile/lifecycle-hook-boundary.test.ts`, and
-`test/contracts/reconcile/lifecycle-hook-config-journal.test.ts`.
+`test/contracts/git/lifecycle-hook-checkout-boundary.test.ts`, and
+`test/contracts/reconcile/lifecycle-hook-boundary.test.ts`.
+`lifecycle-hook-config-journal` exited via PAL relocation: journal list/detail
+projection lives in `test/component/journal.test.ts`, and the residual boundary
+reads durable `lifecycleHooks` from the on-disk journal ring.
 
 ## Explicit subprocess rationale
 
 The active coverage model keeps the default path in contract cards and MemoryPal
 scenarios, while only the platform-specific subprocess cases get dedicated
 subprocess contracts.
+
+## Obligation manifests
+
+The reviewed obligation model has four call categories: `setup`, `product`,
+`asserted`, and `observation`. Parameters have four roles: `incidental`,
+`generated`, `semantic`, and `facet`. A manifest step records its source file,
+line, and evidence; the body-proof rule is that every obligation must be
+grounded in that source evidence rather than inferred from a name or a
+placeholder.
+
+Manifest shards live under `test/contracts/dsl/manifests`. Every shard name ends
+in `.manifest.json`, and every `test/contracts/**/*.test.ts` source file must
+appear exactly once across all shards. Validate one manifest with:
+
+```
+node --import tsx scripts/verify-contract-obligations.ts --manifest <path>
+```
+
+Validate the complete shard set and require exactly one manifest coverage entry
+for every contract test file with:
+
+```
+node --import tsx scripts/verify-contract-obligations.ts --all --require-contract-files
+```
+
+Both `--all` forms discover reduction certificates from the canonical directory
+`test/contracts/dsl/reductions`. The directory can be absent. An absent
+directory means there are no reductions to check. The
+`--require-contract-files` form additionally validates contract-file coverage.
+
+Validate one reduction certificate directly with a project-relative path:
+
+```
+node --import tsx scripts/verify-contract-obligations.ts --reduction test/contracts/dsl/reductions/<name>.capture.json
+```
+
+Capture a certificate before the reduction with:
+
+```
+node --import tsx scripts/capture-contract-reduction.ts \
+  --manifest test/contracts/dsl/manifests/<shard>.manifest.json \
+  --removed-baseline test/contracts/dsl/baselines/<removed>.json \
+  --survivor-baseline test/contracts/dsl/baselines/<survivor>.json \
+  --runner-report test-results/contracts-runner.json \
+  --output test/contracts/dsl/reductions/<name>.capture.json \
+  --mapping-file test/contracts/dsl/reductions/<name>.mapping.json
+```
+
+The capture is a preflight proof, not a license to edit unrelated budget files.
+It records the pre-reduction manifest, the removed and survivor normalized
+reports, the full-lane runner evidence, and a hash of the certificate. The
+schema derives ledger test and file transitions from the live ledger entry for
+the removed contract. The removed ledger spawns must equal the exact-prefix
+length. The performance transition remains a spawn ceiling transition and must
+also equal the negative exact-prefix length.
+
+Reduction verification has two states:
+
+- **Pre state**: the live manifest equals the captured manifest. The verifier
+  checks the retained input files, the pre ledger and performance expectations,
+  source anchors for removed and survivor steps, and runner bindings against the
+  live pre ledger.
+- **Post state**: the live manifest ids equal `proof.afterIds`, the removed
+  contract id is absent, and the survivor id remains. The verifier applies the
+  field-specific reduction algebra below, checks only live retained source
+  anchors, and rechecks both retained baseline files. It no longer treats the
+  certificate's absolute post ledger, runner-file, test, or performance totals
+  as live global truth. Those numbers are immutable provenance for the time when
+  the exact-prefix proof was captured.
+
+Mapped step fields have separate proof rules:
+
+- `category` and `parameters` must be identical on the sealed removed step and
+  the live survivor step.
+- `source` is not compared across contracts. The live survivor source must
+  retain its captured survivor file, line, and evidence, and every live anchor
+  is checked against that source line. In post or historical verification, the
+  removed anchor is sealed in the certificate.
+- `fixtureId` is not compared across contracts, but the live survivor must
+  retain its captured survivor fixture identity.
+- In post and historical states, `dependsOn` must equal the stable union of the
+  captured survivor dependencies and the removed dependencies transformed
+  through the total injective `proof.stepMappings` id map. Comparison uses
+  canonical set equality.
+- In post and historical states, `facets` and `obligations` must equal the stable
+  code-unit-sorted union of the captured survivor values and the sealed removed
+  values. The verifier rejects both lost values and fabricated values.
+- `exactMappings` additionally require equal category and parameters plus
+  canonical facet and obligation equality between the sealed removed step and
+  the captured survivor step. Source and fixture identity remain bound to the
+  captured survivor by their field-specific rules.
+
+`proof.aliasMappings` remains only for genuine human-reviewed semantic
+exceptions. The schema only permits aliases for `facets` and `obligations`.
+Mechanical reductions that fit the rules above must use `aliasMappings: []`.
+
+Lifecycle fields (`lifecycleId`, `predecessors`, and `supersedes`) are checked
+across every discovered certificate. Ids must be unique, relations must point to
+discovered certificates, relation cycles are rejected, and only one active
+certificate can own a removed contract unless a later certificate supersedes an
+older one. The standing gate verifies only terminal certificates that no later
+certificate names as a predecessor or superseded proof. Historical certificates
+remain in the lifecycle graph without being compared to the newest absolute
+lane totals. A predecessor still verifies retained survivor semantics and
+baseline evidence. Only an explicitly superseded proof retires those checks.
+
+Trust model: authored mapping choices are limited to the removed and survivor
+ids, step mappings, exact mappings, reviewed aliases, lifecycle relations, and
+artifact paths. Hashes, raw inputs, runner counts, ledger test and file counts,
+and certificate identity are derived or verified. Post-reduction descendant
+state is measured by the mandatory full contract lane, not by an authored
+certificate field.
+
+Migration is non-reducing: moving a scenario into the DSL does not authorize
+call removal or spawn reduction. The obligation manifest preserves the reviewed
+contract, while descendant Git activity is accounted for as a separate Git
+metric and must not be folded into, or used to reduce, the contract metric.
+
+## Lane-transition/v1 PAL relocations
+
+`lane-transition/v1` is an immutable provenance record for moving a contract
+scenario from the production PAL to a component PAL. The exact-prefix
+certificate remains authoritative for its sealed post totals: post ledger,
+performance, test, and file targets are explicit certificate values and are not
+recomputed from a later live lane or replaced by a newly measured baseline.
+The diff-batched PAL record froze baseline `850` and post totals
+`869/27/81/47/0`. The later lifecycle-hook-config-journal PAL exit ratcheted the
+live lane to baseline `790` and measured `809/27/80/46/0` (`790 + 19` ceiling).
+
+The canonical genesis is
+`test/contracts/dsl/lane-transitions/genesis.json`. It binds the exact-prefix
+capture and the performance-budget snapshot through the roles
+`exact-prefix-capture` and `perf-budget-snapshot`. Genesis totals are the
+starting state for every transition and its `raiseSum` is the sum of the
+reviewed ceiling raises.
+
+A PAL relocation capture keeps the frozen pre-ledger and the existing pre/post
+runner reports as evidence, embeds the removed contract and its exact
+`removedLedger` hash/byte count, and derives the delta from the removed row:
+`-24/-24/0/-1/-1` for attributed spawns, measured spawns, descendants, tests,
+and files. The sidecar output is
+`test/contracts/dsl/lane-transitions/diff-batched-attribution-to-memory-pal.transition.json`,
+with lifecycle id `pal-relocate-diff-batched-attribution`. Its semantic
+evidence roles and paths are exact: `replacement-component` is an immediate
+`test/component/*.test.ts`, `residual-real-git-boundary` is a
+`test/contracts/**/*.test.ts`, and `relocation-oracle` is an immediate
+`test/unit/*.test.ts`. A forced regeneration may refresh derived hashes and
+report bindings, but it must preserve those roles, the lifecycle id, the
+frozen ledger provenance, and the exact post totals.
+
+Generate the sidecar with the capture command rather than editing counts or
+hashes:
+
+```
+node --import tsx scripts/capture-contract-lane-transition.ts --kind pal-relocation --pre-runner-report test-results/pal-diff-batched-pre.json --post-runner-report test-results/pal-diff-batched-final-combined.json --pre-ledger test/contracts/dsl/lane-transitions/diff-batched-attribution-pre-ledger.json --removed-contract-id diff-batched-attribution --removed-file test/contracts/diff/batched-attribution.test.ts --removed-manifest test-results/pal-diff-batched-pre-manifest.json --semantic-evidence replacement-component=test/component/diff-batched-attribution.test.ts --semantic-evidence residual-real-git-boundary=test/contracts/git/diff-noindex-parity.test.ts --semantic-evidence relocation-oracle=test/unit/no-scenario-in-contracts.test.ts --output test/contracts/dsl/lane-transitions/diff-batched-attribution-to-memory-pal.transition.json --lifecycle-id pal-relocate-diff-batched-attribution
+```
+
+The embedded compact runner projections are authoritative. The ignored report
+paths and hashes preserve capture provenance only.
+
+The lane is exit-only. Live files must be a subset of the genesis runner file
+set; every absent genesis file has exactly one transition owner; a removed file
+and contract cannot return to the live ledger or manifests. Transitions are
+applied in descending `preRunner` file count, with no ties, so each pre/post
+runner pair and removed-ledger snapshot is the next state in one deterministic
+chain.
+
+Shared relocation-oracle evidence (`test/unit/no-scenario-in-contracts.test.ts`)
+can advance when a later PAL exit mutates that file. Older sealed transitions may
+refresh only that evidence `sha256` and recompute `capture.sha256`
+(`refreshLaneTransitionEvidenceHash`); delta, runners, ledger, and lifecycleId
+stay fixed. Absolute parent totals between non-adjacent exits may also jump when
+residual file spawn counts fall outside a PAL. Those gaps are not rewritten into
+history: a future `lane-checkpoint/v1` frontier absorbs them with attribution.
+
+Standing verification reads genesis, validates every sidecar hash and evidence
+file, checks the runner and ledger chain, folds the transitions, and compares
+the result with the live ledger and performance budget:
+
+```
+node --import tsx scripts/verify-contract-obligations.ts --all --require-contract-files
+```
 
 ## Turning it on
 
@@ -226,7 +429,7 @@ name the real-git behaviour it protects.
 
 The contract lane is budgeted in `gitSpawns` rather than wall time. The enforced
 ceiling is `contracts.laneSpawnBaseline` in `test/perf-budgets.json`, currently
-`884`, plus the sum of every `contracts.ceilingRaises` entry. The baseline only
+`850`, plus the sum of every `contracts.ceilingRaises` entry. The baseline only
 ever ratchets down and must be re-measured over the whole lane rather than
 copied, because migration slices can land in any order. New cost is added only
 through a reviewed `ceilingRaises` entry, never by editing the baseline upward.
@@ -261,6 +464,27 @@ Span vocabulary:
 Speedify should compare the `runtime:*` spans to find end-to-end command cost,
 then drill into the largest nested `git:<verb>` or `vdiff:*` span to find the
 dominant work item.
+
+## Contract pilot parity
+
+The pilot parity tool captures and checks the stable behavior of one contract
+file at a time:
+
+```text
+capture --file <test.ts> --out <baseline.json>
+check --file <test.ts> --baseline <baseline.json>
+```
+
+Both commands run the selected file through `npm test` and normalize its report.
+The stable fields are `testCounts` (`total`, `passed`, `failed`, `skipped`),
+`spawnCounts` (`parent`, `descendant`), and the ordered parent `gitCalls`.
+Each call keeps `argv`, `stateId`, `outputId`, `key`, `status`, `stdoutBytes`,
+`stderrBytes`, `origin`, and `builder`. Durations, per-call `ms`, repository
+identity, and provenance are intentionally ignored.
+
+Pilot migration may not change test counts or spawn schedules. A changed count,
+parent/descendant spawn count, call order, or preserved Git call field fails the
+check.
 
 ## `sd vdiff` no-harm measurements
 

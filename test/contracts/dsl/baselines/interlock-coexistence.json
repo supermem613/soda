@@ -1,0 +1,147 @@
+{
+  "testCounts": {
+    "total": 1,
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0
+  },
+  "spawnCounts": {
+    "parent": 8,
+    "descendant": 0
+  },
+  "gitCalls": [
+    {
+      "order": 0,
+      "argv": [
+        "init"
+      ],
+      "stateId": "empty",
+      "outputId": "9f81437fb12a",
+      "key": "b932e7c3aea0",
+      "status": 0,
+      "stdoutBytes": 94,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 1,
+      "argv": [
+        "config",
+        "--local",
+        "user.name",
+        "Contract Card"
+      ],
+      "stateId": "b932e7c3aea0",
+      "outputId": "bbe0b447f3ad",
+      "key": "d72a78217f35",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 2,
+      "argv": [
+        "config",
+        "--local",
+        "user.email",
+        "contract@example.com"
+      ],
+      "stateId": "d72a78217f35",
+      "outputId": "bbe0b447f3ad",
+      "key": "04539fc6f86c",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 3,
+      "argv": [
+        "user-git",
+        "config",
+        "core.hooksPath",
+        "<path>"
+      ],
+      "stateId": "04539fc6f86c",
+      "outputId": "bbe0b447f3ad",
+      "key": "eafd592db5de",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 4,
+      "argv": [
+        "config",
+        "--list",
+        "--local",
+        "-z"
+      ],
+      "stateId": "eafd592db5de",
+      "outputId": "a42be9742519",
+      "key": "3fd1585423e0",
+      "status": 0,
+      "stdoutBytes": 271,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 5,
+      "argv": [
+        "config",
+        "core.hooksPath",
+        "<path>"
+      ],
+      "stateId": "3fd1585423e0",
+      "outputId": "bbe0b447f3ad",
+      "key": "037c6eba8d8e",
+      "status": 0,
+      "stdoutBytes": 0,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 6,
+      "argv": [
+        "user-git",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "raw commit"
+      ],
+      "stateId": "037c6eba8d8e",
+      "outputId": "9b2747ea6b9c",
+      "key": "1591c0912c1f",
+      "status": 1,
+      "stdoutBytes": 0,
+      "stderrBytes": 78,
+      "origin": "backend",
+      "builder": null
+    },
+    {
+      "order": 7,
+      "argv": [
+        "commit",
+        "--allow-empty",
+        "-m",
+        "trusted commit"
+      ],
+      "stateId": "1591c0912c1f",
+      "outputId": "93350d3004e2",
+      "key": "a90a6f59d6e7",
+      "status": 0,
+      "stdoutBytes": 46,
+      "stderrBytes": 0,
+      "origin": "backend",
+      "builder": null
+    }
+  ]
+}

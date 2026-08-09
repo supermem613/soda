@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-08-09T03:26:32.930Z",
+  "checkpoint": {
+    "type": "lane-checkpoint/v1",
+    "lifecycleId": "checkpoint-gap-869-to-835",
+    "capture": {
+      "path": "test/contracts/dsl/lane-transitions/gap-869-to-835.checkpoint.json",
+      "sha256": "e62aecd81cb7aaa5d2dcfb780aa43697f386ead3244ebae5cb5f98bde7407101"
+    },
+    "predecessors": [
+      {
+        "kind": "lane-transition",
+        "lifecycleId": "pal-relocate-diff-batched-attribution",
+        "path": "test/contracts/dsl/lane-transitions/diff-batched-attribution-to-memory-pal.transition.json",
+        "sha256": "01cbf85e2b5a1dce214a50f2b409174b66e382136bb0b2dc536730fc83d23042"
+      }
+    ],
+    "frontier": {
+      "attributedSpawns": 835,
+      "measuredSpawns": 835,
+      "descendantSpawns": 27,
+      "tests": 81,
+      "files": 47,
+      "raiseSum": 0
+    },
+    "gapAttribution": {
+      "path": "test/contracts/dsl/lane-transitions/gap-869-to-835.attribution.json",
+      "sha256": "f8f8ea01d25ffefa97b45252d38b0b135b67b7ebea25a84b8c57e9809fe5fbce"
+    }
+  }
+}

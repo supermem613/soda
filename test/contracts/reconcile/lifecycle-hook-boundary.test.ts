@@ -5,6 +5,8 @@ import path from "node:path";
 import { describe, it } from "node:test";
 
 import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
+import { readRecords } from "../../../src/journal/log.js";
+import { journalDir } from "../../../src/journal/paths.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
@@ -176,6 +178,34 @@ describe("lifecycle hook boundary", () => {
       const markerLine = readMarkerLine(fixture.markerPath);
       const expectedMarkerLine = "1|0";
       assert.equal(markerLine, expectedMarkerLine, `AssertionError: expected the post-merge hook to be invoked with git's argument vector, exactly one argument equal to "0", but the hook marker recorded "${markerLine}"${markerLine === "0|" ? " (zero arguments)" : ""}`);
+
+      // Zero-git residual: read the durable journal ring on disk. Do not drive the
+      // journal CLI through another runSd — the scenario-debt ledger forbids growing
+      // residual runSd count. Component oracle covers CLI projection of seeded hooks.
+      // End records omit command; pair begin+end by eventId the same way sd journal does.
+      const journalRoot = journalDir(repoWorkspaceDir(fixture.repo.cwd));
+      const journalRecords = readRecords(journalRoot);
+      const byEvent = new Map<string, { begin?: { command?: string }; end?: { lifecycleHooks?: Array<Record<string, unknown>> } }>();
+      for (const record of journalRecords) {
+        const group = byEvent.get(record.eventId) ?? {};
+        if (record.type === "begin") {
+          group.begin = record;
+        } else if (record.type === "end") {
+          group.end = record;
+        }
+        byEvent.set(record.eventId, group);
+      }
+      const pullOps = [...byEvent.values()].filter((group) => group.begin?.command === "pull" && group.end);
+      assert.ok(
+        pullOps.length >= 1,
+        `AssertionError: expected a durable pull journal operation after the successful fast-forward (journalRoot=${journalRoot}, records=${journalRecords.length})`,
+      );
+      const recordedHooks = pullOps[pullOps.length - 1].end!.lifecycleHooks;
+      assert.ok(Array.isArray(recordedHooks), "AssertionError: expected the durable pull journal end event to carry lifecycleHooks");
+      const journalPostMerge = recordedHooks!.find((entry) => entry.hook === "post-merge");
+      assert.ok(journalPostMerge, "AssertionError: expected the durable pull journal event to name the post-merge hook");
+      assert.equal(journalPostMerge!.ran, true, "AssertionError: expected the durable journal post-merge entry to record ran true");
+      assert.equal(journalPostMerge!.exitCode, 0, "AssertionError: expected the durable journal post-merge entry to record exitCode 0");
 
       // Swap in the failing hook and advance the remote again. The return leg is
       // the same kind of fast-forward pull, so it exercises the nonzero-exit

@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 1,
+  "purpose": "B2 pre-release acceptance matrix for soda-contract-minimum-behavior-set. Each row must stay true before b2-release-when-done.",
+  "releaseBoundary": {
+    "inScope": [
+      "lane-transition/v1 framework",
+      "lane-checkpoint/v1 gap seal",
+      "pal-relocate-lifecycle-hook-config-journal",
+      "standing green 809/27/80/46"
+    ],
+    "outOfScopeKnownDeferred": [
+      "test/contracts/revert/apply-revert-haverev.test.ts",
+      "test/contracts/revert/haverev-recorded-forms.test.ts",
+      "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
+      "test/contracts/revert/case-collision.test.ts",
+      "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+      "test/contracts/reconcile/lifecycle-hook-boundary.test.ts"
+    ],
+    "note": "Remaining six KNOWN_DEFERRED are next campaign after this sidequest release. Not implemented here."
+  },
+  "rows": [
+    {
+      "id": "b2-prove-transition-locality",
+      "criterion": "Lane exits are exact per-file transitions; fold descendants; fail closed on post-genesis contract additions; standing fold matches live.",
+      "proofs": [
+        {
+          "kind": "unit-test-name",
+          "value": "rejects runner locality drift, additions, retained mutation, and net-zero swaps"
+        },
+        {
+          "kind": "unit-test-name",
+          "value": "fails closed for post-genesis contract additions"
+        },
+        {
+          "kind": "unit-test-name",
+          "value": "verifies the real canonical lane transition fold"
+        },
+        {
+          "kind": "standing-verifier",
+          "value": "verifyLaneTransitionSet"
+        }
+      ]
+    },
+    {
+      "id": "b2-prove-transition-source-authority",
+      "criterion": "Genesis required with live ledger+perf; compact runner evidence; ownership and ceiling-raise reconciliation enforced.",
+      "proofs": [
+        {
+          "kind": "unit-test-name",
+          "value": "requires canonical genesis when live ledger and performance budget exist"
+        },
+        {
+          "kind": "unit-test-name",
+          "value": "rejects reviewed raises and baseline ratchets that do not match the fold"
+        },
+        {
+          "kind": "path-exists",
+          "value": "test/contracts/dsl/lane-transitions/genesis.json"
+        },
+        {
+          "kind": "standing-verifier",
+          "value": "verifyLaneTransitionSet"
+        }
+      ]
+    },
+    {
+      "id": "b2-prove-transition-closure",
+      "criterion": "Genesis totals bind to exact-capture evidence; full-exit delta shape rejects positive/duplicate/overlap/tamper cases.",
+      "proofs": [
+        {
+          "kind": "unit-test-name",
+          "value": "rejects duplicate lifecycle ids, overlapping support, positive deltas, and tampering"
+        },
+        {
+          "kind": "unit-test-name",
+          "value": "keeps the immutable exact-prefix certificate byte-identical and valid"
+        },
+        {
+          "kind": "path-exists",
+          "value": "test/contracts/dsl/reductions/interlock-raw-commit-into-uninit.capture.json"
+        }
+      ]
+    },
+    {
+      "id": "b2-prove-composable-lane-transition",
+      "criterion": "Composable lane-transition/v1 with sealed sidecars; checkpoint re-frontiers residual drift; no-checkpoint fold stays commutative in fixtures; ordered fold with checkpoints accepted.",
+      "proofs": [
+        {
+          "kind": "path-exists",
+          "value": "test/contracts/dsl/lane-transitions/interlock-raw-commit-into-uninit.transition.json"
+        },
+        {
+          "kind": "path-exists",
+          "value": "test/contracts/dsl/lane-transitions/diff-batched-attribution-to-memory-pal.transition.json"
+        },
+        {
+          "kind": "path-exists",
+          "value": "test/contracts/dsl/lane-transitions/lifecycle-hook-config-journal-to-component-pal.transition.json"
+        },
+        {
+          "kind": "path-exists",
+          "value": "test/contracts/dsl/lane-transitions/gap-869-to-835.checkpoint.json"
+        },
+        {
+          "kind": "unit-test-name",
+          "value": "folds two disjoint transitions in either order"
+        },
+        {
+          "kind": "unit-test-name",
+          "value": "validates and hashes lane-checkpoint/v1 with optional gap attribution"
+        },
+        {
+          "kind": "standing-verifier",
+          "value": "verifyLaneTransitionSet"
+        }
+      ]
+    },
+    {
+      "id": "b2-prove-pal-config-journal",
+      "criterion": "Config-journal PAL exit complete: contract deleted; EXPECTED_DEFERRED=6; sealed transition; residual boundary kept.",
+      "proofs": [
+        {
+          "kind": "path-absent",
+          "value": "test/contracts/reconcile/lifecycle-hook-config-journal.test.ts"
+        },
+        {
+          "kind": "path-exists",
+          "value": "test/contracts/dsl/lane-transitions/lifecycle-hook-config-journal-to-component-pal.transition.json"
+        },
+        {
+          "kind": "path-exists",
+          "value": "test/component/journal.test.ts"
+        },
+        {
+          "kind": "expected-deferred-count",
+          "value": 6
+        },
+        {
+          "kind": "known-deferred-keys",
+          "value": [
+            "test/contracts/revert/apply-revert-haverev.test.ts",
+            "test/contracts/revert/haverev-recorded-forms.test.ts",
+            "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
+            "test/contracts/revert/case-collision.test.ts",
+            "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+            "test/contracts/reconcile/lifecycle-hook-boundary.test.ts"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b2-scope-remaining-deferred-out",
+      "criterion": "Release boundary excludes the six remaining KNOWN_DEFERRED from this sidequest.",
+      "proofs": [
+        {
+          "kind": "release-boundary-matches-known-deferred",
+          "value": true
+        }
+      ]
+    }
+  ],
+  "liveTargets": {
+    "parentSpawns": 809,
+    "descendantSpawns": 27,
+    "tests": 80,
+    "files": 46
+  }
+}
