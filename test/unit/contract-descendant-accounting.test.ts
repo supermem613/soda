@@ -29,35 +29,31 @@ describe("descendant Git accounting", () => {
     const usePrecompiled = existsSync(compiledRunner);
     const runnerArgs = usePrecompiled
       ? [
-          compiledRunner,
-          "--precompiled",
-          "--mode",
-          "prod",
-          "--concurrency",
-          "1",
-          "--report",
-          reportPath,
-          "test/contracts/git/init-non-empty-dir-contract.test.js",
-          "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.js",
-        ]
+        compiledRunner,
+        "--precompiled",
+        "--mode",
+        "prod",
+        "--concurrency",
+        "1",
+        "--report",
+        reportPath,
+        "test/contracts/git/init-non-empty-dir-contract.test.js",
+        "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.js",
+      ]
       : [
-          path.join(root, "test", "run.mjs"),
-          "--mode",
-          "prod",
-          "--concurrency",
-          "1",
-          "--report",
-          reportPath,
-          "test/contracts/git/init-non-empty-dir-contract.test.ts",
-          "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
-        ];
+        path.join(root, "test", "run.mjs"),
+        "--mode",
+        "prod",
+        "--concurrency",
+        "1",
+        "--report",
+        reportPath,
+        "test/contracts/git/init-non-empty-dir-contract.test.ts",
+        "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
+      ];
 
     try {
-      const result = await runChild(
-        process.execPath,
-        runnerArgs,
-        root,
-      );
+      const result = await runChild(process.execPath, runnerArgs, root);
       assert.equal(result.status, 0, result.stderr || result.stdout);
 
       const report = JSON.parse(await readFile(reportPath, "utf8")) as {
