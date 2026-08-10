@@ -119,8 +119,12 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
 
   program
     .command("stream [name]")
-    .description("List streams, or create/switch to a named stream (hidden line of work)")
+    .description("List streams, create/switch/delete a named stream, or compact unpushed history (name=compact)")
     .option("-d", "delete the named stream")
+    .option("-n", "with compact: preview without rewriting")
+    .option("--reason <text>", "with compact: required reason recorded in the replacement commit")
+    .option("--base <rev>", "with compact: tip to collapse onto (default: upstream / lastPushedTip)")
+    .option("--threshold <bytes>", "with compact: oversized blob scan threshold in bytes")
     .addOption(createNoHooksOption())
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");

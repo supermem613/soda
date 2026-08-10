@@ -63,6 +63,8 @@ import {
   show,
   logFormat,
   revListParents,
+  revListObjects,
+  objectSizes,
   diffNameStatusZ,
   diffNameStatusZBetween,
   diffNoIndex,
@@ -162,6 +164,8 @@ export const pal = {
     resolveRev,
     splitPathRev,
     mergeBase,
+    revListObjects,
+    objectSizes,
   },
   merge: {
     mergeFfOnly,

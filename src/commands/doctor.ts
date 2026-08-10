@@ -25,10 +25,17 @@ import { readMeta } from "../workspace/repoMeta.js";
 import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersistentStore, persistentStoreDescriptor } from "../workspace/persistentStores.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
-import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant } from "../git/plumbing.js";
+import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant, revParse, isAncestor } from "../git/plumbing.js";
 import { reclaimUndoHygiene, scanUndoHygiene } from "../journal/undo.js";
 import type { UndoHygieneProgress } from "../journal/undo.js";
 import { createProgressRenderer } from "../cli/progress.js";
+import { readHeadDirect } from "../git/head.js";
+import { currentStream } from "../workspace/streams.js";
+import {
+  listOversizedObjectsInRange,
+  STREAM_COMPACT_HARD_BLOB_BYTES,
+  STREAM_COMPACT_WARN_BLOB_BYTES,
+} from "./streamCompact.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -923,8 +930,94 @@ export async function runChecks(
     await checkCaseCollision(globals, fix),
     await checkGitInterlock(globals, fix),
     await checkSemanticRecovery(globals, fix),
+    await checkOversizedPublishRange(globals),
   ];
   return checks;
+}
+
+/**
+ * Scan blobs reachable only from the local ahead range (upstream..HEAD). Reports
+ * GitHub-risky sizes and points at `sd stream compact` when the range is non-empty.
+ * Read-only: compact is opt-in and never auto-run from doctor --fix.
+ */
+async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "oversized-publish-range", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  const head = readHeadDirect(repoRoot);
+  if (!head.sha) {
+    return { name: "oversized-publish-range", ok: true, detail: "unborn HEAD; skipped" };
+  }
+
+  let base: string | null = null;
+  try {
+    const streams = readStreams(workspaceDir);
+    const wt = worktreeName(repoRoot);
+    const streamName = currentStream(streams, wt);
+    const binding = streams.streams[streamName];
+    if (binding?.lastPushedTip) {
+      base = revParse(binding.lastPushedTip, repoRoot);
+    }
+    if (!base && binding?.remoteBranch) {
+      base = revParse(`${binding.remote ?? "origin"}/${binding.remoteBranch}`, repoRoot);
+    }
+    if (!base && head.ref) {
+      base = revParse(`${head.ref}@{upstream}`, repoRoot) ?? revParse(`origin/${head.ref.replace(/^refs\/heads\//, "")}`, repoRoot);
+    }
+  } catch {
+    base = null;
+  }
+
+  if (!base) {
+    return {
+      name: "oversized-publish-range",
+      ok: true,
+      detail: "no upstream/base tip to compare; skipped",
+      hint: "bind a remote branch or pass --base to sd stream compact when collapsing history",
+    };
+  }
+  if (!isAncestor(base, head.sha, repoRoot)) {
+    return {
+      name: "oversized-publish-range",
+      ok: false,
+      detail: `upstream tip ${base.slice(0, 12)} is not an ancestor of HEAD`,
+      hint: "sd pull to reconcile before publish, or sd stream compact --base <rev> only after ancestry is valid",
+    };
+  }
+  if (base === head.sha) {
+    return { name: "oversized-publish-range", ok: true, detail: "publish range is empty" };
+  }
+
+  const oversized = listOversizedObjectsInRange(base, head.sha, repoRoot, STREAM_COMPACT_WARN_BLOB_BYTES);
+  if (oversized.length === 0) {
+    return {
+      name: "oversized-publish-range",
+      ok: true,
+      detail: `no blobs >= ${STREAM_COMPACT_WARN_BLOB_BYTES} bytes in ${base.slice(0, 12)}..${head.sha.slice(0, 12)}`,
+    };
+  }
+
+  const blocking = oversized.filter((o) => o.bytes >= STREAM_COMPACT_HARD_BLOB_BYTES);
+  const ok = blocking.length === 0;
+  return {
+    name: "oversized-publish-range",
+    ok,
+    detail: `${oversized.length} large blob(s) in publish range (${blocking.length} >= ${STREAM_COMPACT_HARD_BLOB_BYTES} bytes)`,
+    hint: 'sd stream compact -n --base <upstream> then sd stream compact --reason "…" to collapse the ahead range onto the tip tree',
+    records: oversized.slice(0, 20).map((o) => ({
+      recordType: "issue",
+      name: o.path || o.oid.slice(0, 12),
+      ok: o.severity !== "block",
+      detail: `${o.bytes} bytes (${o.severity}) oid=${o.oid.slice(0, 12)} path=${o.path || "(object)"}`,
+      action: "sd stream compact",
+      hint: 'sd stream compact --reason "drop oversized intermediate blobs"',
+    })),
+  };
 }
 
 // The perf breakdown (`--perf`, `sd dev perf`) writes one JSON report per capture

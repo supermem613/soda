@@ -324,6 +324,26 @@ A bare directory argument is rejected with a hint pointing at `dir/...`; `dir/..
 This costs more bookkeeping and works against auto-discovery, so prefer the
 cumulative-snapshot loop unless you specifically need per-step isolation.
 
+## Collapse unpushed history (oversized blobs)
+
+When GitHub (or another host) rejects a push because unpushed commits carry
+blobs above the hard limit, do **not** hand-edit git history. Preview first,
+then collapse the unpushed range onto the verified base while keeping the tip
+tree:
+
+```bash
+sd stream compact -n
+sd stream compact --reason "drop oversized POR blobs from unpushed history"
+sd push
+```
+
+Each successful compact writes a recovery ref under
+`refs/sd/recovery/stream-compact/` and a sidecar under
+`~/.sd/stream-compact-recovery/`. Workers need an explicit grant; integrators
+still treat compact as destructive. Prefer `sd doctor` first — the
+`oversized-publish-range` check is advisory and never auto-compacts under
+`--fix`. Full object-history scrubbing (filter-repo class) stays out of scope.
+
 ## Summary
 
 Repair is preview-first: use `sd repair --preview` to inspect the plan, then run `sd repair` to execute it; add `sd repair --publish` to publish the repaired tip after verification.
@@ -333,6 +353,8 @@ Repair is preview-first: use `sd repair --preview` to inspect the plan, then run
 | Preview a safe default-stream repair plan | `sd repair --preview` |
 | Execute a safe default-stream repair transaction | `sd repair` |
 | Publish the repaired tip after verification | `sd repair --publish` |
+| Preview unpushed tip-tree collapse | `sd stream compact -n` |
+| Collapse unpushed history (grant + `--reason`) | `sd stream compact --reason "..."` |
 | Snapshot the current step | `sd pack default -o "$STEPS/NN-slug.dpk"` |
 | Rewind to an earlier step | `sd revert -a` then `sd apply -f <pack>` |
 | Replay a step elsewhere | `sd apply <pack>` (`-f` to override base) |

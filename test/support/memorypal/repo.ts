@@ -335,6 +335,59 @@ export class MemGitRepo {
     return n;
   }
 
+  /**
+   * Objects introduced by commits in from..to (exclusive of from), as
+   * `oid` / `oid path` lines matching `git rev-list --objects`.
+   */
+  revListObjects(from: string, to: string): string[] {
+    const fromCommits = this.reachable([from]);
+    const fromObjects = this.objectsReachableFromCommits([...fromCommits]);
+    const lines: string[] = [];
+    const seen = new Set<string>();
+    for (const commit of this.reachable([to])) {
+      if (fromCommits.has(commit)) {
+        continue;
+      }
+      for (const entry of this.listTreeObjects(this.parseCommit(commit).tree, "")) {
+        if (fromObjects.has(entry.oid) || seen.has(entry.oid)) {
+          continue;
+        }
+        seen.add(entry.oid);
+        lines.push(entry.path ? `${entry.oid} ${entry.path}` : entry.oid);
+      }
+      if (!seen.has(commit)) {
+        seen.add(commit);
+        lines.push(commit);
+      }
+    }
+    return lines;
+  }
+
+  private objectsReachableFromCommits(commits: readonly string[]): Set<string> {
+    const out = new Set<string>();
+    for (const commit of commits) {
+      out.add(commit);
+      for (const entry of this.listTreeObjects(this.parseCommit(commit).tree, "")) {
+        out.add(entry.oid);
+      }
+    }
+    return out;
+  }
+
+  private listTreeObjects(treeOid: string, prefix: string): Array<{ oid: string; path: string }> {
+    const out: Array<{ oid: string; path: string }> = [];
+    out.push({ oid: treeOid, path: prefix });
+    for (const entry of this.parseTree(treeOid)) {
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.mode === "40000" || entry.mode === "040000") {
+        out.push(...this.listTreeObjects(entry.oid, path));
+      } else {
+        out.push({ oid: entry.oid, path });
+      }
+    }
+    return out;
+  }
+
   rootCommits(ref: string): string[] {
     return [...this.reachable([ref])].filter((oid) => this.commitParents(oid).length === 0);
   }

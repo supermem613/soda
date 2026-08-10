@@ -49,7 +49,12 @@ const NON_UNDOABLE_WORKSPACE_ENTRIES = new Set([
   "state.json",
 ]);
 
-function isNonUndoableCommand(command: string): boolean {
+function isNonUndoableCommand(command: string, argv: readonly string[] = []): boolean {
+  // `sd stream compact` shares the stream verb with reversible switches. Compact
+  // is a recovery rewrite with its own recovery ref and must not enter undo.
+  if (command === "stream" && argv.includes("compact")) {
+    return true;
+  }
   return NON_UNDOABLE_COMMANDS.has(command);
 }
 
@@ -60,7 +65,10 @@ function capturesDurableWorkspaceOnly(command: string | undefined): boolean {
   return command === "submit" || command === "revert";
 }
 
-function nonUndoableCommandReason(command: string): string {
+function nonUndoableCommandReason(command: string, argv: readonly string[] = []): string {
+  if (command === "stream" && argv.includes("compact")) {
+    return "stream compact is a recovery history rewrite with its own recovery ref";
+  }
   return NON_UNDOABLE_COMMANDS.get(command) ?? `${command} is non-undoable`;
 }
 
@@ -217,9 +225,8 @@ interface SnapshotWriteOptions {
 }
 
 export function beginUndoCapture(ctx: SnapshotContext, command: string, argv: string[], eventId: string): UndoCaptureHandle {
-  void argv;
-  if (isNonUndoableCommand(command)) {
-    return { eligible: false, reason: nonUndoableCommandReason(command) };
+  if (isNonUndoableCommand(command, argv)) {
+    return { eligible: false, reason: nonUndoableCommandReason(command, argv) };
   }
   try {
     const before = writeUndoSnapshot(ctx, eventId, "before", [], command);
@@ -246,9 +253,8 @@ export function finishUndoCapture(
   extraWorktreeRels: string[] = [],
   settle: { rewritten: boolean; failure?: string } = { rewritten: false },
 ): UndoCaptureOutcome {
-  void argv;
-  if (isNonUndoableCommand(command)) {
-    return { eligible: false, reason: nonUndoableCommandReason(command) };
+  if (isNonUndoableCommand(command, argv)) {
+    return { eligible: false, reason: nonUndoableCommandReason(command, argv) };
   }
   if (!handle?.eligible || !handle.before) {
     return { eligible: false, reason: handle?.reason ?? "undo capture was not started" };

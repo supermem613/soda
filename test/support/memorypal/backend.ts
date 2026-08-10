@@ -934,6 +934,7 @@ export class MemGitBackend {
 
   private revList(repo: MemGitRepo, args: string[]): BackendResult {
     const wantCount = args.includes("--count");
+    const wantObjects = args.includes("--objects");
     if (args.includes("--max-parents=0")) {
       const ref = args[args.length - 1];
       const head = repo.resolveRevToCommit(ref);
@@ -959,6 +960,10 @@ export class MemGitBackend {
       const t = repo.resolveRevToCommit(to);
       if (!f || !t) {
         return fail("", 128);
+      }
+      if (wantObjects) {
+        const lines = repo.revListObjects(f, t);
+        return ok(lines.length > 0 ? `${lines.join("\n")}\n` : "");
       }
       return ok(wantCount ? String(repo.revListCount(f, t)) + "\n" : "");
     }
