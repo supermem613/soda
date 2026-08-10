@@ -1,10 +1,10 @@
 {
-  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The sealed attributed ledger is 801 parent spawns across 46 files after setup-trim productization of lifecycle-hook-boundary (57->41 attributed). Measured solo remains 41 gitSpawns / ~12s.",
+  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The sealed attributed ledger is 797 parent spawns across 46 files after setup-trim productization of lifecycle-hook-boundary (57->41 attributed). Measured solo remains 41 gitSpawns / ~12s.",
   "//class": "boundary = permanently pinned to real git, must carry `why` naming the git behaviour only real git can show. debt = still drives an sd lifecycle that belongs on MemoryPal, must carry `plan`. lean = needs no waiver; keep it that way.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
   "measuredOn": "2026-08-10",
-  "laneSpawns": 801,
+  "laneSpawns": 797,
   "debtSoloMs": 140152,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
