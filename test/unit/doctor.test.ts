@@ -46,6 +46,36 @@ async function withDoctorRunner<T>(fn: () => Promise<T>): Promise<T> {
 // Smoke test: doctor module loads and runChecks-style shape is intact.
 // Real environment checks belong in test/component/.
 describe("doctor", () => {
+
+  it("workspace-fs-parity reports missing exclude and doctor --fix restores it", async () => {
+    const { runChecks } = await import("../../src/commands/doctor.js");
+    const { dir, repo, home } = createDoctorFixture();
+    try {
+      fs.mkdirSync(path.join(repo, ".sd"), { recursive: true });
+      fs.writeFileSync(path.join(repo, ".sd", "repo-id"), "00000000-0000-4000-8000-000000000001\n", "utf8");
+      const host = {
+        out: () => {},
+        err: () => {},
+        setExitCode: () => {},
+        exit: (code: number) => { throw new Error(`unexpected exit ${code}`); },
+        exitCode: () => 0,
+        homeDir: () => home,
+      };
+      const before = await runChecks({ workingDir: repo, host }, false);
+      const bad = before.find((c) => c.name === "workspace-fs-parity");
+      assert.ok(bad, "workspace-fs-parity check is present");
+      assert.equal(bad!.ok, false, "missing exclude must fail the check");
+
+      const after = await runChecks({ workingDir: repo, host }, true);
+      const fixed = after.find((c) => c.name === "workspace-fs-parity");
+      assert.ok(fixed);
+      assert.equal(fixed!.ok, true, "--fix restores exclude");
+      const exclude = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
+      assert.match(exclude, /^\/\.sd\/$/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it("imports without error", async () => {
     const mod = await import("../../src/commands/doctor.js");
     assert.equal(typeof mod.doctorCommand, "function");
