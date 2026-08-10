@@ -3,6 +3,7 @@ import {
   git,
   gitAsync,
   catBlob,
+  blobSize,
   hashObjectStdin,
   revParse,
   resolveCommit,
@@ -689,6 +690,14 @@ function tryAppendUnion(
   cwd: string,
 ): Buffer | null {
   if (!base || !ours || !theirs) {
+    return null;
+  }
+  // Size first: a non-append rewrite (compact tip, truncated POR) often shrinks
+  // one side. Refuse without loading multi-10MB blobs into memory.
+  const baseLen = blobSize(base.sha, cwd);
+  const oursLen = blobSize(ours.sha, cwd);
+  const theirsLen = blobSize(theirs.sha, cwd);
+  if (oursLen < baseLen || theirsLen < baseLen) {
     return null;
   }
   const baseBuf = catBlob(base.sha, cwd);

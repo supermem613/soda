@@ -1033,30 +1033,44 @@ async function reconcileDefaultStreamBinding(
 
   emit("classify", `comparing local branch with ${upstream}`);
   const theirs = fr.tip;
-  const detail = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
+  // Ancestry first. Full path inspect loads blob content for dual-changed files
+  // and must not run for ahead / fast-forward / up-to-date.
+  const action =
+    theirs === ours ? "up-to-date" : isAncestor(theirs, ours, ctx.repoRoot) ? "ahead" : isAncestor(ours, theirs, ctx.repoRoot) ? "fast-forward" : "refuse";
   const streams = readStreams(ctx.workspaceDir);
-  const bindingDetail = {
-    current: detail.current,
-    incoming: detail.incoming,
-    mergeBase: detail.mergeBase,
-    ahead: detail.ahead,
-    behind: detail.behind,
+  const bindingBase = {
     bindingRemote: remote,
     bindingRemoteBranch: target,
     defaultBranchPresent: Object.prototype.hasOwnProperty.call(streams, "defaultBranch"),
-    unionedPaths: detail.unionedPaths,
-    integratedPaths: detail.theirsOnlyPaths,
-    conflictPaths: detail.conflictPaths,
-  } satisfies ReconcileDetailFields;
-  const action =
-    theirs === ours ? "up-to-date" : isAncestor(theirs, ours, ctx.repoRoot) ? "ahead" : isAncestor(ours, theirs, ctx.repoRoot) ? "fast-forward" : "refuse";
+  } as const;
 
   if (action === "refuse") {
+    const detail = inspectReconcilePlan(ctx.repoRoot, ours, theirs);
     return recordDefaultBranchDivergence(ctx, opts, branch, remote, target, ours, theirs, {
       reason: "default-stream-binding-diverged",
-      ...bindingDetail,
+      ...bindingBase,
+      current: detail.current,
+      incoming: detail.incoming,
+      mergeBase: detail.mergeBase,
+      ahead: detail.ahead,
+      behind: detail.behind,
+      unionedPaths: detail.unionedPaths,
+      integratedPaths: detail.theirsOnlyPaths,
+      conflictPaths: detail.conflictPaths,
     });
   }
+
+  const bindingDetail = {
+    current: ours,
+    incoming: theirs,
+    mergeBase: null as string | null,
+    ahead: revListCount(theirs, ours, ctx.repoRoot),
+    behind: revListCount(ours, theirs, ctx.repoRoot),
+    ...bindingBase,
+    unionedPaths: [] as string[],
+    integratedPaths: [] as string[],
+    conflictPaths: [] as string[],
+  } satisfies ReconcileDetailFields;
 
   if (action === "ahead") {
     const published = opts.publish

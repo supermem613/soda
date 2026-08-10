@@ -565,6 +565,19 @@ export function catBlob(sha: string, cwd: string): Buffer {
   return r.stdout;
 }
 
+/** Blob size in bytes via `cat-file -s`. Never loads content. */
+export function blobSize(sha: string, cwd: string): number {
+  const r = git(["cat-file", "-s", sha], { cwd });
+  if (r.status !== 0) {
+    throw new Error(`git cat-file -s failed for ${sha}: ${r.stderr}`);
+  }
+  const size = Number.parseInt(r.stdout.trim(), 10);
+  if (!Number.isFinite(size) || size < 0) {
+    throw new Error(`git cat-file -s returned a non-size for ${sha}: ${r.stdout.trim()}`);
+  }
+  return size;
+}
+
 /**
  * Blob content in the working-tree form git would write when checking the blob
  * out to repoRelPath: the per-path smudge filter plus eol/autocrlf conversion
