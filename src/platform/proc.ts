@@ -200,6 +200,22 @@ export function runProcessCommand(command: string, args: string[], cwd: string):
   };
 }
 
+// Windows attrib is a system binary. Do not route it through the Git-bash shell
+// fallback used for package-manager shims. That path fails with ENOENT when bash
+// is missing and turns a working hidden-attribute probe into a doctor failure.
+export function runWindowsAttrib(args: string[]): RunProcessResult {
+  const result = spawnSync("attrib", args, hiddenSpawnSyncOptions({
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  }));
+  return {
+    status: typeof result.status === "number" ? result.status : null,
+    stdout: typeof result.stdout === "string" ? result.stdout : result.stdout?.toString("utf8") ?? "",
+    stderr: typeof result.stderr === "string" ? result.stderr : result.stderr?.toString("utf8") ?? "",
+    error: result.error as Error | undefined,
+  };
+}
+
 // Run a command trying the direct launch first, then retrying through a shell
 // only when Windows fails to resolve the executable. A bare binary like `node`
 // runs fine without a shell, but a Windows package-manager shim like `npm.cmd`

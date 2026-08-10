@@ -57,7 +57,9 @@ describe("doctor", () => {
         out: () => {},
         err: () => {},
         setExitCode: () => {},
-        exit: (code: number) => { throw new Error(`unexpected exit ${code}`); },
+        exit: (code: number) => {
+          throw new Error(`unexpected exit ${code}`);
+        },
         exitCode: () => 0,
         homeDir: () => home,
       };
