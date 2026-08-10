@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import { fs } from "../platform/hostFs.js";
-import { git, catBlobsBatch, hashObjectStdin } from "../git/plumbing.js";
+import { git, catBlobsBatch, hashObjectStdin, blobSize } from "../git/plumbing.js";
 import { mergeTips } from "./mergeTips.js";
+import { isOversizedConflictSide, refuseOversizedConflicts } from "./oversizedConflict.js";
 
 /** A blob entry in a commit tree: its mode and sha. */
 interface TreeEntry {
@@ -160,6 +161,7 @@ export async function mergeCommits(
   // changed path. Mirrors the read decisions of the main loop below exactly, so
   // the lazy economy holds: only changed paths' blobs are read.
   const neededShas = new Set<string>();
+  const oversizedDual: Array<{ path: string; maxBytes: number }> = [];
   for (const p of allPaths) {
     const b = baseMap.get(p) ?? null;
     const o = oursMap.get(p) ?? null;
@@ -178,6 +180,25 @@ export async function mergeCommits(
       }
       continue;
     }
+    // Dual-changed: size-check before loading. Identical SHAs are free; true
+    // conflicts with multi-10MB sides hang mergeTips and base64 materialize.
+    if (o && t && o.sha === t.sha && o.mode === t.mode) {
+      continue;
+    }
+    let maxBytes = 0;
+    for (const entry of [b, o, t]) {
+      if (!entry) {
+        continue;
+      }
+      const size = blobSize(entry.sha, repoRoot);
+      if (size > maxBytes) {
+        maxBytes = size;
+      }
+    }
+    if (isOversizedConflictSide(maxBytes)) {
+      oversizedDual.push({ path: p, maxBytes });
+      continue;
+    }
     if (b) {
       neededShas.add(b.sha);
     }
@@ -187,6 +208,9 @@ export async function mergeCommits(
     if (t) {
       neededShas.add(t.sha);
     }
+  }
+  if (oversizedDual.length > 0) {
+    refuseOversizedConflicts("merge", oversizedDual);
   }
   const blobCache = await catBlobsBatch([...neededShas], repoRoot);
 

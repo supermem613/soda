@@ -3,6 +3,7 @@ import {
   git,
   gitAsync,
   catBlob,
+  blobSize,
   hashObjectStdin,
   revParse,
   resolveCommit,
@@ -10,6 +11,7 @@ import {
   revListCount,
 } from "./plumbing.js";
 import { mergeTips } from "../merge/mergeTips.js";
+import { isOversizedConflictSide } from "../merge/oversizedConflict.js";
 import type { ProgressEvent } from "../cli/progress.js";
 
 /**
@@ -691,6 +693,14 @@ function tryAppendUnion(
   if (!base || !ours || !theirs) {
     return null;
   }
+  // Size first: a non-append rewrite (compact tip, truncated POR) often shrinks
+  // one side. Refuse without loading multi-10MB blobs into memory.
+  const baseLen = blobSize(base.sha, cwd);
+  const oursLen = blobSize(ours.sha, cwd);
+  const theirsLen = blobSize(theirs.sha, cwd);
+  if (oursLen < baseLen || theirsLen < baseLen) {
+    return null;
+  }
   const baseBuf = catBlob(base.sha, cwd);
   const oursBuf = catBlob(ours.sha, cwd);
   const theirsBuf = catBlob(theirs.sha, cwd);
@@ -710,6 +720,15 @@ function tryCleanMerge(
   cwd: string,
 ): { content: Buffer; mode: string } | null {
   if (!base || !ours || !theirs) {
+    return null;
+  }
+  // Oversized sides hang three-way merge and later base64 conflict materialize.
+  // Treat as conflict so the outer reconcile can fail out loudly.
+  if (
+    isOversizedConflictSide(blobSize(base.sha, cwd)) ||
+    isOversizedConflictSide(blobSize(ours.sha, cwd)) ||
+    isOversizedConflictSide(blobSize(theirs.sha, cwd))
+  ) {
     return null;
   }
   const outcome = mergeTips(cwd, {
