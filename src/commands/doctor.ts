@@ -25,11 +25,11 @@ import { readMeta } from "../workspace/repoMeta.js";
 import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersistentStore, persistentStoreDescriptor } from "../workspace/persistentStores.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
-import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant, revParse, isAncestor } from "../git/plumbing.js";
+import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant, isAncestor } from "../git/plumbing.js";
 import { reclaimUndoHygiene, scanUndoHygiene } from "../journal/undo.js";
 import type { UndoHygieneProgress } from "../journal/undo.js";
 import { createProgressRenderer } from "../cli/progress.js";
-import { readHeadDirect } from "../git/head.js";
+import { readHeadDirect, resolveGitDir, resolveRefDirect } from "../git/head.js";
 import { currentStream } from "../workspace/streams.js";
 import {
   listOversizedObjectsInRange,
@@ -939,6 +939,11 @@ export async function runChecks(
  * Scan blobs reachable only from the local ahead range (upstream..HEAD). Reports
  * GitHub-risky sizes and points at `sd stream -c` when the range is non-empty.
  * Read-only: compact is opt-in and never auto-run from doctor --fix.
+ *
+ * Base tip resolution is filesystem-only. Doctor runs on every contract fixture;
+ * failed `rev-parse` of missing upstreams is a real git process and must not tax
+ * the sealed attributed ledger. When no base tip exists on disk, skip with zero
+ * git spawns. Object walk runs only after a real base tip differs from HEAD.
  */
 async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckResult> {
   let repoRoot: string;
@@ -954,29 +959,7 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
     return { name: "oversized-publish-range", ok: true, detail: "unborn HEAD; skipped" };
   }
 
-  let base: string | null = null;
-  try {
-    const streams = readStreams(workspaceDir);
-    const wt = worktreeName(repoRoot);
-    const streamName = currentStream(streams, wt);
-    const binding = streams.streams[streamName];
-    // Prefer already-recorded full tips before spawning rev-parse on missing
-    // upstream names. Doctor is on every CI path; each failed resolve is a
-    // real git process.
-    if (binding?.lastPushedTip) {
-      const tip = binding.lastPushedTip.trim();
-      base = /^[0-9a-f]{40}$/i.test(tip) ? tip.toLowerCase() : revParse(tip, repoRoot);
-    }
-    if (!base && binding?.remoteBranch) {
-      base = revParse(`${binding.remote ?? "origin"}/${binding.remoteBranch}`, repoRoot);
-    }
-    if (!base && head.ref) {
-      base = revParse(`${head.ref}@{upstream}`, repoRoot) ?? revParse(`origin/${head.ref.replace(/^refs\/heads\//, "")}`, repoRoot);
-    }
-  } catch {
-    base = null;
-  }
-
+  const base = resolvePublishBaseTipFs(repoRoot, workspaceDir, head.sha, head.ref);
   if (!base) {
     return {
       name: "oversized-publish-range",
@@ -1024,6 +1007,48 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
       hint: 'sd stream -c --reason "drop oversized intermediate blobs"',
     })),
   };
+}
+
+/** Resolve publish base without spawning git. Missing refs return null. */
+function resolvePublishBaseTipFs(
+  repoRoot: string,
+  workspaceDir: string,
+  headSha: string,
+  headRef: string | null,
+): string | null {
+  try {
+    const streams = readStreams(workspaceDir);
+    const wt = worktreeName(repoRoot);
+    const streamName = currentStream(streams, wt);
+    const binding = streams.streams[streamName];
+    if (binding?.lastPushedTip) {
+      const tip = binding.lastPushedTip.trim();
+      if (/^[0-9a-f]{40}$/i.test(tip)) {
+        return tip.toLowerCase();
+      }
+    }
+    const gitDir = resolveGitDir(repoRoot);
+    if (binding?.remoteBranch) {
+      const remote = binding.remote ?? "origin";
+      const remoteTip = resolveRefDirect(gitDir, `refs/remotes/${remote}/${binding.remoteBranch}`);
+      if (remoteTip) {
+        return remoteTip.toLowerCase();
+      }
+    }
+    if (headRef?.startsWith("refs/heads/")) {
+      const branch = headRef.slice("refs/heads/".length);
+      const originTip = resolveRefDirect(gitDir, `refs/remotes/origin/${branch}`);
+      if (originTip) {
+        return originTip.toLowerCase();
+      }
+    }
+    // No on-disk base tip. Do not call rev-parse: failed resolves are real git
+    // processes on every doctor fixture and would break the sealed ledger.
+    void headSha;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 // The perf breakdown (`--perf`, `sd dev perf`) writes one JSON report per capture
