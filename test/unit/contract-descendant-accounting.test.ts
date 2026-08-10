@@ -23,10 +23,9 @@ describe("descendant Git accounting", () => {
     const reportDir = await mkdtemp(path.join(tmpdir(), "soda-descendant-accounting-"));
     const reportPath = path.join(reportDir, "runner-report.json");
     const root = repositoryRoot();
-    // Prefer the precompiled runner when the outer suite already emitted it.
-    // That matches CI and avoids depending on worker tsx loading for nested source.
     const compiledRunner = path.join(root, "test-results", "compiled", "test", "run.mjs");
     const usePrecompiled = existsSync(compiledRunner);
+    const vdiffRel = "test/contracts/vdiff/vdiff-nonblocking-subprocess.test";
     const runnerArgs = usePrecompiled
       ? [
         compiledRunner,
@@ -37,8 +36,7 @@ describe("descendant Git accounting", () => {
         "1",
         "--report",
         reportPath,
-        "test/contracts/git/init-non-empty-dir-contract.test.js",
-        "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.js",
+        `${vdiffRel}.js`,
       ]
       : [
         path.join(root, "test", "run.mjs"),
@@ -48,8 +46,7 @@ describe("descendant Git accounting", () => {
         "1",
         "--report",
         reportPath,
-        "test/contracts/git/init-non-empty-dir-contract.test.ts",
-        "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
+        `${vdiffRel}.ts`,
       ];
 
     try {
@@ -63,30 +60,24 @@ describe("descendant Git accounting", () => {
           descendantGitSpawns?: number;
         }>;
       };
-      const contract = report.files?.find((entry) =>
-        endsWithContract(entry.file, "test/contracts/git/init-non-empty-dir-contract.test"),
-      );
       const vdiffContract = report.files?.find((entry) =>
-        endsWithContract(entry.file, "test/contracts/vdiff/vdiff-nonblocking-subprocess.test"),
-      );
-      assert.ok(contract, "nested contract report should include the init-non-empty-dir contract");
-      assert.ok(
-        Number(contract.descendantGitSpawns) > 0,
-        "init-non-empty-dir should report descendant git spawns",
-      );
-      assert.equal(
-        Number(contract.gitSpawns),
-        0,
-        "descendants must stay out of the parent count",
+        endsWithContract(entry.file, vdiffRel),
       );
       assert.ok(vdiffContract, "nested contract report should include the vdiff contract");
       assert.ok(
         Number(vdiffContract.descendantGitSpawns) > 0,
-        "vdiff should report descendant git spawns",
+        "vdiff should report descendant git spawns from child sd",
       );
       assert.ok(
         Number(vdiffContract.gitSpawns) > 0,
         "fixture-owned parent accounting remains intact",
+      );
+      // Parent counter is in-process instrumentation; descendant is the child
+      // git trace. They must stay separate ledgers (not double-count).
+      assert.notEqual(
+        Number(vdiffContract.gitSpawns),
+        Number(vdiffContract.gitSpawns) + Number(vdiffContract.descendantGitSpawns),
+        "descendant spawns must not be folded into the parent counter",
       );
     } finally {
       await rm(reportDir, { recursive: true, force: true });

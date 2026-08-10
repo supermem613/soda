@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "laneSpawns": 706,
+  "debtSoloMs": 0,
+  "files": {
+    "test/contracts/diff/gitattributes-drivers.test.ts": {
+      "spawns": 23,
+      "tests": 2
+    },
+    "test/contracts/doctor/case-collision.test.ts": {
+      "spawns": 25,
+      "tests": 1
+    },
+    "test/contracts/doctor/phantom-dirty-repair.test.ts": {
+      "spawns": 28,
+      "tests": 2
+    },
+    "test/contracts/git/basic-phantom-contract.test.ts": {
+      "spawns": 8,
+      "tests": 1
+    },
+    "test/contracts/git/catfile-batch-large-blob-contract.test.ts": {
+      "spawns": 9,
+      "tests": 1
+    },
+    "test/contracts/git/diff-noindex-parity.test.ts": {
+      "spawns": 28,
+      "tests": 28
+    },
+    "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts": {
+      "spawns": 3,
+      "tests": 1
+    },
+    "test/contracts/git/hooks-empty-dir-guarantee.test.ts": {
+      "spawns": 8,
+      "tests": 1
+    },
+    "test/contracts/git/hooks-path-resolution.test.ts": {
+      "spawns": 15,
+      "tests": 2
+    },
+    "test/contracts/git/init-non-empty-dir-contract.test.ts": {
+      "spawns": 0,
+      "tests": 1
+    },
+    "test/contracts/git/interlock-coexistence-contract.test.ts": {
+      "spawns": 8,
+      "tests": 1
+    },
+    "test/contracts/git/interlock-hook-path-contract.test.ts": {
+      "spawns": 9,
+      "tests": 1
+    },
+    "test/contracts/git/interlock-pre-commit-contract.test.ts": {
+      "spawns": 10,
+      "tests": 1
+    },
+    "test/contracts/git/interlock-push-contract.test.ts": {
+      "spawns": 12,
+      "tests": 1
+    },
+    "test/contracts/git/interlock-uninit-contract.test.ts": {
+      "spawns": 12,
+      "tests": 1
+    },
+    "test/contracts/git/lifecycle-hook-capture.test.ts": {
+      "spawns": 19,
+      "tests": 2
+    },
+    "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
+      "spawns": 44,
+      "tests": 1
+    },
+    "test/contracts/git/lifecycle-hook-managed-set.test.ts": {
+      "spawns": 10,
+      "tests": 1
+    },
+    "test/contracts/git/merge-commits-large-blob-contract.test.ts": {
+      "spawns": 18,
+      "tests": 1
+    },
+    "test/contracts/git/sparse-contract.test.ts": {
+      "spawns": 15,
+      "tests": 1
+    },
+    "test/contracts/materialize/finish-blob-guarantee.test.ts": {
+      "spawns": 60,
+      "tests": 1
+    },
+    "test/contracts/materialize/materialize-eol.test.ts": {
+      "spawns": 17,
+      "tests": 1
+    },
+    "test/contracts/materialize/materialize-filter.test.ts": {
+      "spawns": 7,
+      "tests": 1
+    },
+    "test/contracts/materialize/pack-facet-form.test.ts": {
+      "spawns": 24,
+      "tests": 1
+    },
+    "test/contracts/materialize/shelf-restore-eol.test.ts": {
+      "spawns": 20,
+      "tests": 1
+    },
+    "test/contracts/materialize/shelf-save-verify-sentinel.test.ts": {
+      "spawns": 16,
+      "tests": 3
+    },
+    "test/contracts/memorypal/eol-filter-parity.test.ts": {
+      "spawns": 6,
+      "tests": 1
+    },
+    "test/contracts/reconcile/carry-worktree-form.test.ts": {
+      "spawns": 7,
+      "tests": 1
+    },
+    "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
+      "spawns": 41,
+      "tests": 1
+    },
+    "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
+      "spawns": 51,
+      "tests": 1
+    },
+    "test/contracts/revert/apply-revert-haverev.test.ts": {
+      "spawns": 40,
+      "tests": 1
+    },
+    "test/contracts/revert/case-collision.test.ts": {
+      "spawns": 40,
+      "tests": 1
+    },
+    "test/contracts/revert/haverev-recorded-forms.test.ts": {
+      "spawns": 37,
+      "tests": 1
+    },
+    "test/contracts/revert/large-blob-restore-contract.test.ts": {
+      "spawns": 17,
+      "tests": 1
+    },
+    "test/contracts/status/case-collision.test.ts": {
+      "spawns": 14,
+      "tests": 1
+    },
+    "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
+      "spawns": 5,
+      "tests": 1
+    }
+  }
+}

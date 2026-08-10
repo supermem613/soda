@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: finish cleanliness vs real clean/smudge and real blob OID; MemoryPal would self-certify
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import nodeFs from "node:fs";

@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: PAL phantom-status card against real autocrlf status split
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { runGitManifestContract } from "./harness.js";

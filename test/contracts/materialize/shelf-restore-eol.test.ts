@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: shelf restore onto real checkout form under autocrlf
 import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";

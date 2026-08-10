@@ -1,49 +1,461 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-08-10T01:07:31.272Z",
+  "generatedAt": "2026-08-10T21:30:37.523Z",
   "transition": {
     "type": "lane-transition/v1",
-    "kind": "setup-trim",
-    "lifecycleId": "setup-trim-batch-r-haverev-recorded-forms",
+    "kind": "pal-relocation",
+    "lifecycleId": "pal-relocate-move-all-basic-merge-revert",
     "capture": {
-      "path": "test/contracts/dsl/lane-transitions/z-batch-r-haverev-setup-trim.transition.json",
-      "sha256": "de70e0814e5422b959138776c7219b6fb9087c30821effb4ade5144e46d64f87"
+      "path": "test/contracts/dsl/lane-transitions/z-move-all-basic-merge-revert.transition.json",
+      "sha256": "fba15283538cbf00450b1a3755fb723fd2d0b30c105bf6f09c72de4ebfe7e15f"
     },
     "support": {
-      "removedContractId": "setup-trim-batch-r-haverev-recorded-forms-spawns",
-      "removedFile": "test/contracts/revert/haverev-recorded-forms.test.ts"
+      "removedContractId": "basic-merge-revert",
+      "removedFile": "test/contracts/git/basic-merge-revert-contract.test.ts"
+    },
+    "removedContract": {
+      "id": "basic-merge-revert",
+      "source": {
+        "file": "test/contracts/git/basic-merge-revert-contract.test.ts",
+        "test": "runs git contract cards for merge-commit revert semantics"
+      },
+      "steps": [
+        {
+          "id": "revert-init",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/harness.ts",
+            "line": 138,
+            "evidence": "const initResult = requireGitBackend().init?.(repoRoot, { cwd: repoRoot })"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "command",
+              "role": "semantic",
+              "value": "init"
+            }
+          ],
+          "facets": [
+            "repository-initialization"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "git init succeeds before the merge-revert card setup"
+          ]
+        },
+        {
+          "id": "revert-write-base",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 201,
+            "evidence": "ctx.writeFile(\"base.txt\", \"base\\n\");"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "base.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "base\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "merge-base"
+          ],
+          "dependsOn": [
+            "revert-init"
+          ],
+          "obligations": [
+            "the merge-revert fixture writes the base file"
+          ]
+        },
+        {
+          "id": "revert-config-user-name",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 35,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.name",
+                "Contract Card"
+              ]
+            }
+          ],
+          "facets": [
+            "repository-identity"
+          ],
+          "dependsOn": [
+            "revert-write-base"
+          ],
+          "obligations": [
+            "revert.setup.user-name"
+          ]
+        },
+        {
+          "id": "revert-config-user-email",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 37,
+            "evidence": "ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "incidental",
+              "value": [
+                "config",
+                "--local",
+                "user.email",
+                "contract@example.com"
+              ]
+            }
+          ],
+          "facets": [
+            "repository-identity"
+          ],
+          "dependsOn": [
+            "revert-config-user-name"
+          ],
+          "obligations": [
+            "revert.setup.user-email"
+          ]
+        },
+        {
+          "id": "revert-stage-base",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 204,
+            "evidence": "ctx.runCommand([\"add\", \"base.txt\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "base.txt"
+            }
+          ],
+          "facets": [
+            "merge-base"
+          ],
+          "dependsOn": [
+            "revert-config-user-email"
+          ],
+          "obligations": [
+            "revert.setup.base-staged"
+          ]
+        },
+        {
+          "id": "revert-commit-base",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 206,
+            "evidence": "ctx.runCommand([\"commit\", \"-m\", \"base\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "base"
+            }
+          ],
+          "facets": [
+            "merge-base"
+          ],
+          "dependsOn": [
+            "revert-stage-base"
+          ],
+          "obligations": [
+            "revert.setup.base-committed"
+          ]
+        },
+        {
+          "id": "revert-write-feature",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 209,
+            "evidence": "ctx.writeFile(\"base.txt\", \"feature\\n\");"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "operation",
+              "role": "semantic",
+              "value": "writeFile"
+            },
+            {
+              "name": "path",
+              "role": "incidental",
+              "value": "base.txt"
+            },
+            {
+              "name": "content",
+              "role": "incidental",
+              "value": "feature\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-write",
+            "feature-change"
+          ],
+          "dependsOn": [
+            "revert-commit-base"
+          ],
+          "obligations": [
+            "the merge-revert fixture writes the feature content"
+          ]
+        },
+        {
+          "id": "revert-stage-feature",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 210,
+            "evidence": "ctx.runCommand([\"add\", \"base.txt\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "semantic",
+              "value": "base.txt"
+            }
+          ],
+          "facets": [
+            "feature-commit"
+          ],
+          "dependsOn": [
+            "revert-write-feature"
+          ],
+          "obligations": [
+            "revert.setup.feature-staged"
+          ]
+        },
+        {
+          "id": "revert-commit-feature",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 212,
+            "evidence": "ctx.runCommand([\"commit\", \"-m\", \"feature\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "feature"
+            }
+          ],
+          "facets": [
+            "feature-commit"
+          ],
+          "dependsOn": [
+            "revert-stage-feature"
+          ],
+          "obligations": [
+            "revert.setup.feature-committed"
+          ]
+        },
+        {
+          "id": "revert-create-merge",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 215,
+            "evidence": "ctx.runCommand([\"commit-tree\", \"HEAD^{tree}\", \"-p\", \"HEAD~1\", \"-p\", \"HEAD\", \"-m\", \"merge\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "tree",
+              "role": "semantic",
+              "value": "HEAD^{tree}"
+            },
+            {
+              "name": "parents",
+              "role": "semantic",
+              "value": [
+                "HEAD~1",
+                "HEAD"
+              ]
+            },
+            {
+              "name": "message",
+              "role": "semantic",
+              "value": "merge"
+            },
+            {
+              "name": "mergeSha",
+              "role": "generated",
+              "value": "<stdout>"
+            }
+          ],
+          "facets": [
+            "merge-commit-fixture",
+            "two-parents"
+          ],
+          "dependsOn": [
+            "revert-commit-feature"
+          ],
+          "obligations": [
+            "revert.setup-merge-created"
+          ]
+        },
+        {
+          "id": "revert-reject-merge",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 219,
+            "evidence": "ctx.runCommand([\"revert\", \"--no-edit\", mergeSha])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "revision",
+              "role": "generated",
+              "value": "<mergeSha>"
+            },
+            {
+              "name": "editMode",
+              "role": "facet",
+              "value": "no-edit"
+            }
+          ],
+          "facets": [
+            "merge-revert",
+            "missing-mainline-parent"
+          ],
+          "dependsOn": [
+            "revert-create-merge"
+          ],
+          "obligations": [
+            "revert.product-rejects-merge-without-mainline",
+            "revert.product-emits-diagnostic"
+          ]
+        },
+        {
+          "id": "revert-observe-head",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 228,
+            "evidence": "ctx.runCommand([\"rev-parse\", \"HEAD\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "revision",
+              "role": "semantic",
+              "value": "HEAD"
+            }
+          ],
+          "facets": [
+            "head-resolves"
+          ],
+          "dependsOn": [
+            "revert-reject-merge"
+          ],
+          "obligations": [
+            "revert.observed-head-resolves"
+          ]
+        },
+        {
+          "id": "revert-observe-clean-status",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/git/basic-contract-cards.ts",
+            "line": 232,
+            "evidence": "ctx.runCommand([\"status\", \"--short\"])"
+          },
+          "fixtureId": "merge-commit-revert-is-rejected",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "status",
+                "--short"
+              ]
+            }
+          ],
+          "facets": [
+            "rejected-operation-cleanliness"
+          ],
+          "dependsOn": [
+            "revert-observe-head"
+          ],
+          "obligations": [
+            "revert.observed-worktree-clean",
+            "revert.wrapper-no-extra-commands"
+          ]
+        }
+      ]
     },
     "semanticEvidence": [
       {
-        "role": "setup-trim-subject",
-        "path": "test/contracts/revert/haverev-recorded-forms.test.ts",
-        "sha256": "77d423abf5f064a60955a1b817f10ebed16874b700939fb4e3ec39828b168e19"
+        "role": "replacement-component",
+        "path": "test/component/basic-manifest-cards.test.ts",
+        "sha256": "72339e9e4c4bca0a8b7dc61803afba14d11b2a3f1d7b65361b84981046c1bdfe"
       },
       {
-        "role": "setup-trim-oracle",
-        "path": "test/contracts/campaign-outcomes.json",
-        "sha256": "04ef298b1e7d9553a143057e57030b8d01103500d890408e66632a76152e1f45"
+        "role": "residual-real-git-boundary",
+        "path": "test/contracts/git/basic-phantom-contract.test.ts",
+        "sha256": "0827163a7c2b720e83ceaa16e8266b9ce321292bd34ea3f75e35205e90067c24"
+      },
+      {
+        "role": "relocation-oracle",
+        "path": "test/unit/no-scenario-in-contracts.test.ts",
+        "sha256": "98fa69f2494e17f5d12501e0e5bc5f1faeaec727c08ab9347a9b7171c0982fd9"
       }
     ],
     "removedLedger": {
-      "path": "test/contracts/dsl/lane-transitions/z-batch-r-haverev-setup-trim-pre-ledger.json",
-      "sha256": "b4a417b5aa4f64b6bd5591a88bbf8f6261ba3067756b7967426b463d1471dfa1",
-      "bytes": 11024,
-      "file": "test/contracts/revert/haverev-recorded-forms.test.ts",
-      "spawns": 37,
+      "path": "test/contracts/dsl/lane-transitions/z-move-all-basic-merge-revert.pre-ledger.json",
+      "sha256": "205e9d856d9698f3c928980f7b494209a649b516a140829e3e2566574402f38c",
+      "bytes": 4652,
+      "file": "test/contracts/git/basic-merge-revert-contract.test.ts",
+      "spawns": 11,
       "tests": 1
     },
     "preRunner": {
       "original": {
-        "path": "test/contracts/dsl/lane-transitions/z-batch-r-haverev-setup-trim-pre-runner.json",
-        "sha256": "d4ddf09e8c5645ec67e03dea4a2df45a115055cc9ac21e01686c9581dab51445",
-        "bytes": 92195
+        "path": "test/contracts/dsl/lane-transitions/z-move-all-basic-merge-revert.pre-runner.json",
+        "sha256": "b22de9d1748cbf13ba4f5fc3cd3b8694fa7e0a9b8f82b483e4dc8cc9e500a03c",
+        "bytes": 44808
       },
       "totals": {
-        "parent": 793,
+        "parent": 769,
         "descendantSpawns": 27,
-        "tests": 80,
-        "files": 46,
+        "tests": 77,
+        "files": 43,
         "unrecorded": 0
       },
       "files": [
@@ -67,27 +479,6 @@
           "descendantGitSpawns": 0,
           "tests": 2,
           "gitCallCount": 28
-        },
-        {
-          "file": "test/contracts/git/basic-blame-contract.test.ts",
-          "gitSpawns": 7,
-          "descendantGitSpawns": 0,
-          "tests": 1,
-          "gitCallCount": 7
-        },
-        {
-          "file": "test/contracts/git/basic-conflict-contract.test.ts",
-          "gitSpawns": 12,
-          "descendantGitSpawns": 0,
-          "tests": 1,
-          "gitCallCount": 12
-        },
-        {
-          "file": "test/contracts/git/basic-exec-bit-contract.test.ts",
-          "gitSpawns": 9,
-          "descendantGitSpawns": 0,
-          "tests": 1,
-          "gitCallCount": 9
         },
         {
           "file": "test/contracts/git/basic-merge-revert-contract.test.ts",
@@ -266,10 +657,10 @@
         },
         {
           "file": "test/contracts/materialize/materialize-eol.test.ts",
-          "gitSpawns": 16,
+          "gitSpawns": 17,
           "descendantGitSpawns": 0,
           "tests": 1,
-          "gitCallCount": 16
+          "gitCallCount": 17
         },
         {
           "file": "test/contracts/materialize/materialize-filter.test.ts",
@@ -287,10 +678,10 @@
         },
         {
           "file": "test/contracts/materialize/shelf-restore-eol.test.ts",
-          "gitSpawns": 18,
+          "gitSpawns": 20,
           "descendantGitSpawns": 0,
           "tests": 1,
-          "gitCallCount": 18
+          "gitCallCount": 20
         },
         {
           "file": "test/contracts/materialize/shelf-save-verify-sentinel.test.ts",
@@ -350,10 +741,10 @@
         },
         {
           "file": "test/contracts/revert/large-blob-restore-contract.test.ts",
-          "gitSpawns": 16,
+          "gitSpawns": 17,
           "descendantGitSpawns": 0,
           "tests": 1,
-          "gitCallCount": 16
+          "gitCallCount": 17
         },
         {
           "file": "test/contracts/status/case-collision.test.ts",
@@ -373,15 +764,15 @@
     },
     "postRunner": {
       "original": {
-        "path": "test/contracts/dsl/lane-transitions/z-batch-r-haverev-setup-trim-post-runner.json",
-        "sha256": "d7ecd63d370c6bec77f81c0a348515b667b3c41f9cb2920f6117181c5e6083d6",
-        "bytes": 89964
+        "path": "test/contracts/dsl/lane-transitions/z-move-all-basic-merge-revert.post-runner.json",
+        "sha256": "fe2b688708c99e9adc9986b99475e33cbf7092027a0a272a56e6d9ac90499f7a",
+        "bytes": 44095
       },
       "totals": {
-        "parent": 770,
+        "parent": 758,
         "descendantSpawns": 27,
-        "tests": 80,
-        "files": 46,
+        "tests": 76,
+        "files": 42,
         "unrecorded": 0
       },
       "files": [
@@ -405,34 +796,6 @@
           "descendantGitSpawns": 0,
           "tests": 2,
           "gitCallCount": 28
-        },
-        {
-          "file": "test/contracts/git/basic-blame-contract.test.ts",
-          "gitSpawns": 7,
-          "descendantGitSpawns": 0,
-          "tests": 1,
-          "gitCallCount": 7
-        },
-        {
-          "file": "test/contracts/git/basic-conflict-contract.test.ts",
-          "gitSpawns": 12,
-          "descendantGitSpawns": 0,
-          "tests": 1,
-          "gitCallCount": 12
-        },
-        {
-          "file": "test/contracts/git/basic-exec-bit-contract.test.ts",
-          "gitSpawns": 9,
-          "descendantGitSpawns": 0,
-          "tests": 1,
-          "gitCallCount": 9
-        },
-        {
-          "file": "test/contracts/git/basic-merge-revert-contract.test.ts",
-          "gitSpawns": 11,
-          "descendantGitSpawns": 0,
-          "tests": 1,
-          "gitCallCount": 11
         },
         {
           "file": "test/contracts/git/basic-minimal-contract.test.ts",
@@ -604,10 +967,10 @@
         },
         {
           "file": "test/contracts/materialize/materialize-eol.test.ts",
-          "gitSpawns": 16,
+          "gitSpawns": 17,
           "descendantGitSpawns": 0,
           "tests": 1,
-          "gitCallCount": 16
+          "gitCallCount": 17
         },
         {
           "file": "test/contracts/materialize/materialize-filter.test.ts",
@@ -625,10 +988,10 @@
         },
         {
           "file": "test/contracts/materialize/shelf-restore-eol.test.ts",
-          "gitSpawns": 18,
+          "gitSpawns": 20,
           "descendantGitSpawns": 0,
           "tests": 1,
-          "gitCallCount": 18
+          "gitCallCount": 20
         },
         {
           "file": "test/contracts/materialize/shelf-save-verify-sentinel.test.ts",
@@ -681,17 +1044,17 @@
         },
         {
           "file": "test/contracts/revert/haverev-recorded-forms.test.ts",
-          "gitSpawns": 14,
+          "gitSpawns": 37,
           "descendantGitSpawns": 0,
           "tests": 1,
-          "gitCallCount": 14
+          "gitCallCount": 37
         },
         {
           "file": "test/contracts/revert/large-blob-restore-contract.test.ts",
-          "gitSpawns": 16,
+          "gitSpawns": 17,
           "descendantGitSpawns": 0,
           "tests": 1,
-          "gitCallCount": 16
+          "gitCallCount": 17
         },
         {
           "file": "test/contracts/status/case-collision.test.ts",
@@ -710,11 +1073,11 @@
       ]
     },
     "delta": {
-      "attributedSpawns": -23,
-      "measuredSpawns": -23,
+      "attributedSpawns": -11,
+      "measuredSpawns": -11,
       "descendantSpawns": 0,
-      "tests": 0,
-      "files": 0
+      "tests": -1,
+      "files": -1
     }
   }
 }

@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: real core.hooksPath interlock resolution
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { runGitManifestContract } from "./harness.js";

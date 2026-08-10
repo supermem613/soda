@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "gap-793-to-move-all-bridge",
+  "description": "Parent-spawn gap between lifecycle-hook-boundary setup-trim postRunner and MOVE-all preRunner.",
+  "from": {
+    "lifecycleId": "setup-trim-lifecycle-hook-boundary",
+    "role": "postRunner",
+    "path": "test/contracts/dsl/lane-transitions/lifecycle-hook-boundary-setup-trim.transition.json",
+    "totals": {
+      "parent": 793,
+      "descendantSpawns": 27,
+      "tests": 80,
+      "files": 46,
+      "unrecorded": 0
+    }
+  },
+  "to": {
+    "lifecycleId": "pal-relocate-move-all-basic-blame",
+    "role": "preRunner",
+    "path": "test/contracts/dsl/lane-transitions/z-move-all-basic-blame.transition.json",
+    "totals": {
+      "parent": 797,
+      "descendantSpawns": 27,
+      "tests": 80,
+      "files": 46,
+      "unrecorded": 0
+    }
+  },
+  "parentDelta": 4,
+  "fileDeltas": [
+    {
+      "file": "test/contracts/materialize/materialize-eol.test.ts",
+      "fromSpawns": 16,
+      "toSpawns": 17,
+      "delta": 1,
+      "why": "assertBlobObjectId residual cat-file -t on materialize paths after setup-trim chain; measured under npm run ci."
+    },
+    {
+      "file": "test/contracts/materialize/shelf-restore-eol.test.ts",
+      "fromSpawns": 18,
+      "toSpawns": 20,
+      "delta": 2,
+      "why": "assertBlobObjectId residual cat-file -t on materialize paths after setup-trim chain; measured under npm run ci."
+    },
+    {
+      "file": "test/contracts/revert/large-blob-restore-contract.test.ts",
+      "fromSpawns": 16,
+      "toSpawns": 17,
+      "delta": 1,
+      "why": "assertBlobObjectId residual cat-file -t on materialize paths after setup-trim chain; measured under npm run ci."
+    }
+  ],
+  "sumCheck": {
+    "fileDeltaSum": 4,
+    "equalsParentDelta": true
+  }
+}

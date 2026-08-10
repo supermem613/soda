@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: real cat-file --batch stream beyond sync maxBuffer
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";

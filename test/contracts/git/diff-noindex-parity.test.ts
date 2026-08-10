@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: in-process diff oracle must match real git byte-for-byte
 // Differential parity between real git `diff --no-index` and soda's in-process
 // diff (src/git/diff.ts), which the memory PAL renders every component-test
 // diff with.

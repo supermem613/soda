@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: real hash-object batch must not block event loop; process boundary
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";

@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: worktree form after revert must match real autocrlf checkout
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 

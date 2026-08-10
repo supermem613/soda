@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: real hooks dir must clear stray scripts before install
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import nodeFs from "node:fs";

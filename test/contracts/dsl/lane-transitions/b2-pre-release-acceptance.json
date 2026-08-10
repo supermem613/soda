@@ -10,7 +10,7 @@
       "standing green 755/27/81/46"
     ],
     "outOfScopeKnownDeferred": [],
-    "note": "KNOWN_DEFERRED empty after Batch S."
+    "note": "KNOWN_DEFERRED empty after Batch S. MOVE-all relocated 15 production-PAL contracts to MemoryPal/unit."
   },
   "rows": [
     {
@@ -135,15 +135,15 @@
         },
         {
           "kind": "path-exists",
-          "value": "test/contracts/dsl/lane-transitions/z-batch-r-haverev-setup-trim.transition.json"
+          "value": "test/contracts/dsl/lane-transitions/z-move-all-basic-blame.transition.json"
         },
         {
           "kind": "path-exists",
-          "value": "test/contracts/dsl/lane-transitions/z-batch-r-apply-revert-setup-trim.transition.json"
+          "value": "test/contracts/dsl/lane-transitions/z-move-all-blob-guard-drift.checkpoint.json"
         },
         {
           "kind": "path-exists",
-          "value": "test/contracts/dsl/lane-transitions/z-batch-r-blob-guard-drift.checkpoint.json"
+          "value": "test/contracts/dsl/lane-transitions/z-move-all-revert-have-revision-forms.transition.json"
         }
       ]
     },
@@ -159,9 +159,9 @@
     }
   ],
   "liveTargets": {
-    "parentSpawns": 755,
+    "parentSpawns": 606,
     "descendantSpawns": 27,
-    "tests": 81,
-    "files": 46
+    "tests": 63,
+    "files": 32
   }
 }

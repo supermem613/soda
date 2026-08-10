@@ -1,0 +1,1022 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-08-10T21:30:37.748Z",
+  "transition": {
+    "type": "lane-transition/v1",
+    "kind": "pal-relocation",
+    "lifecycleId": "pal-relocate-move-all-revert-apply-revert-haverev",
+    "capture": {
+      "path": "test/contracts/dsl/lane-transitions/z-move-all-revert-apply-revert-haverev.transition.json",
+      "sha256": "afef8f7271d2c2b5d18b31091161f40041c77514e73c754ef15b4ca549451dff"
+    },
+    "support": {
+      "removedContractId": "revert-apply-revert-haverev",
+      "removedFile": "test/contracts/revert/apply-revert-haverev.test.ts"
+    },
+    "removedContract": {
+      "id": "revert-apply-revert-haverev",
+      "source": {
+        "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+        "test": "sd revert apply revert contract > restores both an edited and a deleted file to HEAD content after sd apply"
+      },
+      "steps": [
+        {
+          "id": "pal-production-guard",
+          "category": "setup",
+          "source": {
+            "file": "test/support/realSdRepo.ts",
+            "line": 38,
+            "evidence": "RealSdRepo rejects every PAL mode except production."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "pal",
+              "role": "facet",
+              "value": "production"
+            }
+          ],
+          "facets": [
+            "pal:production-only",
+            "real-git-harness"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "Run this contract under the production PAL; this manifest records the requirement without authorizing test relocation."
+          ]
+        },
+        {
+          "id": "seed-edit-delete-pack",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 15,
+            "evidence": "The fixture commits a.txt and gone.txt, edits a.txt, and deletes gone.txt."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "editedPath",
+              "role": "facet",
+              "value": "a.txt"
+            },
+            {
+              "name": "deletedPath",
+              "role": "facet",
+              "value": "gone.txt"
+            },
+            {
+              "name": "headContent",
+              "role": "semantic",
+              "value": "v1-head-content\\n"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "git:head",
+            "revert:edit-and-delete"
+          ],
+          "dependsOn": [
+            "pal-production-guard"
+          ],
+          "obligations": [
+            "Stage one edited action and one deleted action against distinct files whose HEAD content is known."
+          ]
+        },
+        {
+          "id": "assign-default",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 20,
+            "evidence": "The scenario invokes r.runSd([\"assign\", \"-c\", \"default\", \"a.txt\", \"gone.txt\"])."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "assign",
+                "-c",
+                "default",
+                "a.txt",
+                "gone.txt"
+              ]
+            },
+            {
+              "name": "changelist",
+              "role": "facet",
+              "value": "default"
+            }
+          ],
+          "facets": [
+            "sd:lifecycle",
+            "changelist",
+            "revert:edit-and-delete",
+            "pal:production-only"
+          ],
+          "dependsOn": [
+            "seed-edit-delete-pack"
+          ],
+          "obligations": [
+            "Assign both the edit and delete to the default changelist before packing."
+          ]
+        },
+        {
+          "id": "pack-default",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 25,
+            "evidence": "The scenario invokes r.runSd([\"pack\", \"default\", \"-o\", dpk])."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "pack",
+                "default",
+                "-o",
+                "out.dpk"
+              ]
+            },
+            {
+              "name": "packPath",
+              "role": "generated",
+              "value": "out.dpk"
+            }
+          ],
+          "facets": [
+            "sd:lifecycle",
+            "pack",
+            "revert:edit-and-delete",
+            "pal:production-only"
+          ],
+          "dependsOn": [
+            "assign-default"
+          ],
+          "obligations": [
+            "Pack the single edit-and-delete changelist into out.dpk."
+          ]
+        },
+        {
+          "id": "observe-pack-artifact",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 27,
+            "evidence": "The assertion requires the pack command to create out.dpk."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "out.dpk"
+            },
+            {
+              "name": "exists",
+              "role": "semantic",
+              "value": true
+            }
+          ],
+          "facets": [
+            "filesystem-observation",
+            "pack"
+          ],
+          "dependsOn": [
+            "pack-default"
+          ],
+          "obligations": [
+            "Packing must produce a readable out.dpk artifact before the baseline revert."
+          ]
+        },
+        {
+          "id": "baseline-revert",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 30,
+            "evidence": "The scenario invokes r.runSd([\"revert\", \"-a\"]) for the baseline revert."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "revert",
+                "-a"
+              ]
+            }
+          ],
+          "facets": [
+            "sd:lifecycle",
+            "revert",
+            "baseline",
+            "pal:production-only"
+          ],
+          "dependsOn": [
+            "observe-pack-artifact"
+          ],
+          "obligations": [
+            "The baseline revert must succeed and restore the worktree to HEAD before the packed changelist is reapplied."
+          ]
+        },
+        {
+          "id": "observe-baseline-head-content",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 32,
+            "evidence": "The baseline assertions read a.txt and require HEAD content, then require gone.txt to exist."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "editedPath",
+              "role": "facet",
+              "value": "a.txt"
+            },
+            {
+              "name": "deletedPath",
+              "role": "facet",
+              "value": "gone.txt"
+            },
+            {
+              "name": "headContent",
+              "role": "semantic",
+              "value": "v1-head-content\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-observation",
+            "git:head",
+            "revert"
+          ],
+          "dependsOn": [
+            "baseline-revert"
+          ],
+          "obligations": [
+            "Baseline revert must restore a.txt to HEAD content and bring gone.txt back into the worktree."
+          ]
+        },
+        {
+          "id": "restore-pack-for-apply",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 34,
+            "evidence": "The fixture restores the saved pack file after the baseline revert."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "packPath",
+              "role": "generated",
+              "value": "out.dpk"
+            },
+            {
+              "name": "backupPath",
+              "role": "generated",
+              "value": "out.dpk.bak"
+            }
+          ],
+          "facets": [
+            "fixture",
+            "pack"
+          ],
+          "dependsOn": [
+            "observe-baseline-head-content"
+          ],
+          "obligations": [
+            "Make the original pack available for the product apply without changing the source scenario."
+          ]
+        },
+        {
+          "id": "apply-pack",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 36,
+            "evidence": "The scenario invokes r.runSd([\"apply\", dpk])."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "apply",
+                "out.dpk"
+              ]
+            },
+            {
+              "name": "packPath",
+              "role": "generated",
+              "value": "out.dpk"
+            }
+          ],
+          "facets": [
+            "sd:lifecycle",
+            "apply",
+            "revert:edit-and-delete",
+            "pal:production-only"
+          ],
+          "dependsOn": [
+            "restore-pack-for-apply"
+          ],
+          "obligations": [
+            "Apply must report a non-empty changelist and reapply both the edit and delete from the pack."
+          ]
+        },
+        {
+          "id": "observe-applied-delete",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 41,
+            "evidence": "The apply postcondition requires gone.txt not to exist after applying the pack."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "gone.txt"
+            },
+            {
+              "name": "exists",
+              "role": "semantic",
+              "value": false
+            }
+          ],
+          "facets": [
+            "filesystem-observation",
+            "apply",
+            "revert:delete"
+          ],
+          "dependsOn": [
+            "apply-pack"
+          ],
+          "obligations": [
+            "Applying the pack must remove the deleted file from the worktree."
+          ]
+        },
+        {
+          "id": "revert-applied-changelist",
+          "category": "product",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 43,
+            "evidence": "The scenario invokes r.runSd([\"revert\", \"-c\", cl, \"-a\"])."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "args",
+              "role": "semantic",
+              "value": [
+                "revert",
+                "-c",
+                "parsed-apply-changelist",
+                "-a"
+              ]
+            },
+            {
+              "name": "changelist",
+              "role": "generated",
+              "value": "parsed data[0].cl"
+            }
+          ],
+          "facets": [
+            "sd:lifecycle",
+            "revert",
+            "have-revision",
+            "pal:production-only"
+          ],
+          "dependsOn": [
+            "observe-applied-delete"
+          ],
+          "obligations": [
+            "Revert the exact changelist produced by apply without writing a Git commit object into either restored file."
+          ]
+        },
+        {
+          "id": "observe-restored-edited-file",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 48,
+            "evidence": "The final assertions read a.txt and reject tree-prefixed commit-object text before requiring HEAD content."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "a.txt"
+            },
+            {
+              "name": "forbiddenPrefix",
+              "role": "semantic",
+              "value": "tree "
+            },
+            {
+              "name": "headContent",
+              "role": "semantic",
+              "value": "v1-head-content\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-observation",
+            "revert",
+            "have-revision",
+            "git:blob-content"
+          ],
+          "dependsOn": [
+            "revert-applied-changelist"
+          ],
+          "obligations": [
+            "Reverting the edit must restore a.txt to its HEAD blob content and never emit Git commit-object text."
+          ]
+        },
+        {
+          "id": "observe-restored-deleted-file",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+            "line": 52,
+            "evidence": "The final assertions require gone.txt to exist, reject tree-prefixed text, and require HEAD content."
+          },
+          "fixtureId": "apply-revert-haverev-fixture",
+          "parameters": [
+            {
+              "name": "path",
+              "role": "facet",
+              "value": "gone.txt"
+            },
+            {
+              "name": "forbiddenPrefix",
+              "role": "semantic",
+              "value": "tree "
+            },
+            {
+              "name": "headContent",
+              "role": "semantic",
+              "value": "v1-head-content\\n"
+            }
+          ],
+          "facets": [
+            "filesystem-observation",
+            "revert",
+            "have-revision",
+            "git:blob-content"
+          ],
+          "dependsOn": [
+            "observe-restored-edited-file"
+          ],
+          "obligations": [
+            "Reverting the delete must restore gone.txt with its HEAD blob content and never emit Git commit-object text."
+          ]
+        }
+      ]
+    },
+    "semanticEvidence": [
+      {
+        "role": "replacement-component",
+        "path": "test/component/apply-revert-haverev.test.ts",
+        "sha256": "99d49f254efaeccf2453a4628b81a75137c7ff4f38df047dd8c68f3623dbe5d8"
+      },
+      {
+        "role": "residual-real-git-boundary",
+        "path": "test/contracts/revert/case-collision.test.ts",
+        "sha256": "6c4701892db7e9d9362934ad5ff966a5723ba5898bc84a6ca680a4722456d2e4"
+      },
+      {
+        "role": "relocation-oracle",
+        "path": "test/unit/no-scenario-in-contracts.test.ts",
+        "sha256": "98fa69f2494e17f5d12501e0e5bc5f1faeaec727c08ab9347a9b7171c0982fd9"
+      }
+    ],
+    "removedLedger": {
+      "path": "test/contracts/dsl/lane-transitions/z-move-all-revert-apply-revert-haverev.pre-ledger.json",
+      "sha256": "0adbdfd7d2b6ec973028602db83d2cfd1b141183cd2b2042f9ceb4af7454e7ac",
+      "bytes": 3689,
+      "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+      "spawns": 40,
+      "tests": 1
+    },
+    "preRunner": {
+      "original": {
+        "path": "test/contracts/dsl/lane-transitions/z-move-all-revert-apply-revert-haverev.pre-runner.json",
+        "sha256": "79c28e83fff8319b7bfcb8819658cee7b4567531d6ba6ca6599083d5e022271c",
+        "bytes": 39024
+      },
+      "totals": {
+        "parent": 683,
+        "descendantSpawns": 27,
+        "tests": 65,
+        "files": 34,
+        "unrecorded": 0
+      },
+      "files": [
+        {
+          "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+          "gitSpawns": 23,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 23
+        },
+        {
+          "file": "test/contracts/doctor/case-collision.test.ts",
+          "gitSpawns": 25,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 25
+        },
+        {
+          "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+          "gitSpawns": 28,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 28
+        },
+        {
+          "file": "test/contracts/git/basic-phantom-contract.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
+          "gitSpawns": 9,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 9
+        },
+        {
+          "file": "test/contracts/git/diff-noindex-parity.test.ts",
+          "gitSpawns": 28,
+          "descendantGitSpawns": 0,
+          "tests": 28,
+          "gitCallCount": 28
+        },
+        {
+          "file": "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts",
+          "gitSpawns": 3,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 3
+        },
+        {
+          "file": "test/contracts/git/hooks-empty-dir-guarantee.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/hooks-path-resolution.test.ts",
+          "gitSpawns": 15,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 15
+        },
+        {
+          "file": "test/contracts/git/init-non-empty-dir-contract.test.ts",
+          "gitSpawns": 0,
+          "descendantGitSpawns": 4,
+          "tests": 1,
+          "gitCallCount": 0
+        },
+        {
+          "file": "test/contracts/git/interlock-coexistence-contract.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/interlock-hook-path-contract.test.ts",
+          "gitSpawns": 9,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 9
+        },
+        {
+          "file": "test/contracts/git/interlock-pre-commit-contract.test.ts",
+          "gitSpawns": 10,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 10
+        },
+        {
+          "file": "test/contracts/git/interlock-push-contract.test.ts",
+          "gitSpawns": 12,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 12
+        },
+        {
+          "file": "test/contracts/git/interlock-uninit-contract.test.ts",
+          "gitSpawns": 12,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 12
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+          "gitSpawns": 19,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 19
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+          "gitSpawns": 44,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 44
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+          "gitSpawns": 10,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 10
+        },
+        {
+          "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+          "gitSpawns": 18,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 18
+        },
+        {
+          "file": "test/contracts/git/sparse-contract.test.ts",
+          "gitSpawns": 15,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 15
+        },
+        {
+          "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+          "gitSpawns": 60,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 60
+        },
+        {
+          "file": "test/contracts/materialize/materialize-eol.test.ts",
+          "gitSpawns": 17,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 17
+        },
+        {
+          "file": "test/contracts/materialize/materialize-filter.test.ts",
+          "gitSpawns": 7,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 7
+        },
+        {
+          "file": "test/contracts/materialize/pack-facet-form.test.ts",
+          "gitSpawns": 24,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 24
+        },
+        {
+          "file": "test/contracts/materialize/shelf-restore-eol.test.ts",
+          "gitSpawns": 20,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 20
+        },
+        {
+          "file": "test/contracts/memorypal/eol-filter-parity.test.ts",
+          "gitSpawns": 6,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 6
+        },
+        {
+          "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.ts",
+          "gitSpawns": 41,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 41
+        },
+        {
+          "file": "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts",
+          "gitSpawns": 51,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 51
+        },
+        {
+          "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+          "gitSpawns": 40,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 40
+        },
+        {
+          "file": "test/contracts/revert/case-collision.test.ts",
+          "gitSpawns": 40,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 40
+        },
+        {
+          "file": "test/contracts/revert/haverev-recorded-forms.test.ts",
+          "gitSpawns": 37,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 37
+        },
+        {
+          "file": "test/contracts/revert/large-blob-restore-contract.test.ts",
+          "gitSpawns": 17,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 17
+        },
+        {
+          "file": "test/contracts/status/case-collision.test.ts",
+          "gitSpawns": 14,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 14
+        },
+        {
+          "file": "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
+          "gitSpawns": 5,
+          "descendantGitSpawns": 23,
+          "tests": 1,
+          "gitCallCount": 5
+        }
+      ]
+    },
+    "postRunner": {
+      "original": {
+        "path": "test/contracts/dsl/lane-transitions/z-move-all-revert-apply-revert-haverev.post-runner.json",
+        "sha256": "58f5341f55e5dad15a44b6d1f8a0090e8aca18a193f0ced53ea388fed6accbdd",
+        "bytes": 36923
+      },
+      "totals": {
+        "parent": 643,
+        "descendantSpawns": 27,
+        "tests": 64,
+        "files": 33,
+        "unrecorded": 0
+      },
+      "files": [
+        {
+          "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+          "gitSpawns": 23,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 23
+        },
+        {
+          "file": "test/contracts/doctor/case-collision.test.ts",
+          "gitSpawns": 25,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 25
+        },
+        {
+          "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+          "gitSpawns": 28,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 28
+        },
+        {
+          "file": "test/contracts/git/basic-phantom-contract.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
+          "gitSpawns": 9,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 9
+        },
+        {
+          "file": "test/contracts/git/diff-noindex-parity.test.ts",
+          "gitSpawns": 28,
+          "descendantGitSpawns": 0,
+          "tests": 28,
+          "gitCallCount": 28
+        },
+        {
+          "file": "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts",
+          "gitSpawns": 3,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 3
+        },
+        {
+          "file": "test/contracts/git/hooks-empty-dir-guarantee.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/hooks-path-resolution.test.ts",
+          "gitSpawns": 15,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 15
+        },
+        {
+          "file": "test/contracts/git/init-non-empty-dir-contract.test.ts",
+          "gitSpawns": 0,
+          "descendantGitSpawns": 4,
+          "tests": 1,
+          "gitCallCount": 0
+        },
+        {
+          "file": "test/contracts/git/interlock-coexistence-contract.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/interlock-hook-path-contract.test.ts",
+          "gitSpawns": 9,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 9
+        },
+        {
+          "file": "test/contracts/git/interlock-pre-commit-contract.test.ts",
+          "gitSpawns": 10,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 10
+        },
+        {
+          "file": "test/contracts/git/interlock-push-contract.test.ts",
+          "gitSpawns": 12,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 12
+        },
+        {
+          "file": "test/contracts/git/interlock-uninit-contract.test.ts",
+          "gitSpawns": 12,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 12
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+          "gitSpawns": 19,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 19
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+          "gitSpawns": 44,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 44
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+          "gitSpawns": 10,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 10
+        },
+        {
+          "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+          "gitSpawns": 18,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 18
+        },
+        {
+          "file": "test/contracts/git/sparse-contract.test.ts",
+          "gitSpawns": 15,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 15
+        },
+        {
+          "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+          "gitSpawns": 60,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 60
+        },
+        {
+          "file": "test/contracts/materialize/materialize-eol.test.ts",
+          "gitSpawns": 17,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 17
+        },
+        {
+          "file": "test/contracts/materialize/materialize-filter.test.ts",
+          "gitSpawns": 7,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 7
+        },
+        {
+          "file": "test/contracts/materialize/pack-facet-form.test.ts",
+          "gitSpawns": 24,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 24
+        },
+        {
+          "file": "test/contracts/materialize/shelf-restore-eol.test.ts",
+          "gitSpawns": 20,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 20
+        },
+        {
+          "file": "test/contracts/memorypal/eol-filter-parity.test.ts",
+          "gitSpawns": 6,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 6
+        },
+        {
+          "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.ts",
+          "gitSpawns": 41,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 41
+        },
+        {
+          "file": "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts",
+          "gitSpawns": 51,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 51
+        },
+        {
+          "file": "test/contracts/revert/case-collision.test.ts",
+          "gitSpawns": 40,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 40
+        },
+        {
+          "file": "test/contracts/revert/haverev-recorded-forms.test.ts",
+          "gitSpawns": 37,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 37
+        },
+        {
+          "file": "test/contracts/revert/large-blob-restore-contract.test.ts",
+          "gitSpawns": 17,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 17
+        },
+        {
+          "file": "test/contracts/status/case-collision.test.ts",
+          "gitSpawns": 14,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 14
+        },
+        {
+          "file": "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
+          "gitSpawns": 5,
+          "descendantGitSpawns": 23,
+          "tests": 1,
+          "gitCallCount": 5
+        }
+      ]
+    },
+    "delta": {
+      "attributedSpawns": -40,
+      "measuredSpawns": -40,
+      "descendantSpawns": 0,
+      "tests": -1,
+      "files": -1
+    }
+  }
+}

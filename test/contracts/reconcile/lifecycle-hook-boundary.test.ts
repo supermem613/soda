@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: real sh.exe post-merge process arms on pull/merge
 import { strict as assert } from "node:assert";
 import nodeFs from "node:fs";
 import os from "node:os";

@@ -61,6 +61,23 @@
         "expectedDeferred": 0
       },
       "note": "Batch S: INTENTIONAL_BOUNDARY for irreducible real-process residuals. debtSoloMs 63611->0; EXPECTED_DEFERRED 2->0; laneSpawns 761 (debt exit only; no spawn cut)."
+    },
+    {
+      "id": "move-all-memorypal",
+      "date": "2026-03-22",
+      "removedDeferredKeys": [],
+      "expectedDeferredAfter": 0,
+      "before": {
+        "laneSpawns": 761,
+        "debtSoloMs": 0,
+        "expectedDeferred": 0
+      },
+      "after": {
+        "laneSpawns": 606,
+        "debtSoloMs": 0,
+        "expectedDeferred": 0
+      },
+      "note": "MOVE-all: deleted 15 MOVE_TO_MEMORYPAL production-PAL contracts (MemoryPal/component ports). laneSpawns 761->606 measured under npm run ci; EXPECTED_DEFERRED stayed 0."
     }
   ]
 }

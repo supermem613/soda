@@ -1,4 +1,3 @@
-// AUDIT KEEP_REAL_GIT: real hook file capture of pre-commit/reference-transaction/pre-push
 import path from "node:path";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
