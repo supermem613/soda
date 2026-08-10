@@ -1,5 +1,5 @@
 // MemoryPal scenario: have-revision forms after open and after pack/apply.
-// Real-git object-type checks stay in the thin contract residual.
+// Object-type guards live in materialize-blob-id-guard component tests.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";

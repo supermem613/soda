@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: real merge blob reads beyond sync maxBuffer
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";

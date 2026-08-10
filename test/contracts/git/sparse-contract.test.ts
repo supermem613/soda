@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: real sparse-cone skip-worktree; MemGit cannot reproduce
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";

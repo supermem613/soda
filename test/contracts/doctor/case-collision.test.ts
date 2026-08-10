@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: doctor must see real case-fold collision; MemoryPal cannot host it
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 

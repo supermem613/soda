@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: real sh.exe post-checkout process run-once and nonzero-as-warning
 import { strict as assert } from "node:assert";
 import nodeFs from "node:fs";
 import os from "node:os";

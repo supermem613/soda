@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: trusted git resolves real hooks path once per op
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import nodeFs from "node:fs";

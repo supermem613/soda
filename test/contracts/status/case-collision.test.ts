@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: status must report real case-fold collision without auto-open
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 

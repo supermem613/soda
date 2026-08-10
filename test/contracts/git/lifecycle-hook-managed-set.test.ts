@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: real managed hook set pin + post-merge/post-checkout body capture
 import path from "node:path";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";

@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: custom clean/smudge filter drivers run only under real git; MemoryPal models EOL only
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import nodeFs from "node:fs";

@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: real detached vdiff workers + healthz
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: doctor detect/fix real autocrlf phantom; same status/diff split MemoryPal cannot show
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 

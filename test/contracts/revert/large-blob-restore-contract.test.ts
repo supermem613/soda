@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: real Git stream beyond sync maxBuffer on restore
 import nodeFs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";

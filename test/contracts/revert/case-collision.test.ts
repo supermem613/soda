@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: case-fold FS collision; only -f may rewrite HEAD
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 

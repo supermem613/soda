@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: status vs diff disagree under autocrlf; native ff-only refuses; MemoryPal status matches diff
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import nodeFs from "node:fs";

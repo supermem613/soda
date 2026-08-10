@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: pack facet bytes under real autocrlf clean/smudge round trip
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import nodeFs from "node:fs";

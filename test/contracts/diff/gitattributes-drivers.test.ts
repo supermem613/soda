@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: real git attribute-driven diff drivers on path-matched filespecs
 // `sd diff` must honour the repository's .gitattributes diff settings.
 //
 // The rendered patch is produced by `git diff --no-index` over materialized

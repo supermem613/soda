@@ -25,7 +25,7 @@
         "approver": "Marcus Markiewicz"
       }
     ],
-    "laneFileCount": 46,
+    "laneFileCount": 31,
     "spawnWaivers": {
       "//": "DEBT, not blessing. Each entry is a contract that still drives an sd lifecycle; see test/unit/no-scenario-in-contracts.test.ts for the migration plan per file. Lower each number as the scenario moves to MemoryPal, and delete the entry once it is under perFileSpawnBudget.",
       "//unit-change-2026-07-31": "Every number below was RE-MEASURED, not raised. Until 2026-07-31 a spawn meant a git call soda routed through the test backend, which left fixture-owned git processes uncounted even though each one is a real process of the same cost. The unit is now every git process the test file starts. Nothing about these contracts changed; only what the budget can see did. Old value -> new value: lifecycle-hook-checkout-boundary 61 -> 76, lifecycle-hook-boundary 62 -> 91, lifecycle-hook-config-journal 26 -> 36, pack-facet-form 19 -> 25, apply-revert-haverev 38 -> 40, batched-attribution 24 -> 24, finish-blob-guarantee 52 -> 60, materialize-eol 12 -> 16, haverev-recorded-forms 33 -> 37, and phantom-dirty-fast-forward is new at 51 because its fixture cost was previously invisible. The lane baseline moved 683 -> 946 for the same reason. Do NOT read this as headroom: the direction of travel is still down, and a genuinely new spawn still needs a ceilingRaises entry.",
@@ -39,7 +39,8 @@
     "laneDescendantSpawns": 27,
     "//ratchet-2026-08-09-pal-lifecycle-hook-config-journal": "850 -> 790, a DOWNWARD ratchet to the measured post-relocation PAL result on 2026-08-09: 809 parent Git spawns, 27 descendant spawns, 80 tests, 46 files, zero unrecorded spawns (790 baseline + 19 raised). Earned by relocating lifecycle-hook-config-journal to the component journal oracle and residual on-disk journal lifecycleHooks on lifecycle-hook-boundary; removed 26 attributed parent spawns.",
     "//ratchet-2026-08-09-setup-trim-lifecycle-hook-boundary": "790 -> 774, a DOWNWARD ratchet after setup-trim productization sealed attributed residual 57->41 on lifecycle-hook-boundary (lane 809->793 parent spawns; enforced ceiling 774 baseline + 19 raised).",
-    "//ratchet-2026-08-10-batch-r-three-reverts": "774 -> 736, a DOWNWARD ratchet after Batch R thinned haverev-recorded-forms 37->14 and apply-revert-haverev 40->19, reclassed case-collision to boundary (40), and sealed materialize-blob-id-guard 8->14 plus production materialize type-check residual (lane 793->761 parent spawns; enforced ceiling 736 baseline + 19 + 6 raised)."
+    "//ratchet-2026-08-10-batch-r-three-reverts": "774 -> 736, a DOWNWARD ratchet after Batch R thinned haverev-recorded-forms 37->14 and apply-revert-haverev 40->19, reclassed case-collision to boundary (40), and sealed materialize-blob-id-guard 8->14 plus production materialize type-check residual (lane 793->761 parent spawns; enforced ceiling 736 baseline + 19 + 6 raised).",
+    "//ratchet-2026-08-10-move-all-debt": "MOVE-ALL deleted 15 production-PAL contracts (basic cards + haverev residuals + shelf sentinel + blob-id-guard + head/carry form + init-nonempty). Ports live under test/component. materialize-filter stays KEEP (custom filters). Provisional file-sum spawns=606. Baseline ratchets DOWN only after one npm run ci measures the lane."
   },
   "tests": [
     {

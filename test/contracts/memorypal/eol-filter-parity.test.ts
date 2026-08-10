@@ -1,3 +1,4 @@
+// AUDIT KEEP_REAL_GIT: MemoryPal clean/smudge/attr calibration against real git; keep the real side
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import nodeFs from "node:fs";
