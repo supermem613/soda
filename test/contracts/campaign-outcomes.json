@@ -36,11 +36,11 @@
         "expectedDeferred": 5
       },
       "after": {
-        "laneSpawns": 755,
+        "laneSpawns": 761,
         "debtSoloMs": 63611,
         "expectedDeferred": 2
       },
-      "note": "Batch R: MemoryPal scenarios for haverev forms + apply/revert lifecycle; thin real-git residuals (assign blob types; poison commit-oid haveRev); case-collision INTENTIONAL_BOUNDARY; product assertBlobObjectId via cat-file -t. Spawns haverev 37->14, apply-revert 40->19, case 40 boundary, blob-guard 8->14. EXPECTED_DEFERRED 5->2."
+      "note": "Batch R: MemoryPal scenarios for haverev forms + apply/revert lifecycle; thin real-git residuals (assign blob types; poison commit-oid haveRev); case-collision INTENTIONAL_BOUNDARY; product assertBlobObjectId via cat-file -t. Spawns haverev 37->14, apply-revert 40->19, case 40 boundary, blob-guard 8->14, plus materialize-eol/shelf/large-blob type-check residual +6. Measured lane 793->761. EXPECTED_DEFERRED 5->2."
     },
     {
       "id": "batch-s-last-deferred-boundary",
@@ -51,16 +51,16 @@
       ],
       "expectedDeferredAfter": 0,
       "before": {
-        "laneSpawns": 755,
+        "laneSpawns": 761,
         "debtSoloMs": 63611,
         "expectedDeferred": 2
       },
       "after": {
-        "laneSpawns": 755,
+        "laneSpawns": 761,
         "debtSoloMs": 0,
         "expectedDeferred": 0
       },
-      "note": "Batch S: INTENTIONAL_BOUNDARY for irreducible real-process residuals. debtSoloMs 63611->0; EXPECTED_DEFERRED 2->0; laneSpawns 755."
+      "note": "Batch S: INTENTIONAL_BOUNDARY for irreducible real-process residuals. debtSoloMs 63611->0; EXPECTED_DEFERRED 2->0; laneSpawns 761 (debt exit only; no spawn cut)."
     }
   ]
 }

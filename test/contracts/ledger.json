@@ -1,341 +1,341 @@
 {
-  "//": "Sealed 755 parent spawns / 46 files. Batch S exited last KNOWN_DEFERRED (checkout-boundary + vdiff) to INTENTIONAL_BOUNDARY. debtSoloMs 0.",
+  "//": "Sealed 761 parent spawns / 46 files. Batch R/S exited KNOWN_DEFERRED to lean/boundary; measured residual includes assertBlobObjectId cat-file -t on materialize blobSha paths (+6 vs the 755 draft seal). debtSoloMs 0.",
   "//class": "boundary = permanently pinned to real git, must carry `why` naming the git behaviour only real git can show. debt = still drives an sd lifecycle that belongs on MemoryPal, must carry `plan`. lean = needs no waiver; keep it that way.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
   "measuredOn": "2026-08-10",
-  "laneSpawns": 755,
+  "laneSpawns": 761,
   "debtSoloMs": 0,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "class": "boundary",
       "spawns": 44,
-      "soloMs": 54275,
+      "soloMs": 160177,
       "tests": 1,
-      "gitMs": 52376,
+      "gitMs": 120576,
       "why": "Pins real sh.exe post-checkout hook run-once, git argument contract, and nonzero-exit-as-warning on moving sd stream switches. MemoryPal cannot run a real hook process. Five sd calls on one fixture/stream are the minimum product surface."
     },
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
       "class": "boundary",
       "spawns": 41,
-      "soloMs": 18198,
+      "soloMs": 122637,
       "tests": 1,
       "why": "Pins successful and nonzero post-merge hook process arms against real sh.exe hooks and the fetch/merge boundary. Setup seed push and adopt no longer spend runSd; the two remaining sd pull arms are the minimum product surface that observes real hook execution. MemoryPal cannot run a real hook process. Attributed spawns sealed at 41 via setup-trim lane-transition after productizing the residual absorption path.",
-      "gitMs": 16882
+      "gitMs": 106065
     },
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
       "class": "boundary",
       "spawns": 60,
-      "soloMs": 47471,
+      "soloMs": 120986,
       "tests": 1,
       "why": "Pins soda's finish cleanliness gate against real git's own clean/smudge/eol implementation and real blob identity. Running it on MemoryPal would compare the model against itself rather than against git.",
-      "gitMs": 46736
+      "gitMs": 102618
     },
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
       "class": "boundary",
       "spawns": 51,
-      "soloMs": 34641,
+      "soloMs": 92714,
       "tests": 1,
       "why": "Under core.autocrlf=true real git status reports a tracked file modified while git diff --quiet HEAD is empty, and native git merge --ff-only refuses the fast-forward soda considers safe. MemoryPal cannot reproduce that disagreement because memgit status hashes cleaned worktree bytes and so matches diff's normalization.",
-      "gitMs": 33818
-    },
-    "test/contracts/revert/haverev-recorded-forms.test.ts": {
-      "class": "lean",
-      "spawns": 14,
-      "soloMs": 10806,
-      "gitMs": 5686,
-      "tests": 1
-    },
-    "test/contracts/revert/apply-revert-haverev.test.ts": {
-      "class": "lean",
-      "spawns": 19,
-      "soloMs": 13667,
-      "gitMs": 7259,
-      "tests": 1
+      "gitMs": 71063
     },
     "test/contracts/revert/case-collision.test.ts": {
       "class": "boundary",
       "spawns": 40,
-      "soloMs": 18441,
-      "gitMs": 11518,
+      "soloMs": 62045,
+      "gitMs": 41874,
       "tests": 1,
       "why": "On a case-insensitive filesystem, real git can track two paths that differ only by case and leave the worktree permanently dirty. Only explicit sd revert <path> -f may rewrite HEAD to drop the colliding index entry; bare and bulk revert must not. MemoryPal cannot host a real case-folding filesystem collision."
-    },
-    "test/contracts/revert/large-blob-restore-contract.test.ts": {
-      "class": "boundary",
-      "spawns": 16,
-      "soloMs": 8821,
-      "tests": 1,
-      "why": "Pins real Git blob streaming beyond the sync maxBuffer by restoring a committed 257 MiB blob with lead and tail sentinels; MemoryPal cannot reproduce the real Git object streaming boundary.",
-      "gitMs": 4566
-    },
-    "test/contracts/materialize/shelf-save-verify-sentinel.test.ts": {
-      "class": "lean",
-      "spawns": 16,
-      "soloMs": 15860,
-      "tests": 3,
-      "gitMs": 15536
     },
     "test/contracts/doctor/phantom-dirty-repair.test.ts": {
       "class": "lean",
       "spawns": 28,
-      "soloMs": 14604,
+      "soloMs": 49951,
       "tests": 2,
-      "gitMs": 14060
-    },
-    "test/contracts/git/diff-noindex-parity.test.ts": {
-      "class": "lean",
-      "spawns": 28,
-      "soloMs": 13923,
-      "tests": 28,
-      "gitMs": 13412
-    },
-    "test/contracts/diff/gitattributes-drivers.test.ts": {
-      "class": "lean",
-      "spawns": 23,
-      "soloMs": 13062,
-      "tests": 2,
-      "gitMs": 12563
-    },
-    "test/contracts/git/hooks-path-resolution.test.ts": {
-      "class": "lean",
-      "spawns": 15,
-      "soloMs": 12889,
-      "tests": 2,
-      "gitMs": 12849
-    },
-    "test/contracts/doctor/case-collision.test.ts": {
-      "class": "lean",
-      "spawns": 25,
-      "soloMs": 12731,
-      "tests": 1,
-      "gitMs": 12294
+      "gitMs": 34622
     },
     "test/contracts/materialize/pack-facet-form.test.ts": {
       "class": "lean",
       "spawns": 24,
-      "soloMs": 11818,
+      "soloMs": 49016,
       "tests": 1,
-      "gitMs": 11078
+      "gitMs": 24420
     },
-    "test/contracts/git/interlock-coexistence-contract.test.ts": {
-      "class": "boundary",
-      "spawns": 8,
-      "soloMs": 9802,
+    "test/contracts/doctor/case-collision.test.ts": {
+      "class": "lean",
+      "spawns": 25,
+      "soloMs": 47942,
       "tests": 1,
-      "why": "Proves a raw user commit is blocked, a trusted commit succeeds, and a captured prior hook is still delegated to. This is the only card covering soda's guard hooks and it must keep them installed.",
-      "gitMs": 9411
+      "gitMs": 34908
     },
-    "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
+    "test/contracts/diff/gitattributes-drivers.test.ts": {
+      "class": "lean",
+      "spawns": 23,
+      "soloMs": 44893,
+      "tests": 2,
+      "gitMs": 31457
+    },
+    "test/contracts/revert/large-blob-restore-contract.test.ts": {
       "class": "boundary",
-      "spawns": 5,
-      "soloMs": 9336,
+      "spawns": 17,
+      "soloMs": 43209,
       "tests": 1,
-      "gitMs": 2483,
-      "why": "Pins vdiff detached worker launch, independent second worker, healthz, and session cleanup against real child processes. MemoryPal cannot host detached workers. Four sd calls are the minimum product surface."
+      "why": "Pins real Git blob streaming beyond the sync maxBuffer by restoring a committed 257 MiB blob with lead and tail sentinels; MemoryPal cannot reproduce the real Git object streaming boundary.",
+      "gitMs": 24429
     },
     "test/contracts/git/lifecycle-hook-capture.test.ts": {
       "class": "lean",
       "spawns": 19,
-      "soloMs": 8762,
+      "soloMs": 42724,
       "tests": 2,
-      "gitMs": 6874
+      "gitMs": 17178
     },
-    "test/contracts/git/merge-commits-large-blob-contract.test.ts": {
-      "class": "lean",
-      "spawns": 18,
-      "soloMs": 8011,
-      "tests": 1,
-      "gitMs": 7545
-    },
-    "test/contracts/materialize/shelf-restore-eol.test.ts": {
-      "class": "lean",
-      "spawns": 18,
-      "soloMs": 7645,
-      "tests": 1,
-      "gitMs": 6906
-    },
-    "test/contracts/git/basic-side-effect-contract.test.ts": {
-      "class": "lean",
-      "spawns": 14,
-      "soloMs": 7267,
-      "tests": 1,
-      "gitMs": 6931
-    },
-    "test/contracts/git/basic-conflict-contract.test.ts": {
-      "class": "lean",
-      "spawns": 12,
-      "soloMs": 7032,
-      "tests": 1,
-      "gitMs": 6716
-    },
-    "test/contracts/git/basic-merge-revert-contract.test.ts": {
-      "class": "lean",
-      "spawns": 11,
-      "soloMs": 6893,
-      "tests": 1,
-      "gitMs": 6568
-    },
-    "test/contracts/git/interlock-uninit-contract.test.ts": {
-      "class": "lean",
-      "spawns": 12,
-      "soloMs": 6817,
-      "tests": 1,
-      "gitMs": 5581
-    },
-    "test/contracts/git/sparse-contract.test.ts": {
+    "test/contracts/git/hooks-path-resolution.test.ts": {
       "class": "lean",
       "spawns": 15,
-      "soloMs": 6485,
-      "tests": 1,
-      "gitMs": 6258
+      "soloMs": 40195,
+      "tests": 2,
+      "gitMs": 39701
     },
     "test/contracts/materialize/materialize-eol.test.ts": {
       "class": "lean",
-      "spawns": 16,
-      "soloMs": 6365,
+      "spawns": 17,
+      "soloMs": 35259,
       "tests": 1,
-      "gitMs": 5778
+      "gitMs": 19556
     },
-    "test/contracts/git/interlock-push-contract.test.ts": {
-      "class": "lean",
-      "spawns": 12,
-      "soloMs": 6165,
-      "tests": 1,
-      "gitMs": 5770
-    },
-    "test/contracts/status/case-collision.test.ts": {
-      "class": "lean",
-      "spawns": 14,
-      "soloMs": 5689,
-      "tests": 1,
-      "gitMs": 5347
-    },
-    "test/contracts/git/catfile-batch-large-blob-contract.test.ts": {
-      "class": "lean",
-      "spawns": 9,
-      "soloMs": 5539,
-      "tests": 1,
-      "gitMs": 3285
-    },
-    "test/contracts/git/basic-exec-bit-contract.test.ts": {
-      "class": "lean",
-      "spawns": 9,
-      "soloMs": 4795,
-      "tests": 1,
-      "gitMs": 4488
-    },
-    "test/contracts/git/basic-staged-diff-contract.test.ts": {
-      "class": "lean",
+    "test/contracts/git/interlock-coexistence-contract.test.ts": {
+      "class": "boundary",
       "spawns": 8,
-      "soloMs": 4722,
+      "soloMs": 35050,
       "tests": 1,
-      "gitMs": 4104
+      "why": "Proves a raw user commit is blocked, a trusted commit succeeds, and a captured prior hook is still delegated to. This is the only card covering soda's guard hooks and it must keep them installed.",
+      "gitMs": 30970
     },
-    "test/contracts/git/interlock-pre-commit-contract.test.ts": {
+    "test/contracts/revert/apply-revert-haverev.test.ts": {
       "class": "lean",
-      "spawns": 10,
-      "soloMs": 4456,
+      "spawns": 19,
+      "soloMs": 34595,
+      "gitMs": 17250,
+      "tests": 1
+    },
+    "test/contracts/materialize/shelf-restore-eol.test.ts": {
+      "class": "lean",
+      "spawns": 20,
+      "soloMs": 33742,
       "tests": 1,
-      "gitMs": 3951
-    },
-    "test/contracts/git/basic-blame-contract.test.ts": {
-      "class": "lean",
-      "spawns": 7,
-      "soloMs": 4316,
-      "tests": 1,
-      "gitMs": 3996
-    },
-    "test/contracts/git/interlock-hook-path-contract.test.ts": {
-      "class": "lean",
-      "spawns": 9,
-      "soloMs": 4074,
-      "tests": 1,
-      "gitMs": 3746
-    },
-    "test/contracts/materialize/materialize-blob-id-guard.test.ts": {
-      "class": "lean",
-      "spawns": 14,
-      "soloMs": 9603,
-      "gitMs": 5726,
-      "tests": 3
-    },
-    "test/contracts/git/basic-phantom-contract.test.ts": {
-      "class": "lean",
-      "spawns": 8,
-      "soloMs": 4068,
-      "tests": 1,
-      "gitMs": 3125
-    },
-    "test/contracts/git/lifecycle-hook-managed-set.test.ts": {
-      "class": "lean",
-      "spawns": 10,
-      "soloMs": 3995,
-      "tests": 1,
-      "gitMs": 3224
-    },
-    "test/contracts/git/basic-status-contract.test.ts": {
-      "class": "lean",
-      "spawns": 7,
-      "soloMs": 3931,
-      "tests": 1,
-      "gitMs": 3369
-    },
-    "test/contracts/git/basic-minimal-contract.test.ts": {
-      "class": "lean",
-      "spawns": 8,
-      "soloMs": 3705,
-      "tests": 1,
-      "gitMs": 3216
-    },
-    "test/contracts/materialize/materialize-filter.test.ts": {
-      "class": "lean",
-      "spawns": 7,
-      "soloMs": 3227,
-      "tests": 1,
-      "gitMs": 2948
-    },
-    "test/contracts/git/hooks-empty-dir-guarantee.test.ts": {
-      "class": "lean",
-      "spawns": 8,
-      "soloMs": 2866,
-      "tests": 1,
-      "gitMs": 2510
-    },
-    "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts": {
-      "class": "lean",
-      "spawns": 3,
-      "soloMs": 2269,
-      "tests": 1,
-      "gitMs": 3485
+      "gitMs": 20378
     },
     "test/contracts/memorypal/eol-filter-parity.test.ts": {
       "class": "lean",
       "spawns": 6,
-      "soloMs": 2139,
+      "soloMs": 33690,
       "tests": 1,
-      "gitMs": 1749
+      "gitMs": 25531
     },
-    "test/contracts/reconcile/carry-worktree-form.test.ts": {
+    "test/contracts/git/diff-noindex-parity.test.ts": {
       "class": "lean",
-      "spawns": 7,
-      "soloMs": 2121,
-      "tests": 1,
-      "gitMs": 1834
+      "spawns": 28,
+      "soloMs": 33590,
+      "tests": 28,
+      "gitMs": 17353
     },
-    "test/contracts/materialize/head-worktree-form.test.ts": {
+    "test/contracts/git/lifecycle-hook-managed-set.test.ts": {
       "class": "lean",
-      "spawns": 7,
-      "soloMs": 1889,
+      "spawns": 10,
+      "soloMs": 32801,
       "tests": 1,
-      "gitMs": 1618
+      "gitMs": 8666
+    },
+    "test/contracts/materialize/shelf-save-verify-sentinel.test.ts": {
+      "class": "lean",
+      "spawns": 18,
+      "soloMs": 31946,
+      "tests": 3,
+      "gitMs": 18762
+    },
+    "test/contracts/git/basic-side-effect-contract.test.ts": {
+      "class": "lean",
+      "spawns": 14,
+      "soloMs": 31605,
+      "tests": 1,
+      "gitMs": 28617
+    },
+    "test/contracts/git/catfile-batch-large-blob-contract.test.ts": {
+      "class": "lean",
+      "spawns": 9,
+      "soloMs": 29727,
+      "tests": 1,
+      "gitMs": 25296
+    },
+    "test/contracts/revert/haverev-recorded-forms.test.ts": {
+      "class": "lean",
+      "spawns": 14,
+      "soloMs": 27744,
+      "gitMs": 13189,
+      "tests": 1
+    },
+    "test/contracts/status/case-collision.test.ts": {
+      "class": "lean",
+      "spawns": 14,
+      "soloMs": 26999,
+      "tests": 1,
+      "gitMs": 15300
+    },
+    "test/contracts/git/sparse-contract.test.ts": {
+      "class": "lean",
+      "spawns": 15,
+      "soloMs": 24521,
+      "tests": 1,
+      "gitMs": 22591
+    },
+    "test/contracts/materialize/materialize-blob-id-guard.test.ts": {
+      "class": "lean",
+      "spawns": 14,
+      "soloMs": 24438,
+      "gitMs": 14490,
+      "tests": 3
+    },
+    "test/contracts/git/interlock-push-contract.test.ts": {
+      "class": "lean",
+      "spawns": 12,
+      "soloMs": 22793,
+      "tests": 1,
+      "gitMs": 15964
+    },
+    "test/contracts/git/interlock-uninit-contract.test.ts": {
+      "class": "lean",
+      "spawns": 12,
+      "soloMs": 22775,
+      "tests": 1,
+      "gitMs": 16099
+    },
+    "test/contracts/git/basic-staged-diff-contract.test.ts": {
+      "class": "lean",
+      "spawns": 8,
+      "soloMs": 22609,
+      "tests": 1,
+      "gitMs": 17922
+    },
+    "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
+      "class": "boundary",
+      "spawns": 5,
+      "soloMs": 22142,
+      "tests": 1,
+      "gitMs": 1981,
+      "why": "Pins vdiff detached worker launch, independent second worker, healthz, and session cleanup against real child processes. MemoryPal cannot host detached workers. Four sd calls are the minimum product surface."
+    },
+    "test/contracts/git/basic-phantom-contract.test.ts": {
+      "class": "lean",
+      "spawns": 8,
+      "soloMs": 21999,
+      "tests": 1,
+      "gitMs": 17566
+    },
+    "test/contracts/git/merge-commits-large-blob-contract.test.ts": {
+      "class": "lean",
+      "spawns": 18,
+      "soloMs": 21362,
+      "tests": 1,
+      "gitMs": 18412
+    },
+    "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts": {
+      "class": "lean",
+      "spawns": 3,
+      "soloMs": 20685,
+      "tests": 1,
+      "gitMs": 17715
+    },
+    "test/contracts/git/hooks-empty-dir-guarantee.test.ts": {
+      "class": "lean",
+      "spawns": 8,
+      "soloMs": 19570,
+      "tests": 1,
+      "gitMs": 9977
+    },
+    "test/contracts/git/basic-minimal-contract.test.ts": {
+      "class": "lean",
+      "spawns": 8,
+      "soloMs": 19092,
+      "tests": 1,
+      "gitMs": 17109
+    },
+    "test/contracts/git/interlock-pre-commit-contract.test.ts": {
+      "class": "lean",
+      "spawns": 10,
+      "soloMs": 18343,
+      "tests": 1,
+      "gitMs": 13638
+    },
+    "test/contracts/git/basic-conflict-contract.test.ts": {
+      "class": "lean",
+      "spawns": 12,
+      "soloMs": 17090,
+      "tests": 1,
+      "gitMs": 14549
     },
     "test/contracts/git/init-non-empty-dir-contract.test.ts": {
       "class": "lean",
       "spawns": 0,
-      "soloMs": 1820,
+      "soloMs": 16669,
       "tests": 1,
       "gitMs": 0
+    },
+    "test/contracts/git/interlock-hook-path-contract.test.ts": {
+      "class": "lean",
+      "spawns": 9,
+      "soloMs": 15514,
+      "tests": 1,
+      "gitMs": 12566
+    },
+    "test/contracts/git/basic-merge-revert-contract.test.ts": {
+      "class": "lean",
+      "spawns": 11,
+      "soloMs": 14489,
+      "tests": 1,
+      "gitMs": 11970
+    },
+    "test/contracts/git/basic-status-contract.test.ts": {
+      "class": "lean",
+      "spawns": 7,
+      "soloMs": 14335,
+      "tests": 1,
+      "gitMs": 13026
+    },
+    "test/contracts/materialize/materialize-filter.test.ts": {
+      "class": "lean",
+      "spawns": 7,
+      "soloMs": 13463,
+      "tests": 1,
+      "gitMs": 5359
+    },
+    "test/contracts/materialize/head-worktree-form.test.ts": {
+      "class": "lean",
+      "spawns": 7,
+      "soloMs": 13299,
+      "tests": 1,
+      "gitMs": 8334
+    },
+    "test/contracts/reconcile/carry-worktree-form.test.ts": {
+      "class": "lean",
+      "spawns": 7,
+      "soloMs": 12969,
+      "tests": 1,
+      "gitMs": 8835
+    },
+    "test/contracts/git/basic-exec-bit-contract.test.ts": {
+      "class": "lean",
+      "spawns": 9,
+      "soloMs": 11051,
+      "tests": 1,
+      "gitMs": 9382
+    },
+    "test/contracts/git/basic-blame-contract.test.ts": {
+      "class": "lean",
+      "spawns": 7,
+      "soloMs": 9264,
+      "tests": 1,
+      "gitMs": 7452
     }
   }
 }
