@@ -28,6 +28,14 @@ test("performance finish checks get a longer timeout", () => {
   assert.equal(finishCheckTimeoutMs("node", ["scripts/perf-gate.mjs"]), 600_000);
 });
 
+// Measured host evidence (2026-08-10): finishCheck npm run ci was killed at
+// durationMs=600031 with status 124 / ETIMEDOUT, while the same machine still
+// had a full npm run ci in progress past 20 minutes. Docs advertise npm run ci
+// as the finishCheck example, but only perf-gate receives the 30-minute budget.
+test("repository CI finish checks get the long timeout", () => {
+  assert.equal(finishCheckTimeoutMs("npm", ["run", "ci"]), 1_800_000);
+});
+
 test("mode off skips and does not run setup", () => {
   withTempDir((dir) => {
     fs.writeFileSync(path.join(dir, "package.json"), "{}\n");

@@ -10,13 +10,23 @@ const REPO_ROOT = path.resolve(HERE, "..", "..");
 describe("package scripts", () => {
   it("keeps CI on the build plus test contract", () => {
     // Guards the GitHub Actions failure where CI ran tests from a clean checkout
-    // without dist/cli.js. CI must build before running the full test script.
+    // without dist/cli.js. CI must build before the full suite. The public
+    // `npm run test` path re-enters pretest (build:src again); the optimized
+    // form runs prepare-tests once then the same precompiled runner directly.
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
 
-    assert.match(pkg.scripts?.ci ?? "", /\bnpm run build\b/);
-    assert.match(pkg.scripts?.ci ?? "", /\bnpm run test\b/);
+    const ci = pkg.scripts?.ci ?? "";
+    assert.match(ci, /\bnpm run build\b/);
+    const usesPublicTest = /\bnpm run test\b/.test(ci);
+    const usesPrecompiledDirect =
+      /\bnpm run prepare-tests\b/.test(ci) &&
+      /\btest-results\/compiled\/test\/run\.mjs\b/.test(ci);
+    assert.ok(
+      usesPublicTest || usesPrecompiledDirect,
+      `ci must run the full suite after build; got: ${ci}`,
+    );
   });
 
   it("uses the compiled runner for the main test script", () => {
