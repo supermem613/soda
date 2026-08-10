@@ -250,6 +250,47 @@ export function revListParents(sha: string, cwd: string): GitResult {
   return git(["rev-list", "--parents", "-n", "1", sha], { cwd });
 }
 
+/** `git rev-list --objects <range>` — oid + optional path lines for reachable objects. */
+export function revListObjects(range: string, cwd: string): GitResult {
+  return git(["rev-list", "--objects", range], { cwd });
+}
+
+/**
+ * Size-check many object ids via one `git cat-file --batch-check` spawn.
+ * Returns only successfully resolved objects; missing ids are omitted.
+ */
+export function objectSizes(oids: readonly string[], cwd: string): Map<string, number> {
+  const out = new Map<string, number>();
+  if (oids.length === 0) {
+    return out;
+  }
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const oid of oids) {
+    if (!oid || seen.has(oid)) {
+      continue;
+    }
+    seen.add(oid);
+    unique.push(oid);
+  }
+  const stdin = `${unique.join("\n")}\n`;
+  const r = git(["cat-file", "--batch-check"], { cwd, stdin });
+  if (r.status !== 0) {
+    return out;
+  }
+  for (const line of r.stdout.split(/\r?\n/)) {
+    if (!line || line.endsWith(" missing")) {
+      continue;
+    }
+    const m = line.match(/^([0-9a-f]{40,64}) (\S+) (\d+)$/);
+    if (!m) {
+      continue;
+    }
+    out.set(m[1], Number.parseInt(m[3], 10));
+  }
+  return out;
+}
+
 export function diffNameStatusZ(range: string, cwd: string): GitResult {
   return git(["diff", "-z", "--name-status", "--no-renames", range], { cwd });
 }

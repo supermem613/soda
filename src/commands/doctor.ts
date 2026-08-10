@@ -25,10 +25,17 @@ import { readMeta } from "../workspace/repoMeta.js";
 import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersistentStore, persistentStoreDescriptor } from "../workspace/persistentStores.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
-import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant } from "../git/plumbing.js";
+import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant, isAncestor } from "../git/plumbing.js";
 import { reclaimUndoHygiene, scanUndoHygiene } from "../journal/undo.js";
 import type { UndoHygieneProgress } from "../journal/undo.js";
 import { createProgressRenderer } from "../cli/progress.js";
+import { readHeadDirect, resolveGitDir, resolveRefDirect } from "../git/head.js";
+import { currentStream } from "../workspace/streams.js";
+import {
+  listOversizedObjectsInRange,
+  STREAM_COMPACT_HARD_BLOB_BYTES,
+  STREAM_COMPACT_WARN_BLOB_BYTES,
+} from "./streamCompact.js";
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -923,8 +930,125 @@ export async function runChecks(
     await checkCaseCollision(globals, fix),
     await checkGitInterlock(globals, fix),
     await checkSemanticRecovery(globals, fix),
+    await checkOversizedPublishRange(globals),
   ];
   return checks;
+}
+
+/**
+ * Scan blobs reachable only from the local ahead range (upstream..HEAD). Reports
+ * GitHub-risky sizes and points at `sd stream -c` when the range is non-empty.
+ * Read-only: compact is opt-in and never auto-run from doctor --fix.
+ *
+ * Base tip resolution is filesystem-only. Doctor runs on every contract fixture;
+ * failed `rev-parse` of missing upstreams is a real git process and must not tax
+ * the sealed attributed ledger. When no base tip exists on disk, skip with zero
+ * git spawns. Object walk runs only after a real base tip differs from HEAD.
+ */
+async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "oversized-publish-range", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  const head = readHeadDirect(repoRoot);
+  if (!head.sha) {
+    return { name: "oversized-publish-range", ok: true, detail: "unborn HEAD; skipped" };
+  }
+
+  const base = resolvePublishBaseTipFs(repoRoot, workspaceDir, head.sha, head.ref);
+  if (!base) {
+    return {
+      name: "oversized-publish-range",
+      ok: true,
+      detail: "no upstream/base tip to compare; skipped",
+      hint: "bind a remote branch or pass --base to sd stream -c when collapsing history",
+    };
+  }
+  // Empty range is the common doctor path. Compare before ancestry so a tip
+  // already equal to HEAD does not spend an is-ancestor spawn.
+  if (base === head.sha) {
+    return { name: "oversized-publish-range", ok: true, detail: "publish range is empty" };
+  }
+  if (!isAncestor(base, head.sha, repoRoot)) {
+    return {
+      name: "oversized-publish-range",
+      ok: false,
+      detail: `upstream tip ${base.slice(0, 12)} is not an ancestor of HEAD`,
+      hint: "sd pull to reconcile before publish, or sd stream -c --base <rev> only after ancestry is valid",
+    };
+  }
+
+  const oversized = listOversizedObjectsInRange(base, head.sha, repoRoot, STREAM_COMPACT_WARN_BLOB_BYTES);
+  if (oversized.length === 0) {
+    return {
+      name: "oversized-publish-range",
+      ok: true,
+      detail: `no blobs >= ${STREAM_COMPACT_WARN_BLOB_BYTES} bytes in ${base.slice(0, 12)}..${head.sha.slice(0, 12)}`,
+    };
+  }
+
+  const blocking = oversized.filter((o) => o.bytes >= STREAM_COMPACT_HARD_BLOB_BYTES);
+  const ok = blocking.length === 0;
+  return {
+    name: "oversized-publish-range",
+    ok,
+    detail: `${oversized.length} large blob(s) in publish range (${blocking.length} >= ${STREAM_COMPACT_HARD_BLOB_BYTES} bytes)`,
+    hint: 'sd stream -c -n --base <upstream> then sd stream -c --reason "…" to collapse the ahead range onto the tip tree',
+    records: oversized.slice(0, 20).map((o) => ({
+      recordType: "issue",
+      name: o.path || o.oid.slice(0, 12),
+      ok: o.severity !== "block",
+      detail: `${o.bytes} bytes (${o.severity}) oid=${o.oid.slice(0, 12)} path=${o.path || "(object)"}`,
+      action: "sd stream -c",
+      hint: 'sd stream -c --reason "drop oversized intermediate blobs"',
+    })),
+  };
+}
+
+/** Resolve publish base without spawning git. Missing refs return null. */
+function resolvePublishBaseTipFs(
+  repoRoot: string,
+  workspaceDir: string,
+  headSha: string,
+  headRef: string | null,
+): string | null {
+  try {
+    const streams = readStreams(workspaceDir);
+    const wt = worktreeName(repoRoot);
+    const streamName = currentStream(streams, wt);
+    const binding = streams.streams[streamName];
+    if (binding?.lastPushedTip) {
+      const tip = binding.lastPushedTip.trim();
+      if (/^[0-9a-f]{40}$/i.test(tip)) {
+        return tip.toLowerCase();
+      }
+    }
+    const gitDir = resolveGitDir(repoRoot);
+    if (binding?.remoteBranch) {
+      const remote = binding.remote ?? "origin";
+      const remoteTip = resolveRefDirect(gitDir, `refs/remotes/${remote}/${binding.remoteBranch}`);
+      if (remoteTip) {
+        return remoteTip.toLowerCase();
+      }
+    }
+    if (headRef?.startsWith("refs/heads/")) {
+      const branch = headRef.slice("refs/heads/".length);
+      const originTip = resolveRefDirect(gitDir, `refs/remotes/origin/${branch}`);
+      if (originTip) {
+        return originTip.toLowerCase();
+      }
+    }
+    // No on-disk base tip. Do not call rev-parse: failed resolves are real git
+    // processes on every doctor fixture and would break the sealed ledger.
+    void headSha;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 // The perf breakdown (`--perf`, `sd dev perf`) writes one JSON report per capture
