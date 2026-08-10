@@ -78,6 +78,23 @@
         "expectedDeferred": 0
       },
       "note": "MOVE-all: deleted 15 MOVE_TO_MEMORYPAL production-PAL contracts (MemoryPal/component ports). laneSpawns 761->606 measured under npm run ci; EXPECTED_DEFERRED stayed 0."
+    },
+    {
+      "id": "phantom-dirty-ancestry-short-circuit",
+      "date": "2026-08-10",
+      "removedDeferredKeys": [],
+      "expectedDeferredAfter": 0,
+      "before": {
+        "laneSpawns": 606,
+        "debtSoloMs": 0,
+        "expectedDeferred": 0
+      },
+      "after": {
+        "laneSpawns": 602,
+        "debtSoloMs": 0,
+        "expectedDeferred": 0
+      },
+      "note": "Origin reconcile ancestry short-circuit cut phantom-dirty-fast-forward parent spawns 51->47. laneSpawns 606->602."
     }
   ]
 }

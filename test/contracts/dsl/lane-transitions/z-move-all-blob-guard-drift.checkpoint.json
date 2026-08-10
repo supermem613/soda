@@ -6,14 +6,14 @@
     "lifecycleId": "checkpoint-move-all-blob-guard-drift",
     "capture": {
       "path": "test/contracts/dsl/lane-transitions/z-move-all-blob-guard-drift.checkpoint.json",
-      "sha256": "d72ed00be26b2546e255095ab56847d6e890e9254b433d98e405cd5b5e75c8fd"
+      "sha256": "838c4b61e5ea1238c51c63911a212529c781f69612f1d9a687ae3eb70824e02f"
     },
     "predecessors": [
       {
         "kind": "lane-transition",
         "lifecycleId": "setup-trim-lifecycle-hook-boundary",
         "path": "test/contracts/dsl/lane-transitions/lifecycle-hook-boundary-setup-trim.transition.json",
-        "sha256": "d2ca9f4453f570ff2d55a5b9a3508acdecd3251ebc42588f162d3a9f1fc872fc"
+        "sha256": "7a290deb5344f8c8eb69cc7d843c6f062e6e7fb1648160ace699bc0c9038b16f"
       }
     ],
     "frontier": {

@@ -7,7 +7,7 @@
     "lifecycleId": "setup-trim-lifecycle-hook-boundary",
     "capture": {
       "path": "test/contracts/dsl/lane-transitions/lifecycle-hook-boundary-setup-trim.transition.json",
-      "sha256": "d2ca9f4453f570ff2d55a5b9a3508acdecd3251ebc42588f162d3a9f1fc872fc"
+      "sha256": "7a290deb5344f8c8eb69cc7d843c6f062e6e7fb1648160ace699bc0c9038b16f"
     },
     "support": {
       "removedContractId": "setup-trim-lifecycle-hook-boundary-spawns",
@@ -22,7 +22,7 @@
       {
         "role": "setup-trim-oracle",
         "path": "test/contracts/campaign-outcomes.json",
-        "sha256": "1e0d1c8e2fc622b782dae89ae3979fd59b7d2d5fa96da29ab51817e6f0973d53"
+        "sha256": "49fe5123af3a248be479bb00ad297c476e807de19e7cfe94b7605d68d784fce7"
       }
     ],
     "removedLedger": {
