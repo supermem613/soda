@@ -1,7 +1,8 @@
 import path from "node:path";
 
 import { fs } from "../platform/hostFs.js";
-import { catBlob, catFileFiltered, catFileFilteredAsync, git, hashObjectForPath, hashObjectWrite, lookupBlobAt } from "./plumbing.js";
+import { catBlob, catFileFiltered, catFileFilteredAsync, hashObjectForPath, hashObjectWrite, lookupBlobAt } from "./plumbing.js";
+import { pal } from "./pal.js";
 
 /**
  * Repo-relative POSIX path for an absolute worktree path. The filter plumbing
@@ -117,7 +118,10 @@ function assertBlobObjectId(sha: string, repoRel: string, repoRoot: string): voi
   if (!isBlobIdShape(sha)) {
     throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a blob id`);
   }
-  const typed = git(["cat-file", "-t", sha], { cwd: repoRoot });
+  // Route type checks through the pal facade so materialize stays outside the
+  // raw git argv allow-list while still rejecting commit/tree oids before
+  // cat-file --filters can overwrite the worktree with object text.
+  const typed = pal.commit.catFileType(sha, repoRoot);
   if (typed.status !== 0) {
     throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a readable git object`);
   }
