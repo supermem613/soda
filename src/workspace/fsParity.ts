@@ -124,8 +124,8 @@ export function inspectWorkspaceFsParity(
   }
 
   // Hidden is a real Windows attribute. In-memory host filesystems used by
-// MemoryPal tests cannot carry it, so only require Hidden on the real host FS.
-const hiddenRequired =
+  // MemoryPal tests cannot carry it, so only require Hidden on the real host FS.
+  const hiddenRequired =
     platform === "win32"
     && isRealHostFs()
     && shape.workspaceExists
