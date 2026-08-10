@@ -1,4 +1,5 @@
 import { withLock } from "./locks.js";
+import { ensureWorkspaceFsParity } from "./fsParity.js";
 import { clonePrefixFor, ensureRepoLayout, ensureSdExcluded, repoWorkspaceDir } from "./paths.js";
 import { ensureRepoIdentity } from "./repoIdentity.js";
 import { readMeta, writeMeta } from "./repoMeta.js";
@@ -79,6 +80,9 @@ export async function initializeOrAdopt(repoRoot: string, opts: InitializeOption
       installGitInterlock(repoRoot);
     }
     await new ConfigResolver({ repoRoot, workspaceDir, homeDir: opts.homeDir }).materializeRepoDefaults(meta.originUrl);
+    // After the workspace directory exists: keep /.sd/ excluded and, on Windows,
+    // match git's top-level Hidden attribute. Best-effort; doctor reports drift.
+    ensureWorkspaceFsParity(repoRoot);
     return meta;
   });
 }

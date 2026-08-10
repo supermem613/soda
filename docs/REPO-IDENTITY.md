@@ -28,6 +28,23 @@ The id satisfies four properties at once:
 `repoWorkspaceDir` resolves the COMMON git dir, so every linked worktree of a
 clone shares one `.sd` and one id.
 
+## Workspace filesystem invariants
+
+`.sd` is private implementation state next to `.git`. Soda keeps three
+filesystem invariants and no more:
+
+1. **Local git exclude** — `/.sd/` is listed in the clone's `.git/info/exclude`
+   (not the shared `.gitignore`), so collaborators are not forced to adopt soda.
+2. **Windows Hidden on the root only** — on Windows, the real `.sd` directory
+   gets `FILE_ATTRIBUTE_HIDDEN`, matching git's top-level `.git` hide behavior.
+   Contents are not recursively marked; SYSTEM is never set; Hidden is never
+   auto-cleared.
+3. **Permissions follow the process umask** — soda does not force `0700` or
+   rewrite ACLs. Mode-bit equality with `.git` is not a goal.
+
+`ensureWorkspaceFsParity` applies (1) and (2) during `initializeOrAdopt` and
+`sd doctor --fix`. `sd doctor` reports residual drift as `workspace-fs-parity`.
+
 ## Why not the root-commit SHA or a raw path
 
 An earlier attempt used the root-commit SHA. It wrongly merged two clones of the

@@ -14,6 +14,7 @@ import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
 import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
 import { auditMissingWorkspaceOpened, repairMissingWorkspaceOpened } from "../reconcile/missingWorkspaceOpened.js";
 import { phantomDirtyPaths, healPhantomDirtyPaths } from "../reconcile/phantomHeal.js";
+import { ensureWorkspaceFsParity, inspectWorkspaceFsParity } from "../workspace/fsParity.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { repoIdentity } from "../workspace/repoIdentity.js";
 import { initializeOrAdopt } from "../workspace/initialize.js";
@@ -909,6 +910,7 @@ export async function runChecks(
     await checkPersistentStateSchemas(globals, fix),
     await checkRepoMeta(globals, fix),
     await checkRepoIdentity(globals, fix),
+    await checkWorkspaceFsParity(globals, fix),
     await checkSidequestIdentity(globals, fix),
     await checkSidequestMetadata(globals, fix),
     await checkSidequestIntegrity(globals, fix),
@@ -1078,6 +1080,87 @@ async function checkRepoMeta(globals: SdGlobalOpts, fix: boolean): Promise<Check
       detail: `repaired ${issue.name} from stale metadata`,
       action: "repaired",
       fixStatus: "repaired",
+    })),
+  };
+}
+
+/**
+ * Private-workspace filesystem parity with `.git`: clone-local `/.sd/` exclude
+ * and, on Windows, Hidden on the real `.sd` directory root. Skipped when not in
+ * a repo or when no `.sd` workspace exists yet. `--fix` is best-effort and never
+ * blocks other repairs when attributes cannot be set.
+ */
+async function checkWorkspaceFsParity(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "workspace-fs-parity", ok: true, detail: "not in a repo; skipped" };
+  }
+  let workspaceDir: string;
+  try {
+    workspaceDir = repoWorkspaceDir(repoRoot);
+  } catch {
+    return { name: "workspace-fs-parity", ok: true, detail: "not in a repo; skipped" };
+  }
+  if (!fs.existsSync(workspaceDir)) {
+    return { name: "workspace-fs-parity", ok: true, detail: "no soda workspace yet; skipped" };
+  }
+
+  const before = inspectWorkspaceFsParity(repoRoot);
+  if (!fix) {
+    if (before.ok) {
+      return { name: "workspace-fs-parity", ok: true, detail: "workspace exclude and visibility are healthy" };
+    }
+    return {
+      name: "workspace-fs-parity",
+      ok: false,
+      detail: `workspace filesystem parity degraded: ${before.issues.join("; ")}`,
+      hint: "run `sd doctor --fix` to restore exclude and Windows Hidden settings",
+      records: before.issues.map((issue) => ({
+        recordType: "issue",
+        name: "workspace-fs-parity",
+        ok: false,
+        path: workspaceDir,
+        detail: issue,
+        action: "run `sd doctor --fix` to restore exclude and Windows Hidden settings",
+      })),
+    };
+  }
+
+  if (before.ok) {
+    return { name: "workspace-fs-parity", ok: true, detail: "workspace exclude and visibility are healthy" };
+  }
+
+  const after = ensureWorkspaceFsParity(repoRoot);
+  if (after.ok) {
+    return {
+      name: "workspace-fs-parity",
+      ok: true,
+      detail: "restored workspace exclude and visibility settings",
+      records: [{
+        recordType: "fix",
+        name: "workspace-fs-parity",
+        ok: true,
+        path: workspaceDir,
+        detail: `repaired: ${before.issues.join("; ")}`,
+        fixStatus: "fixed",
+      }],
+    };
+  }
+  return {
+    name: "workspace-fs-parity",
+    ok: false,
+    detail: `workspace filesystem parity degraded: ${after.issues.join("; ")}`,
+    hint: "re-run `sd doctor --fix` after resolving attribute/permission blockers",
+    records: after.issues.map((issue) => ({
+      recordType: "issue",
+      name: "workspace-fs-parity",
+      ok: false,
+      path: workspaceDir,
+      detail: issue,
+      action: "re-run `sd doctor --fix` after resolving attribute/permission blockers",
+      fixStatus: "failed",
     })),
   };
 }
