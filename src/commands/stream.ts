@@ -13,19 +13,62 @@ import { activeSidequestFor } from "../sidequest/active.js";
 import { runLifecycleHook, lifecycleHooksEnabled, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
 import { buildLifecycleEnvelopeFromBase } from "./reconcileShared.js";
 import { createCapturingHost, productionHost, ExitSignal } from "../platform/host.js";
+import { registerStreamCompact, type StreamCompactOpts } from "./streamCompact.js";
 
 /**
  * sd stream [<name>] — manage hidden, named lines of work.
  *
  * Bare `sd stream` lists the repo's streams, marking the one this worktree is
  * on. `sd stream <name>` switches this worktree onto a stream (creating it if
- * needed). A named stream lives as `refs/sd/streams/<name>` and is checked out
- * with a detached HEAD, so it never appears as a git branch. The `default`
- * stream is the repo's base stream; switching to it re-attaches HEAD to the
- * recorded base branch.
+ * needed). `sd stream -c` / `--compact` collapses unpushed commits onto a
+ * verified base while keeping the tip tree. Compact is flag-only so the name
+ * slot stays free for real stream names (including "compact"). A named stream
+ * lives as `refs/sd/streams/<name>` and is checked out with a detached HEAD, so
+ * it never appears as a git branch. The `default` stream is the repo's base
+ * stream; switching to it re-attaches HEAD to the recorded base branch.
  */
 export function registerStream(globals: SdGlobalOpts) {
-  return async (name: string | undefined, cmdOpts: { d?: boolean; noHooks?: boolean }) => {
+  return async (
+    name: string | undefined,
+    cmdOpts: {
+      d?: boolean;
+      c?: boolean;
+      compact?: boolean;
+      noHooks?: boolean;
+      n?: boolean;
+      reason?: string;
+      base?: string;
+      threshold?: string;
+    },
+  ) => {
+    const compact = !!(cmdOpts.c || cmdOpts.compact);
+    if (compact) {
+      if (cmdOpts.d) {
+        throw new SodaError({
+          sdMessage: "soda: stream -c does not take -d.",
+          hint: "Run 'sd stream -c -n' to preview, or 'sd stream -c --reason \"…\"' to apply.",
+        });
+      }
+      if (name !== undefined) {
+        throw new SodaError({
+          sdMessage: "soda: stream -c does not take a stream name.",
+          hint: "Compact acts on the current stream. Switch first with 'sd stream <name>', then run 'sd stream -c'.",
+        });
+      }
+      const compactOpts: StreamCompactOpts = {
+        n: !!cmdOpts.n,
+        reason: cmdOpts.reason,
+        base: cmdOpts.base,
+      };
+      if (cmdOpts.threshold !== undefined) {
+        const parsed = Number.parseInt(cmdOpts.threshold, 10);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          throw new SodaError({ sdMessage: "soda: --threshold must be a positive byte count." });
+        }
+        compactOpts.threshold = parsed;
+      }
+      return registerStreamCompact(globals)(compactOpts);
+    }
     if (!cmdOpts.d && name !== undefined) {
       return runStreamSwitch(globals, name, !!cmdOpts.noHooks);
     }
