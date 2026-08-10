@@ -42,6 +42,10 @@ const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
     count: 2,
     reason: "Under core.autocrlf=true, this card pins soda's finish cleanliness gate (pathEqualsHead) against real git's own clean/smudge/eol filter implementation and real blob identity: the fixture commits a sidequest tip to real git, resolves the resulting blob OID with git rev-parse, and proves finish folds that same committed blob even when the worktree bytes differ only by EOL form. That agreement is observable only against real git because MemoryPal is a model of that same filter behaviour; running this assertion against MemoryPal would compare the model against itself rather than against git's implementation and real object identity. The fixture also uses real git object and ref writes/reads via git add, git commit, update-ref, and rev-parse to produce the committed tip blob OID the assertion compares.",
   },
+  "test/contracts/revert/case-collision.test.ts": {
+    count: 3,
+    reason: "On a case-insensitive filesystem, real git can track two paths that differ only by case and leave the worktree permanently dirty. Only explicit `sd revert <path> -f` may rewrite HEAD to drop the colliding index entry; bare revert and bulk `sd revert -a` must fail or no-op without rewriting HEAD. MemoryPal cannot host a real case-folding filesystem collision. The three sd calls are the minimum product surface: bare refuse, bulk refuse, and -f resolve on one shared fixture.",
+  },
 };
 
 // DEBT: scenario execution that has not been migrated yet. This is the burndown
@@ -49,21 +53,9 @@ const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
 // should ever be added here without a migration plan. Kept separate from
 // INTENTIONAL_BOUNDARY so debt can never be mistaken for a decision.
 const KNOWN_DEFERRED: Record<string, Waiver> = {
-  "test/contracts/revert/apply-revert-haverev.test.ts": {
-    count: 5,
-    reason: "11.5s/2 tests -> 5.4s/1; the edit and the delete now travel in one pack, so apply re-applies both and revert undoes both over one repository. Stays on real git: it guards a have-revision resolving to a commit instead of a blob, which is real-git object-model behaviour",
-  },
-  "test/contracts/revert/haverev-recorded-forms.test.ts": {
-    count: 4,
-    reason: "10.7s/2 tests -> 5.1s/1; the assign-side and pack-side form checks share one repository, and the assign side now covers an edit, an add and a delete rather than a single edit",
-  },
   "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
     count: 4,
     reason: "spawns a real detached child; likely reclassifies to INTENTIONAL_BOUNDARY once trimmed",
-  },
-  "test/contracts/revert/case-collision.test.ts": {
-    count: 3,
-    reason: "12.4s/3 tests -> 5.4s/1; the three attempts now share one collision fixture, ordered non-mutating first. Still over budget: the boundary is the case-insensitive filesystem, but resolving it drives sd revert",
   },
   // Arrived from main after this ledger was seeded, and caught by this guard on
   // the next refresh. Real hook bodies are executed, so a residue of these must
@@ -77,7 +69,7 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
   },
 };
 
-const EXPECTED_DEFERRED = 5;
+const EXPECTED_DEFERRED = 2;
 
 // Matches both runSd and its working-directory variant runSdIn.
 const RUNSD_CALL = /\brunSd(?:In)?\s*\(/g;

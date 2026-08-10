@@ -1,11 +1,11 @@
 {
-  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The sealed attributed ledger is 793 parent spawns across 46 files after setup-trim productization of lifecycle-hook-boundary (57->41 attributed). Measured solo remains 41 gitSpawns / ~12s.",
+  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The sealed attributed ledger is 755 parent spawns across 46 files after Batch R exited three revert KNOWN_DEFERRED keys (haverev-recorded-forms, apply-revert-haverev, case-collision) and sealed blob-id-guard at 14 after the commit-oid type check.",
   "//class": "boundary = permanently pinned to real git, must carry `why` naming the git behaviour only real git can show. debt = still drives an sd lifecycle that belongs on MemoryPal, must carry `plan`. lean = needs no waiver; keep it that way.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
-  "measuredOn": "2026-08-09",
-  "laneSpawns": 793,
-  "debtSoloMs": 140152,
+  "measuredOn": "2026-08-10",
+  "laneSpawns": 755,
+  "debtSoloMs": 63611,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "class": "debt",
@@ -40,28 +40,26 @@
       "gitMs": 33818
     },
     "test/contracts/revert/haverev-recorded-forms.test.ts": {
-      "class": "debt",
-      "spawns": 37,
-      "soloMs": 29810,
-      "tests": 1,
-      "plan": "Assign-side and pack-side form checks already share one repository. Remaining sd lifecycle driving should move to MemoryPal.",
-      "gitMs": 28830
+      "class": "lean",
+      "spawns": 14,
+      "soloMs": 10806,
+      "gitMs": 5686,
+      "tests": 1
     },
     "test/contracts/revert/apply-revert-haverev.test.ts": {
-      "class": "debt",
-      "spawns": 40,
-      "soloMs": 24954,
-      "tests": 1,
-      "plan": "Guards a have-revision resolving to a commit instead of a blob, which is real-git object-model behaviour. The apply/revert lifecycle around it is scenario.",
-      "gitMs": 23865
+      "class": "lean",
+      "spawns": 19,
+      "soloMs": 13667,
+      "gitMs": 7259,
+      "tests": 1
     },
     "test/contracts/revert/case-collision.test.ts": {
-      "class": "debt",
+      "class": "boundary",
       "spawns": 40,
-      "soloMs": 21777,
+      "soloMs": 18441,
+      "gitMs": 11518,
       "tests": 1,
-      "plan": "The boundary is the case-insensitive filesystem, but resolving it currently drives sd revert.",
-      "gitMs": 21064
+      "why": "On a case-insensitive filesystem, real git can track two paths that differ only by case and leave the worktree permanently dirty. Only explicit sd revert <path> -f may rewrite HEAD to drop the colliding index entry; bare and bulk revert must not. MemoryPal cannot host a real case-folding filesystem collision."
     },
     "test/contracts/revert/large-blob-restore-contract.test.ts": {
       "class": "boundary",
@@ -257,10 +255,10 @@
     },
     "test/contracts/materialize/materialize-blob-id-guard.test.ts": {
       "class": "lean",
-      "spawns": 8,
-      "soloMs": 4069,
-      "tests": 2,
-      "gitMs": 3630
+      "spawns": 14,
+      "soloMs": 9603,
+      "gitMs": 5726,
+      "tests": 3
     },
     "test/contracts/git/basic-phantom-contract.test.ts": {
       "class": "lean",

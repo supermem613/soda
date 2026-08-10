@@ -20,6 +20,27 @@
         "expectedDeferred": 5
       },
       "note": "Slice A setup-trim exited KNOWN_DEFERRED (runSd 4->2, solo ~86s->~12s, gitSpawns 57->41). Slice D productized setup-trim lane-transition kind and sealed attributed residual 57->41 so laneSpawns 809->793 and baseline 790->774."
+    },
+    {
+      "id": "batch-r-three-reverts",
+      "date": "2026-08-10",
+      "removedDeferredKeys": [
+        "test/contracts/revert/haverev-recorded-forms.test.ts",
+        "test/contracts/revert/apply-revert-haverev.test.ts",
+        "test/contracts/revert/case-collision.test.ts"
+      ],
+      "expectedDeferredAfter": 2,
+      "before": {
+        "laneSpawns": 793,
+        "debtSoloMs": 140152,
+        "expectedDeferred": 5
+      },
+      "after": {
+        "laneSpawns": 755,
+        "debtSoloMs": 63611,
+        "expectedDeferred": 2
+      },
+      "note": "Batch R: MemoryPal scenarios for haverev forms + apply/revert lifecycle; thin real-git residuals (assign blob types; poison commit-oid haveRev); case-collision INTENTIONAL_BOUNDARY; product assertBlobObjectId via cat-file -t. Spawns haverev 37->14, apply-revert 40->19, case 40 boundary, blob-guard 8->14. EXPECTED_DEFERRED 5->2."
     }
   ]
 }

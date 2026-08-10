@@ -17,7 +17,25 @@ describe("worktreeForm guards blobSha against non-blob revisions", () => {
     }
   });
 
-  it("still materializes a real blob id", () => {
+
+  it("rejects a have-revision that names a commit object id", () => {
+    const r = new RealSdRepo();
+    try {
+      r.commit("a.txt", "real content\n", "init");
+      const commitSha = r.git(["rev-parse", "HEAD"]).stdout.trim();
+      assert.match(commitSha, /^[0-9a-f]{40}$/);
+      assert.equal(r.git(["cat-file", "-t", commitSha]).stdout.trim(), "commit");
+      assert.throws(
+        () => worktreeForm(r.cwd, "a.txt", { blobSha: commitSha }),
+        /blob/i,
+        "worktreeForm must reject a commit object id instead of returning commit-object bytes",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
+    it("still materializes a real blob id", () => {
     const r = new RealSdRepo();
     try {
       r.git(["config", "core.autocrlf", "false"]);

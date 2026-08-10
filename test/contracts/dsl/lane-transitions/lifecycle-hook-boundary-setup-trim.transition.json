@@ -7,7 +7,7 @@
     "lifecycleId": "setup-trim-lifecycle-hook-boundary",
     "capture": {
       "path": "test/contracts/dsl/lane-transitions/lifecycle-hook-boundary-setup-trim.transition.json",
-      "sha256": "196b9f719724aa1e686f2dbd40639113f6438041c76fab22a82ac85353c32084"
+      "sha256": "bd1eaed0a6283cb2aece8911d17fcd97e49cc3de162a314ea7254d6feed960fa"
     },
     "support": {
       "removedContractId": "setup-trim-lifecycle-hook-boundary-spawns",
@@ -22,13 +22,13 @@
       {
         "role": "setup-trim-oracle",
         "path": "test/contracts/campaign-outcomes.json",
-        "sha256": "d3cce267687fcffaa9fb2b981b1f5d83e0241f4cf5ae93f072997ab202d2bf63"
+        "sha256": "8279d1c592b3f32558acd62191447264edada5b829c42d90e4da08ae3e13f38a"
       }
     ],
     "removedLedger": {
       "path": "test/contracts/dsl/lane-transitions/lifecycle-hook-boundary-setup-trim-pre-ledger.json",
-      "sha256": "3bd97ce1fe1ed8efe66be517c52e1bbb12610a2217afbfe135e8aac24a692aa8",
-      "bytes": 11536,
+      "sha256": "f184360fb0630bab93369a67e9926ce8f8eb81b01faad38c24e436fac10ebfd2",
+      "bytes": 11105,
       "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.ts",
       "spawns": 57,
       "tests": 1

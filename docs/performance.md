@@ -142,11 +142,8 @@ Canonical roots are built once per test-file worker and copied thereafter.
 scoped to one test file, and per-file spawn attribution stays deterministic. A
 wider cache would make per-file counts depend on scheduling order.
 
-`EXPECTED_DEFERRED` is 5, and its target is 0. The remaining `KNOWN_DEFERRED`
-contracts are `test/contracts/revert/apply-revert-haverev.test.ts`,
-`test/contracts/revert/haverev-recorded-forms.test.ts`,
-`test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts`,
-`test/contracts/revert/case-collision.test.ts`, and
+`EXPECTED_DEFERRED` is 2, and its target is 0. The remaining `KNOWN_DEFERRED`
+contracts are `test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts` and
 `test/contracts/git/lifecycle-hook-checkout-boundary.test.ts`.
 `lifecycle-hook-config-journal` exited via PAL relocation: journal list/detail
 projection lives in `test/component/journal.test.ts`, and the residual boundary
@@ -154,8 +151,12 @@ reads durable `lifecycleHooks` from the on-disk journal ring.
 `lifecycle-hook-boundary` exited KNOWN_DEFERRED via setup-trim: seed push and
 adopt no longer spend `runSd`, leaving two boundary `sd pull` arms; solo measure
 57 -> 41 git spawns and ~86s -> ~12s. Slice D productized `setup-trim` as the
-third lane-transition kind and sealed attributed residual 57 -> 41, so the lane
-is 793 parent spawns (baseline 774 + 19 raised). Campaign exits are receipts in
+third lane-transition kind and sealed attributed residual 57 -> 41.
+Batch R exited the three revert deferred keys: MemoryPal scenarios hold the
+lifecycle; thin residuals keep blob-type and poison commit-oid checks; case
+collision is an intentional boundary; product `worktreeForm` rejects non-blob
+object ids via `cat-file -t`. Sealed lane is 755 parent spawns (baseline 736 +
+19 raised). Campaign exits are receipts in
 `test/contracts/campaign-outcomes.json` and are gated by
 `test/unit/campaign-outcome-kpi.test.ts`: each exit must name the removed
 `KNOWN_DEFERRED` key and prove measured `debtSoloMs` and/or `laneSpawns`

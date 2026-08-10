@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-08-10T01:07:32.381Z",
+  "checkpoint": {
+    "type": "lane-checkpoint/v1",
+    "lifecycleId": "checkpoint-batch-r-blob-guard-drift",
+    "capture": {
+      "path": "test/contracts/dsl/lane-transitions/z-batch-r-blob-guard-drift.checkpoint.json",
+      "sha256": "40f5e6861a096d9b0ab8031f43db06df5462d47c5eec634ab47b244f024ec3fc"
+    },
+    "predecessors": [
+      {
+        "kind": "lane-transition",
+        "lifecycleId": "setup-trim-batch-r-haverev-recorded-forms",
+        "path": "test/contracts/dsl/lane-transitions/z-batch-r-haverev-setup-trim.transition.json",
+        "sha256": "f7a2723064f0debc54bfe6ccc19493536c3d7624298a062f0902ceafcfee4e84"
+      }
+    ],
+    "frontier": {
+      "attributedSpawns": 776,
+      "measuredSpawns": 776,
+      "descendantSpawns": 27,
+      "tests": 81,
+      "files": 46,
+      "raiseSum": 0
+    }
+  }
+}
