@@ -15,7 +15,7 @@
     "pretest": "npm run build:src && npm run prepare-tests",
     "test": "node test-results/compiled/test/run.mjs --precompiled",
     "test:contracts": "node test/run.mjs test/contracts/**/*.test.ts",
-    "ci": "npm run build && npm run test",
+    "ci": "npm run build && npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled",
     "update-goldens": "tsx scripts/update-goldens.ts",
     "lint": "eslint src/ test/ scripts/ && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
     "vscode:install": "npm --prefix extensions/vscode install --no-audit --no-fund && npm --prefix extensions/vscode run dogfood --",
