@@ -1,10 +1,10 @@
 {
-  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The sealed attributed ledger is 793 parent spawns across 46 files after setup-trim productization of lifecycle-hook-boundary (57->41 attributed). Measured solo remains 41 gitSpawns / ~12s.",
+  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The sealed attributed ledger is 789 parent spawns across 46 files after ancestry-first classify and append-union size-first short-circuit (phantom-dirty-fast-forward 51->47). Measured solo remains advisory.",
   "//class": "boundary = permanently pinned to real git, must carry `why` naming the git behaviour only real git can show. debt = still drives an sd lifecycle that belongs on MemoryPal, must carry `plan`. lean = needs no waiver; keep it that way.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
   "measuredOn": "2026-08-10",
-  "laneSpawns": 793,
+  "laneSpawns": 789,
   "debtSoloMs": 140152,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
@@ -33,7 +33,7 @@
     },
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
       "class": "boundary",
-      "spawns": 51,
+      "spawns": 47,
       "soloMs": 34641,
       "tests": 1,
       "why": "Under core.autocrlf=true real git status reports a tracked file modified while git diff --quiet HEAD is empty, and native git merge --ff-only refuses the fast-forward soda considers safe. MemoryPal cannot reproduce that disagreement because memgit status hashes cleaned worktree bytes and so matches diff's normalization.",
