@@ -10,7 +10,7 @@ import { unionChangedPaths } from "../merge/mergeCommits.js";
 import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { pal } from "../git/pal.js";
-import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectWriteBatchAsync, lookupBlobsAtBatch, revParse } from "../git/plumbing.js";
+import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectNoWriteBatch, hashObjectWriteBatchAsync, lookupBlobsAtBatch, revParse } from "../git/plumbing.js";
 import { resolveRefViaFs } from "../git/head.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
@@ -607,6 +607,79 @@ function isPathConsumedByCommit(repoRoot: string, commit: string, rel: string): 
 }
 
 /**
+ * Resolve the consumed-vs-kept inputs for every merged path up front, then
+ * answer each path from memory.
+ *
+ * The per-path probe spawns one `ls-tree` plus one `hash-object` per path, so a
+ * merge carrying thousands of paths spent nearly all of its wall time creating
+ * processes rather than doing work. Batch reads keep the spawn count flat as the
+ * union grows.
+ *
+ * INVARIANT: a batch read that fails or rejects a path falls back to the
+ * per-path probe. Treating an unreadable tree entry as absent would prune
+ * pending work the merge never consumed, which silently discards user work.
+ */
+function buildConsumedProbe(repoRoot: string, commit: string, paths: string[]): (rel: string) => boolean {
+  const perPath = (rel: string): boolean => isPathConsumedByCommit(repoRoot, commit, rel);
+  if (paths.length === 0) {
+    return perPath;
+  }
+
+  const ls = pal.commit.lsTreeInfoZ(commit, paths, repoRoot);
+  if (ls.status !== 0) {
+    return perPath;
+  }
+  const treeEntries = new Map<string, { mode: string; oid: string }>();
+  for (const entry of ls.stdout.split("\0")) {
+    if (!entry) {
+      continue;
+    }
+    const tab = entry.indexOf("\t");
+    if (tab < 0) {
+      continue;
+    }
+    const m = entry.slice(0, tab).match(/^(\d+) \w+ ([0-9a-f]+)$/);
+    if (!m) {
+      continue;
+    }
+    treeEntries.set(entry.slice(tab + 1), { mode: m[1], oid: m[2] });
+  }
+
+  const present = new Set(paths.filter((rel) => fs.existsSync(path.join(repoRoot, rel))));
+  // Only a path in both the worktree and the commit tree needs its bytes
+  // hashed; every other case decides on presence alone.
+  const needsHash = paths.filter((rel) => present.has(rel) && treeEntries.has(rel));
+  const worktreeOids = new Map<string, string>();
+  if (needsHash.length > 0) {
+    try {
+      const oids = hashObjectNoWriteBatch(needsHash, repoRoot);
+      for (let i = 0; i < needsHash.length; i += 1) {
+        worktreeOids.set(needsHash[i], oids[i]);
+      }
+    } catch {
+      // A path the newline-delimited batch form cannot express still has to be
+      // answered correctly, so the whole union falls back rather than skipping.
+      return perPath;
+    }
+  }
+
+  return (rel: string): boolean => {
+    const found = treeEntries.get(rel);
+    if (!present.has(rel)) {
+      return found === undefined;
+    }
+    if (found === undefined) {
+      return false;
+    }
+    const worktreeOid = worktreeOids.get(rel);
+    if (worktreeOid === undefined) {
+      return perPath(rel);
+    }
+    return worktreeOid === found.oid && currentFileMode(path.join(repoRoot, rel)) === found.mode;
+  };
+}
+
+/**
  * Finalize a pending merge transaction as a correct 2-parent commit. Refuses
  * while any conflict record remains, compare-and-swaps the local target ref so a
  * concurrent submit can never silently clobber, then builds the merge tree from
@@ -751,6 +824,20 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
   const unionSet = new Set(result.union);
   await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const now = new Date().toISOString();
+    // Decide consumed-vs-kept for exactly the merged paths pending work
+    // references. Probing the whole union instead would read files no changelist
+    // asks about, and would spawn git even when the merge touched no pending
+    // entry at all.
+    const probePaths = new Set<string>();
+    for (const c of Object.values(state.changelists)) {
+      for (const f of c.files) {
+        const rel = depotToRepoRel(f.depotPath);
+        if (rel && unionSet.has(rel)) {
+          probePaths.add(rel);
+        }
+      }
+    }
+    const isConsumed = buildConsumedProbe(ctx.repoRoot, result.newSha, [...probePaths]);
     for (const [clName, c] of Object.entries(state.changelists)) {
       const before = c.files.length;
       const kept: typeof c.files = [];
@@ -760,7 +847,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
           kept.push(f);
           continue;
         }
-        const consumed = unionSet.has(rel) && isPathConsumedByCommit(ctx.repoRoot, result.newSha, rel);
+        const consumed = unionSet.has(rel) && isConsumed(rel);
         if (consumed) {
           // The file's chunks are now in HEAD; drop its assignments so a lingering
           // ownership cannot mis-bind a future identical change, matching submit.
