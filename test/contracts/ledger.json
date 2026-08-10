@@ -1,19 +1,19 @@
 {
-  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The sealed attributed ledger is 755 parent spawns across 46 files after Batch R exited three revert KNOWN_DEFERRED keys (haverev-recorded-forms, apply-revert-haverev, case-collision) and sealed blob-id-guard at 14 after the commit-oid type check.",
+  "//": "Sealed 755 parent spawns / 46 files. Batch S exited last KNOWN_DEFERRED (checkout-boundary + vdiff) to INTENTIONAL_BOUNDARY. debtSoloMs 0.",
   "//class": "boundary = permanently pinned to real git, must carry `why` naming the git behaviour only real git can show. debt = still drives an sd lifecycle that belongs on MemoryPal, must carry `plan`. lean = needs no waiver; keep it that way.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
   "measuredOn": "2026-08-10",
   "laneSpawns": 755,
-  "debtSoloMs": 63611,
+  "debtSoloMs": 0,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-      "class": "debt",
+      "class": "boundary",
       "spawns": 44,
       "soloMs": 54275,
       "tests": 1,
-      "plan": "Both halves now ride one fixture and one stream. Remaining cost is real sh.exe post-checkout hook processes, which cannot move to MemoryPal. Next lever is reducing the number of moving switches, not the assertions.",
-      "gitMs": 52376
+      "gitMs": 52376,
+      "why": "Pins real sh.exe post-checkout hook run-once, git argument contract, and nonzero-exit-as-warning on moving sd stream switches. MemoryPal cannot run a real hook process. Five sd calls on one fixture/stream are the minimum product surface."
     },
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
       "class": "boundary",
@@ -127,12 +127,12 @@
       "gitMs": 9411
     },
     "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
-      "class": "debt",
+      "class": "boundary",
       "spawns": 5,
       "soloMs": 9336,
       "tests": 1,
-      "plan": "Spawns a real detached child. Likely reclassifies to boundary once trimmed.",
-      "gitMs": 2483
+      "gitMs": 2483,
+      "why": "Pins vdiff detached worker launch, independent second worker, healthz, and session cleanup against real child processes. MemoryPal cannot host detached workers. Four sd calls are the minimum product surface."
     },
     "test/contracts/git/lifecycle-hook-capture.test.ts": {
       "class": "lean",

@@ -6,14 +6,14 @@
     "lifecycleId": "checkpoint-batch-r-blob-guard-drift",
     "capture": {
       "path": "test/contracts/dsl/lane-transitions/z-batch-r-blob-guard-drift.checkpoint.json",
-      "sha256": "40f5e6861a096d9b0ab8031f43db06df5462d47c5eec634ab47b244f024ec3fc"
+      "sha256": "39d01a1b17902db2eadaa3dfbace1f219a151e2bf007fe5bf146624e6146052e"
     },
     "predecessors": [
       {
         "kind": "lane-transition",
         "lifecycleId": "setup-trim-batch-r-haverev-recorded-forms",
         "path": "test/contracts/dsl/lane-transitions/z-batch-r-haverev-setup-trim.transition.json",
-        "sha256": "f7a2723064f0debc54bfe6ccc19493536c3d7624298a062f0902ceafcfee4e84"
+        "sha256": "de70e0814e5422b959138776c7219b6fb9087c30821effb4ade5144e46d64f87"
       }
     ],
     "frontier": {

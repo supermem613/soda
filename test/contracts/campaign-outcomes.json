@@ -41,6 +41,26 @@
         "expectedDeferred": 2
       },
       "note": "Batch R: MemoryPal scenarios for haverev forms + apply/revert lifecycle; thin real-git residuals (assign blob types; poison commit-oid haveRev); case-collision INTENTIONAL_BOUNDARY; product assertBlobObjectId via cat-file -t. Spawns haverev 37->14, apply-revert 40->19, case 40 boundary, blob-guard 8->14. EXPECTED_DEFERRED 5->2."
+    },
+    {
+      "id": "batch-s-last-deferred-boundary",
+      "date": "2026-08-10",
+      "removedDeferredKeys": [
+        "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+        "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts"
+      ],
+      "expectedDeferredAfter": 0,
+      "before": {
+        "laneSpawns": 755,
+        "debtSoloMs": 63611,
+        "expectedDeferred": 2
+      },
+      "after": {
+        "laneSpawns": 755,
+        "debtSoloMs": 0,
+        "expectedDeferred": 0
+      },
+      "note": "Batch S: INTENTIONAL_BOUNDARY for irreducible real-process residuals. debtSoloMs 63611->0; EXPECTED_DEFERRED 2->0; laneSpawns 755."
     }
   ]
 }

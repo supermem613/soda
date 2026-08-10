@@ -46,6 +46,14 @@ const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
     count: 3,
     reason: "On a case-insensitive filesystem, real git can track two paths that differ only by case and leave the worktree permanently dirty. Only explicit `sd revert <path> -f` may rewrite HEAD to drop the colliding index entry; bare revert and bulk `sd revert -a` must fail or no-op without rewriting HEAD. MemoryPal cannot host a real case-folding filesystem collision. The three sd calls are the minimum product surface: bare refuse, bulk refuse, and -f resolve on one shared fixture.",
   },
+  "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
+    count: 5,
+    reason: "Real sh.exe post-checkout hook processes run on moving stream switches. MemoryPal cannot execute a real hook process. The five sd calls are the minimum product surface on one fixture and one stream: init, create stream, stream commit, nonzero-exit switch back to default, and success-exit switch to the stream.",
+  },
+  "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
+    count: 4,
+    reason: "Pins soda vdiff detached worker launch, independent second worker, healthz, and session cleanup against real child processes. MemoryPal cannot host detached workers. The four sd calls are the minimum product surface: init, assign, first vdiff, second vdiff.",
+  },
 };
 
 // DEBT: scenario execution that has not been migrated yet. This is the burndown
@@ -53,23 +61,9 @@ const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
 // should ever be added here without a migration plan. Kept separate from
 // INTENTIONAL_BOUNDARY so debt can never be mistaken for a decision.
 const KNOWN_DEFERRED: Record<string, Waiver> = {
-  "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
-    count: 4,
-    reason: "spawns a real detached child; likely reclassifies to INTENTIONAL_BOUNDARY once trimmed",
-  },
-  // Arrived from main after this ledger was seeded, and caught by this guard on
-  // the next refresh. Real hook bodies are executed, so a residue of these must
-  // stay on real git: a hook process cannot run under MemoryPal. The bulk is
-  // soda policy though (flag and config skips, non-moving switches, nonzero exit
-  // treated as a warning), which is observable from the envelope and journal and
-  // belongs in MemoryPal.
-  "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-    count: 5,
-    reason: "36.1s/2 tests -> 24.6s/1 and 76 spawns -> 44, measured by alternating same-scope A/B over 3 rounds each with non-overlapping ranges. Both halves now ride one fixture and one stream, because a moving switch out and a moving switch back are a single state progression; the nonzero-exit half runs first so it still ends on the default branch. What remains is real sh.exe post-checkout hook processes, which cannot move to MemoryPal",
-  },
 };
 
-const EXPECTED_DEFERRED = 2;
+const EXPECTED_DEFERRED = 0;
 
 // Matches both runSd and its working-directory variant runSdIn.
 const RUNSD_CALL = /\brunSd(?:In)?\s*\(/g;

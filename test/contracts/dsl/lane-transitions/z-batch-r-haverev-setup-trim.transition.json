@@ -7,7 +7,7 @@
     "lifecycleId": "setup-trim-batch-r-haverev-recorded-forms",
     "capture": {
       "path": "test/contracts/dsl/lane-transitions/z-batch-r-haverev-setup-trim.transition.json",
-      "sha256": "f7a2723064f0debc54bfe6ccc19493536c3d7624298a062f0902ceafcfee4e84"
+      "sha256": "de70e0814e5422b959138776c7219b6fb9087c30821effb4ade5144e46d64f87"
     },
     "support": {
       "removedContractId": "setup-trim-batch-r-haverev-recorded-forms-spawns",
@@ -22,7 +22,7 @@
       {
         "role": "setup-trim-oracle",
         "path": "test/contracts/campaign-outcomes.json",
-        "sha256": "8279d1c592b3f32558acd62191447264edada5b829c42d90e4da08ae3e13f38a"
+        "sha256": "04ef298b1e7d9553a143057e57030b8d01103500d890408e66632a76152e1f45"
       }
     ],
     "removedLedger": {

@@ -7,7 +7,7 @@
     "lifecycleId": "setup-trim-batch-r-apply-revert-haverev",
     "capture": {
       "path": "test/contracts/dsl/lane-transitions/z-batch-r-apply-revert-setup-trim.transition.json",
-      "sha256": "3d03451d061c0c08d6b3a6a50c5acde002c60fcc2a02753b6af77de7f296c28c"
+      "sha256": "d996c59d53e1d6d2f712dce5e5fb0eab474a79640459871ebeb0a6bd668495e1"
     },
     "support": {
       "removedContractId": "setup-trim-batch-r-apply-revert-haverev-spawns",
@@ -22,7 +22,7 @@
       {
         "role": "setup-trim-oracle",
         "path": "test/contracts/campaign-outcomes.json",
-        "sha256": "8279d1c592b3f32558acd62191447264edada5b829c42d90e4da08ae3e13f38a"
+        "sha256": "04ef298b1e7d9553a143057e57030b8d01103500d890408e66632a76152e1f45"
       }
     ],
     "removedLedger": {

@@ -7,7 +7,7 @@
     "lifecycleId": "pal-relocate-lifecycle-hook-config-journal",
     "capture": {
       "path": "test/contracts/dsl/lane-transitions/lifecycle-hook-config-journal-to-component-pal.transition.json",
-      "sha256": "157987b8f3f83fbaf9205a30575125df745cde7fc16d536e02009c60fe86a8d7"
+      "sha256": "da6205996ee6002dd19a8556b013bcdb59c70f68af9798d41f5741bc00d0d8bc"
     },
     "support": {
       "removedContractId": "reconcile-lifecycle-hook-config-journal",
@@ -361,7 +361,7 @@
       {
         "role": "relocation-oracle",
         "path": "test/unit/no-scenario-in-contracts.test.ts",
-        "sha256": "ac3882ce1910328813f0ae7e1eff9892cacfe515065c6f17111b26429abc12b8"
+        "sha256": "98fa69f2494e17f5d12501e0e5bc5f1faeaec727c08ab9347a9b7171c0982fd9"
       }
     ],
     "removedLedger": {

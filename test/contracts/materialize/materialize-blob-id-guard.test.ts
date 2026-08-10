@@ -35,7 +35,7 @@ describe("worktreeForm guards blobSha against non-blob revisions", () => {
     }
   });
 
-    it("still materializes a real blob id", () => {
+  it("still materializes a real blob id", () => {
     const r = new RealSdRepo();
     try {
       r.git(["config", "core.autocrlf", "false"]);

@@ -22,7 +22,9 @@ function pendingHaveRevs(r: TestRepo): Array<{ path: string; haveRev: string }> 
 function assertHaveRevForms(rows: Array<{ path: string; haveRev: string }>, context: string): void {
   assert.ok(rows.length > 0, `${context}: expected opened files`);
   for (const row of rows) {
-    if (row.haveRev === "0" || row.haveRev.toLowerCase() === "head") continue;
+    if (row.haveRev === "0" || row.haveRev.toLowerCase() === "head") {
+      continue;
+    }
     assert.match(
       row.haveRev,
       /^[0-9a-f]{40}$|^[0-9a-f]{64}$/,

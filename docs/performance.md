@@ -589,3 +589,8 @@ whole `.sd/` tree is gitignored, so perf reports never enter commits.
   `--perf` global or the `sd dev perf` toggle instead.
 - In live `sd vdiff`, the `/perf` route is token gated and only active when perf
   capture is enabled; client-side perf events are emitted only when capture is on.
+
+
+## Batch S
+
+EXPECTED_DEFERRED=0. laneSpawns 755. debtSoloMs 0.

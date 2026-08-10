@@ -9,11 +9,8 @@
       "setup-trim multi-exit at same residual width",
       "standing green 755/27/81/46"
     ],
-    "outOfScopeKnownDeferred": [
-      "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
-      "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts"
-    ],
-    "note": "Batch R exited the three revert KNOWN_DEFERRED keys and sealed setup-trim chain to 755. Remaining two deferred (vdiff + checkout-boundary) are later campaign work."
+    "outOfScopeKnownDeferred": [],
+    "note": "KNOWN_DEFERRED empty after Batch S."
   },
   "rows": [
     {
@@ -114,7 +111,7 @@
     },
     {
       "id": "b2-prove-pal-config-journal",
-      "criterion": "Config-journal PAL exit complete: contract deleted; residual boundary kept. Deferred burndown continues after Batch R: EXPECTED_DEFERRED=2 (vdiff + checkout-boundary).",
+      "criterion": "Batch R+S cleared KNOWN_DEFERRED to 0.",
       "proofs": [
         {
           "kind": "path-absent",
@@ -130,14 +127,11 @@
         },
         {
           "kind": "expected-deferred-count",
-          "value": 2
+          "value": 0
         },
         {
           "kind": "known-deferred-keys",
-          "value": [
-            "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
-            "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts"
-          ]
+          "value": []
         },
         {
           "kind": "path-exists",
@@ -155,7 +149,7 @@
     },
     {
       "id": "b2-scope-remaining-deferred-out",
-      "criterion": "Release boundary excludes the two remaining KNOWN_DEFERRED from this sidequest.",
+      "criterion": "Release boundary matches empty KNOWN_DEFERRED.",
       "proofs": [
         {
           "kind": "release-boundary-matches-known-deferred",
