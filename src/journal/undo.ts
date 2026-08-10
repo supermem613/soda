@@ -49,10 +49,15 @@ const NON_UNDOABLE_WORKSPACE_ENTRIES = new Set([
   "state.json",
 ]);
 
+function isStreamCompactArgv(argv: readonly string[]): boolean {
+  // Compact is flag-only (`-c` / `--compact`) so the stream name slot stays free.
+  return argv.includes("-c") || argv.includes("--compact");
+}
+
 function isNonUndoableCommand(command: string, argv: readonly string[] = []): boolean {
-  // `sd stream compact` shares the stream verb with reversible switches. Compact
-  // is a recovery rewrite with its own recovery ref and must not enter undo.
-  if (command === "stream" && argv.includes("compact")) {
+  // `sd stream -c` shares the stream verb with reversible switches. Compact is a
+  // recovery rewrite with its own recovery ref and must not enter undo.
+  if (command === "stream" && isStreamCompactArgv(argv)) {
     return true;
   }
   return NON_UNDOABLE_COMMANDS.has(command);
@@ -66,8 +71,8 @@ function capturesDurableWorkspaceOnly(command: string | undefined): boolean {
 }
 
 function nonUndoableCommandReason(command: string, argv: readonly string[] = []): string {
-  if (command === "stream" && argv.includes("compact")) {
-    return "stream compact is a recovery history rewrite with its own recovery ref";
+  if (command === "stream" && isStreamCompactArgv(argv)) {
+    return "stream -c/--compact is a recovery history rewrite with its own recovery ref";
   }
   return NON_UNDOABLE_COMMANDS.get(command) ?? `${command} is non-undoable`;
 }

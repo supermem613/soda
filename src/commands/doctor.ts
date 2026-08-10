@@ -937,7 +937,7 @@ export async function runChecks(
 
 /**
  * Scan blobs reachable only from the local ahead range (upstream..HEAD). Reports
- * GitHub-risky sizes and points at `sd stream compact` when the range is non-empty.
+ * GitHub-risky sizes and points at `sd stream -c` when the range is non-empty.
  * Read-only: compact is opt-in and never auto-run from doctor --fix.
  */
 async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckResult> {
@@ -978,7 +978,7 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
       name: "oversized-publish-range",
       ok: true,
       detail: "no upstream/base tip to compare; skipped",
-      hint: "bind a remote branch or pass --base to sd stream compact when collapsing history",
+      hint: "bind a remote branch or pass --base to sd stream -c when collapsing history",
     };
   }
   if (!isAncestor(base, head.sha, repoRoot)) {
@@ -986,7 +986,7 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
       name: "oversized-publish-range",
       ok: false,
       detail: `upstream tip ${base.slice(0, 12)} is not an ancestor of HEAD`,
-      hint: "sd pull to reconcile before publish, or sd stream compact --base <rev> only after ancestry is valid",
+      hint: "sd pull to reconcile before publish, or sd stream -c --base <rev> only after ancestry is valid",
     };
   }
   if (base === head.sha) {
@@ -1008,14 +1008,14 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
     name: "oversized-publish-range",
     ok,
     detail: `${oversized.length} large blob(s) in publish range (${blocking.length} >= ${STREAM_COMPACT_HARD_BLOB_BYTES} bytes)`,
-    hint: 'sd stream compact -n --base <upstream> then sd stream compact --reason "…" to collapse the ahead range onto the tip tree',
+    hint: 'sd stream -c -n --base <upstream> then sd stream -c --reason "…" to collapse the ahead range onto the tip tree',
     records: oversized.slice(0, 20).map((o) => ({
       recordType: "issue",
       name: o.path || o.oid.slice(0, 12),
       ok: o.severity !== "block",
       detail: `${o.bytes} bytes (${o.severity}) oid=${o.oid.slice(0, 12)} path=${o.path || "(object)"}`,
-      action: "sd stream compact",
-      hint: 'sd stream compact --reason "drop oversized intermediate blobs"',
+      action: "sd stream -c",
+      hint: 'sd stream -c --reason "drop oversized intermediate blobs"',
     })),
   };
 }

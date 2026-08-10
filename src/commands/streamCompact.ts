@@ -57,8 +57,8 @@ export interface StreamCompactResult {
  */
 export function registerStreamCompact(globals: SdGlobalOpts) {
   return async (cmdOpts: StreamCompactOpts) => {
-    // CLI is `sd stream compact`. Journal command stays `stream` so capture and
-    // schema stay on the stream verb; undo treats argv compact as non-undoable.
+    // CLI is `sd stream -c` / `--compact`. Journal command stays `stream` so capture
+    // and schema stay on the stream verb; undo treats -c/--compact as non-undoable.
     return runMutatingCommand("stream", globals, "compacting stream history", async (ctx) => {
       const result = await compactCurrentStream(ctx, cmdOpts);
       return new StructuredResult("stream", result);
@@ -71,8 +71,8 @@ export async function compactCurrentStream(ctx: SdContext, cmdOpts: StreamCompac
   const reason = (cmdOpts.reason ?? "").trim();
   if (!dryRun && reason.length === 0) {
     throw new SodaError({
-      sdMessage: "soda: stream compact requires --reason <text> (or pass -n to preview).",
-      hint: "Example: sd stream compact --reason \"drop oversized POR intermediate blobs\".",
+      sdMessage: "soda: stream -c requires --reason <text> (or pass -n to preview).",
+      hint: "Example: sd stream -c --reason \"drop oversized POR intermediate blobs\".",
     });
   }
 
@@ -85,7 +85,7 @@ export async function compactCurrentStream(ctx: SdContext, cmdOpts: StreamCompac
   const openedTotal = Object.values(pending.changelists).reduce((n, ch) => n + ch.files.length, 0);
   if (openedTotal > 0) {
     throw new SodaError({
-      sdMessage: `soda: ${openedTotal} opened file(s) block stream compact.`,
+      sdMessage: `soda: ${openedTotal} opened file(s) block stream -c.`,
       hint: "Submit, revert, or shelf opened files first.",
     });
   }
@@ -96,7 +96,7 @@ export async function compactCurrentStream(ctx: SdContext, cmdOpts: StreamCompac
   }
   if (dirty.stdout.trim().length > 0) {
     throw new SodaError({
-      sdMessage: "soda: dirty worktree blocks stream compact.",
+      sdMessage: "soda: dirty worktree blocks stream -c.",
       hint: "Submit, revert, or clean the worktree first.",
     });
   }
@@ -151,7 +151,7 @@ export async function compactCurrentStream(ctx: SdContext, cmdOpts: StreamCompac
   const oversizedObjects = listOversizedObjectsInRange(baseSha, head.sha, ctx.repoRoot, warnThreshold);
   const remediation =
     oversizedObjects.some((o) => o.severity === "block")
-      ? "sd stream compact --reason \"…\" collapses base..HEAD onto one tip-tree commit so intermediate oversized blobs leave the publish range."
+      ? "sd stream -c --reason \"…\" collapses base..HEAD onto one tip-tree commit so intermediate oversized blobs leave the publish range."
       : oversizedObjects.length > 0
         ? "Preview found large blobs in the ahead range. Run without -n after review."
         : "No oversized blobs at the scan threshold in base..HEAD.";
@@ -196,7 +196,7 @@ export async function compactCurrentStream(ctx: SdContext, cmdOpts: StreamCompac
   });
 
   const message = [
-    `sd stream compact: ${reason}`,
+    `sd stream -c: ${reason}`,
     "",
     `Collapsed ${droppedCommits} commit(s) onto ${baseSha.slice(0, 12)}.`,
     `Previous tip preserved at ${recoveryRef}.`,
@@ -304,7 +304,7 @@ function resolveCompactBase(
   }
 
   throw new SodaError({
-    sdMessage: "soda: stream compact needs a base tip (upstream, lastPushedTip, or --base).",
+    sdMessage: "soda: stream -c needs a base tip (upstream, lastPushedTip, or --base).",
     hint: "Pass --base <rev> for the verified tip to collapse onto, usually origin/main.",
   });
 }

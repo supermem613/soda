@@ -20,22 +20,39 @@ import { registerStreamCompact, type StreamCompactOpts } from "./streamCompact.j
  *
  * Bare `sd stream` lists the repo's streams, marking the one this worktree is
  * on. `sd stream <name>` switches this worktree onto a stream (creating it if
- * needed). `sd stream compact` collapses unpushed commits onto a verified base
- * while keeping the tip tree. A named stream lives as `refs/sd/streams/<name>`
- * and is checked out with a detached HEAD, so it never appears as a git branch.
- * The `default` stream is the repo's base stream; switching to it re-attaches
- * HEAD to the recorded base branch.
+ * needed). `sd stream -c` / `--compact` collapses unpushed commits onto a
+ * verified base while keeping the tip tree. Compact is flag-only so the name
+ * slot stays free for real stream names (including "compact"). A named stream
+ * lives as `refs/sd/streams/<name>` and is checked out with a detached HEAD, so
+ * it never appears as a git branch. The `default` stream is the repo's base
+ * stream; switching to it re-attaches HEAD to the recorded base branch.
  */
 export function registerStream(globals: SdGlobalOpts) {
   return async (
     name: string | undefined,
-    cmdOpts: { d?: boolean; noHooks?: boolean; n?: boolean; reason?: string; base?: string; threshold?: string },
+    cmdOpts: {
+      d?: boolean;
+      c?: boolean;
+      compact?: boolean;
+      noHooks?: boolean;
+      n?: boolean;
+      reason?: string;
+      base?: string;
+      threshold?: string;
+    },
   ) => {
-    if (name === "compact") {
+    const compact = !!(cmdOpts.c || cmdOpts.compact);
+    if (compact) {
       if (cmdOpts.d) {
         throw new SodaError({
-          sdMessage: "soda: stream compact does not take -d.",
-          hint: "Run 'sd stream compact -n' to preview, or 'sd stream compact --reason \"…\"' to apply.",
+          sdMessage: "soda: stream -c does not take -d.",
+          hint: "Run 'sd stream -c -n' to preview, or 'sd stream -c --reason \"…\"' to apply.",
+        });
+      }
+      if (name !== undefined) {
+        throw new SodaError({
+          sdMessage: "soda: stream -c does not take a stream name.",
+          hint: "Compact acts on the current stream. Switch first with 'sd stream <name>', then run 'sd stream -c'.",
         });
       }
       const compactOpts: StreamCompactOpts = {

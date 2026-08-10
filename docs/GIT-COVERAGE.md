@@ -74,6 +74,7 @@ the generator instead.
 | `git rev-parse HEAD` | Resolve the current commit to a full sha via data.summary.head. | `sd status` | ✅ full |
 | `git status` | See the current branch, upstream divergence, and changed files. | `sd status` | ✅ full |
 | `git switch <b>` | Switch to a named line of development, creating it if needed. | `sd stream <name>` | ✅ full |
+| `unpushed tip-tree collapse` | Collapse unpushed commits onto a verified base while keeping the tip tree and writing a recovery ref. | `sd stream -c` | ✨ soda-native |
 <!-- END GENERATED git-coverage -->
 
 ---
@@ -209,7 +210,7 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git revert <commit>` | `sd revert <change>` | ✅ Reverses a submitted change into a new pending CL (no merge commit). |
 | `git restore <f>` / `git checkout -- <f>` | `sd rewind <pathspec>` | ✅ |
 | `git reset --hard` | `git reset --hard` | 🔁 raw git. Destructive ref/worktree rewrites are left to git on purpose. |
-| unpushed history collapse (tip tree kept) | `sd stream compact` | ✨ soda-native. Collapses `base..HEAD` onto one commit with the current tip tree, writes a recovery ref, and reports oversized blobs in the ahead range. Opt-in with required `--reason`; not a path-preserving filter-repo. |
+| unpushed history collapse (tip tree kept) | `sd stream -c` | ✨ soda-native. Collapses `base..HEAD` onto one commit with the current tip tree, writes a recovery ref, and reports oversized blobs in the ahead range. Opt-in with required `--reason`; not a path-preserving filter-repo. |
 | `git stash` | `sd shelf save <cl>` | ✅ One-way transform: archives the changelist's files into a shelf, then restores the working tree to have-rev and drains the pending CL, so the workspace is left clean like `git stash`. Prints an immutable shelf id (`s-…`) to address the shelf later. |
 | `git stash pop` | `sd shelf restore <id> [-c <target>]` | ✅ Restores the shelf by id and pops it (the shelf is consumed once the content is safely reopened), matching `git stash pop`. Pass `--keep` to apply without consuming, matching `git stash apply`. |
 | `git clean -fdx` | `sd clean -x` | ✅ Removes untracked and ignored files; a recovery `.dpk` is written first and `sd clean -n` previews. Plain `sd clean` skips ignored files. |
@@ -281,7 +282,7 @@ workspace metadata is unaffected.
 `git worktree` · `git sparse-checkout` · `git submodule` · `git lfs` ·
 `git filter-repo` · `git gc`
 
-Unpushed tip-tree collapse is not on this list: use `sd stream compact` (see the
+Unpushed tip-tree collapse is not on this list: use `sd stream -c` (see the
 matrix above). Path-preserving history filters stay raw `git filter-repo`.
 
 The rule of thumb: if it rewrites history, manages identity, or is a niche
