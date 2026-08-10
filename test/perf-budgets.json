@@ -17,6 +17,12 @@
         "date": "2026-07-31",
         "reason": "test/contracts/diff/gitattributes-drivers.test.ts gained an assertion that sd diff's OWN rendered output carries a path-matched gitattributes driver, driving one sd diff over a seeded repo. batchedGitDiffBodies in src/output/clDiff.ts materializes each side under the target's repo-relative path precisely so git resolves diff attributes from the filespec, and its own comment records that materializing under a bare index silently drops every name-driven attribute: a diff=<driver> funcname heading falls back to git's default rule and a -diff path renders as text instead of binary. Nothing asserted that end to end, and the failure is silent because a dropped driver still yields a valid patch. Verified irreplaceable by the cheaper card: forcing materializedName to return the index instead of the relative path fails this assertion while the pre-existing raw-git assertion in the same file still passes, so only a test that drives soda's render can catch it. Cannot be modelled on MemoryPal, which does not implement git's attribute-driven diff drivers.",
         "approver": "Marcus Markiewicz"
+      },
+      {
+        "spawns": 8,
+        "date": "2026-08-10",
+        "reason": "sd doctor gained oversized-publish-range: a read-only scan of blobs reachable only from the local ahead range (upstream/lastPushedTip..HEAD) so publish rejection for >100MB intermediate blobs is visible before push. The check resolves a verified base tip, short-circuits when HEAD equals that tip, and otherwise runs is-ancestor plus rev-list --objects / cat-file sizing. Measured +4 parent git spawns on test/contracts/doctor/phantom-dirty-repair.test.ts (28->32) and +8 parent git spawns on the full contracts lane (793->801). Cannot move to MemoryPal because the remediation path is the real publish object graph. No scenario coverage was added under contracts.",
+        "approver": "Marcus Markiewicz"
       }
     ],
     "laneFileCount": 46,

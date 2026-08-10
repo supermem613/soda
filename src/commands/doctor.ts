@@ -960,8 +960,12 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
     const wt = worktreeName(repoRoot);
     const streamName = currentStream(streams, wt);
     const binding = streams.streams[streamName];
+    // Prefer already-recorded full tips before spawning rev-parse on missing
+    // upstream names. Doctor is on every CI path; each failed resolve is a
+    // real git process.
     if (binding?.lastPushedTip) {
-      base = revParse(binding.lastPushedTip, repoRoot);
+      const tip = binding.lastPushedTip.trim();
+      base = /^[0-9a-f]{40}$/i.test(tip) ? tip.toLowerCase() : revParse(tip, repoRoot);
     }
     if (!base && binding?.remoteBranch) {
       base = revParse(`${binding.remote ?? "origin"}/${binding.remoteBranch}`, repoRoot);
@@ -981,6 +985,11 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
       hint: "bind a remote branch or pass --base to sd stream -c when collapsing history",
     };
   }
+  // Empty range is the common doctor path. Compare before ancestry so a tip
+  // already equal to HEAD does not spend an is-ancestor spawn.
+  if (base === head.sha) {
+    return { name: "oversized-publish-range", ok: true, detail: "publish range is empty" };
+  }
   if (!isAncestor(base, head.sha, repoRoot)) {
     return {
       name: "oversized-publish-range",
@@ -988,9 +997,6 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
       detail: `upstream tip ${base.slice(0, 12)} is not an ancestor of HEAD`,
       hint: "sd pull to reconcile before publish, or sd stream -c --base <rev> only after ancestry is valid",
     };
-  }
-  if (base === head.sha) {
-    return { name: "oversized-publish-range", ok: true, detail: "publish range is empty" };
   }
 
   const oversized = listOversizedObjectsInRange(base, head.sha, repoRoot, STREAM_COMPACT_WARN_BLOB_BYTES);
