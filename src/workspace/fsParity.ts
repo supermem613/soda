@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
 import path from "node:path";
 
 import { mainGitDir } from "../git/head.js";
-import { fs } from "../platform/hostFs.js";
+import { fs, isRealHostFs } from "../platform/hostFs.js";
+import { runWindowsAttrib } from "../platform/proc.js";
 import { ensureSdExcluded, repoWorkspaceDir } from "./paths.js";
 
 const EXCLUDE_LINE = "/.sd/";
@@ -29,34 +29,26 @@ export interface WorkspaceFsParityReport {
 }
 
 function defaultReadAttrib(targetPath: string): { ok: boolean; stdout: string; error?: string } {
-  const result = spawnSync("attrib", [targetPath], {
-    encoding: "utf8",
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  // Route through the production process seam. Direct process-creation imports
+  // fail the no-spawn-bypass guard.
+  const result = runWindowsAttrib([targetPath]);
   if (result.error) {
     return { ok: false, stdout: "", error: result.error.message };
   }
-  const stderr = result.stderr ?? "";
   if (typeof result.status === "number" && result.status !== 0) {
-    return { ok: false, stdout: "", error: stderr.trim() || `attrib exited ${result.status}` };
+    return { ok: false, stdout: "", error: result.stderr.trim() || `attrib exited ${result.status}` };
   }
-  return { ok: true, stdout: result.stdout ?? "" };
+  return { ok: true, stdout: result.stdout };
 }
 
 function defaultSetHidden(targetPath: string): { ok: boolean; error?: string } {
   // +H sets Hidden only; attrib preserves other attribute bits.
-  const result = spawnSync("attrib", ["+H", targetPath], {
-    encoding: "utf8",
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const result = runWindowsAttrib(["+H", targetPath]);
   if (result.error) {
     return { ok: false, error: result.error.message };
   }
   if (typeof result.status === "number" && result.status !== 0) {
-    const stderr = result.stderr ?? "";
-    return { ok: false, error: stderr.trim() || `attrib +H exited ${result.status}` };
+    return { ok: false, error: result.stderr.trim() || `attrib +H exited ${result.status}` };
   }
   return { ok: true };
 }
@@ -131,8 +123,11 @@ export function inspectWorkspaceFsParity(
     issues.push("missing /.sd/ in .git/info/exclude");
   }
 
-  const hiddenRequired =
+  // Hidden is a real Windows attribute. In-memory host filesystems used by
+// MemoryPal tests cannot carry it, so only require Hidden on the real host FS.
+const hiddenRequired =
     platform === "win32"
+    && isRealHostFs()
     && shape.workspaceExists
     && shape.workspaceIsDirectory
     && !shape.workspaceIsSymlink;
@@ -150,7 +145,7 @@ export function inspectWorkspaceFsParity(
         issues.push(".sd is missing the Windows Hidden attribute");
       }
     }
-  } else if (platform === "win32" && shape.workspaceIsSymlink) {
+  } else if (platform === "win32" && isRealHostFs() && shape.workspaceIsSymlink) {
     issues.push(".sd is a symlink/reparse target; Hidden is not applied");
   }
 
@@ -184,6 +179,7 @@ export function ensureWorkspaceFsParity(
 
   if (
     platform === "win32"
+    && isRealHostFs()
     && shape.workspaceExists
     && shape.workspaceIsDirectory
     && !shape.workspaceIsSymlink
