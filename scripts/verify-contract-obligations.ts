@@ -2169,14 +2169,19 @@ function verifyLaneTransitionChain(
   sidecars: readonly LaneTransitionSidecar[],
   checkpoints: readonly LaneCheckpointSidecar[],
 ): LedgerSnapshot | undefined {
-  const sorted = [...sidecars].sort((left, right) =>
-    right.transition.preRunner.totals.files - left.transition.preRunner.totals.files
-  );
+  // Setup-trim keeps file count fixed, so order by files then parent spawns.
+  const sorted = [...sidecars].sort((left, right) => {
+    const fileDelta =
+      right.transition.preRunner.totals.files - left.transition.preRunner.totals.files;
+    if (fileDelta !== 0) {
+      return fileDelta;
+    }
+    return right.transition.preRunner.totals.parent - left.transition.preRunner.totals.parent;
+  });
   for (let index = 1; index < sorted.length; index += 1) {
-    if (
-      sorted[index - 1].transition.preRunner.totals.files
-        === sorted[index].transition.preRunner.totals.files
-    ) {
+    const prev = sorted[index - 1].transition.preRunner.totals;
+    const next = sorted[index].transition.preRunner.totals;
+    if (prev.files === next.files && prev.parent === next.parent) {
       return fail(
         "LANE_TRANSITION_VERIFY_CHAIN",
         "transition preRunner file counts are ambiguous",

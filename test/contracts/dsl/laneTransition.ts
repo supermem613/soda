@@ -1245,10 +1245,15 @@ export function foldLaneTransitions(
     }
     return totals;
   }
-  const sorted = [...sealedTransitions].sort(
-    (left, right) =>
-      right.transition.preRunner.totals.files - left.transition.preRunner.totals.files,
-  );
+  // Setup-trim keeps file count fixed, so order by files then parent spawns.
+  const sorted = [...sealedTransitions].sort((left, right) => {
+    const fileDelta =
+      right.transition.preRunner.totals.files - left.transition.preRunner.totals.files;
+    if (fileDelta !== 0) {
+      return fileDelta;
+    }
+    return right.transition.preRunner.totals.parent - left.transition.preRunner.totals.parent;
+  });
   const usedCheckpoints = new Set<string>();
   const appliedTransitionIds = new Set<string>();
   for (const sidecar of sorted) {

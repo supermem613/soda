@@ -15,11 +15,11 @@
         "expectedDeferred": 6
       },
       "after": {
-        "laneSpawns": 793,
+        "laneSpawns": 789,
         "debtSoloMs": 140152,
         "expectedDeferred": 5
       },
-      "note": "Slice A setup-trim exited KNOWN_DEFERRED (runSd 4->2, solo ~86s->~12s, gitSpawns 57->41). Slice D productized setup-trim lane-transition kind and sealed attributed residual 57->41 so laneSpawns 809->793 and baseline 790->774."
+      "note": "Slice A setup-trim exited KNOWN_DEFERRED (runSd 4->2, solo ~86s->~12s, gitSpawns 57->41). Slice D productized setup-trim lane-transition kind and sealed attributed residual 57->41 so laneSpawns 809->793 and baseline 790->774. Later ancestry-first sync classify trimmed phantom-dirty-fast-forward 51->47 and sealed laneSpawns 793->789 with baseline 774->770."
     }
   ]
 }
