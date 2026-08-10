@@ -186,9 +186,15 @@ function truncateCheckOutput(text: string): string {
 }
 
 export function finishCheckTimeoutMs(tool: string, args: string[]): number {
-  return tool === "npm" && args[0] === "run" && args[1] === "perf-gate"
-    ? 1_800_000
-    : 600_000;
+  // Long budget is shared by perf-gate and full-repo ci. Measured host evidence
+  // killed npm run ci at 600031ms under finishCheck while the suite was still
+  // running; the existing long budget is 1_800_000 (already shipped for
+  // perf-gate). Default stays 600_000 for short checks.
+  const longRunningNpmScript =
+    tool === "npm" &&
+    args[0] === "run" &&
+    (args[1] === "perf-gate" || args[1] === "ci");
+  return longRunningNpmScript ? 1_800_000 : 600_000;
 }
 
 // Run the configured sidequest.finishCheck in the refreshed sidequest worktree
