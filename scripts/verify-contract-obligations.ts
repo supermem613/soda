@@ -22,6 +22,7 @@ import {
 } from "../test/contracts/dsl/reduction.js";
 import {
   GENESIS_EVIDENCE_ROLES,
+  compareLaneTransitionChainOrder,
   deriveLaneTransitionDelta,
   foldLaneTransitions,
   hashLaneCheckpoint,
@@ -2169,22 +2170,17 @@ function verifyLaneTransitionChain(
   sidecars: readonly LaneTransitionSidecar[],
   checkpoints: readonly LaneCheckpointSidecar[],
 ): LedgerSnapshot | undefined {
-  // Setup-trim keeps file count fixed, so order by files then parent spawns.
-  const sorted = [...sidecars].sort((left, right) => {
-    const fileDelta =
-      right.transition.preRunner.totals.files - left.transition.preRunner.totals.files;
-    if (fileDelta !== 0) {
-      return fileDelta;
-    }
-    return right.transition.preRunner.totals.parent - left.transition.preRunner.totals.parent;
-  });
+  const sorted = [...sidecars].sort(compareLaneTransitionChainOrder);
   for (let index = 1; index < sorted.length; index += 1) {
-    const prev = sorted[index - 1].transition.preRunner.totals;
-    const next = sorted[index].transition.preRunner.totals;
-    if (prev.files === next.files && prev.parent === next.parent) {
+    const prev = sorted[index - 1];
+    const next = sorted[index];
+    if (
+      prev.transition.preRunner.totals.files === next.transition.preRunner.totals.files
+      && prev.transition.preRunner.totals.parent === next.transition.preRunner.totals.parent
+    ) {
       return fail(
         "LANE_TRANSITION_VERIFY_CHAIN",
-        "transition preRunner file counts are ambiguous",
+        "transition preRunner file counts and parent totals are ambiguous",
       );
     }
   }

@@ -8,26 +8,13 @@ import type {
 } from "./contract-manifest-oracle-types.js";
 
 describe("basic-blame manifest execution wiring", () => {
-  it("uses the frozen manifest contract and ordered handler map", async () => {
-    const manifest = JSON.parse(
-      fs.readFileSync(
-        path.resolve(process.cwd(), "test/contracts/dsl/manifests/m02-basic-a.manifest.json"),
-        "utf8",
-      ),
-    ) as {
-      contracts: Array<{
-        id: string;
-        steps: Array<{ id: string }>;
-      }>;
-    };
-    const contract = manifest.contracts.find((candidate) => candidate.id === "basic-blame");
-    assert.ok(contract, "m02-basic-a.manifest.json must contain the basic-blame contract");
-    const expectedStepIds = contract.steps.map((step) => step.id);
-
+  it("keeps handlers ordered to the relocated contract and deletes the PAL wrapper", async () => {
     const cards = (await import("../contracts/git/basic-contract-cards.js")) as Record<string, unknown>;
+    const contract = cards.basicBlameContract as { id?: string; steps?: Array<{ id: string }> };
+    assert.equal(contract?.id, "basic-blame");
+    const expectedStepIds = (contract.steps ?? []).map((step) => step.id);
+    assert.ok(expectedStepIds.length > 0);
 
-    const handlersMessage =
-      "basic-contract-cards.js must export blameContentsHandlers as a GitManifestHandlersFactory";
     const inertContext: ManifestOracleContext = {
       repoRoot: "",
       metadata: {
@@ -48,32 +35,14 @@ describe("basic-blame manifest execution wiring", () => {
       },
     };
     const handlersValue = cards.blameContentsHandlers;
-    assert.equal(typeof handlersValue, "function", handlersMessage);
-    const handlersFactory = handlersValue as ManifestOracleHandlersFactory;
-    const handlers = handlersFactory(inertContext, []);
+    assert.equal(typeof handlersValue, "function");
+    const handlers = (handlersValue as ManifestOracleHandlersFactory)(inertContext, []);
     assert.deepEqual(Object.keys(handlers), expectedStepIds);
 
-    const basicBlameContract = cards.basicBlameContract;
-    assert.ok(
-      typeof basicBlameContract === "object" &&
-        basicBlameContract !== null &&
-        !Array.isArray(basicBlameContract) &&
-        "id" in basicBlameContract &&
-        basicBlameContract.id === "basic-blame",
-      "basic-contract-cards.js must export basicBlameContract from the m02-basic-a manifest",
+    assert.equal(
+      fs.existsSync(path.resolve(process.cwd(), "test/contracts/git/basic-blame-contract.test.ts")),
+      false,
+      "production contract wrapper must stay deleted after MOVE-all",
     );
-
-    const wrapperSource = fs.readFileSync(
-      path.resolve(process.cwd(), "test/contracts/git/basic-blame-contract.test.ts"),
-      "utf8",
-    );
-    assert.ok(wrapperSource.includes("runGitManifestContract("));
-    assert.equal(wrapperSource.includes("runGitCard("), false);
-
-    const cardsSource = fs.readFileSync(
-      path.resolve(process.cwd(), "test/contracts/git/basic-contract-cards.ts"),
-      "utf8",
-    );
-    assert.equal(cardsSource.includes("blameContentsCard"), false);
   });
 });

@@ -81,8 +81,16 @@ describe("campaign outcome KPI", () => {
       seenIds.add(outcome.id);
 
       assert.ok(
-        Array.isArray(outcome.removedDeferredKeys) && outcome.removedDeferredKeys.length > 0,
-        `${outcome.id}: name at least one removed KNOWN_DEFERRED key`,
+        Array.isArray(outcome.removedDeferredKeys),
+        `${outcome.id}: removedDeferredKeys must be an array`,
+      );
+      const spawnDelta = outcome.after.laneSpawns - outcome.before.laneSpawns;
+      const debtSoloDelta = outcome.after.debtSoloMs - outcome.before.debtSoloMs;
+      // Spawn-only burn-down (MOVE_TO_MEMORYPAL / delete) may leave EXPECTED_DEFERRED
+      // unchanged. Deferred exits still must name keys; pure spawn cuts need spawnDelta < 0.
+      assert.ok(
+        outcome.removedDeferredKeys.length > 0 || spawnDelta < 0,
+        `${outcome.id}: name a removed KNOWN_DEFERRED key, or prove a laneSpawns cut`,
       );
       for (const key of outcome.removedDeferredKeys) {
         assert.ok(key.startsWith("test/contracts/") && key.endsWith(".test.ts"), `${outcome.id}: bad key ${key}`);
@@ -102,8 +110,6 @@ describe("campaign outcome KPI", () => {
         `${outcome.id}: expectedDeferred must fall by the number of named removals`,
       );
 
-      const spawnDelta = outcome.after.laneSpawns - outcome.before.laneSpawns;
-      const debtSoloDelta = outcome.after.debtSoloMs - outcome.before.debtSoloMs;
       assert.ok(
         spawnDelta < 0 || debtSoloDelta < 0,
         `${outcome.id}: measured movement required (laneSpawns delta ${spawnDelta}, debtSoloMs delta ${debtSoloDelta}). ` +

@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { fs } from "../platform/hostFs.js";
 import { catBlob, catFileFiltered, catFileFilteredAsync, hashObjectForPath, hashObjectWrite, lookupBlobAt } from "./plumbing.js";
+import { pal } from "./pal.js";
 
 /**
  * Repo-relative POSIX path for an absolute worktree path. The filter plumbing
@@ -49,11 +50,11 @@ export function resolveHaveBlob(haveRev: string, repoRel: string, repoRoot: stri
  */
 export function worktreeForm(repoRoot: string, repoRel: string, src: MaterializeSource): Buffer {
   const sha = "blobSha" in src ? src.blobSha : hashObjectWrite(src.bytes, repoRoot);
-  // Only an object id may reach the filter plumbing. Git resolves a rev such
-  // as "head" to a commit and cat-file still exits 0, so an unvalidated value
-  // silently materializes commit-object text over the tracked file.
-  if ("blobSha" in src && !isBlobId(sha)) {
-    throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a blob id`);
+  // Shape alone is not enough: a commit oid is also 40 hex chars, and
+  // `git cat-file --filters` still exits 0 on it, writing commit-object text
+  // over the tracked file. Reject non-blob object ids before materializing.
+  if ("blobSha" in src) {
+    assertBlobObjectId(sha, repoRel, repoRoot);
   }
   return catFileFiltered(sha, repoRel, repoRoot);
 }
@@ -76,11 +77,9 @@ export function blobForm(repoRoot: string, repoRel: string, bytes: Buffer): Buff
  */
 export async function worktreeFormAsync(repoRoot: string, repoRel: string, src: MaterializeSource): Promise<Buffer> {
   const sha = "blobSha" in src ? src.blobSha : hashObjectWrite(src.bytes, repoRoot);
-  // Only an object id may reach the filter plumbing. Git resolves a rev such
-  // as "head" to a commit and cat-file still exits 0, so an unvalidated value
-  // silently materializes commit-object text over the tracked file.
-  if ("blobSha" in src && !isBlobId(sha)) {
-    throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a blob id`);
+  // Same commit-oid trap as worktreeForm: shape checks pass, object type must not.
+  if ("blobSha" in src) {
+    assertBlobObjectId(sha, repoRel, repoRoot);
   }
   return catFileFilteredAsync(sha, repoRel, repoRoot);
 }
@@ -111,6 +110,23 @@ export function writeWorktreeBytes(repoRoot: string, repoRel: string, bytes: Buf
   fs.writeFileSync(abs, bytes);
 }
 
-function isBlobId(value: string): boolean {
+function isBlobIdShape(value: string): boolean {
   return /^[0-9a-f]{40}$/.test(value) || /^[0-9a-f]{64}$/.test(value);
+}
+
+function assertBlobObjectId(sha: string, repoRel: string, repoRoot: string): void {
+  if (!isBlobIdShape(sha)) {
+    throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a blob id`);
+  }
+  // Route type checks through the pal facade so materialize stays outside the
+  // raw git argv allow-list while still rejecting commit/tree oids before
+  // cat-file --filters can overwrite the worktree with object text.
+  const typed = pal.commit.catFileType(sha, repoRoot);
+  if (typed.status !== 0) {
+    throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a readable git object`);
+  }
+  const objectType = typed.stdout.trim();
+  if (objectType !== "blob") {
+    throw new Error(`refusing to materialize ${repoRel} from ${sha}: object type is ${objectType}, not blob`);
+  }
 }

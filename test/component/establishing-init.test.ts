@@ -43,6 +43,33 @@ describe("establishing verbs / initializeOrAdopt", () => {
     }
   });
 
+
+  it("keeps the git dir inside the repo when the directory already has files", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-component-establishing-init-nonempty-"));
+    const repo = new TestRepo();
+    const project = path.join(tempRoot, "project");
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(path.join(project, "README.md"), "seed\n");
+
+    try {
+      const out = await repo.runSdIn(project, ["init"]);
+      assertOkEnvelope(out, "init");
+      assertCompleteWorkspaceArtifacts(project);
+
+      const dotGit = path.join(project, ".git");
+      assert.ok(fs.existsSync(dotGit), `expected ${dotGit} to exist`);
+      const dotGitStat = fs.statSync(dotGit);
+      assert.ok(
+        dotGitStat.isDirectory(),
+        `expected ${dotGit} to be the git directory itself`,
+      );
+      assert.equal(fs.readFileSync(path.join(project, "README.md"), "utf8"), "seed\n");
+    } finally {
+      repo.destroy();
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it("re-running sd init on an initialized repo is an idempotent success", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-component-establishing-init-"));
     const repo = new TestRepo();

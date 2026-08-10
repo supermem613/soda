@@ -73,12 +73,17 @@ Do not re-propose these without new evidence.
 ## The work, in priority order
 
 Ranked by `gitMs` from `test/contracts/ledger.json`, which is the live source.
-Refresh it with:
+Refresh it from **one** full gate only:
 
 ```
-node test-results/compiled/test/run.mjs --precompiled "test/contracts/**/*.test.ts"
+npm run ci
 node scripts/refresh-contract-ledger.mjs
 ```
+
+Do **not** run a standalone full `test/contracts/**` lane as green proof or as a
+second suite before/after `npm run ci`. `npm run ci` is the only complete gate
+and already executes every contract file once. A contract-only lane doubles
+real-git cost and still leaves unit/component unproven.
 
 The refresh preserves `class`, `why` and `plan` verbatim and moves only the
 measured fields, then re-sorts the file by cost so the top row is the next

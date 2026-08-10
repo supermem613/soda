@@ -62,7 +62,6 @@ describe("basic-phantom manifest execution wiring", () => {
         basicPhantomContract.id === "basic-phantom",
       "basic-contract-cards.js must export basicPhantomContract from the m03-basic-b manifest",
     );
-
     const wrapperSource = fs.readFileSync(
       path.resolve(process.cwd(), "test/contracts/git/basic-phantom-contract.test.ts"),
       "utf8",
@@ -74,6 +73,6 @@ describe("basic-phantom manifest execution wiring", () => {
       path.resolve(process.cwd(), "test/contracts/git/basic-contract-cards.ts"),
       "utf8",
     );
-    assert.equal(cardsSource.includes("phantomStatusCard"), false);
+    assert.equal(cardsSource.includes("basicPhantomCard"), false);
   });
 });

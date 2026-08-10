@@ -1,0 +1,802 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-08-10T21:30:37.737Z",
+  "transition": {
+    "type": "lane-transition/v1",
+    "kind": "pal-relocation",
+    "lifecycleId": "pal-relocate-move-all-reconcile-carry-worktree-form",
+    "capture": {
+      "path": "test/contracts/dsl/lane-transitions/z-move-all-reconcile-carry-worktree-form.transition.json",
+      "sha256": "35cc6cf35f42deff8bdcfe71cc2db2393e58dc6a89a4c33e510024f965fc43be"
+    },
+    "support": {
+      "removedContractId": "reconcile-carry-worktree-form",
+      "removedFile": "test/contracts/reconcile/carry-worktree-form.test.ts"
+    },
+    "removedContract": {
+      "id": "reconcile-carry-worktree-form",
+      "source": {
+        "file": "test/contracts/reconcile/carry-worktree-form.test.ts",
+        "test": "stores LF blobs and smudges them to CRLF checkout form"
+      },
+      "steps": [
+        {
+          "id": "carry-worktree-fixture",
+          "category": "setup",
+          "source": {
+            "file": "test/contracts/reconcile/carry-worktree-form.test.ts",
+            "line": 8,
+            "evidence": "The test creates a RealSdRepo with core.autocrlf=true, writes carry.txt in CRLF form, stages it, and commits the seed."
+          },
+          "fixtureId": "carry-real-git",
+          "parameters": [
+            {
+              "name": "core.autocrlf",
+              "role": "facet",
+              "value": "true"
+            },
+            {
+              "name": "worktreeBytes",
+              "role": "semantic",
+              "value": "1\r\n2\r\n3\r\n4\r\n5\r\n"
+            },
+            {
+              "name": "storedBytes",
+              "role": "semantic",
+              "value": "1\n2\n3\n4\n5\n"
+            }
+          ],
+          "facets": [
+            "reconcile",
+            "asserted-git",
+            "current-pal:real-git"
+          ],
+          "dependsOn": [],
+          "obligations": [
+            "Preserve the CRLF checkout fixture and LF stored-blob fixture as the current reconcile PAL requirement."
+          ]
+        },
+        {
+          "id": "carry-stored-blob-probe",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/reconcile/carry-worktree-form.test.ts",
+            "line": 17,
+            "evidence": "The test resolves HEAD:carry.txt with rev-parse, reads the committed blob with cat-file -p, and compares it with the LF stored form."
+          },
+          "fixtureId": "carry-real-git",
+          "parameters": [
+            {
+              "name": "objectLookup",
+              "role": "semantic",
+              "value": [
+                "rev-parse",
+                "HEAD:carry.txt"
+              ]
+            },
+            {
+              "name": "blobRead",
+              "role": "semantic",
+              "value": [
+                "cat-file",
+                "-p"
+              ]
+            }
+          ],
+          "facets": [
+            "asserted-git",
+            "reconcile",
+            "parity-probe"
+          ],
+          "dependsOn": [
+            "carry-worktree-fixture"
+          ],
+          "obligations": [
+            "Observe the committed carry.txt blob through the Git object database rather than through the checkout."
+          ]
+        },
+        {
+          "id": "carry-stored-blob-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/reconcile/carry-worktree-form.test.ts",
+            "line": 19,
+            "evidence": "The assertion requires the committed blob bytes to equal the LF-normalized storedBytes string."
+          },
+          "fixtureId": "carry-real-git",
+          "parameters": [
+            {
+              "name": "expectedStoredForm",
+              "role": "semantic",
+              "value": "LF"
+            }
+          ],
+          "facets": [
+            "observation",
+            "reconcile",
+            "parity-probe"
+          ],
+          "dependsOn": [
+            "carry-stored-blob-probe"
+          ],
+          "obligations": [
+            "Require the committed blob to contain LF line endings exactly."
+          ]
+        },
+        {
+          "id": "carry-smudge-probe",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/reconcile/carry-worktree-form.test.ts",
+            "line": 21,
+            "evidence": "The test reads cat-file --filters --path=carry.txt for the stored object ID."
+          },
+          "fixtureId": "carry-real-git",
+          "parameters": [
+            {
+              "name": "filterRead",
+              "role": "semantic",
+              "value": [
+                "cat-file",
+                "--filters",
+                "--path=carry.txt"
+              ]
+            }
+          ],
+          "facets": [
+            "asserted-git",
+            "reconcile",
+            "parity-probe"
+          ],
+          "dependsOn": [
+            "carry-stored-blob-observation"
+          ],
+          "obligations": [
+            "Probe the checkout form through Git's filters for the exact carry.txt path."
+          ]
+        },
+        {
+          "id": "carry-smudge-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/reconcile/carry-worktree-form.test.ts",
+            "line": 22,
+            "evidence": "The assertion requires the filtered checkout bytes to equal the original CRLF worktreeBytes string."
+          },
+          "fixtureId": "carry-real-git",
+          "parameters": [
+            {
+              "name": "expectedCheckoutForm",
+              "role": "semantic",
+              "value": "CRLF"
+            }
+          ],
+          "facets": [
+            "observation",
+            "reconcile",
+            "parity-probe"
+          ],
+          "dependsOn": [
+            "carry-smudge-probe"
+          ],
+          "obligations": [
+            "Require Git's filtered checkout form to remain CRLF."
+          ]
+        },
+        {
+          "id": "carry-hash-probe",
+          "category": "asserted",
+          "source": {
+            "file": "test/contracts/reconcile/carry-worktree-form.test.ts",
+            "line": 24,
+            "evidence": "The test hashes the CRLF worktree bytes with hash-object --path=carry.txt --stdin and trims the resulting object ID."
+          },
+          "fixtureId": "carry-real-git",
+          "parameters": [
+            {
+              "name": "hashCommand",
+              "role": "semantic",
+              "value": [
+                "hash-object",
+                "--path=carry.txt",
+                "--stdin"
+              ]
+            },
+            {
+              "name": "inputForm",
+              "role": "semantic",
+              "value": "CRLF worktree bytes"
+            }
+          ],
+          "facets": [
+            "asserted-git",
+            "reconcile",
+            "parity-probe"
+          ],
+          "dependsOn": [
+            "carry-worktree-fixture"
+          ],
+          "obligations": [
+            "Use Git's path-aware clean conversion when hashing the CRLF checkout bytes."
+          ]
+        },
+        {
+          "id": "carry-hash-observation",
+          "category": "observation",
+          "source": {
+            "file": "test/contracts/reconcile/carry-worktree-form.test.ts",
+            "line": 27,
+            "evidence": "The assertion requires hash-object's path-aware result to equal the committed blob OID."
+          },
+          "fixtureId": "carry-real-git",
+          "parameters": [
+            {
+              "name": "oidRelation",
+              "role": "semantic",
+              "value": "hash-object(worktreeBytes, --path=carry.txt) == rev-parse(HEAD:carry.txt)"
+            }
+          ],
+          "facets": [
+            "observation",
+            "reconcile",
+            "parity-probe"
+          ],
+          "dependsOn": [
+            "carry-hash-probe",
+            "carry-stored-blob-probe"
+          ],
+          "obligations": [
+            "Require the path-aware hash of the CRLF checkout bytes to equal the stored LF blob OID."
+          ]
+        }
+      ]
+    },
+    "semanticEvidence": [
+      {
+        "role": "replacement-component",
+        "path": "test/component/carry-worktree-form-eol.test.ts",
+        "sha256": "b80808028c70d415d0c29f4b8097ac755035fa5c07d9a088937f200f4c94f159"
+      },
+      {
+        "role": "residual-real-git-boundary",
+        "path": "test/contracts/reconcile/lifecycle-hook-boundary.test.ts",
+        "sha256": "6830e484a207d45285114c6ae935dac5f4a5dc0c611ca38296f2aed9c096dd11"
+      },
+      {
+        "role": "relocation-oracle",
+        "path": "test/unit/no-scenario-in-contracts.test.ts",
+        "sha256": "98fa69f2494e17f5d12501e0e5bc5f1faeaec727c08ab9347a9b7171c0982fd9"
+      }
+    ],
+    "removedLedger": {
+      "path": "test/contracts/dsl/lane-transitions/z-move-all-reconcile-carry-worktree-form.pre-ledger.json",
+      "sha256": "70e755dfdb99da3114bfcd8e835e3c3d3eae0cd9ebd441601cf3caef530dd274",
+      "bytes": 3794,
+      "file": "test/contracts/reconcile/carry-worktree-form.test.ts",
+      "spawns": 7,
+      "tests": 1
+    },
+    "preRunner": {
+      "original": {
+        "path": "test/contracts/dsl/lane-transitions/z-move-all-reconcile-carry-worktree-form.pre-runner.json",
+        "sha256": "c932f8c0dbb105d937df019e45bcc9d1c1217e5fadb1cec827561e84b024a026",
+        "bytes": 39542
+      },
+      "totals": {
+        "parent": 690,
+        "descendantSpawns": 27,
+        "tests": 66,
+        "files": 35,
+        "unrecorded": 0
+      },
+      "files": [
+        {
+          "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+          "gitSpawns": 23,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 23
+        },
+        {
+          "file": "test/contracts/doctor/case-collision.test.ts",
+          "gitSpawns": 25,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 25
+        },
+        {
+          "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+          "gitSpawns": 28,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 28
+        },
+        {
+          "file": "test/contracts/git/basic-phantom-contract.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
+          "gitSpawns": 9,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 9
+        },
+        {
+          "file": "test/contracts/git/diff-noindex-parity.test.ts",
+          "gitSpawns": 28,
+          "descendantGitSpawns": 0,
+          "tests": 28,
+          "gitCallCount": 28
+        },
+        {
+          "file": "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts",
+          "gitSpawns": 3,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 3
+        },
+        {
+          "file": "test/contracts/git/hooks-empty-dir-guarantee.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/hooks-path-resolution.test.ts",
+          "gitSpawns": 15,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 15
+        },
+        {
+          "file": "test/contracts/git/init-non-empty-dir-contract.test.ts",
+          "gitSpawns": 0,
+          "descendantGitSpawns": 4,
+          "tests": 1,
+          "gitCallCount": 0
+        },
+        {
+          "file": "test/contracts/git/interlock-coexistence-contract.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/interlock-hook-path-contract.test.ts",
+          "gitSpawns": 9,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 9
+        },
+        {
+          "file": "test/contracts/git/interlock-pre-commit-contract.test.ts",
+          "gitSpawns": 10,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 10
+        },
+        {
+          "file": "test/contracts/git/interlock-push-contract.test.ts",
+          "gitSpawns": 12,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 12
+        },
+        {
+          "file": "test/contracts/git/interlock-uninit-contract.test.ts",
+          "gitSpawns": 12,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 12
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+          "gitSpawns": 19,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 19
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+          "gitSpawns": 44,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 44
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+          "gitSpawns": 10,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 10
+        },
+        {
+          "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+          "gitSpawns": 18,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 18
+        },
+        {
+          "file": "test/contracts/git/sparse-contract.test.ts",
+          "gitSpawns": 15,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 15
+        },
+        {
+          "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+          "gitSpawns": 60,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 60
+        },
+        {
+          "file": "test/contracts/materialize/materialize-eol.test.ts",
+          "gitSpawns": 17,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 17
+        },
+        {
+          "file": "test/contracts/materialize/materialize-filter.test.ts",
+          "gitSpawns": 7,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 7
+        },
+        {
+          "file": "test/contracts/materialize/pack-facet-form.test.ts",
+          "gitSpawns": 24,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 24
+        },
+        {
+          "file": "test/contracts/materialize/shelf-restore-eol.test.ts",
+          "gitSpawns": 20,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 20
+        },
+        {
+          "file": "test/contracts/memorypal/eol-filter-parity.test.ts",
+          "gitSpawns": 6,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 6
+        },
+        {
+          "file": "test/contracts/reconcile/carry-worktree-form.test.ts",
+          "gitSpawns": 7,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 7
+        },
+        {
+          "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.ts",
+          "gitSpawns": 41,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 41
+        },
+        {
+          "file": "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts",
+          "gitSpawns": 51,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 51
+        },
+        {
+          "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+          "gitSpawns": 40,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 40
+        },
+        {
+          "file": "test/contracts/revert/case-collision.test.ts",
+          "gitSpawns": 40,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 40
+        },
+        {
+          "file": "test/contracts/revert/haverev-recorded-forms.test.ts",
+          "gitSpawns": 37,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 37
+        },
+        {
+          "file": "test/contracts/revert/large-blob-restore-contract.test.ts",
+          "gitSpawns": 17,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 17
+        },
+        {
+          "file": "test/contracts/status/case-collision.test.ts",
+          "gitSpawns": 14,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 14
+        },
+        {
+          "file": "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
+          "gitSpawns": 5,
+          "descendantGitSpawns": 23,
+          "tests": 1,
+          "gitCallCount": 5
+        }
+      ]
+    },
+    "postRunner": {
+      "original": {
+        "path": "test/contracts/dsl/lane-transitions/z-move-all-reconcile-carry-worktree-form.post-runner.json",
+        "sha256": "79c28e83fff8319b7bfcb8819658cee7b4567531d6ba6ca6599083d5e022271c",
+        "bytes": 39024
+      },
+      "totals": {
+        "parent": 683,
+        "descendantSpawns": 27,
+        "tests": 65,
+        "files": 34,
+        "unrecorded": 0
+      },
+      "files": [
+        {
+          "file": "test/contracts/diff/gitattributes-drivers.test.ts",
+          "gitSpawns": 23,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 23
+        },
+        {
+          "file": "test/contracts/doctor/case-collision.test.ts",
+          "gitSpawns": 25,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 25
+        },
+        {
+          "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
+          "gitSpawns": 28,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 28
+        },
+        {
+          "file": "test/contracts/git/basic-phantom-contract.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
+          "gitSpawns": 9,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 9
+        },
+        {
+          "file": "test/contracts/git/diff-noindex-parity.test.ts",
+          "gitSpawns": 28,
+          "descendantGitSpawns": 0,
+          "tests": 28,
+          "gitCallCount": 28
+        },
+        {
+          "file": "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts",
+          "gitSpawns": 3,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 3
+        },
+        {
+          "file": "test/contracts/git/hooks-empty-dir-guarantee.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/hooks-path-resolution.test.ts",
+          "gitSpawns": 15,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 15
+        },
+        {
+          "file": "test/contracts/git/init-non-empty-dir-contract.test.ts",
+          "gitSpawns": 0,
+          "descendantGitSpawns": 4,
+          "tests": 1,
+          "gitCallCount": 0
+        },
+        {
+          "file": "test/contracts/git/interlock-coexistence-contract.test.ts",
+          "gitSpawns": 8,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 8
+        },
+        {
+          "file": "test/contracts/git/interlock-hook-path-contract.test.ts",
+          "gitSpawns": 9,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 9
+        },
+        {
+          "file": "test/contracts/git/interlock-pre-commit-contract.test.ts",
+          "gitSpawns": 10,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 10
+        },
+        {
+          "file": "test/contracts/git/interlock-push-contract.test.ts",
+          "gitSpawns": 12,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 12
+        },
+        {
+          "file": "test/contracts/git/interlock-uninit-contract.test.ts",
+          "gitSpawns": 12,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 12
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+          "gitSpawns": 19,
+          "descendantGitSpawns": 0,
+          "tests": 2,
+          "gitCallCount": 19
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+          "gitSpawns": 44,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 44
+        },
+        {
+          "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+          "gitSpawns": 10,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 10
+        },
+        {
+          "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
+          "gitSpawns": 18,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 18
+        },
+        {
+          "file": "test/contracts/git/sparse-contract.test.ts",
+          "gitSpawns": 15,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 15
+        },
+        {
+          "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
+          "gitSpawns": 60,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 60
+        },
+        {
+          "file": "test/contracts/materialize/materialize-eol.test.ts",
+          "gitSpawns": 17,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 17
+        },
+        {
+          "file": "test/contracts/materialize/materialize-filter.test.ts",
+          "gitSpawns": 7,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 7
+        },
+        {
+          "file": "test/contracts/materialize/pack-facet-form.test.ts",
+          "gitSpawns": 24,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 24
+        },
+        {
+          "file": "test/contracts/materialize/shelf-restore-eol.test.ts",
+          "gitSpawns": 20,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 20
+        },
+        {
+          "file": "test/contracts/memorypal/eol-filter-parity.test.ts",
+          "gitSpawns": 6,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 6
+        },
+        {
+          "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.ts",
+          "gitSpawns": 41,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 41
+        },
+        {
+          "file": "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts",
+          "gitSpawns": 51,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 51
+        },
+        {
+          "file": "test/contracts/revert/apply-revert-haverev.test.ts",
+          "gitSpawns": 40,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 40
+        },
+        {
+          "file": "test/contracts/revert/case-collision.test.ts",
+          "gitSpawns": 40,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 40
+        },
+        {
+          "file": "test/contracts/revert/haverev-recorded-forms.test.ts",
+          "gitSpawns": 37,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 37
+        },
+        {
+          "file": "test/contracts/revert/large-blob-restore-contract.test.ts",
+          "gitSpawns": 17,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 17
+        },
+        {
+          "file": "test/contracts/status/case-collision.test.ts",
+          "gitSpawns": 14,
+          "descendantGitSpawns": 0,
+          "tests": 1,
+          "gitCallCount": 14
+        },
+        {
+          "file": "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
+          "gitSpawns": 5,
+          "descendantGitSpawns": 23,
+          "tests": 1,
+          "gitCallCount": 5
+        }
+      ]
+    },
+    "delta": {
+      "attributedSpawns": -7,
+      "measuredSpawns": -7,
+      "descendantSpawns": 0,
+      "tests": -1,
+      "files": -1
+    }
+  }
+}

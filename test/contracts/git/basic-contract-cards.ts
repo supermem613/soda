@@ -12,41 +12,27 @@ import {
 
 const ALL_ZERO_COMMIT = "0000000000000000000000000000000000000000";
 
+function readJson(rel: string): unknown {
+  return JSON.parse(fs.readFileSync(path.resolve(process.cwd(), rel), "utf8"));
+}
+
+function relocatedContract(lifecycleId: string): ContractManifestContract {
+  const sidecar = readJson(
+    `test/contracts/dsl/lane-transitions/z-move-all-${lifecycleId}.transition.json`,
+  ) as {
+    transition?: { removedContract?: ContractManifestContract };
+  };
+  const contract = sidecar.transition?.removedContract;
+  if (!contract?.id) {
+    throw new Error(`relocated contract missing on ${lifecycleId} transition`);
+  }
+  return contract;
+}
+
+// KEEP residual: still on the live m03 manifest.
 const basicManifest = validateContractManifest(
-  JSON.parse(
-    fs.readFileSync(
-      path.resolve(process.cwd(), "test/contracts/dsl/manifests/m03-basic-b.manifest.json"),
-      "utf8",
-    ),
-  ) as ContractManifest,
+  readJson("test/contracts/dsl/manifests/m03-basic-b.manifest.json") as ContractManifest,
 );
-
-const basicStatusManifest = validateContractManifest(
-  JSON.parse(
-    fs.readFileSync(
-      path.resolve(process.cwd(), "test/contracts/dsl/manifests/m04-basic-c.manifest.json"),
-      "utf8",
-    ),
-  ) as ContractManifest,
-);
-const basicStatusTrackedFileContractCandidate = basicStatusManifest.contracts.find(
-  (contract) => contract.id === "basic-status-tracked-file",
-);
-if (!basicStatusTrackedFileContractCandidate) {
-  throw new Error("manifest contract basic-status-tracked-file is required");
-}
-const basicStatusTrackedFileContract: ContractManifestContract = basicStatusTrackedFileContractCandidate;
-export { basicStatusTrackedFileContract };
-
-const basicMinimalContractCandidate = basicManifest.contracts.find(
-  (contract) => contract.id === "basic-minimal",
-);
-if (!basicMinimalContractCandidate) {
-  throw new Error("manifest contract basic-minimal is required");
-}
-const basicMinimalContract: ContractManifestContract = basicMinimalContractCandidate;
-export { basicMinimalContract };
-
 const basicPhantomContractCandidate = basicManifest.contracts.find(
   (contract) => contract.id === "basic-phantom",
 );
@@ -56,66 +42,22 @@ if (!basicPhantomContractCandidate) {
 const basicPhantomContract: ContractManifestContract = basicPhantomContractCandidate;
 export { basicPhantomContract };
 
-const basicSideEffectContractCandidate = basicManifest.contracts.find(
-  (contract) => contract.id === "basic-side-effect",
-);
-if (!basicSideEffectContractCandidate) {
-  throw new Error("manifest contract basic-side-effect is required");
-}
-const basicSideEffectContract: ContractManifestContract = basicSideEffectContractCandidate;
+// MOVE-all exits: contract shapes freeze on the pal-relocation sidecars.
+const basicStatusTrackedFileContract = relocatedContract("basic-status-tracked-file");
+export { basicStatusTrackedFileContract };
+const basicMinimalContract = relocatedContract("basic-minimal");
+export { basicMinimalContract };
+const basicSideEffectContract = relocatedContract("basic-side-effect");
 export { basicSideEffectContract };
-
-const basicStagedDiffContractCandidate = basicManifest.contracts.find(
-  (contract) => contract.id === "basic-staged-diff",
-);
-if (!basicStagedDiffContractCandidate) {
-  throw new Error("manifest contract basic-staged-diff is required");
-}
-const basicStagedDiffContract: ContractManifestContract = basicStagedDiffContractCandidate;
+const basicStagedDiffContract = relocatedContract("basic-staged-diff");
 export { basicStagedDiffContract };
-
-const basicBlameManifest = validateContractManifest(
-  JSON.parse(
-    fs.readFileSync(
-      path.resolve(process.cwd(), "test/contracts/dsl/manifests/m02-basic-a.manifest.json"),
-      "utf8",
-    ),
-  ) as ContractManifest,
-);
-const basicBlameContractCandidate = basicBlameManifest.contracts.find(
-  (contract) => contract.id === "basic-blame",
-);
-if (!basicBlameContractCandidate) {
-  throw new Error("manifest contract basic-blame is required");
-}
-const basicBlameContract: ContractManifestContract = basicBlameContractCandidate;
+const basicBlameContract = relocatedContract("basic-blame");
 export { basicBlameContract };
-
-const basicConflictContractCandidate = basicBlameManifest.contracts.find(
-  (contract) => contract.id === "basic-conflict",
-);
-if (!basicConflictContractCandidate) {
-  throw new Error("manifest contract basic-conflict is required");
-}
-const basicConflictContract: ContractManifestContract = basicConflictContractCandidate;
+const basicConflictContract = relocatedContract("basic-conflict");
 export { basicConflictContract };
-
-const basicExecBitContractCandidate = basicBlameManifest.contracts.find(
-  (contract) => contract.id === "basic-exec-bit",
-);
-if (!basicExecBitContractCandidate) {
-  throw new Error("manifest contract basic-exec-bit is required");
-}
-const basicExecBitContract: ContractManifestContract = basicExecBitContractCandidate;
+const basicExecBitContract = relocatedContract("basic-exec-bit");
 export { basicExecBitContract };
-
-const basicMergeRevertContractCandidate = basicBlameManifest.contracts.find(
-  (contract) => contract.id === "basic-merge-revert",
-);
-if (!basicMergeRevertContractCandidate) {
-  throw new Error("manifest contract basic-merge-revert is required");
-}
-const basicMergeRevertContract: ContractManifestContract = basicMergeRevertContractCandidate;
+const basicMergeRevertContract = relocatedContract("basic-merge-revert");
 export { basicMergeRevertContract };
 
 export const minimalCommitHandlers: GitManifestHandlersFactory = (ctx, commands) => ({

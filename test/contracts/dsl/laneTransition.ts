@@ -1175,6 +1175,27 @@ export function deriveLaneTransitionDelta(
   };
 }
 
+/**
+ * Total order for standing chain fold: wider residual sets first, then higher
+ * preRunner parent (so successive setup-trims on the same file count stay ordered).
+ */
+export function compareLaneTransitionChainOrder(
+  left: LaneTransitionSidecar,
+  right: LaneTransitionSidecar,
+): number {
+  const filesDelta =
+    right.transition.preRunner.totals.files - left.transition.preRunner.totals.files;
+  if (filesDelta !== 0) {
+    return filesDelta;
+  }
+  const parentDelta =
+    right.transition.preRunner.totals.parent - left.transition.preRunner.totals.parent;
+  if (parentDelta !== 0) {
+    return parentDelta;
+  }
+  return codeUnitCompare(left.transition.lifecycleId, right.transition.lifecycleId);
+}
+
 export function foldLaneTransitions(
   genesis: LaneTransitionGenesis | unknown,
   transitions: readonly unknown[],
@@ -1245,15 +1266,7 @@ export function foldLaneTransitions(
     }
     return totals;
   }
-  // Setup-trim keeps file count fixed, so order by files then parent spawns.
-  const sorted = [...sealedTransitions].sort((left, right) => {
-    const fileDelta =
-      right.transition.preRunner.totals.files - left.transition.preRunner.totals.files;
-    if (fileDelta !== 0) {
-      return fileDelta;
-    }
-    return right.transition.preRunner.totals.parent - left.transition.preRunner.totals.parent;
-  });
+  const sorted = [...sealedTransitions].sort(compareLaneTransitionChainOrder);
   const usedCheckpoints = new Set<string>();
   const appliedTransitionIds = new Set<string>();
   for (const sidecar of sorted) {

@@ -1,29 +1,17 @@
 import { strict as assert } from "node:assert";
-import { readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { it } from "node:test";
 
-const m03Manifest = JSON.parse(
-  readFileSync(new URL("../contracts/dsl/manifests/m03-basic-b.manifest.json", import.meta.url), "utf8"),
-) as {
-  contracts: Array<{
-    id: string;
-    steps: Array<{
-      id: string;
-      category: string;
-      dependsOn: string[];
-    }>;
-  }>;
-};
-
-it("basic-minimal manifest matches imperative execution order", () => {
-  const contract = m03Manifest.contracts.find(({ id }) => id === "basic-minimal");
-  assert.ok(contract, "basic-minimal contract should be present");
-
-  const actual = contract.steps.map(({ id, category, dependsOn }) => [
-    id,
-    category,
-    dependsOn,
-  ]);
+it("basic-minimal stays relocated off the live manifest and keeps frozen step order", async () => {
+  assert.equal(
+    existsSync(path.resolve(process.cwd(), "test/contracts/git/basic-minimal-contract.test.ts")),
+    false,
+  );
+  const cards = await import("../contracts/git/basic-contract-cards.js");
+  const contract = cards.basicMinimalContract;
+  assert.equal(contract.id, "basic-minimal");
+  const actual = contract.steps.map(({ id, category, dependsOn }) => [id, category, dependsOn]);
   const expected = [
     ["minimal.init", "asserted", []],
     ["minimal.write-hello", "setup", ["minimal.init"]],
@@ -35,6 +23,5 @@ it("basic-minimal manifest matches imperative execution order", () => {
     ["minimal.observe-clean-worktree", "observation", ["minimal.observe-head"]],
     ["minimal.capture-git-version", "asserted", ["minimal.observe-clean-worktree"]],
   ];
-
-  assert.deepEqual(actual, expected, "basic-minimal manifest must match execution order");
+  assert.deepEqual(actual, expected);
 });

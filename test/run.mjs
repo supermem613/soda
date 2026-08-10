@@ -345,10 +345,9 @@ function loadBudgets(path) {
   }
 }
 
-// The ledger records the EXACT spawn count last measured for every contract
-// file. perFileSpawnBudget is only a ceiling, so a file sitting at 12 spawns can
-// grow to 40 without tripping anything; comparing against the recorded exact
-// value closes that gap and names the file that grew.
+// The ledger records the EXACT spawn count for every contract file. Measured
+// spawns must match that number. Over or under both fail. perFileSpawnBudget is
+// only a coarse ceiling; the ledger is the hard per-file gate.
 //
 // The path MUST be resolved against the caller's cwd. prepare-tests copies
 // ledger.json into test-results/compiled, and a precompiled run has already
@@ -886,6 +885,10 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
     const filePatterns = opts.precompiled ? precompiledPatterns(opts.patterns) : opts.patterns;
     const discover = options.discoverFiles ?? discoverFiles;
     const runFile = options.runFileInProcess ?? runFileInProcess;
+    // Injected runners are scheduling fixtures. They do not measure real git
+    // spawns, so the exact ledger gate stays off for them. Live CI uses the
+    // default runner and keeps the hard match.
+    const measureContractSpawns = options.runFileInProcess == null;
     const discoveredFiles = discover(filePatterns);
     const allFiles = filterRunnableFiles([...discoveredFiles], opts);
 
@@ -1048,8 +1051,7 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
       const perFileSpawnBudget = Number(contractCfg.perFileSpawnBudget ?? Number.POSITIVE_INFINITY);
       const spawnViolations = [];
       const ledgerSpawns = loadContractLedger(resolve(originalCwd, "test/contracts/ledger.json"));
-      const ledgerGrowth = [];
-      const ledgerShrunk = [];
+      const ledgerMismatch = [];
       for (const r of contractResults) {
         const key = String(r.file).replace(/\.test\.js$/, ".test.ts");
         const allowed = Number(spawnWaivers[key] ?? perFileSpawnBudget);
@@ -1058,75 +1060,39 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
           spawnViolations.push({ file: key, spawns, allowed });
         }
         const recorded = ledgerSpawns?.get(key);
-        if (recorded !== undefined && spawns > recorded) {
-          ledgerGrowth.push({ file: key, spawns, recorded });
-        } else if (recorded !== undefined && spawns < recorded) {
-          ledgerShrunk.push({ file: key, spawns, recorded });
+        if (measureContractSpawns && recorded !== undefined && spawns !== recorded) {
+          ledgerMismatch.push({ file: key, spawns, recorded });
         }
       }
 
-      const { baseline: laneSpawnBaseline, raised: raisedSpawns, ceiling: laneCeiling } = effectiveLaneCeiling(contractCfg);      const laneFileCount = Number(contractCfg.laneFileCount ?? Number.POSITIVE_INFINITY);
+      const { baseline: laneSpawnBaseline, raised: raisedSpawns, ceiling: laneCeiling } = effectiveLaneCeiling(contractCfg);
+      const laneFileCount = Number(contractCfg.laneFileCount ?? Number.POSITIVE_INFINITY);
       const laneSpawns = contractResults.reduce((sum, r) => sum + Number(r.gitSpawns ?? 0), 0);
       // Only a run that covered the whole lane can judge the lane total. Adding
       // a contract keeps the gate active, so new work cannot slip in under it.
       const laneChecked = contractResults.length >= laneFileCount;
       const laneExceeded = laneChecked && Number.isFinite(laneCeiling) && laneSpawns > laneCeiling;
+      const ledgerMissing = measureContractSpawns && laneChecked && ledgerSpawns === null;
 
-      if (spawnViolations.length || laneExceeded || ledgerGrowth.length) {
+      if (spawnViolations.length || laneExceeded || ledgerMismatch.length || ledgerMissing) {
         exitCode = 1;
-        log(style.red("# contract spawn budget exceeded"));
+        log(style.red("# contract spawn gate failed"));
         for (const v of spawnViolations) {
-          log(style.red(`#   ${v.file} issued ${v.spawns} git spawns (budget ${v.allowed}).`));
+          log(style.red(`#   ${v.file} issued ${v.spawns} git spawns (per-file ceiling ${v.allowed}).`));
         }
-        for (const v of ledgerGrowth) {
-          log(style.red(`#   ${v.file} issued ${v.spawns} git spawns but the ledger records ${v.recorded}.`));
+        for (const v of ledgerMismatch) {
+          log(style.red(`#   ${v.file} issued ${v.spawns} git spawns; ledger requires exactly ${v.recorded}.`));
         }
         if (laneExceeded) {
-          log(style.red(`#   test/contracts total ${laneSpawns} git spawns exceeds the lane ceiling of ${laneCeiling}.`));
+          log(style.red(`#   test/contracts total ${laneSpawns} git spawns exceeds lane ceiling ${laneCeiling}.`));
         }
-        log(
-          style.yellow(
-            "#\n" +
-            "#   WHY THIS FAILS: test/contracts runs on the production PAL, so each spawn is a real process\n" +
-            "#   costing roughly 90ms. Spawn count is budgeted instead of wall time because a count is exact\n" +
-            "#   and does not move with machine load, so it can gate reliably in CI.\n" +
-            "#\n" +
-            "#   THE TEST: if an assertion stays true when git's clean/smudge/eol/attribute filters are the\n" +
-            "#   identity, it is a scenario, not a git boundary.\n" +
-            "#\n" +
-            "#   CORRECT FIX: move the scenario to a MemoryPal component test under test/component/, keeping\n" +
-            "#   only the git-boundary assertion in the contract.\n" +
-            "#\n" +
-            "#   DO NOT edit laneSpawnBaseline upward. It is absolute and only ever ratchets DOWN to a\n" +
-            "#   freshly measured lane total. A ceiling that follows the code is not a ceiling, and a\n" +
-            "#   relative gate is exactly what let contracts grow to 55% of suite work before this existed.\n" +
-            "#\n" +
-            "#   IF THE NEW SPAWNS ARE GENUINELY JUSTIFIED: append a contracts.ceilingRaises entry giving\n" +
-            "#   spawns, date, reason and approver. That is the only sanctioned way the lane grows, and it\n" +
-            "#   is reviewable because the justification lands in the same diff as the cost.\n" +
-            "#\n" +
-            "#   DO NOT add or raise a contracts.spawnWaivers entry to silence a NEW violation. That map is a\n" +
-            "#   snapshot of debt that predates this budget. Raise an existing entry only if the extra spawns\n" +
-            "#   are genuinely the boundary being proven (a real hook process, a filter, a buffer cap), and\n" +
-            "#   say which behaviour in the comment.\n" +
-            "#\n" +
-            "#   A LEDGER MISMATCH means a file issued more git than test/contracts/ledger.json records, even\n" +
-            "#   if it stayed under its ceiling. The ledger holds exact measured counts precisely so growth\n" +
-            "#   inside a ceiling cannot hide. Justify the extra spawns, then refresh with\n" +
-            "#   scripts/refresh-contract-ledger.mjs so the new number lands in the same diff as the reason.",
-          ),
-        );
+        if (ledgerMissing) {
+          log(style.red("#   test/contracts/ledger.json is missing or unreadable; the exact per-file spawn gate cannot run."));
+        }
+        log(style.red("#   Fix: cut real git from the hot path, or update ledger.json (and ceilingRaises only if the lane must grow) in the same change."));
       } else if (laneChecked) {
         const ceilingDetail = raisedSpawns > 0 ? ` (baseline ${laneSpawnBaseline} + ${raisedSpawns} raised)` : "";
         log(`# contract spawns ${laneSpawns}/${laneCeiling}${ceilingDetail} across ${contractResults.length} files`);
-        if (ledgerSpawns === null) {
-          log(style.yellow("#   test/contracts/ledger.json is missing or unreadable, so the exact per-file spawn gate did NOT run."));
-        }
-        if (ledgerShrunk.length) {
-          // A decrease is the goal, but leaving it unrecorded keeps the gate
-          // looser than the code now warrants.
-          log(style.yellow(`#   ${ledgerShrunk.length} contract file(s) now spawn fewer git processes than the ledger records; run scripts/refresh-contract-ledger.mjs to ratchet it down.`));
-        }
       }
       if (failedFiles.length) {
         exitCode = 1;
