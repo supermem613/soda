@@ -8,10 +8,6 @@ import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
 import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
-import {
-  listOversizedConflictPaths,
-  refuseOversizedConflicts,
-} from "../merge/oversizedConflict.js";
 import { writeWorktreeFiltered } from "../git/materialize.js";
 import { mutateState, readPending } from "../workspace/pending.js";
 import { readStreams, currentStream, mutateStreams, reviewRef, updateStreamPrBinding } from "../workspace/streams.js";
@@ -2000,17 +1996,6 @@ async function recordBranchDivergence(
     }
   }
 
-  const oversizedStream = listOversizedConflictPaths(
-    ctx.repoRoot,
-    inspected.mergeBase,
-    ours,
-    theirs,
-    inspected.conflictPaths,
-  );
-  if (oversizedStream.length > 0) {
-    refuseOversizedConflicts(opts.label, oversizedStream);
-  }
-
   // Name each side by its IDENTITY: the current side is the stream the worktree
   // is on; the other side is the remote branch being merged in.
   const currentRef: SideRef = {
@@ -2163,18 +2148,6 @@ async function recordDefaultBranchDivergence(
     if (finalized) {
       return finalized;
     }
-  }
-
-  // Fail out before recordMerge loads multi-10MB sides into memory/base64.
-  const oversized = listOversizedConflictPaths(
-    ctx.repoRoot,
-    inspected.mergeBase,
-    ours,
-    theirs,
-    inspected.conflictPaths,
-  );
-  if (oversized.length > 0) {
-    refuseOversizedConflicts(opts.label, oversized);
   }
 
   const { conflicts: records } = await recordMerge(ctx, {

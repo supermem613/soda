@@ -11,7 +11,6 @@ import {
   revListCount,
 } from "./plumbing.js";
 import { mergeTips } from "../merge/mergeTips.js";
-import { isOversizedConflictSide } from "../merge/oversizedConflict.js";
 import type { ProgressEvent } from "../cli/progress.js";
 
 /**
@@ -720,15 +719,6 @@ function tryCleanMerge(
   cwd: string,
 ): { content: Buffer; mode: string } | null {
   if (!base || !ours || !theirs) {
-    return null;
-  }
-  // Oversized sides hang three-way merge and later base64 conflict materialize.
-  // Treat as conflict so the outer reconcile can fail out loudly.
-  if (
-    isOversizedConflictSide(blobSize(base.sha, cwd)) ||
-    isOversizedConflictSide(blobSize(ours.sha, cwd)) ||
-    isOversizedConflictSide(blobSize(theirs.sha, cwd))
-  ) {
     return null;
   }
   const outcome = mergeTips(cwd, {
