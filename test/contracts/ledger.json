@@ -1,5 +1,5 @@
 {
-  "//": "MOVE-ALL deleted 15 MOVE contracts; MemoryPal ports landed. KEEP=31 files. laneSpawns still 761 until one npm run ci seals measured total. materialize-filter kept KEEP (custom filters).",
+  "//": "MOVE-ALL deleted 15 MOVE contracts and sealed 14 pal-relocation exits. KEEP=32 boundary files. laneSpawns=606 measured and enforced. debt must stay empty. materialize-filter stays KEEP (custom filters).",
   "//class": "boundary = KEEP_REAL_GIT. debt = remaining MOVE (must be empty). lean unused.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
