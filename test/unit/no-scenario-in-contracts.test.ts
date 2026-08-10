@@ -75,13 +75,9 @@ const KNOWN_DEFERRED: Record<string, Waiver> = {
     count: 5,
     reason: "36.1s/2 tests -> 24.6s/1 and 76 spawns -> 44, measured by alternating same-scope A/B over 3 rounds each with non-overlapping ranges. Both halves now ride one fixture and one stream, because a moving switch out and a moving switch back are a single state progression; the nonzero-exit half runs first so it still ends on the default branch. What remains is real sh.exe post-checkout hook processes, which cannot move to MemoryPal",
   },
-  "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-    count: 4,
-    reason: "91 spawns -> 57 after moving the already-up-to-date pull policy arm to MemoryPal. The production contract keeps one fast-forward pull and a second fast-forward pull after the hook body is swapped for one that exits nonzero; rebuilding a whole repository, bare remote and clone to change one hook body was the cost, while the up-to-date no-hook-entry policy is not. Durable journal lifecycleHooks are asserted by reading the on-disk journal ring (zero extra runSd). What remains is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal",
-  },
 };
 
-const EXPECTED_DEFERRED = 6;
+const EXPECTED_DEFERRED = 5;
 
 // Matches both runSd and its working-directory variant runSdIn.
 const RUNSD_CALL = /\brunSd(?:In)?\s*\(/g;

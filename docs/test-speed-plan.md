@@ -92,10 +92,9 @@ be classed `lean`, while still being among the most expensive in the lane. Git i
 
 Each item is independent. Take one, prove it, land it, stop.
 
-1. **`reconcile/lifecycle-hook-boundary.test.ts`** — still the largest debt item
-   after its fold. Journal projection and durable lifecycleHooks residual are
-   already relocated; the next lever is the number of fast-forward pulls, not
-   the assertions.
+1. **`git/lifecycle-hook-checkout-boundary.test.ts`** — now the top remaining
+   debt item. Remaining cost is real sh.exe post-checkout hook processes; next
+   lever is fewer moving switches, not the assertions.
 2. **`revert/large-blob-restore-contract.test.ts`** — the boundary is the sync
    buffer cap; the restore lifecycle around it is scenario.
 3. **`revert/haverev-recorded-forms.test.ts`** and
@@ -109,6 +108,11 @@ Each item is independent. Take one, prove it, land it, stop.
    waiver, so none was previously visible as work, yet each costs about as much
    as a mid-sized debt item. Check whether each is doing more setup than its
    assertion needs before reclassifying it.
+
+`reconcile/lifecycle-hook-boundary.test.ts` exited KNOWN_DEFERRED on 2026-08-09
+via setup-trim (runSd 4 -> 2, solo measure spawns 57 -> 41 and ~86s -> ~18s) and
+is now class `boundary`. Sealed attributed spawns stay 57 until productized
+setup-trim absorption.
 
 Three files are permanently pinned and are **not** work items:
 `phantom-dirty-fast-forward`, `finish-blob-guarantee`, and
@@ -173,7 +177,8 @@ during this investigation.
 
 ## Regression control
 
-Three files, each with a different job. All three must agree.
+Five surfaces, each with a different job. The ledger trio must agree, and a
+debt campaign must leave a measured outcome receipt.
 
 | File | Enforces |
 | --- | --- |
@@ -181,6 +186,20 @@ Three files, each with a different job. All three must agree.
 | `test/unit/contract-ledger.test.ts` | the ledger matches disk exactly, in both directions |
 | `test/run.mjs` | measured spawns match the ledger exactly, per file |
 | `test/perf-budgets.json` | per-file and lane spawn ceilings |
+| `test/contracts/campaign-outcomes.json` | named KNOWN_DEFERRED exits plus measured `debtSoloMs` and/or `laneSpawns` movement |
+| `test/unit/campaign-outcome-kpi.test.ts` | live deferred count and ledger tops match the latest campaign receipt |
+
+### Proven exit shapes
+
+Three productized exits. Prefer them in this order. Do not invent a fourth process layer.
+
+| Shape | When | What moves |
+| --- | --- | --- |
+| `exact-prefix` | Whole contract is an exact prefix of a kept card | File removed; lane-transition kind `exact-prefix` |
+| `pal-relocation` | Scenario can move to MemoryPal; residual real-git card stays | File removed; kind `pal-relocation` with replacement + residual + oracle |
+| `setup-trim` | Residual stays on real git; only setup cost drops | File kept; kind `setup-trim` lowers attributed spawns on that file and ratchets baseline |
+
+`lifecycle-hook-boundary` is the standing `setup-trim` proof: runSd setup left, then attributed residual sealed 57 to 41.
 
 **Adding a contract test fails the build** until it is entered in the ledger with
 a class and either a `why` (boundary) or a `plan` (debt). **Deleting one fails**

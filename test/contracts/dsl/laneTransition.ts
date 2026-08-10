@@ -9,7 +9,7 @@ import {
 export const LANE_TRANSITION_TYPE = "lane-transition/v1" as const;
 export const LANE_TRANSITION_GENESIS_TYPE = "lane-transition-genesis/v1" as const;
 export const LANE_CHECKPOINT_TYPE = "lane-checkpoint/v1" as const;
-export const LANE_TRANSITION_KINDS = ["exact-prefix", "pal-relocation"] as const;
+export const LANE_TRANSITION_KINDS = ["exact-prefix", "pal-relocation", "setup-trim"] as const;
 export type LaneTransitionKind = typeof LANE_TRANSITION_KINDS[number];
 export const LANE_CHECKPOINT_PREDECESSOR_KINDS = [
   "lane-transition-genesis",
@@ -26,6 +26,10 @@ export const PAL_RELOCATION_TRANSITION_ROLES = [
   "replacement-component",
   "residual-real-git-boundary",
   "relocation-oracle",
+] as const;
+export const SETUP_TRIM_TRANSITION_ROLES = [
+  "setup-trim-subject",
+  "setup-trim-oracle",
 ] as const;
 
 export interface LaneTransitionTotals {
@@ -333,6 +337,23 @@ export function assertLaneTransitionEvidencePaths(
   evidence: readonly Pick<LaneTransitionEvidence, "role" | "path">[],
 ): void {
   const byRole = new Map(evidence.map((item) => [item.role, item.path]));
+  if (kind === "setup-trim") {
+    const subject = byRole.get("setup-trim-subject");
+    if (!subject?.startsWith("test/contracts/") || !subject.endsWith(".test.ts")) {
+      fail(
+        "LANE_TRANSITION_INPUT",
+        "setup-trim-subject evidence must be under test/contracts/**/*.test.ts",
+      );
+    }
+    const oracle = byRole.get("setup-trim-oracle");
+    if (!oracle || (!oracle.startsWith("test/") && !oracle.startsWith("docs/"))) {
+      fail(
+        "LANE_TRANSITION_INPUT",
+        "setup-trim-oracle evidence must be under test/ or docs/",
+      );
+    }
+    return;
+  }
   if (kind === "exact-prefix") {
     const path = byRole.get("exact-prefix-capture");
     if (!path?.startsWith("test/contracts/dsl/reductions/") || !path.endsWith(".capture.json")) {
@@ -546,6 +567,7 @@ function validateTotals(
   value: Record<string, unknown>,
   description: string,
   mode: "genesis" | "delta",
+  kind?: LaneTransitionKind,
 ): LaneTransitionTotals {
   const attributedSpawns = mode === "genesis"
     ? nonNegativeInteger(value.attributedSpawns, `${description}.attributedSpawns`)
@@ -556,13 +578,29 @@ function validateTotals(
   const descendantSpawns = mode === "genesis"
     ? nonNegativeInteger(value.descendantSpawns, `${description}.descendantSpawns`)
     : nonPositiveInteger(value.descendantSpawns, `${description}.descendantSpawns`);
-  const tests = mode === "genesis"
-    ? nonNegativeInteger(value.tests, `${description}.tests`)
-    : negativeInteger(value.tests, `${description}.tests`);
-  const files = mode === "genesis"
-    ? nonNegativeInteger(value.files, `${description}.files`)
-    : negativeInteger(value.files, `${description}.files`);
-  if (mode === "delta" && files !== -1) {
+  if (mode === "genesis") {
+    return {
+      attributedSpawns,
+      measuredSpawns,
+      descendantSpawns,
+      tests: nonNegativeInteger(value.tests, `${description}.tests`),
+      files: nonNegativeInteger(value.files, `${description}.files`),
+    };
+  }
+  if (kind === "setup-trim") {
+    const tests = nonPositiveInteger(value.tests, `${description}.tests`);
+    const files = nonPositiveInteger(value.files, `${description}.files`);
+    if (tests !== 0) {
+      return fail("LANE_TRANSITION_INPUT", `${description}.tests must be exactly 0 for setup-trim`);
+    }
+    if (files !== 0) {
+      return fail("LANE_TRANSITION_INPUT", `${description}.files must be exactly 0 for setup-trim`);
+    }
+    return { attributedSpawns, measuredSpawns, descendantSpawns, tests, files };
+  }
+  const tests = negativeInteger(value.tests, `${description}.tests`);
+  const files = negativeInteger(value.files, `${description}.files`);
+  if (files !== -1) {
     return fail("LANE_TRANSITION_INPUT", `${description}.files must be exactly -1`);
   }
   return { attributedSpawns, measuredSpawns, descendantSpawns, tests, files };
@@ -710,7 +748,11 @@ export function validateLaneTransition(value: unknown): LaneTransitionSidecar {
   const kind = transitionKind(transition.kind, "transition.kind");
   requireExactRoles(
     semanticEvidence,
-    kind === "exact-prefix" ? EXACT_PREFIX_TRANSITION_ROLES : PAL_RELOCATION_TRANSITION_ROLES,
+    kind === "exact-prefix"
+      ? EXACT_PREFIX_TRANSITION_ROLES
+      : kind === "setup-trim"
+        ? SETUP_TRIM_TRANSITION_ROLES
+        : PAL_RELOCATION_TRANSITION_ROLES,
     "transition.semanticEvidence",
   );
   assertLaneTransitionEvidencePaths(kind, semanticEvidence);
@@ -723,7 +765,7 @@ export function validateLaneTransition(value: unknown): LaneTransitionSidecar {
       "transition.removedContract is required for pal-relocation",
     );
   }
-  if (kind === "exact-prefix" && removedContract) {
+  if ((kind === "exact-prefix" || kind === "setup-trim") && removedContract) {
     return fail(
       "LANE_TRANSITION_INPUT",
       "transition.removedContract is only allowed for pal-relocation",
@@ -755,7 +797,7 @@ export function validateLaneTransition(value: unknown): LaneTransitionSidecar {
       ),
       preRunner: validateRunnerEvidence(transition.preRunner, "transition.preRunner"),
       postRunner: validateRunnerEvidence(transition.postRunner, "transition.postRunner"),
-      delta: validateTotals(delta, "transition.delta", "delta"),
+      delta: validateTotals(delta, "transition.delta", "delta", kind),
     },
   };
 }
@@ -1001,6 +1043,7 @@ export function deriveLaneTransitionDelta(
   postRunner: LaneRunnerEvidence,
   removedFile: string,
   removedLedger: LaneRemovedLedgerEvidence,
+  kind: LaneTransitionKind = "pal-relocation",
 ): LaneTransitionTotals {
   const safeRemovedFile = safePath(removedFile, "removed file");
   if (removedLedger.file !== safeRemovedFile) {
@@ -1009,9 +1052,83 @@ export function deriveLaneTransitionDelta(
       `removed ledger file ${removedLedger.file} does not match ${safeRemovedFile}`,
     );
   }
-  const removed = removedRunnerFile(preRunner, safeRemovedFile);
   const preByFile = new Map(preRunner.files.map((file) => [file.file, file]));
   const postByFile = new Map(postRunner.files.map((file) => [file.file, file]));
+  if (kind === "setup-trim") {
+    const pre = preByFile.get(safeRemovedFile);
+    const post = postByFile.get(safeRemovedFile);
+    if (!pre || !post) {
+      return fail(
+        "LANE_TRANSITION_RUNNER",
+        `setup-trim requires ${safeRemovedFile} in both pre and post runner evidence`,
+      );
+    }
+    if (pre.tests !== post.tests || pre.descendantGitSpawns !== post.descendantGitSpawns) {
+      return fail(
+        "LANE_TRANSITION_RUNNER",
+        `setup-trim must not change tests or descendant spawns on ${safeRemovedFile}`,
+      );
+    }
+    if (post.gitSpawns >= pre.gitSpawns || post.gitCallCount >= pre.gitCallCount) {
+      return fail(
+        "LANE_TRANSITION_RUNNER",
+        `setup-trim must lower gitSpawns and gitCallCount on ${safeRemovedFile}`,
+      );
+    }
+    if (removedLedger.spawns !== pre.gitSpawns || removedLedger.tests !== pre.tests) {
+      return fail(
+        "LANE_TRANSITION_LEDGER",
+        "setup-trim removedLedger must record the pre-trim file spawns and tests",
+      );
+    }
+    for (const [file, preRow] of preByFile) {
+      const postRow = postByFile.get(file);
+      if (!postRow) {
+        return fail(
+          "LANE_TRANSITION_RUNNER",
+          `setup-trim post runner evidence is missing retained file ${file}`,
+        );
+      }
+      if (file === safeRemovedFile) {
+        continue;
+      }
+      if (
+        preRow.gitSpawns !== postRow.gitSpawns
+        || preRow.descendantGitSpawns !== postRow.descendantGitSpawns
+        || preRow.tests !== postRow.tests
+        || preRow.gitCallCount !== postRow.gitCallCount
+      ) {
+        return fail(
+          "LANE_TRANSITION_RUNNER",
+          `setup-trim post runner evidence mutates non-subject file ${file}`,
+        );
+      }
+    }
+    for (const file of postByFile.keys()) {
+      if (!preByFile.has(file)) {
+        return fail(
+          "LANE_TRANSITION_RUNNER",
+          `setup-trim post runner evidence contains added file ${file}`,
+        );
+      }
+    }
+    const spawnDelta = post.gitSpawns - pre.gitSpawns;
+    const callDelta = post.gitCallCount - pre.gitCallCount;
+    if (spawnDelta !== callDelta) {
+      return fail(
+        "LANE_TRANSITION_RUNNER",
+        "setup-trim gitSpawns delta must equal gitCallCount delta",
+      );
+    }
+    return {
+      attributedSpawns: spawnDelta,
+      measuredSpawns: spawnDelta,
+      descendantSpawns: 0,
+      tests: 0,
+      files: 0,
+    };
+  }
+  const removed = removedRunnerFile(preRunner, safeRemovedFile);
   if (postByFile.has(safeRemovedFile)) {
     return fail(
       "LANE_TRANSITION_RUNNER",
@@ -1114,7 +1231,9 @@ export function foldLaneTransitions(
       }
       lifecycleIds.add(lifecycleId);
       removedContractIds.add(support.removedContractId);
-      removedFiles.add(support.removedFile);
+      if (sidecar.transition.kind !== "setup-trim") {
+        removedFiles.add(support.removedFile);
+      }
       totals.attributedSpawns += delta.attributedSpawns;
       totals.measuredSpawns += delta.measuredSpawns;
       totals.descendantSpawns += delta.descendantSpawns;
@@ -1176,7 +1295,9 @@ export function foldLaneTransitions(
     }
     lifecycleIds.add(lifecycleId);
     removedContractIds.add(support.removedContractId);
-    removedFiles.add(support.removedFile);
+    if (sidecar.transition.kind !== "setup-trim") {
+      removedFiles.add(support.removedFile);
+    }
     appliedTransitionIds.add(lifecycleId);
     totals.attributedSpawns += delta.attributedSpawns;
     totals.measuredSpawns += delta.measuredSpawns;

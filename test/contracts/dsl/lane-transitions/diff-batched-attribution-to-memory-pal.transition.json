@@ -7,7 +7,7 @@
     "lifecycleId": "pal-relocate-diff-batched-attribution",
     "capture": {
       "path": "test/contracts/dsl/lane-transitions/diff-batched-attribution-to-memory-pal.transition.json",
-      "sha256": "01cbf85e2b5a1dce214a50f2b409174b66e382136bb0b2dc536730fc83d23042"
+      "sha256": "a00b1e38b93c78e4e116e98aabfd01b45952e3c41c71acaf9fb0e3016885a7c7"
     },
     "support": {
       "removedContractId": "diff-batched-attribution",
@@ -486,7 +486,7 @@
       {
         "role": "relocation-oracle",
         "path": "test/unit/no-scenario-in-contracts.test.ts",
-        "sha256": "a13c4cdc37fc55bd00374437fd991d2d57d8c5e207bbd74874561f5a0d48105c"
+        "sha256": "de5eae84f88650cdd308f583442190d9f3d2a14a04a1640c8668c3b8c8ce954d"
       }
     ],
     "removedLedger": {

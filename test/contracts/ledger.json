@@ -1,11 +1,11 @@
 {
-  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The live attributed ledger is 809 parent spawns across 46 files after relocating lifecycle-hook-config-journal (prior 2026-08-07 post-diff-batched state was 876 attributed / 869 measured parent, 81 tests, 47 files). The measured post-config-journal PAL lane is 809 parent Git spawns, 27 descendant spawns, 80 tests, 46 files, zero unrecorded spawns.",
+  "//": "SINGLE SOURCE OF TRUTH for which files may live under test/contracts/. test/unit/contract-ledger.test.ts fails when the contract set on disk differs from these keys. The sealed attributed ledger is 793 parent spawns across 46 files after setup-trim productization of lifecycle-hook-boundary (57->41 attributed). Measured solo remains 41 gitSpawns / ~12s.",
   "//class": "boundary = permanently pinned to real git, must carry `why` naming the git behaviour only real git can show. debt = still drives an sd lifecycle that belongs on MemoryPal, must carry `plan`. lean = needs no waiver; keep it that way.",
   "//costs": "spawns is the ENFORCED metric and is exact. soloMs is the file's duration measured alone on one machine and is ADVISORY ONLY, for ranking removal work; it moves 2-3x with machine load and must never be turned into a gate. Refresh with: node test-results/compiled/test/run.mjs --precompiled \"test/contracts/**/*.test.ts\".",
   "//priority": "Work the debt list by soloMs descending. Per-file spawn and lane budgets live in test/perf-budgets.json and stay authoritative for enforcement.",
-  "measuredOn": "2026-08-07",
-  "laneSpawns": 809,
-  "debtSoloMs": 234318,
+  "measuredOn": "2026-08-09",
+  "laneSpawns": 793,
+  "debtSoloMs": 140152,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "class": "debt",
@@ -16,12 +16,12 @@
       "gitMs": 52376
     },
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-      "class": "debt",
-      "spawns": 57,
-      "soloMs": 85958,
+      "class": "boundary",
+      "spawns": 41,
+      "soloMs": 18198,
       "tests": 1,
-      "plan": "The real-git contract retains the successful and nonzero post-merge hook process arms. The already-up-to-date policy arm lives in test/component/lifecycle-hook-policy.test.ts. Remaining cost is real sh.exe post-merge hook processes and the fetch/merge boundary, which cannot move to MemoryPal. Next lever is reducing the number of fast-forward pulls, not the assertions.",
-      "gitMs": 74595
+      "why": "Pins successful and nonzero post-merge hook process arms against real sh.exe hooks and the fetch/merge boundary. Setup seed push and adopt no longer spend runSd; the two remaining sd pull arms are the minimum product surface that observes real hook execution. MemoryPal cannot run a real hook process. Attributed spawns sealed at 41 via setup-trim lane-transition after productizing the residual absorption path.",
+      "gitMs": 16882
     },
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
       "class": "boundary",

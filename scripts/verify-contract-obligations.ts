@@ -1500,6 +1500,21 @@ function verifyTransitionKindBindings(
     }
     return;
   }
+  if (kind === "setup-trim") {
+    if (removedContract) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_SUPPORT",
+        "setup-trim transition must not embed removedContract",
+      );
+    }
+    if (sidecar.transition.delta.files !== 0 || sidecar.transition.delta.tests !== 0) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_SUPPORT",
+        "setup-trim transition must keep files and tests at delta 0",
+      );
+    }
+    return;
+  }
   if (!removedContract) {
     return fail(
       "LANE_TRANSITION_VERIFY_SUPPORT",
@@ -1519,6 +1534,7 @@ function verifyTransitionKindBindings(
 
 function verifyLaneTransitionRunner(sidecar: LaneTransitionSidecar, root: string): void {
   const { removedFile } = sidecar.transition.support;
+  const { kind } = sidecar.transition;
   readRemovedLedgerSnapshot(sidecar.transition.removedLedger, root);
   const pre = summarizeRunnerCapture(sidecar.transition.preRunner);
   const post = summarizeRunnerCapture(sidecar.transition.postRunner);
@@ -1534,7 +1550,14 @@ function verifyLaneTransitionRunner(sidecar: LaneTransitionSidecar, root: string
       `pre runner evidence must include removed file ${removedFile}`,
     );
   }
-  if (post.files.includes(removedFile)) {
+  if (kind === "setup-trim") {
+    if (!post.files.includes(removedFile)) {
+      return fail(
+        "LANE_TRANSITION_VERIFY_RUNNER",
+        `setup-trim post runner evidence must keep subject file ${removedFile}`,
+      );
+    }
+  } else if (post.files.includes(removedFile)) {
     return fail(
       "LANE_TRANSITION_VERIFY_RUNNER",
       `post runner evidence must omit removed file ${removedFile}`,
@@ -1546,6 +1569,7 @@ function verifyLaneTransitionRunner(sidecar: LaneTransitionSidecar, root: string
       sidecar.transition.postRunner,
       removedFile,
       sidecar.transition.removedLedger,
+      kind,
     ),
   };
   if (!sameJson(expected, sidecar.transition.delta)) {
@@ -1987,19 +2011,28 @@ function verifyLaneTransitionSupportAbsent(
     const owners = supportByFile.get(removedFile) ?? [];
     owners.push(sidecar);
     supportByFile.set(removedFile, owners);
-    if (removedFile in files) {
+    if (sidecar.transition.kind === "setup-trim") {
+      if (!(removedFile in files)) {
+        return fail(
+          "LANE_TRANSITION_VERIFY_SUPPORT",
+          `setup-trim subject ${removedFile} must remain in the live ledger`,
+        );
+      }
+    } else if (removedFile in files) {
       return fail(
         "LANE_TRANSITION_VERIFY_SUPPORT",
         `removed file ${removedFile} is present in the live ledger`,
       );
     }
-    for (const manifestPath of findManifestFiles(root)) {
-      const manifest = readManifestFile(manifestPath);
-      if (manifest.contracts.some((contract) => contract.id === removedContractId)) {
-        return fail(
-          "LANE_TRANSITION_VERIFY_SUPPORT",
-          `removed contract ${removedContractId} is present in live manifests`,
-        );
+    if (sidecar.transition.kind !== "setup-trim") {
+      for (const manifestPath of findManifestFiles(root)) {
+        const manifest = readManifestFile(manifestPath);
+        if (manifest.contracts.some((contract) => contract.id === removedContractId)) {
+          return fail(
+            "LANE_TRANSITION_VERIFY_SUPPORT",
+            `removed contract ${removedContractId} is present in live manifests`,
+          );
+        }
       }
     }
   }
@@ -2036,6 +2069,65 @@ function removeLedgerFile(
   removedFile: string,
 ): LedgerSnapshot {
   const rows = snapshot.rows.filter((row) => row.file !== removedFile);
+  return {
+    attributedSpawns: rows.reduce((sum, row) => sum + row.spawns, 0),
+    tests: rows.reduce((sum, row) => sum + row.tests, 0),
+    files: rows.map((row) => row.file),
+    rows,
+  };
+}
+
+function trimRunnerFile(
+  snapshot: RunnerSnapshot,
+  trimmedFile: string,
+  nextSpawns: number,
+  nextCallCount: number,
+): RunnerSnapshot {
+  const rows = snapshot.rows.map((row) => {
+    if (row.file !== trimmedFile) {
+      return row;
+    }
+    return {
+      ...row,
+      gitSpawns: nextSpawns,
+      gitCallCount: nextCallCount,
+    };
+  });
+  if (!rows.some((row) => row.file === trimmedFile)) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_RUNNER_CHAIN",
+      `setup-trim target ${trimmedFile} missing from runner chain state`,
+    );
+  }
+  return {
+    parent: rows.reduce((sum, row) => sum + row.gitSpawns, 0),
+    descendantSpawns: rows.reduce((sum, row) => sum + row.descendantGitSpawns, 0),
+    tests: rows.reduce((sum, row) => sum + row.tests, 0),
+    files: rows.map((row) => row.file),
+    rows,
+  };
+}
+
+function trimLedgerFile(
+  snapshot: LedgerSnapshot,
+  trimmedFile: string,
+  nextSpawns: number,
+): LedgerSnapshot {
+  const rows = snapshot.rows.map((row) => {
+    if (row.file !== trimmedFile) {
+      return row;
+    }
+    return {
+      ...row,
+      spawns: nextSpawns,
+    };
+  });
+  if (!rows.some((row) => row.file === trimmedFile)) {
+    return fail(
+      "LANE_TRANSITION_VERIFY_LEDGER_CHAIN",
+      `setup-trim target ${trimmedFile} missing from ledger chain state`,
+    );
+  }
   return {
     attributedSpawns: rows.reduce((sum, row) => sum + row.spawns, 0),
     tests: rows.reduce((sum, row) => sum + row.tests, 0),
@@ -2182,7 +2274,25 @@ function verifyLaneTransitionChain(
         `transition ${lifecycleId} runner and ledger file sets differ`,
       );
     }
-    runnerState = removeRunnerFile(runnerState, support.removedFile);
+    if (sidecar.transition.kind === "setup-trim") {
+      const postSubject = postRunner.files.find((file) => file.file === support.removedFile);
+      if (!postSubject) {
+        return fail(
+          "LANE_TRANSITION_VERIFY_RUNNER_CHAIN",
+          `setup-trim transition ${lifecycleId} postRunner lacks ${support.removedFile}`,
+        );
+      }
+      runnerState = trimRunnerFile(
+        runnerState,
+        support.removedFile,
+        postSubject.gitSpawns,
+        postSubject.gitCallCount,
+      );
+      ledgerState = trimLedgerFile(ledgerPreState, support.removedFile, postSubject.gitSpawns);
+    } else {
+      runnerState = removeRunnerFile(runnerState, support.removedFile);
+      ledgerState = removeLedgerFile(ledgerPreState, support.removedFile);
+    }
     const postRunnerState = runnerSnapshotFromEvidence(postRunner);
     if (!sameJson(postRunnerState, runnerState)) {
       return fail(
@@ -2190,7 +2300,6 @@ function verifyLaneTransitionChain(
         `transition ${lifecycleId} postRunner does not match the applied chain state`,
       );
     }
-    ledgerState = removeLedgerFile(ledgerPreState, support.removedFile);
     appliedTransitionIds.add(lifecycleId);
   }
   if (usedCheckpoints.size !== checkpoints.length) {

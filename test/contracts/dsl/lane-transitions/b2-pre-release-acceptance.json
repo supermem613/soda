@@ -13,10 +13,9 @@
       "test/contracts/revert/haverev-recorded-forms.test.ts",
       "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
       "test/contracts/revert/case-collision.test.ts",
-      "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
-      "test/contracts/reconcile/lifecycle-hook-boundary.test.ts"
+      "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts"
     ],
-    "note": "Remaining six KNOWN_DEFERRED are next campaign after this sidequest release. Not implemented here."
+    "note": "Remaining five KNOWN_DEFERRED are next campaign after lifecycle-hook-boundary setup-trim exited debt. Not implemented here."
   },
   "rows": [
     {
@@ -117,7 +116,7 @@
     },
     {
       "id": "b2-prove-pal-config-journal",
-      "criterion": "Config-journal PAL exit complete: contract deleted; EXPECTED_DEFERRED=6; sealed transition; residual boundary kept.",
+      "criterion": "Config-journal PAL exit complete: contract deleted; residual boundary kept. Deferred burndown continues: EXPECTED_DEFERRED=5 after lifecycle-hook-boundary setup-trim.",
       "proofs": [
         {
           "kind": "path-absent",
@@ -133,7 +132,7 @@
         },
         {
           "kind": "expected-deferred-count",
-          "value": 6
+          "value": 5
         },
         {
           "kind": "known-deferred-keys",
@@ -142,15 +141,14 @@
             "test/contracts/revert/haverev-recorded-forms.test.ts",
             "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
             "test/contracts/revert/case-collision.test.ts",
-            "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
-            "test/contracts/reconcile/lifecycle-hook-boundary.test.ts"
+            "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts"
           ]
         }
       ]
     },
     {
       "id": "b2-scope-remaining-deferred-out",
-      "criterion": "Release boundary excludes the six remaining KNOWN_DEFERRED from this sidequest.",
+      "criterion": "Release boundary excludes the five remaining KNOWN_DEFERRED from this sidequest.",
       "proofs": [
         {
           "kind": "release-boundary-matches-known-deferred",
@@ -160,7 +158,7 @@
     }
   ],
   "liveTargets": {
-    "parentSpawns": 809,
+    "parentSpawns": 793,
     "descendantSpawns": 27,
     "tests": 80,
     "files": 46

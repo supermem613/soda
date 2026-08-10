@@ -142,16 +142,24 @@ Canonical roots are built once per test-file worker and copied thereafter.
 scoped to one test file, and per-file spawn attribution stays deterministic. A
 wider cache would make per-file counts depend on scheduling order.
 
-`EXPECTED_DEFERRED` is 6, and its target is 0. The remaining `KNOWN_DEFERRED`
+`EXPECTED_DEFERRED` is 5, and its target is 0. The remaining `KNOWN_DEFERRED`
 contracts are `test/contracts/revert/apply-revert-haverev.test.ts`,
 `test/contracts/revert/haverev-recorded-forms.test.ts`,
 `test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts`,
-`test/contracts/revert/case-collision.test.ts`,
-`test/contracts/git/lifecycle-hook-checkout-boundary.test.ts`, and
-`test/contracts/reconcile/lifecycle-hook-boundary.test.ts`.
+`test/contracts/revert/case-collision.test.ts`, and
+`test/contracts/git/lifecycle-hook-checkout-boundary.test.ts`.
 `lifecycle-hook-config-journal` exited via PAL relocation: journal list/detail
 projection lives in `test/component/journal.test.ts`, and the residual boundary
 reads durable `lifecycleHooks` from the on-disk journal ring.
+`lifecycle-hook-boundary` exited KNOWN_DEFERRED via setup-trim: seed push and
+adopt no longer spend `runSd`, leaving two boundary `sd pull` arms; solo measure
+57 -> 41 git spawns and ~86s -> ~12s. Slice D productized `setup-trim` as the
+third lane-transition kind and sealed attributed residual 57 -> 41, so the lane
+is 793 parent spawns (baseline 774 + 19 raised). Campaign exits are receipts in
+`test/contracts/campaign-outcomes.json` and are gated by
+`test/unit/campaign-outcome-kpi.test.ts`: each exit must name the removed
+`KNOWN_DEFERRED` key and prove measured `debtSoloMs` and/or `laneSpawns`
+movement against the live ledger.
 
 ## Explicit subprocess rationale
 
