@@ -4,11 +4,14 @@
 // Classification (class, why, plan) is human judgement and is preserved
 // verbatim. Only the measured fields move: spawns, gitMs, soloMs and tests.
 //
-// Run the contract lane first, so the durations are lane-scoped rather than
-// polluted by whatever else was scheduled alongside them:
+// Prefer the report from one full gate (fastest complete path; contracts included):
 //
-//   node test-results/compiled/test/run.mjs --precompiled "test/contracts/**/*.test.ts"
+//   npm run ci
 //   node scripts/refresh-contract-ledger.mjs
+//
+// Do not run a standalone full test/contracts/** lane as green proof or as a
+// second suite before/after ci. A focused contract path is fine only when you
+// intentionally remeasure a named file during RED/GREEN.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
