@@ -27,17 +27,34 @@ describe("sd sidequest finish propagates committed blobs, tolerating worktree dr
       assert.equal(start.status, 0, start.stderr || start.stdout);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
-      // Commit the sidequest's change so it lives in a real commit.
+      // Seed the sidequest tip with a real commit, but point core.hooksPath at an
+      // empty dir for the fixture commit + stream tip move. The managed interlock
+      // hooks are not under test here; baseline paid ~8s+ on pre-commit /
+      // reference-transaction shell startup for this setup alone.
+      const emptyHooks = nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-empty-hooks-"));
       nodeFs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\r\nkeep\r\n");
-      const allow = await r.gitIn(sqPath, ["config", "soda.gitInterlock.allow", "true"]);
-      assert.equal(allow.status, 0, allow.stderr || allow.stdout);
-      const add = await r.gitIn(sqPath, ["add", "conf.txt"]);
+      const add = r.gitIn(sqPath, ["add", "conf.txt"]);
       assert.equal(add.status, 0, add.stderr || add.stdout);
-      const commit = await r.gitIn(sqPath, ["commit", "-m", "sidequest work"]);
+      const commit = r.gitIn(sqPath, [
+        "-c",
+        `core.hooksPath=${emptyHooks}`,
+        "commit",
+        "-qm",
+        "sidequest work",
+      ]);
       assert.equal(commit.status, 0, commit.stderr || commit.stdout);
-      const tipCommit = (await r.gitIn(sqPath, ["rev-parse", "HEAD"])).stdout.trim();
+      const tipCommit = r.gitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
       assert.match(tipCommit, /^[0-9a-f]{40}$/, "resolved the sidequest commit");
-      r.git(["update-ref", "refs/sd/streams/feat", tipCommit]);
+      // Detached worktree commit does not advance refs/sd/streams/<name>.
+      const force = r.git([
+        "-c",
+        `core.hooksPath=${emptyHooks}`,
+        "update-ref",
+        "refs/sd/streams/feat",
+        tipCommit,
+      ]);
+      assert.equal(force.status, 0, force.stderr || force.stdout);
+      nodeFs.rmSync(emptyHooks, { recursive: true, force: true });
 
       // The committed tip blob for the path: this is the content finish must fold.
       const tipOid = r.git(["rev-parse", "refs/sd/streams/feat:conf.txt"]).stdout.trim();
