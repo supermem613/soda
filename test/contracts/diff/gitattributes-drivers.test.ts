@@ -38,8 +38,9 @@ function mustDiffer(result: RealSdResult, label: string): string {
   return result.stdout;
 }
 
-describe("git diff --no-index honours .gitattributes diff settings", () => {
-  it("applies path-matched funcname and binary rendering attributes", () => {
+describe("gitattributes diff drivers on real git and through sd diff", () => {
+  // One RealSdRepo for both BOUNDARY arms: raw git path-match and sd render path.
+  it("applies path-matched drivers in git and preserves them through sd diff", async () => {
     const r = new RealSdRepo();
     try {
       r.writeFile(".gitattributes", "*.py diff=python\n*.lock -diff\n");
@@ -89,22 +90,8 @@ describe("git diff --no-index honours .gitattributes diff settings", () => {
       assert.doesNotMatch(lockUnmatched, /Binary files .* differ/, "-diff is path-selected, not content-selected");
       assert.match(lockUnmatched, /^-beta$/m, "unmatched lock content renders as text");
       assert.match(lockUnmatched, /^\+gamma$/m, "unmatched lock content renders as text");
-    } finally {
-      r.destroy();
-    }
-  });
-});
 
-// The test above proves git honours the attributes when handed the right
-// filespec. This one proves soda actually hands it that filespec: it drives the
-// whole render path, so it fails if the materialized scratch copies stop
-// carrying the repo-relative path the patterns match. That failure is otherwise
-// silent, because a dropped driver still produces a perfectly valid patch.
-describe("sd diff rendered output honours .gitattributes diff settings", () => {
-  it("carries the path-matched funcname and binary attributes through soda's own render", async () => {
-    const r = new RealSdRepo();
-    try {
-      r.writeFile(".gitattributes", "*.py diff=python\n*.lock -diff\n");
+      // PRODUCT arm: soda materializes with repo-relative names.
       r.writeFile("src/thing.py", PYTHON_SOURCE);
       r.writeFile("deps.lock", "alpha\nbeta\n");
       r.git(["add", "-A"]);

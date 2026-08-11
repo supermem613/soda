@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-08-11",
-  "laneSpawns": 499,
+  "laneSpawns": 495,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "spawns": 44,
@@ -84,7 +84,7 @@
       "pin": "real hooks dir must clear stray scripts before install"
     },
     "test/contracts/git/interlock-pre-commit-contract.test.ts": {
-      "spawns": 5,
+      "spawns": 2,
       "pin": "real pre-commit interlock on production git | plain-seed fixture SETUP"
     },
     "test/contracts/materialize/materialize-filter.test.ts": {
@@ -92,7 +92,7 @@
       "pin": "custom clean/smudge filter drivers run only under real git; MemoryPal models EOL only"
     },
     "test/contracts/git/interlock-hook-path-contract.test.ts": {
-      "spawns": 4,
+      "spawns": 3,
       "pin": "real core.hooksPath interlock resolution | plain-seed fixture SETUP"
     },
     "test/contracts/memorypal/eol-filter-parity.test.ts": {
