@@ -17,14 +17,12 @@ function readJson(rel: string): unknown {
 }
 
 function relocatedContract(lifecycleId: string): ContractManifestContract {
-  const sidecar = readJson(
-    `test/contracts/dsl/lane-transitions/z-move-all-${lifecycleId}.transition.json`,
-  ) as {
-    transition?: { removedContract?: ContractManifestContract };
-  };
-  const contract = sidecar.transition?.removedContract;
+  // Frozen card shape for MemoryPal unit execution. Not a seal chain.
+  const contract = readJson(
+    `test/contracts/dsl/baselines/${lifecycleId}.contract.json`,
+  ) as ContractManifestContract;
   if (!contract?.id) {
-    throw new Error(`relocated contract missing on ${lifecycleId} transition`);
+    throw new Error(`relocated contract missing: ${lifecycleId}.contract.json`);
   }
   return contract;
 }
