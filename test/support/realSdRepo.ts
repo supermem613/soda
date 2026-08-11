@@ -8,6 +8,7 @@ import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import type { GitBackend } from "../../src/platform/proc.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { buildFixture, rootNameForGitConfig } from "./fixtureBuilders.js";
+import { removeTempDir } from "./temp.js";
 import { recordDirectGitSpawn, recordWorktreeMutation } from "./testBackend.js";
 import { palMode } from "./testRepo.js";
 
@@ -223,8 +224,9 @@ export class RealSdRepo {
   }
 
   destroy(): void {
-    const removeOptions = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 } as const;
-    nodeFs.rmSync(this.cwd, removeOptions);
-    nodeFs.rmSync(this.home, removeOptions);
+    // removeTempDir clears read-only git objects and retries EPERM/EBUSY under
+    // suite load; bare rmSync maxRetries alone still flakes on Windows.
+    removeTempDir(this.cwd);
+    removeTempDir(this.home);
   }
 }
