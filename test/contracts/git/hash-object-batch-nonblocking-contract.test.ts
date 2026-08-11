@@ -6,6 +6,7 @@ import {
   runGitManifestContract,
   type GitManifestHandlersFactory,
 } from "./harness.js";
+import { materializePlainSeed } from "./plain-seed.js";
 import {
   validateContractManifest,
   type ContractManifest,
@@ -48,8 +49,7 @@ const hashObjectHandlers: GitManifestHandlersFactory = (ctx) => {
 
   return {
     "hash-object-harness-init": () => {
-      const init = ctx.runCommand(["init"]);
-      assert.equal(init.status, 0, "git init should succeed for contract cards");
+      materializePlainSeed(ctx.repoRoot);
     },
     "hash-object-prepare-blobs": () => {
       for (let i = 0; i < FILE_COUNT; i += 1) {

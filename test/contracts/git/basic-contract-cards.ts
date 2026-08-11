@@ -4,6 +4,7 @@ import { strict as assert } from "node:assert";
 import {
   type GitManifestHandlersFactory,
 } from "./harness.js";
+import { materializePlainSeed } from "./plain-seed.js";
 import {
   validateContractManifest,
   type ContractManifest,
@@ -482,8 +483,7 @@ export const phantomStatusHandlers: GitManifestHandlersFactory = (ctx, commands)
 
   return {
     "phantom.init": () => {
-      const init = ctx.runCommand(["init"]);
-      assert.equal(init.status, 0, "git init should succeed for contract cards");
+      materializePlainSeed(ctx.repoRoot);
     },
     "phantom.write-attributes": () => {
       ctx.writeFile(".gitattributes", "* text=auto\n");
@@ -495,12 +495,10 @@ export const phantomStatusHandlers: GitManifestHandlersFactory = (ctx, commands)
       ctx.writeFile("real.txt", lf);
     },
     "phantom.config-user-name": () => {
-      const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
-      assert.equal(userName.status, 0, "user.name should be configured");
+      // seed
     },
     "phantom.config-user-email": () => {
-      const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
-      assert.equal(userEmail.status, 0, "user.email should be configured");
+      // seed
     },
     "phantom.add-baseline": () => {
       const add = ctx.runCommand(["add", "."]);
@@ -530,8 +528,8 @@ export const phantomStatusHandlers: GitManifestHandlersFactory = (ctx, commands)
       assert.equal(status.status, 0, "status should run");
     },
     "phantom.observe-status": () => {
-      const status = ctx.runCommand(["status", "--porcelain=v1"]);
-      assert.equal(status.status, 0, "status should run");
+      const status = commands[0];
+      assert.ok(status, "product-status must run first");
       assert.ok(status.stdout.includes("phantom.txt"), "status should mention the phantom path");
       assert.ok(status.stdout.includes("real.txt"), "status should mention the genuine edit path");
     },

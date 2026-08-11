@@ -6,6 +6,7 @@ import {
   runGitManifestContract,
   type GitManifestHandlersFactory,
 } from "./harness.js";
+import { materializePlainSeed } from "./plain-seed.js";
 import {
   validateContractManifest,
   type ContractManifest,
@@ -57,14 +58,13 @@ const largeBlobMergeHandlers: GitManifestHandlersFactory = (ctx, commands) => {
 
   return {
     "largeblob-harness-init": () => {
-      const init = ctx.runCommand(["init"]);
-      assert.equal(init.status, 0, "git init should succeed for contract cards");
+      materializePlainSeed(ctx.repoRoot);
     },
     "largeblob-config-user-name": () => {
-      assert.equal(ctx.runCommand(["config", "--local", "user.name", "Contract Card"]).status, 0);
+      // seed
     },
     "largeblob-config-user-email": () => {
-      assert.equal(ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]).status, 0);
+      // seed
     },
     "largeblob-seed-file": () => {
       ctx.writeFile("seed.txt", "seed\n");

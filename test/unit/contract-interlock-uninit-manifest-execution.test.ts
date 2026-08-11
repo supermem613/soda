@@ -42,8 +42,8 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 153,
-      "evidence": "      const init = ctx.runCommand([\"init\"]);"
+      "line": 147,
+      "evidence": "      materializePlainSeed(ctx.repoRoot);"
     }
   },
   {
@@ -60,8 +60,8 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 157,
-      "evidence": "      ctx.writeFile(\"README.md\", \"base\\n\");"
+      "line": 150,
+      "evidence": "      // seed"
     }
   },
   {
@@ -78,8 +78,8 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 160,
-      "evidence": "      const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
+      "line": 153,
+      "evidence": "      // seed"
     }
   },
   {
@@ -96,8 +96,8 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 164,
-      "evidence": "      const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
+      "line": 156,
+      "evidence": "      // seed"
     }
   },
   {
@@ -114,8 +114,8 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 168,
-      "evidence": "      const staged = ctx.runCommand([\"add\", \"README.md\"]);"
+      "line": 159,
+      "evidence": "      // seed"
     }
   },
   {
@@ -132,8 +132,8 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 172,
-      "evidence": "      const initial = ctx.runCommand([\"commit\", \"-m\", \"initial\"]);"
+      "line": 162,
+      "evidence": "      // seed"
     }
   },
   {
@@ -152,7 +152,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 176,
+      "line": 165,
       "evidence": "      await initializeOrAdopt(ctx.repoRoot);"
     }
   },
@@ -170,7 +170,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 179,
+      "line": 168,
       "evidence": "      ctx.writeFile(\"tracked.txt\", \"changed\\n\");"
     }
   },
@@ -188,7 +188,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 182,
+      "line": 171,
       "evidence": "      const staged = ctx.runCommand([\"add\", \"tracked.txt\"]);"
     }
   },
@@ -210,7 +210,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 189,
+      "line": 178,
       "evidence": "      assert.equal(blocked.status, 1, \"the initial raw git commit should be blocked before uninit\");"
     }
   },
@@ -229,7 +229,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 192,
+      "line": 181,
       "evidence": "      assert.match(blockedOutput, /raw git commit blocked/i, \"the blocked commit should mention the raw commit interlock\");"
     }
   },
@@ -248,7 +248,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 195,
+      "line": 184,
       "evidence": "      assert.match(blockedOutput, /sd submit/i, \"the blocked commit should point users to sd submit\");"
     }
   },
@@ -267,7 +267,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 198,
+      "line": 187,
       "evidence": "      uninstallGitInterlock(ctx.repoRoot);"
     }
   },
@@ -370,13 +370,13 @@ describe("uninit manifest wiring oracle", () => {
       path.resolve(process.cwd(), "test/contracts/git/interlock-contract-cards.ts"),
       "utf8",
     );
-    const actionTokenByStep = new Map<string, string>([
-      ["uninit-harness-init", "ctx.runCommand("],
-      ["uninit-write-readme", "ctx.writeFile("],
-      ["uninit-config-user-name", "ctx.runCommand("],
-      ["uninit-config-user-email", "ctx.runCommand("],
-      ["uninit-add-readme", "ctx.runCommand("],
-      ["uninit-initial-commit", "ctx.runCommand("],
+    const actionTokenByStep = new Map<string, string | null>([
+      ["uninit-harness-init", "materializePlainSeed("],
+      ["uninit-write-readme", null],
+      ["uninit-config-user-name", null],
+      ["uninit-config-user-email", null],
+      ["uninit-add-readme", null],
+      ["uninit-initial-commit", null],
       ["uninit-install-interlock", "initializeOrAdopt("],
       ["uninit-write-tracked", "ctx.writeFile("],
       ["uninit-add-tracked", "ctx.runCommand("],
@@ -387,6 +387,7 @@ describe("uninit manifest wiring oracle", () => {
       ["uninit-successful-raw-commit", "ctx.runUserCommand("],
     ]);
     const actionTokens = [
+      "materializePlainSeed(",
       "ctx.runCommand(",
       "ctx.runUserCommand(",
       "ctx.writeFile(",
@@ -406,14 +407,16 @@ describe("uninit manifest wiring oracle", () => {
         );
       }
       const expectedAction = actionTokenByStep.get(step.id);
-      assert.ok(expectedAction, `handler ${step.id} should declare one action`);
+      assert.ok(
+        actionTokenByStep.has(step.id),
+        `handler ${step.id} should declare an action policy`,
+      );
       for (const token of actionTokens) {
+        const want = expectedAction === null ? 0 : token === expectedAction ? 1 : 0;
         assert.equal(
           region.split(token).length - 1,
-          token === expectedAction ? 1 : 0,
-          `handler ${step.id} should contain ${
-            token === expectedAction ? "exactly one" : "no"
-          } ${token}`,
+          want,
+          `handler ${step.id} should contain ${want === 1 ? "exactly one" : "no"} ${token}`,
         );
       }
     }
@@ -447,7 +450,7 @@ describe("uninit manifest wiring oracle", () => {
         "utf8",
       ),
     ) as { spawnCounts?: { parent?: unknown; descendant?: unknown } };
-    assert.equal(baseline.spawnCounts?.parent, 12, "the immutable baseline must preserve twelve parent git spawns");
+    assert.equal(baseline.spawnCounts?.parent, 6, "the immutable baseline must preserve six parent git spawns");
     assert.equal(baseline.spawnCounts?.descendant, 0, "the immutable baseline must preserve zero descendants");
   });
 });

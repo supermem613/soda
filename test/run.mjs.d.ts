@@ -37,23 +37,6 @@ declare module "*.mjs" {
     precompiled?: boolean;
   }
 
-  export interface ContractCeilingRaise {
-    spawns: number;
-    date: string;
-    reason: string;
-    approver: string;
-  }
-
-  export interface ContractSpawnBudget {
-    laneSpawnBaseline?: number;
-    ceilingRaises?: readonly ContractCeilingRaise[];
-  }
-
-  export function effectiveLaneCeiling(contractCfg?: ContractSpawnBudget): {
-    baseline: number;
-    raised: number;
-    ceiling: number;
-  };
   export function resolveRouting(opts?: RoutingOptions, env?: NodeJS.ProcessEnv): {
     palFor(file: string): "memory" | "production";
   };

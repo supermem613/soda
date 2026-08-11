@@ -6,6 +6,7 @@ import {
   runGitManifestContract,
   type GitManifestHandlersFactory,
 } from "./harness.js";
+import { materializePlainSeed } from "./plain-seed.js";
 import {
   validateContractManifest,
   type ContractManifest,
@@ -54,8 +55,7 @@ const largeBlobHandlers: GitManifestHandlersFactory = (ctx, commands) => {
 
   return {
     "catfile-large-harness-init": () => {
-      const init = ctx.runCommand(["init"]);
-      assert.equal(init.status, 0, "git init should succeed for contract cards");
+      materializePlainSeed(ctx.repoRoot);
     },
     "catfile-large-write-blob": () => {
       const buf = Buffer.alloc(OVER_SYNC_BUFFER_BYTES, 0x61);
@@ -64,12 +64,10 @@ const largeBlobHandlers: GitManifestHandlersFactory = (ctx, commands) => {
       fs.writeFileSync(path.join(ctx.repoRoot, "big.bin"), buf);
     },
     "catfile-large-config-user-name": () => {
-      const userName = ctx.runCommand(["config", "--local", "user.name", "Contract Card"]);
-      assert.equal(userName.status, 0, "user.name should be configured");
+      // seed
     },
     "catfile-large-config-user-email": () => {
-      const userEmail = ctx.runCommand(["config", "--local", "user.email", "contract@example.com"]);
-      assert.equal(userEmail.status, 0, "user.email should be configured");
+      // seed
     },
     "catfile-large-stage-blob": () => {
       const add = ctx.runCommand(["add", "big.bin"]);
