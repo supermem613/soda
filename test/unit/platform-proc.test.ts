@@ -44,7 +44,7 @@ describe("platform process seam", () => {
     assert.ok(configuredHooksPathSource, "proc.ts should define readConfiguredGitHooksPath");
     assert.match(configuredHooksPathSource, /\.git/);
     assert.match(configuredHooksPathSource, /readInterlockMeta/);
-    assert.match(configuredHooksPathSource, /core\.hooksPath/);
+    assert.match(configuredHooksPathSource, /gitInterlockTrustedHooksDir/);
   });
 
   it("launches sd vdiff through a named detached-worker seam", () => {
