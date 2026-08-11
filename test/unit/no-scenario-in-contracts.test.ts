@@ -42,9 +42,9 @@ const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
     count: 2,
     reason: "Under core.autocrlf=true, this card pins soda's finish cleanliness gate (pathEqualsHead) against real git's own clean/smudge/eol filter implementation and real blob identity: the fixture commits a sidequest tip to real git, resolves the resulting blob OID with git rev-parse, and proves finish folds that same committed blob even when the worktree bytes differ only by EOL form. That agreement is observable only against real git because MemoryPal is a model of that same filter behaviour; running this assertion against MemoryPal would compare the model against itself rather than against git's implementation and real object identity. The fixture also uses real git object and ref writes/reads via git add, git commit, update-ref, and rev-parse to produce the committed tip blob OID the assertion compares.",
   },
-  "test/contracts/revert/case-collision.test.ts": {
-    count: 3,
-    reason: "On a case-insensitive filesystem, real git can track two paths that differ only by case and leave the worktree permanently dirty. Only explicit `sd revert <path> -f` may rewrite HEAD to drop the colliding index entry; bare revert and bulk `sd revert -a` must fail or no-op without rewriting HEAD. MemoryPal cannot host a real case-folding filesystem collision. The three sd calls are the minimum product surface: bare refuse, bulk refuse, and -f resolve on one shared fixture.",
+  "test/contracts/case-fold/case-collision.test.ts": {
+    count: 6,
+    reason: "On a case-insensitive filesystem, real git can track two paths that differ only by case and leave the worktree permanently dirty. Status must report the collision without auto-open, doctor must flag it read-only even under --fix, and only explicit `sd revert <path> -f` may rewrite HEAD. Bare revert and bulk `sd revert -a` must fail or no-op. MemoryPal cannot host a real case-folding filesystem collision. The six sd calls are the minimum product surface on one shared fixture: status, doctor, doctor --fix, bare refuse, bulk refuse, and -f resolve.",
   },
   "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
     count: 5,

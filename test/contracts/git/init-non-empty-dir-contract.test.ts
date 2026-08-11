@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import nodeFs from "node:fs";
 import path from "node:path";
 
+import { removeTempDir } from "../../support/temp.js";
 import { makeEnv, mkTempDir, runSd } from "./real-interop.js";
 
 // Real-git contract: `sd init` must produce one repo layout regardless of what
@@ -44,8 +45,8 @@ describe("sd init on a directory that already has files", () => {
 
       assert.equal(nodeFs.readFileSync(path.join(repo, "README.md"), "utf8"), "seed\n");
     } finally {
-      nodeFs.rmSync(parent, { recursive: true, force: true });
-      nodeFs.rmSync(home, { recursive: true, force: true });
+      removeTempDir(parent);
+      removeTempDir(home);
     }
   });
 });

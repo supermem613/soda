@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-08-10",
-  "laneSpawns": 602,
+  "measuredOn": "2026-08-11",
+  "laneSpawns": 557,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "spawns": 44,
@@ -20,12 +20,8 @@
       "pin": "finish cleanliness vs real clean/smudge and real blob OID; MemoryPal would self-certify"
     },
     "test/contracts/doctor/phantom-dirty-repair.test.ts": {
-      "spawns": 28,
-      "pin": "doctor detect/fix real autocrlf phantom; same status/diff split MemoryPal cannot show"
-    },
-    "test/contracts/revert/case-collision.test.ts": {
-      "spawns": 40,
-      "pin": "case-fold FS collision; only -f may rewrite HEAD"
+      "spawns": 22,
+      "pin": "doctor report then fix real autocrlf phantom on one fixture"
     },
     "test/contracts/materialize/pack-facet-form.test.ts": {
       "spawns": 24,
@@ -46,14 +42,6 @@
     "test/contracts/git/diff-noindex-parity.test.ts": {
       "spawns": 28,
       "pin": "in-process diff oracle must match real git byte-for-byte"
-    },
-    "test/contracts/doctor/case-collision.test.ts": {
-      "spawns": 25,
-      "pin": "doctor must see real case-fold collision; MemoryPal cannot host it"
-    },
-    "test/contracts/git/lifecycle-hook-capture.test.ts": {
-      "spawns": 19,
-      "pin": "real hook file capture of pre-commit/reference-transaction/pre-push"
     },
     "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
       "spawns": 5,
@@ -79,10 +67,6 @@
       "spawns": 12,
       "pin": "after uninit, real git must no longer carry soda guards"
     },
-    "test/contracts/status/case-collision.test.ts": {
-      "spawns": 14,
-      "pin": "status must report real case-fold collision without auto-open"
-    },
     "test/contracts/git/interlock-push-contract.test.ts": {
       "spawns": 12,
       "pin": "real pre-push interlock on production git"
@@ -90,10 +74,6 @@
     "test/contracts/git/hooks-path-resolution.test.ts": {
       "spawns": 15,
       "pin": "trusted git resolves real hooks path once per op"
-    },
-    "test/contracts/git/lifecycle-hook-managed-set.test.ts": {
-      "spawns": 10,
-      "pin": "real managed hook set pin + post-merge/post-checkout body capture"
     },
     "test/contracts/git/basic-phantom-contract.test.ts": {
       "spawns": 8,
@@ -130,6 +110,14 @@
     "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts": {
       "spawns": 3,
       "pin": "real hash-object batch must not block event loop; process boundary"
+    },
+    "test/contracts/case-fold/case-collision.test.ts": {
+      "spawns": 59,
+      "pin": "case-fold FS collision: status+doctor+revert on one fixture; only -f rewrites HEAD"
+    },
+    "test/contracts/git/lifecycle-hook-capture-managed.test.ts": {
+      "spawns": 10,
+      "pin": "real hook file capture of guard+lifecycle bodies and managed dispatcher set on one fixture"
     }
   }
 }

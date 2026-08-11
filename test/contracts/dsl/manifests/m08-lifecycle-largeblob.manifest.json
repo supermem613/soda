@@ -4,7 +4,7 @@
     {
       "id": "lifecycle-hook-capture",
       "source": {
-        "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+        "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
         "test": "lifecycle hook capture"
       },
       "steps": [
@@ -12,7 +12,7 @@
           "id": "capture-commit-base",
           "category": "setup",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 33,
             "evidence": "r.commit(\"README.md\", \"base\\n\", \"initial\");"
           },
@@ -39,7 +39,7 @@
           "id": "capture-sd-init",
           "category": "product",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 35,
             "evidence": "const init = await r.runSd([\"init\"]);"
           },
@@ -65,7 +65,7 @@
           "id": "capture-sd-init-exit",
           "category": "asserted",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 36,
             "evidence": "assert.equal(init.status, 0, combineOutput(init));"
           },
@@ -91,7 +91,7 @@
           "id": "capture-hook-pre-commit",
           "category": "setup",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 63,
             "evidence": "writeHook(ownHooksDir, \"pre-commit\", preCommitBody);"
           },
@@ -121,7 +121,7 @@
           "id": "capture-hook-reference-transaction",
           "category": "setup",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 64,
             "evidence": "writeHook(ownHooksDir, \"reference-transaction\", referenceTransactionBody);"
           },
@@ -150,7 +150,7 @@
           "id": "capture-hook-pre-push",
           "category": "setup",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 65,
             "evidence": "writeHook(ownHooksDir, \"pre-push\", prePushBody);"
           },
@@ -179,7 +179,7 @@
           "id": "capture-hook-post-merge",
           "category": "setup",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 66,
             "evidence": "writeHook(ownHooksDir, \"post-merge\", postMergeBody);"
           },
@@ -208,7 +208,7 @@
           "id": "capture-hook-post-checkout",
           "category": "setup",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 67,
             "evidence": "writeHook(ownHooksDir, \"post-checkout\", postCheckoutBody);"
           },
@@ -237,7 +237,7 @@
           "id": "capture-sd-status",
           "category": "product",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 69,
             "evidence": "const status = await r.runSd([\"status\"]);"
           },
@@ -263,7 +263,7 @@
           "id": "capture-sd-status-exit",
           "category": "asserted",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 70,
             "evidence": "assert.equal(status.status, 0, combineOutput(status));"
           },
@@ -289,7 +289,7 @@
           "id": "capture-post-merge-presence",
           "category": "observation",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 94,
             "evidence": "fs.existsSync(postMergeCapturedPath),"
           },
@@ -322,7 +322,7 @@
           "id": "capture-post-merge-body",
           "category": "observation",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 98,
             "evidence": "fs.readFileSync(postMergeCapturedPath, \"utf8\"),"
           },
@@ -349,7 +349,7 @@
           "id": "capture-post-checkout-presence",
           "category": "observation",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 104,
             "evidence": "fs.existsSync(postCheckoutCapturedPath),"
           },
@@ -382,7 +382,7 @@
           "id": "capture-post-checkout-body",
           "category": "observation",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 108,
             "evidence": "fs.readFileSync(postCheckoutCapturedPath, \"utf8\"),"
           },
@@ -409,7 +409,7 @@
           "id": "capture-guard-bodies",
           "category": "observation",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 124,
             "evidence": "assert.equal(fs.readFileSync(preCommitCapturedPath, \"utf8\"), preCommitBody);"
           },
@@ -1238,7 +1238,7 @@
     {
       "id": "lifecycle-hook-managed-set",
       "source": {
-        "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+        "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
         "test": "keeps the managed hook set pinned to the three guard hooks while capturing post-merge and post-checkout bodies"
       },
       "steps": [
@@ -1246,7 +1246,7 @@
           "id": "managed-commit-base",
           "category": "setup",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 33,
             "evidence": "r.commit(\"README.md\", \"base\\n\", \"initial\");"
           },
@@ -1268,7 +1268,7 @@
           "id": "managed-sd-init",
           "category": "product",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 35,
             "evidence": "const init = await r.runSd([\"init\"]);"
           },
@@ -1294,7 +1294,7 @@
           "id": "managed-sd-init-exit",
           "category": "asserted",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 36,
             "evidence": "assert.equal(init.status, 0, combineOutput(init));"
           },
@@ -1320,7 +1320,7 @@
           "id": "managed-hook-set-fixture",
           "category": "setup",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 63,
             "evidence": "writeHook(ownHooksDir, \"pre-commit\", preCommitBody);"
           },
@@ -1356,7 +1356,7 @@
           "id": "managed-sd-status",
           "category": "product",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 69,
             "evidence": "const status = await r.runSd([\"status\"]);"
           },
@@ -1382,7 +1382,7 @@
           "id": "managed-sd-status-exit",
           "category": "asserted",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 70,
             "evidence": "assert.equal(status.status, 0, combineOutput(status));"
           },
@@ -1408,7 +1408,7 @@
           "id": "managed-inspection",
           "category": "product",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 91,
             "evidence": "const inspection = inspectGitInterlock(r.cwd);"
           },
@@ -1426,7 +1426,7 @@
           "id": "managed-hook-names",
           "category": "observation",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 99,
             "evidence": "the managed hook set should stay pinned to the three guard hooks"
           },
@@ -1463,7 +1463,7 @@
           "id": "managed-dispatcher-names",
           "category": "observation",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 104,
             "evidence": "the managed hooks directory should hold dispatcher files for exactly the three guard hooks"
           },
@@ -1495,7 +1495,7 @@
           "id": "managed-post-merge-body",
           "category": "observation",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 115,
             "evidence": "fs.readFileSync(postMergeCapturedPath, \"utf8\"),"
           },
@@ -1527,7 +1527,7 @@
           "id": "managed-post-checkout-body",
           "category": "observation",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 125,
             "evidence": "fs.readFileSync(postCheckoutCapturedPath, \"utf8\"),"
           },
@@ -1559,7 +1559,7 @@
           "id": "managed-dispatchers-on-disk",
           "category": "observation",
           "source": {
-            "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+            "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
             "line": 135,
             "evidence": "[\"pre-commit\", \"pre-push\", \"reference-transaction\"],"
           },

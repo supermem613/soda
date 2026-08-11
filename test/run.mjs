@@ -874,10 +874,16 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
     // enterPrecompiledRoot changes into the compiled tree, so the report lands
     // where the caller asked rather than under test-results/compiled.
     const originalCwd = process.cwd();
+    // Budgets must resolve against the caller's cwd. prepare-tests copies
+    // perf-budgets.json into the compiled tree, and enterPrecompiledRoot has
+    // already chdir'd there, so a relative read would use a stale mirror.
+    const budgetsPath = isAbsolute(opts.budgetsPath)
+      ? opts.budgetsPath
+      : resolve(originalCwd, opts.budgetsPath);
     if (opts.precompiled) {
       enterPrecompiledRoot();
     }
-    const budgets = loadBudgets(opts.budgetsPath);
+    const budgets = loadBudgets(budgetsPath);
     const resolvedReportPath = isAbsolute(opts.reportPath)
       ? opts.reportPath
       : resolve(originalCwd, opts.reportPath);

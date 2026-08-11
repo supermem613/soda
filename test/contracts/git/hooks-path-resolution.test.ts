@@ -7,6 +7,7 @@ import path from "node:path";
 import { runGitRaw } from "../../../src/platform/proc.js";
 import { createPerfSink, runWithPerf } from "../../../src/platform/perf.js";
 import { buildGitInterlockProvenanceRecord, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
+import { removeTempDir } from "../../support/temp.js";
 import { gitInterlockHooksDir, repoWorkspaceDir } from "../../../src/workspace/paths.js";
 
 // A trusted git operation must resolve the trusted hooks path exactly once.
@@ -48,7 +49,7 @@ describe("trusted git resolves the hooks path once per operation", () => {
         .phases.filter((phase) => phase.name === "git-hooks-path").length;
       assert.equal(twoOpResolutions, 2, "two git operations must resolve the trusted hooks path exactly twice");
     } finally {
-      nodeFs.rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      removeTempDir(repo);
     }
   });
 
@@ -93,7 +94,7 @@ describe("trusted git resolves the hooks path once per operation", () => {
       assert.equal(resolutions, opCount, "each git operation must resolve the trusted hooks path once");
       assert.equal(configSubprocesses, 1, "many git operations must share one core.hooksPath snapshot load, not spawn git config per op");
     } finally {
-      nodeFs.rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      removeTempDir(repo);
     }
   });
 });

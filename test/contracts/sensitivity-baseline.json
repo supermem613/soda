@@ -8,8 +8,7 @@
       "flags the collision and refuses to auto-resolve it, with or without --fix"
     ],
     "test/contracts/doctor/phantom-dirty-repair.test.ts": [
-      "detects and restores an autocrlf phantom under --fix",
-      "reports a phantom-dirty worktree without --fix and leaves it untouched"
+      "reports a phantom without --fix, then restores it under --fix"
     ],
     "test/contracts/git/basic-blame-contract.test.ts": [
       "runs a blame-contents card"
@@ -99,15 +98,11 @@
     "test/contracts/git/interlock-uninit-contract.test.ts": [
       "runs a raw user git commit after uninit card against the runner-selected production backend"
     ],
-    "test/contracts/git/lifecycle-hook-capture.test.ts": [
-      "captures the repo's own post-merge and post-checkout hook bodies into the managed workspace",
-      "still captures the pre-commit, reference-transaction, and pre-push hooks"
+    "test/contracts/git/lifecycle-hook-capture-managed.test.ts": [
+      "captures prior hook bodies and keeps the managed set pinned to the three guard hooks"
     ],
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": [
       "runs the repo's own post-checkout hook exactly once per moving switch, with git's argument contract, and treats a nonzero exit as a warning"
-    ],
-    "test/contracts/git/lifecycle-hook-managed-set.test.ts": [
-      "keeps the managed hook set pinned to the three guard hooks while capturing post-merge and post-checkout bodies"
     ],
     "test/contracts/git/merge-commits-large-blob-contract.test.ts": [
       "merges a divergence whose blob reads exceed the sync git buffer"

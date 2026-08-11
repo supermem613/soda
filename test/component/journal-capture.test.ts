@@ -10,6 +10,7 @@ import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { ResultSet } from "../../src/domain/ResultSet.js";
 import { SodaError } from "../../src/errors.js";
 import { testGitBackend } from "../support/testBackend.js";
+import { removeTempDir } from "../support/temp.js";
 import { readRecords } from "../../src/journal/log.js";
 import { journalDir } from "../../src/journal/paths.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
@@ -148,7 +149,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       const exclude = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
       assert.match(exclude, /^\/\.sd\/$/m);
     } finally {
-      fs.rmSync(repo, { recursive: true, force: true });
+      removeTempDir(repo);
     }
   });
 
@@ -167,7 +168,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       assert.ok(end.type === "end");
       assert.equal(end.outputPreview, written);
     } finally {
-      fs.rmSync(repo, { recursive: true, force: true });
+      removeTempDir(repo);
     }
   });
 
@@ -195,7 +196,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       assert.equal(end.exitCode, 7);
       assert.equal(end.errorMessage, "boom --token secret-value");
     } finally {
-      fs.rmSync(repo, { recursive: true, force: true });
+      removeTempDir(repo);
     }
   });
 
@@ -218,7 +219,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       assert.equal(records.length, 2);
       assert.equal(records[1]?.type, "end");
     } finally {
-      fs.rmSync(repo, { recursive: true, force: true });
+      removeTempDir(repo);
     }
   });
 
@@ -238,7 +239,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       assert.equal(end.status, "ok");
       assert.equal(end.exitCode, 0);
     } finally {
-      fs.rmSync(repo, { recursive: true, force: true });
+      removeTempDir(repo);
     }
   });
 
@@ -257,7 +258,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
         assert.equal(parsed.command, "outside");
       });
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTempDir(dir);
     }
   });
 });
