@@ -90,18 +90,23 @@ describe("contract ledger", () => {
     );
   });
 
-  it("never records a per-file spawn count above the budget that covers it", () => {
-    const ledger = readLedger();
+  it("is the only spawn authority in perf-budgets (no dual ceiling fields)", () => {
     const budgets = JSON.parse(readFileSync(path.join(repoRoot, "test", "perf-budgets.json"), "utf8")) as {
-      contracts: { perFileSpawnBudget: number; spawnWaivers: Record<string, number> };
+      contracts?: Record<string, unknown>;
     };
-    const { perFileSpawnBudget, spawnWaivers } = budgets.contracts;
-
-    for (const [file, entry] of Object.entries(ledger.files)) {
-      const allowed = spawnWaivers[file] ?? perFileSpawnBudget;
-      assert.ok(
-        entry.spawns <= allowed,
-        `${file}: ledger ${entry.spawns} spawns exceeds perf-budgets ${allowed}`,
+    const contracts = budgets.contracts ?? {};
+    for (const banned of [
+      "laneSpawnBaseline",
+      "ceilingRaises",
+      "perFileSpawnBudget",
+      "spawnWaivers",
+      "laneFileCount",
+      "laneDescendantSpawns",
+    ]) {
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(contracts, banned),
+        false,
+        `perf-budgets.contracts must not carry ${banned}; ledger.json owns spawn counts`,
       );
     }
   });

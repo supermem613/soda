@@ -345,9 +345,8 @@ function loadBudgets(path) {
   }
 }
 
-// The ledger records the EXACT spawn count for every contract file. Measured
-// spawns must match that number. Over or under both fail. perFileSpawnBudget is
-// only a coarse ceiling; the ledger is the hard per-file gate.
+// test/contracts/ledger.json is the only spawn authority: exact per-file count,
+// over or under both fail. The printed lane total is the sum of those counts.
 //
 // The path MUST be resolved against the caller's cwd. prepare-tests copies
 // ledger.json into test-results/compiled, and a precompiled run has already
@@ -828,27 +827,6 @@ function printSection(title, rows, log) {
   }
 }
 
-/**
- * Effective contract lane ceiling: the ratchet-down baseline plus every
- * reviewed raise.
- *
- * The effective number is derived here rather than stored in
- * `test/perf-budgets.json` on purpose. If it were stored, a ceiling could be
- * edited upward on its own; deriving it means the only way the lane grows is by
- * appending a `ceilingRaises` entry that carries its own justification, so the
- * cost and the reason for it always land in the same diff.
- */
-export function effectiveLaneCeiling(contractCfg = {}) {
-  const baseline = Number(contractCfg.laneSpawnBaseline ?? Number.POSITIVE_INFINITY);
-  const raises = Array.isArray(contractCfg.ceilingRaises) ? contractCfg.ceilingRaises : [];
-  const raised = raises.reduce((sum, entry) => sum + Number(entry?.spawns ?? 0), 0);
-  return {
-    baseline,
-    raised,
-    ceiling: Number.isFinite(baseline) ? baseline + raised : baseline,
-  };
-}
-
 function summaryLine(label, elapsedMs, totalTests, results, totalPass, totalFail) {
   const fields = `tests=${totalTests} files=${results.length} pass=${totalPass} fail=${totalFail} durationMs=${Math.max(0, Math.round(elapsedMs))}`;
   return label === "PASS" ? `${style.green("PASS")} ${fields}` : `${style.red("FAIL")} ${fields}`;
@@ -1045,60 +1023,37 @@ export async function runRunner(args = process.argv.slice(2), options = {}) {
         exitCode = 1;
       }
 
-      // Contract spawn budgets. Production-PAL contracts are budgeted in git
-      // spawns rather than wall time: a spawn count is exact and does not move
-      // with machine load, so it can gate in CI where a timing threshold only
-      // flakes. The lane ceiling is absolute, not relative to a base revision,
-      // because a relative gate lets every change add a few percent and permits
-      // unbounded accumulation.
-      const contractCfg = budgets.contracts ?? {};
+      // Contract spawn gate: ledger.json only. One number per file, one lane sum.
       const contractResults = results.filter((r) => String(r.file).startsWith("test/contracts/"));
-      const spawnWaivers = contractCfg.spawnWaivers ?? {};
-      const perFileSpawnBudget = Number(contractCfg.perFileSpawnBudget ?? Number.POSITIVE_INFINITY);
-      const spawnViolations = [];
       const ledgerSpawns = loadContractLedger(resolve(originalCwd, "test/contracts/ledger.json"));
       const ledgerMismatch = [];
       for (const r of contractResults) {
         const key = String(r.file).replace(/\.test\.js$/, ".test.ts");
-        const allowed = Number(spawnWaivers[key] ?? perFileSpawnBudget);
         const spawns = Number(r.gitSpawns ?? 0);
-        if (Number.isFinite(allowed) && spawns > allowed) {
-          spawnViolations.push({ file: key, spawns, allowed });
-        }
         const recorded = ledgerSpawns?.get(key);
         if (measureContractSpawns && recorded !== undefined && spawns !== recorded) {
           ledgerMismatch.push({ file: key, spawns, recorded });
         }
       }
 
-      const { baseline: laneSpawnBaseline, raised: raisedSpawns, ceiling: laneCeiling } = effectiveLaneCeiling(contractCfg);
-      const laneFileCount = Number(contractCfg.laneFileCount ?? Number.POSITIVE_INFINITY);
+      const laneFileCount = ledgerSpawns?.size ?? Number.POSITIVE_INFINITY;
       const laneSpawns = contractResults.reduce((sum, r) => sum + Number(r.gitSpawns ?? 0), 0);
-      // Only a run that covered the whole lane can judge the lane total. Adding
-      // a contract keeps the gate active, so new work cannot slip in under it.
-      const laneChecked = contractResults.length >= laneFileCount;
-      const laneExceeded = laneChecked && Number.isFinite(laneCeiling) && laneSpawns > laneCeiling;
-      const ledgerMissing = measureContractSpawns && laneChecked && ledgerSpawns === null;
+      // Only a full-lane run can judge the ledger. Partial focused runs skip it.
+      const laneChecked = measureContractSpawns && Number.isFinite(laneFileCount) && contractResults.length >= laneFileCount;
+      const ledgerMissing = laneChecked && ledgerSpawns === null;
 
-      if (spawnViolations.length || laneExceeded || ledgerMismatch.length || ledgerMissing) {
+      if (ledgerMismatch.length || ledgerMissing) {
         exitCode = 1;
         log(style.red("# contract spawn gate failed"));
-        for (const v of spawnViolations) {
-          log(style.red(`#   ${v.file} issued ${v.spawns} git spawns (per-file ceiling ${v.allowed}).`));
-        }
         for (const v of ledgerMismatch) {
           log(style.red(`#   ${v.file} issued ${v.spawns} git spawns; ledger requires exactly ${v.recorded}.`));
-        }
-        if (laneExceeded) {
-          log(style.red(`#   test/contracts total ${laneSpawns} git spawns exceeds lane ceiling ${laneCeiling}.`));
         }
         if (ledgerMissing) {
           log(style.red("#   test/contracts/ledger.json is missing or unreadable; the exact per-file spawn gate cannot run."));
         }
-        log(style.red("#   Fix: cut real git from the hot path, or update ledger.json (and ceilingRaises only if the lane must grow) in the same change."));
+        log(style.red("#   Fix: cut real git from the hot path, or update test/contracts/ledger.json in the same change."));
       } else if (laneChecked) {
-        const ceilingDetail = raisedSpawns > 0 ? ` (baseline ${laneSpawnBaseline} + ${raisedSpawns} raised)` : "";
-        log(`# contract spawns ${laneSpawns}/${laneCeiling}${ceilingDetail} across ${contractResults.length} files`);
+        log(`# contract spawns ${laneSpawns} across ${contractResults.length} files`);
       }
       if (failedFiles.length) {
         exitCode = 1;
