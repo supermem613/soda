@@ -43,7 +43,7 @@ filesystem invariants and no more:
    rewrite ACLs. Mode-bit equality with `.git` is not a goal.
 
 `ensureWorkspaceFsParity` applies (1) and (2) during `initializeOrAdopt` and
-`sd doctor --fix`. `sd doctor` reports residual drift as `workspace-fs-parity`.
+`sd doctor fix`. `sd doctor` reports residual drift as `workspace-fs-parity`.
 
 ## Why not the root-commit SHA or a raw path
 
@@ -59,11 +59,11 @@ runner. A durable per-clone id avoids all of these.
 
 soda does not write half-working migrations for schema/state changes. A workspace
 created before the identity schema has no `.sd/repo-id`; instead of a silent
-backfill, `repoIdentity` fails loud with a hint to run `sd doctor --fix`.
+backfill, `repoIdentity` fails loud with a hint to run `sd doctor fix`.
 
 - `sd doctor` reports a `repo-identity` check failure when `.sd` exists without an
   id.
-- `sd doctor --fix` mints the id via `ensureRepoIdentity`.
+- `sd doctor fix` mints the id via `ensureRepoIdentity`.
 
 ## Lint rule
 

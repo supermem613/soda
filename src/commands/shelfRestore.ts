@@ -14,13 +14,13 @@ import { depotToWorkspace } from "../domain/depotPath.js";
 import type { PendingChangelist, PendingChangelistBlock, SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd shelf restore <id> [-c <target-cl>] [--keep] — restore a shelf by id.
+ * sd shelf restore <id> [-c <target-cl>] [-k] — restore a shelf by id.
  *
  * Reads <repo>/.sd/shelves/<id>.dpk, writes each shelved file's content back
  * into the workspace, and adds entries to the target pending CL. Restore is a
  * one-way transform by default: once the content is safely reopened in the
  * target CL, the shelf is consumed (popped) so nothing is left behind. Pass
- * --keep to apply the shelf without consuming it.
+ * -k to apply the shelf without consuming it.
  *
  * Safety guard: refuses to overwrite a workspace file only when it carries
  * real WIP (workspace differs from have-rev AND from shelf). A pristine
@@ -131,7 +131,7 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
     // Pop by default: the content is now safely reopened in the target CL, so
     // consume the shelf as a one-way transform. Runs only after mutatePending
     // returns, so a preflight refusal or a mutation failure leaves the shelf
-    // intact. Skipped when --keep asks to retain the shelf. deleteShelf locks
+    // intact. Skipped when -k asks to retain the shelf. deleteShelf locks
     // the shelves dir, a different target from the workspace lock this mutation
     // already holds, so it does not re-enter.
     if (!keep) {

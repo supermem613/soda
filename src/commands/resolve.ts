@@ -23,8 +23,8 @@ export function registerResolve(globals: SdGlobalOpts) {
 
       if (cmdOpts.chunk !== undefined && accept === undefined) {
         throw new SodaError({
-          sdMessage: "soda: --chunk requires --accept <ref>.",
-          hint: "Run 'sd conflicts --chunks' for chunk ids and side refs, then 'sd resolve <file> --chunk <id> --current|--incoming|--base'.",
+          sdMessage: "soda: -c requires -a <ref>.",
+          hint: "Run 'sd conflicts -c' for chunk ids and side refs, then 'sd resolve <file> -c <id> -u|-i|-b'.",
         });
       }
 

@@ -13,12 +13,12 @@ bypass when `sd` has no command for the job.
 
 sd-powered repos install managed local hooks under `.sd/git-hooks` so raw
 `git commit` and `git push` fail with guidance to use `sd submit` or `sd push`.
-`sd doctor --fix` restores missing managed hooks. `sd uninit` is the clean
+`sd doctor fix` restores missing managed hooks. `sd uninit` is the clean
 public off-ramp: it removes the managed hook config and the repo `.sd/`
 workspace so the checkout returns to plain Git.
 
 The `.sd/` workspace is created by exactly one mechanism — the establishing verbs
-`sd init`, `sd clone`, and `sd connect` (or `sd doctor --fix`), which all route
+`sd init`, `sd clone`, and `sd connect` (or `sd doctor fix`), which all route
 through the shared `initializeOrAdopt` primitive. Every other command requires an
 adopted repo and fails loud with `run \`sd init\`` until then. The one exception
 is `sd status`: on an un-adopted repo it returns a git-only snapshot flagged
@@ -73,7 +73,7 @@ and `journal.undo.maxBytes` (default 1 GiB), while
 temp files only when there is grace-expired residue to reclaim; a clean scan
 emits no undo-hygiene record at all, and benign in-grace objects are never
 flagged. The scan is count-only and never walks snapshot trees for an upfront
-byte total. `sd doctor --fix` revalidates under the undo writer and reclamation
+byte total. `sd doctor fix` revalidates under the undo writer and reclamation
 lease, then deletes every grace-expired unreachable object in a single uncapped
 pass, reporting the freed total as `reclaimedBytes` as it deletes. It emits a
 record only when it reclaims something or the lease is busy, preserves reachable
@@ -84,7 +84,7 @@ and in-grace objects, and removes nothing when the lease is busy.
 If a sidequest checkout marker is stale, use the sd-only recovery flow in
 [Recovery cookbook](references/recovery.md). Start with `sd recovery scan` to
 inspect the stale marker state, use `sd doctor` for repo-health checks, and run
-`sd doctor --fix` when the doctor output asks to restore managed state. When the
+`sd doctor fix` when the doctor output asks to restore managed state. When the
 issue is a stale checkout marker, use `sd recovery fix` for the reset-then-clear
 workflow.
 
@@ -118,12 +118,12 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git commit -m "…"` | `sd submit -d "…"` |
 | `git commit --amend -m "…"` | `sd reword -d "…"` (reword the current HEAD commit); use `sd reword -c <cl> -d "…"` for a pending changelist description |
 | `git diff` | `sd diff` |
-| `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff --from <a> --to <b>` |
+| `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff -i <a> -t <b>` |
 | `git branch` (list lines of work) | `sd stream` (soda-owned lines of work) |
 | `git switch <b>` / `git checkout <b>` (switch line of work) | `sd stream <name>` (creates it if needed); reach for raw git only for genuine git-branch interop |
 | `git branch -d <b>` (delete a line of work) | `sd stream -d <name>` |
 | `git pull` (catch up / reconcile) | `sd pull` |
-| `git fetch` (update remote-tracking refs only) | `sd pull --fetch-only` |
+| `git fetch` (update remote-tracking refs only) | `sd pull -e` |
 | `git push` (publish) | `sd push` |
 | `git pull && git push` (sync a shared branch) | `sd sync` |
 | `git stash` / `stash pop` | `sd shelf save <cl>` / `sd shelf restore <id>` |
@@ -163,12 +163,12 @@ instead.
 
 For sidequest discovery and review, use the built-in sidequest workflow:
 - `sd sidequest list` to list active sidequests (includes opaque `metadata`).
-- `sd sidequest metadata <name> --set k=v` / `--if-match k=v` / `--clear` to update the bag.
+- `sd sidequest metadata <name> -p k=v` / `--if-match k=v` / `--clear` to update the bag.
 - `sd sidequest path <name>` to locate an active sidequest.
 - `sd sidequest review <name>` to review an active sidequest.
-- `sd sidequest finish <name> --dry-run` to preview the finish flow before acting.
+- `sd sidequest finish <name> -n` to preview the finish flow before acting.
 - Finish runs from the origin worktree or from inside the sidequest; batch a whole repo with
-  `sd sidequest finish --all` or `sd sidequest finish --owner <id>` (co-based entries are
+  `sd sidequest finish -a` or `sd sidequest finish -o <id>` (co-based entries are
   auto-refreshed; a conflicting refresh yields a `needs-refresh` receipt and the batch continues).
 - Gate finish on tests with `sd config set sidequest.finishCheck auto` (or an explicit command);
   the gate runs in the sidequest before the fold and blocks a red tree. `--force` bypasses it and
@@ -257,7 +257,7 @@ soda has a universal, opt-in perf breakdown for every `sd` command. It is off by
 default with negligible overhead. Enable it per invocation or per repo:
 
 ```bash
-sd status --perf                     # capture; report under <repo>/.sd/perf/
+sd status -z                     # capture; report under <repo>/.sd/perf/
 sd dev perf on                       # sticky: capture every command in this repo
 sd dev perf status                   # report whether capture is on
 sd dev perf off                      # turn the sticky toggle off

@@ -24,7 +24,7 @@ describe("git interlock developer bypass", () => {
       const add = repo.runGit(["add", "tracked.txt"]);
       assert.equal(add.status, 0, `git add tracked.txt failed: ${combineOutput(add)}`);
 
-      const disable = await repo.runSd(["dev", "git-interlock", "disable", "--reason", "interop"]);
+      const disable = await repo.runSd(["dev", "git-interlock", "disable", "-d", "interop"]);
       assert.equal(disable.status, 0, `dev disable failed: ${combineOutput(disable)}`);
       assert.match(combineOutput(disable), /disabled/i);
 

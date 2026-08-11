@@ -5,10 +5,10 @@
       "carries the path-matched funcname and binary attributes through soda's own render"
     ],
     "test/contracts/doctor/case-collision.test.ts": [
-      "flags the collision and refuses to auto-resolve it, with or without --fix"
+      "flags the collision and refuses to auto-resolve it, with or without fix"
     ],
     "test/contracts/doctor/phantom-dirty-repair.test.ts": [
-      "reports a phantom without --fix, then restores it under --fix"
+      "reports a phantom without fix, then restores it under fix"
     ],
     "test/contracts/git/basic-blame-contract.test.ts": [
       "runs a blame-contents card"

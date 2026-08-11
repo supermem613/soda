@@ -86,9 +86,9 @@ parsing porcelain. The `@<rev>` suffix blames the file as of that revision
 ## The delta between two revisions
 
 ```text
-sd diff --from <a> --to <b>          # per-file records for the committed range
-sd diff --from <a> --to HEAD src/... # narrow the range to a pathspec
-sd diff --from <a>                   # --to defaults to HEAD
+sd diff -i <a> -t <b>          # per-file records for the committed range
+sd diff -i <a> -t HEAD src/... # narrow the range to a pathspec
+sd diff -i <a>                   # -t defaults to HEAD
 ```
 
 Replaces `git diff <a> <b>` and `git diff <a>..<b>`. Each record is the same
@@ -109,7 +109,7 @@ current-vs-worktree comparison stays on `sd diff -- <path>`.
 | `git show <sha>:<path>` | `sd print "<path>@<sha>"` |
 | `git log -- <path>` | `sd filelog "<path>"` |
 | `git blame <path>` / `git blame <rev> -- <path>` | `sd annotate "<path>"` / `sd annotate "<path>@<rev>"` |
-| `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff --from <a> --to <b>` |
+| `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff -i <a> -t <b>` |
 | `git rev-parse HEAD` | `sd status` → `data.summary.head` |
 | `git rev-parse --abbrev-ref HEAD` | `sd status` → `data.summary.branch` |
 | `git rev-parse --show-toplevel` | `sd status` → `data.summary.repoRoot` |

@@ -40,7 +40,7 @@ describe("history submitted tail / -m", () => {
     }
   });
 
-  it("does not filter history by the old -u author option", async () => {
+  it("returns submitted history without an author filter", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       // Set a distinctive identity for one of the commits.
@@ -58,12 +58,6 @@ describe("history submitted tail / -m", () => {
       const allDescriptions = submitted(all.stdout).map((record) => record.description);
       assert.ok(allDescriptions.includes("alice change"));
       assert.ok(allDescriptions.includes("bob change"));
-
-      const filtered = await r.runSd(["history", "-u", "alice"]);
-      assert.equal(filtered.status, 0, filtered.stderr);
-      const filteredDescriptions = submitted(filtered.stdout).map((record) => record.description);
-      assert.ok(filteredDescriptions.includes("alice change"));
-      assert.ok(filteredDescriptions.includes("bob change"));
     } finally {
       r.destroy();
     }

@@ -19,7 +19,7 @@ import { commandSpecs, type FlagType } from "../../src/registry.js";
 
 // The registry models these global flags on each command, while commander and
 // argv preprocessing keep them outside each subcommand's options.
-const GLOBAL_FLAGS = new Set(["-h", "--help", "-V", "--version", "--perf"]);
+const GLOBAL_FLAGS = new Set(["-h", "-V", "-z"]);
 
 const topLevelSpecs = commandSpecs.filter((spec) => spec.path.length === 1);
 const topLevelCommands = [...new Set(topLevelSpecs.map((spec) => spec.path[0]))];
@@ -33,7 +33,7 @@ function registryFlagsFor(command: string): Map<string, FlagType> {
       continue;
     }
     for (const flag of spec.input.flags) {
-      if (!GLOBAL_FLAGS.has(flag.name)) {
+      if (!GLOBAL_FLAGS.has(flag.name) || (command === "sidequest" && flag.name === "-z")) {
         const existingType = flags.get(flag.name);
         if (existingType && existingType !== flag.type) {
           throw new Error(`conflicting registry types for ${command}: ${flag.name} ${existingType} vs ${flag.type}`);
@@ -102,7 +102,7 @@ describe("registry / parser surface parity on the real dispatch path", () => {
   it("resolves every top-level registry command structurally", () => {
     const resolved = new Map(topLevelCommands.map((command) => [command, parserFlagsFor(command)]));
     assert.equal(resolved.size, topLevelCommands.length);
-    assert.ok(resolved.get("sidequest")?.has("--owner"));
+    assert.ok(resolved.get("sidequest")?.has("-o"));
   });
 
   it("accepts every flag the registry advertises", () => {

@@ -21,7 +21,7 @@ export interface MissingWorkspaceOpenedRecord {
   depotPath: string;
   repoRel: string;
   action: OpenAction;
-  /** How doctor --fix treats this record. */
+  /** How doctor fix treats this record. */
   heal: "drop" | "restore-head";
 }
 
@@ -89,8 +89,8 @@ export function assertNoMissingWorkspaceOpened(files: OpenedFile[]): void {
       ? `soda: opened file(s) missing from workspace: ${rels.join(", ")}`
       : `soda: opened file missing from workspace: ${rels[0]}`,
     hint: many
-      ? `Restore the missing files, or run 'sd doctor --fix' to drop ghost opens / restore HEAD for missing edits (${rels.length} paths).`
-      : `Restore the file, run 'sd revert ${rels[0]}', or run 'sd doctor --fix' to heal missing opened files.`,
+      ? `Restore the missing files, or run 'sd doctor fix' to drop ghost opens / restore HEAD for missing edits (${rels.length} paths).`
+      : `Restore the file, run 'sd revert ${rels[0]}', or run 'sd doctor fix' to heal missing opened files.`,
   });
 }
 
@@ -219,7 +219,7 @@ function pathExists(absPath: string): boolean {
     return true;
   } catch (err) {
     // Only treat true absence as missing. Permission and I/O failures must
-    // not look like ghost opens or doctor --fix will drop live work.
+    // not look like ghost opens or doctor fix will drop live work.
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") {
       return false;

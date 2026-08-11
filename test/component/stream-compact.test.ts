@@ -57,9 +57,9 @@ describe("sd stream -c", () => {
       const out = await r.runSd([
         "stream",
         "-c",
-        "--base",
+        "-b",
         base,
-        "--reason",
+        "-d",
         "collapse local ahead range",
       ]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
@@ -100,7 +100,7 @@ describe("sd stream -c", () => {
       assert.equal((await r.runSd(["submit", "-d", "c1"])).status, 0);
       const before = headSha(r);
 
-      const out = await r.runSd(["stream", "-c", "-n", "--base", base]);
+      const out = await r.runSd(["stream", "-c", "-n", "-b", base]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
       const env = parseEnvelope(out.stdout);
       assert.equal(env.data?.dryRun, true);
@@ -112,18 +112,18 @@ describe("sd stream -c", () => {
     }
   });
 
-  it("requires --reason unless previewing", async () => {
+  it("requires -d unless previewing", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
       const base = headSha(r);
       await r.open("edit", ["a.txt"], { content: "x\n" });
       assert.equal((await r.runSd(["submit", "-d", "c1"])).status, 0);
 
-      const out = await r.runSd(["stream", "-c", "--base", base]);
+      const out = await r.runSd(["stream", "-c", "-b", base]);
       assert.notEqual(out.status, 0, out.stdout || out.stderr);
       const env = parseEnvelope(out.stdout || "{}");
       assert.equal(env.ok, false, out.stdout || out.stderr);
-      assert.match(`${errorText(env)}\n${out.stdout}\n${out.stderr}`, /--reason/);
+      assert.match(`${errorText(env)}\n${out.stdout}\n${out.stderr}`, /-d/);
     } finally {
       r.destroy();
     }
@@ -140,9 +140,9 @@ describe("sd stream -c", () => {
       const out = await r.runSd([
         "stream",
         "-c",
-        "--base",
+        "-b",
         foreign,
-        "--reason",
+        "-d",
         "should fail",
       ]);
       assert.notEqual(out.status, 0, out.stdout || out.stderr);
@@ -164,9 +164,9 @@ describe("sd stream -c", () => {
       const out = await r.runSd([
         "stream",
         "-c",
-        "--base",
+        "-b",
         base,
-        "--reason",
+        "-d",
         "should fail",
       ]);
       assert.notEqual(out.status, 0, out.stdout || out.stderr);
@@ -191,9 +191,9 @@ describe("sd stream -c", () => {
         "stream",
         "-c",
         "-n",
-        "--base",
+        "-b",
         base,
-        "--threshold",
+        "-t",
         "1000",
       ]);
       assert.equal(out.status, 0, out.stderr || out.stdout);

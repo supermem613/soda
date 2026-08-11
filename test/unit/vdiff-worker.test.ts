@@ -147,8 +147,8 @@ describe("vdiff worker seam", () => {
     const commandSource = readFileSync(vdiffCommandSourcePath, "utf8");
     const routeSource = readFileSync(fileURLToPath(new URL("../../src/cli-routes/artifacts.ts", import.meta.url)), "utf8");
 
-    assert.match(commandSource, /routeOpts\?\.stream[\s\S]*workerArgs\.push\("--stream", routeOpts\.stream\)/);
-    assert.match(routeSource, /stream:\s*optionValue\(remaining,\s*"--stream"\)/);
+    assert.match(commandSource, /routeOpts\?\.stream[\s\S]*workerArgs\.push\("-s", routeOpts\.stream\)/);
+    assert.match(routeSource, /stream:\s*optionValue\(remaining,\s*"-s"\)/);
   });
 
   it("keeps worker diagnostics under soda state instead of the repo root", () => {

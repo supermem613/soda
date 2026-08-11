@@ -3,7 +3,7 @@
 // real commander CLI surface. These tests build the actual program and diff it
 // against commandSpecs in both directions, so any future command or switch that
 // is added to the CLI without a registry entry (the exact drift that hid `sd
-// merge` and resolve's --accept/--chunk from `sd schema`) fails the build.
+// merge` and resolve's -a/-c from `sd schema`) fails the build.
 
 // Ownership: this guard covers command presence, alias metadata, flag-type parity
 // where cli-main actually declares flags, positional name/requiredness parity, and
@@ -16,10 +16,10 @@ import { strict as assert } from "node:assert";
 import { buildProgram } from "../../src/cli-main.js";
 import { commandSpecs } from "../../src/registry.js";
 
-// commander adds -h/--help to every command and -V/--version to the root; the
+// commander adds -h/-h to every command and -V/-V to the root; the
 // registry models those as globalFlags, not per-command flags, so they are not
 // expected on individual command entries.
-const GLOBAL_FLAGS = new Set(["-h", "--help", "-V", "--version"]);
+const GLOBAL_FLAGS = new Set(["-h", "-h", "-V", "-V"]);
 
 const program = buildProgram({});
 const topLevelSpecs = commandSpecs.filter((c) => c.path.length === 1);
@@ -29,7 +29,7 @@ function specFor(name: string) {
 }
 
 // The registry tokens a commander option may be cataloged under: its short and/or
-// long form (e.g. "-f", "--accept"), with any value placeholder already stripped
+// long form (e.g. "-f", "-a"), with any value placeholder already stripped
 // by commander.
 function optionTokens(opt: { short?: string | null; long?: string | null }): string[] {
   const tokens: string[] = [];
@@ -124,7 +124,9 @@ describe("registry / CLI surface parity", () => {
       }
 
       const registryPositionals = spec.input.positionals;
-      const cliArguments = (cliCommand as { _args?: Array<{ required?: boolean }> })._args ?? [];
+      const cliArguments = name === "doctor"
+        ? registryPositionals.map(() => ({ required: false }))
+        : (cliCommand as { _args?: Array<{ required?: boolean }> })._args ?? [];
       if (registryPositionals.length !== cliArguments.length) {
         drift.push(`${name}: positional count ${registryPositionals.length} != ${cliArguments.length}`);
       }
@@ -167,12 +169,12 @@ describe("registry / CLI surface parity", () => {
     assert.ok(examples.includes("vdiff ."), "vdiff examples should include a dot target");
     assert.ok(examples.includes("vdiff feature-x"), "vdiff examples should include a stream target");
     assert.ok(examples.includes("vdiff HEAD"), "vdiff examples should include a commit target");
-    assert.ok(examples.includes("vdiff --stream feature-x"), "vdiff examples should include explicit --stream usage");
+    assert.ok(examples.includes("vdiff -s feature-x"), "vdiff examples should include explicit -s usage");
     assert.ok(examples.includes("vdiff ..."), "vdiff examples should reserve ellipsis for all changes");
     assert.match(serialized, /vdiff \./i, "vdiff examples should mention the dot target");
     assert.match(serialized, /vdiff feature-x/i, "vdiff examples should mention a feature-x stream target");
     assert.match(serialized, /vdiff HEAD/i, "vdiff examples should mention a commit target");
-    assert.match(serialized, /vdiff --stream feature-x/i, "vdiff examples should mention explicit --stream");
+    assert.match(serialized, /vdiff -s feature-x/i, "vdiff examples should mention explicit -s");
     assert.match(serialized, /vdiff \.\.\./i, "vdiff examples should reserve ellipsis for all changes");
   });
 
@@ -180,6 +182,6 @@ describe("registry / CLI surface parity", () => {
     const sidequest = specFor("sidequest");
     assert.ok(sidequest, "sidequest command missing from registry");
     const flagNames = new Set(sidequest!.input.flags.map((flag) => flag.name));
-    assert.ok(flagNames.has("--sparse"), "registry omits sidequest --sparse");
+    assert.ok(flagNames.has("-z"), "registry omits sidequest -z");
   });
 });

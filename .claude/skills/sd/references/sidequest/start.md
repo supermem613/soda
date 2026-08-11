@@ -18,8 +18,8 @@ refresh/finish path as a substitute for target reconciliation.
 ```text
 sd status
 sd sidequest start <name>
-sd sidequest start <name> --owner <id>
-sd sidequest start <name> --metadata run.host=claude --metadata run.sessionRef=<id>
+sd sidequest start <name> -o <id>
+sd sidequest start <name> -m run.host=claude -m run.sessionRef=<id>
 sd sidequest path <name>
 ```
 
@@ -39,7 +39,7 @@ soda stores opaque string pairs only. Skills own key meaning. Canonical keys:
 Update after launch or on rebind:
 
 ```text
-sd sidequest metadata <name> --set run.sessionRef=<id> --if-match run.sessionRef=<old>
+sd sidequest metadata <name> -p run.sessionRef=<id> --if-match run.sessionRef=<old>
 sd sidequest list
 ```
 
@@ -54,7 +54,7 @@ If resume fails (missing/expired session), cold-start a new host session, then C
 Use a custom root when you need a predictable location:
 
 ```text
-sd sidequest start <name> --root <dir>
+sd sidequest start <name> -r <dir>
 ```
 
 ## Work inside the sidequest
@@ -97,7 +97,7 @@ lifecycle.
 Before finish, preview the fold-back with:
 
 ```text
-sd sidequest finish <name> --dry-run
+sd sidequest finish <name> -n
 ```
 
 This exposes the stream preview commands that show what would be folded back.
@@ -117,7 +117,7 @@ Use `sd sidequest history` to list recently finished sidequests from the finish 
 ```text
 sd sidequest list
 sd sidequest diagnose <name>
-sd sidequest recover <name> --to <known-good-tip>
+sd sidequest recover <name> -t <known-good-tip>
 ```
 
 Use diagnose before recovery. Recovery resets the sidequest stream and worktree to an explicit known-good tip.

@@ -1,6 +1,6 @@
 // Recorded with sd 0.41.3 from C:\Users\marcusm\repos\soda:
-// sd schema --summary
-// sd status --summary
+// sd schema -s
+// sd status -s
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -42,7 +42,7 @@ function expectFailure<T>(result: SdResult<T>) {
   return result.failure;
 }
 
-test("sd client > capability preflight reports the CLI as usable for the recorded `sd schema --summary` fixture", async () => {
+test("sd client > capability preflight reports the CLI as usable for the recorded `sd schema -s` fixture", async () => {
   const fake = queued(output(schemaText), output(JSON.stringify({ ...JSON.parse(schemaText), schemaVersion: 3 })));
   const client = createSdClient({ cwd: process.cwd(), platform: "linux", runner: fake.runner });
   const usable = await client.checkCapabilities();

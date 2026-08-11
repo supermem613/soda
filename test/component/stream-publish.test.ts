@@ -104,7 +104,7 @@ it("recorded-target pull preserves a named stream review binding outside a sideq
   const remote = withOrigin(r);
   try {
     assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
-    const published = await r.runSdRaw(["push", "review", "--target", "main"]);
+    const published = await r.runSdRaw(["push", "review", "-t", "main"]);
     assert.equal(published.status, 0, `publish review failed: ${published.stderr || published.stdout}`);
     const publishedTip = remoteTip(r, "review");
 
@@ -669,7 +669,7 @@ describe("stream publishing", () => {
     }
   });
 
-  it("sd push --target records an explicit integration target", async () => {
+  it("sd push -t records an explicit integration target", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -678,23 +678,23 @@ describe("stream publishing", () => {
       await r.open("edit", ["a.txt"], { content: "review work\n" });
       await r.runSd(["submit", "-d", "review step"]);
 
-      const explicit = await r.runSdRaw(["push", "review", "--target", "topic"]);
-      assert.equal(explicit.status, 0, "push accepts --target and status exposes topic target");
+      const explicit = await r.runSdRaw(["push", "review", "-t", "topic"]);
+      assert.equal(explicit.status, 0, "push accepts -t and status exposes topic target");
 
       const streamList = (JSON.parse((await r.runSdRaw(["stream"])).stdout) as {
         data: Array<{ name?: string; prSourceRef?: string; prTargetRef?: string; prTargetSource?: string }>;
       }).data;
       const review = streamList.find((entry) => entry.name === "review");
-      assert.equal(review?.prSourceRef, "refs/heads/review", "push accepts --target and status exposes topic target");
-      assert.equal(review?.prTargetRef, "refs/heads/topic", "push accepts --target and status exposes topic target");
-      assert.equal(review?.prTargetSource, "explicit", "push accepts --target and status exposes topic target");
+      assert.equal(review?.prSourceRef, "refs/heads/review", "push accepts -t and status exposes topic target");
+      assert.equal(review?.prTargetRef, "refs/heads/topic", "push accepts -t and status exposes topic target");
+      assert.equal(review?.prTargetSource, "explicit", "push accepts -t and status exposes topic target");
 
       const reviewStatus = (JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: { summary: { pr?: { sourceRef?: string; targetRef?: string; targetSource?: string } } };
       }).data.summary;
-      assert.equal(reviewStatus.pr?.sourceRef, "refs/heads/review", "push accepts --target and status exposes topic target");
-      assert.equal(reviewStatus.pr?.targetRef, "refs/heads/topic", "push accepts --target and status exposes topic target");
-      assert.equal(reviewStatus.pr?.targetSource, "explicit", "push accepts --target and status exposes topic target");
+      assert.equal(reviewStatus.pr?.sourceRef, "refs/heads/review", "push accepts -t and status exposes topic target");
+      assert.equal(reviewStatus.pr?.targetRef, "refs/heads/topic", "push accepts -t and status exposes topic target");
+      assert.equal(reviewStatus.pr?.targetSource, "explicit", "push accepts -t and status exposes topic target");
 
       await r.runSd(["stream", "fallback"]);
       await r.open("edit", ["a.txt"], { content: "fallback work\n" });
@@ -710,8 +710,8 @@ describe("stream publishing", () => {
       assert.equal(fallbackStatus.pr?.targetSource, "repo-default");
 
       await r.runSd(["stream", "default"]);
-      const rejected = await r.runSdRaw(["push", "--target", "topic"]);
-      assert.notEqual(rejected.status, 0, "default stream must reject --target");
+      const rejected = await r.runSdRaw(["push", "-t", "topic"]);
+      assert.notEqual(rejected.status, 0, "default stream must reject -t");
       const error = JSON.parse(rejected.stdout) as { error?: string; hint?: string };
       assert.match(`${error.error ?? ""} ${error.hint ?? ""}`, /named stream/i);
     } finally {
@@ -733,9 +733,9 @@ describe("stream publishing", () => {
       fs.writeFileSync(p, JSON.stringify({ version: 1, streams: { default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" } }, current: {} }));
       const blocked = await r.runSdRaw(["stream", "mig-x"]);
       assert.notEqual(blocked.status, 0, "legacy stream state must block normal commands");
-      assert.match(JSON.parse(blocked.stdout).hint ?? "", /sd doctor --fix/);
+      assert.match(JSON.parse(blocked.stdout).hint ?? "", /sd doctor fix/);
 
-      const fixed = await r.runSd(["doctor", "--fix"]);
+      const fixed = await r.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
       assert.equal(readStreams(r).schemaVersion, 4, "doctor migrated v1 to schema version 4");
       assert.equal((await r.runSd(["stream", "mig-x"])).status, 0);

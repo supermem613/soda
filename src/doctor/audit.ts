@@ -122,14 +122,14 @@ function describeStructuralIssue(absPath: string, direntName: string, childNames
   if (isLegacyBlackbox) {
     return {
       detail: hasContent
-        ? `legacy retired journal directory at ${absPath} contains content and can be removed by doctor --fix`
+        ? `legacy retired journal directory at ${absPath} contains content and can be removed by doctor fix`
         : `legacy retired journal directory at ${absPath} is empty and can be removed`,
       safeToFix: true,
     };
   }
   return {
     detail: hasContent
-      ? `unknown noncanonical directory ${direntName} contains content and can be removed by doctor --fix`
+      ? `unknown noncanonical directory ${direntName} contains content and can be removed by doctor fix`
       : `unknown noncanonical directory ${direntName} is empty and can be removed`,
     safeToFix: true,
   };

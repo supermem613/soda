@@ -7,7 +7,7 @@
 //   (ref-named sides, whole-file pane text, total/unresolved counts) plus one
 //   kind:"mergeChunk" per conflict chunk; and handleVdiffAction routes
 //   resolveTakeRef / resolveTakeChunk through the single applyResolution funnel,
-//   so accepting a side in vdiff is byte-identical to `sd resolve --accept`.
+//   so accepting a side in vdiff is byte-identical to `sd resolve -a`.
 //
 // The conflict is a real stream<->origin/branch divergence so the records carry
 // currentRef / otherRef identities (the ref names the panes are headed by and

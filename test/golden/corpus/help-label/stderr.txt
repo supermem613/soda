@@ -8,13 +8,12 @@ Arguments
 None.
 
 Flags
-- -o: Delete label.
-- -t: Annotated message.
+- -d: Annotated message.
 
 Examples
 - Run: sd label release-2024-q1
-- Example 2: sd label -t 'GA' release-2024-q1
-- Example 3: sd label -o release-2024-q1
+- Example 2: sd label -d 'GA' release-2024-q1
+- Example 3: sd label delete release-2024-q1
 
 Critical cases
 - Create or delete a label (git tag).

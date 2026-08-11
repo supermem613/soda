@@ -71,7 +71,7 @@ export class ConfigResolver {
     if (!this.workspaceDir) {
       throw new SodaError({
         sdMessage: "soda: workspace config requires a git repository.",
-        hint: "Run from inside a repo, or pass --profile for user-level config.",
+        hint: "Run from inside a repo, or pass -p for user-level config.",
       });
     }
     return workspaceConfigPath(this.workspaceDir);
@@ -306,7 +306,7 @@ export class ConfigResolver {
     if (!dir) {
       throw new SodaError({
         sdMessage: "soda: workspace config requires a git repository.",
-        hint: "Run from inside a repo, or pass --profile for user-level config.",
+        hint: "Run from inside a repo, or pass -p for user-level config.",
       });
     }
     await withLock(dir, async () => {

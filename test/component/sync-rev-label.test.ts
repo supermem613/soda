@@ -144,7 +144,7 @@ describe("label / create + delete", () => {
   it("creates an annotated label with -t", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = await r.runSd(["label", "-t", "GA release", "release-ga"]);
+      const out = await r.runSd(["label", "-d", "GA release", "release-ga"]);
       assert.equal(out.status, 0, out.stderr);
       const show = r.runGit(["tag", "-l", "release-ga", "-n"]).stdout;
       assert.match(show, /release-ga.*GA release/);
@@ -158,7 +158,7 @@ describe("label / create + delete", () => {
     try {
       await r.runSd(["label", "tmp"]);
       assert.match(r.runGit(["tag"]).stdout, /^tmp$/m);
-      const out = await r.runSd(["label", "-o", "tmp"]);
+      const out = await r.runSd(["label", "delete", "tmp"]);
       assert.equal(out.status, 0, out.stderr);
       assert.doesNotMatch(r.runGit(["tag"]).stdout, /^tmp$/m, "tag not deleted");
     } finally {

@@ -69,7 +69,7 @@ describe("change / -d delete", () => {
       const cl = await r.newCl("to-delete");
       assert.equal(hasPendingChangelist(r, cl), true, "CL should exist before delete");
 
-      const del = await r.runSd(["change", "-d", cl]);
+      const del = await r.runSd(["change", "delete", cl]);
       assert.equal(del.status, 0, del.stderr);
       assert.ok(successData(del.stdout, "change").some((record) => record.cl === cl && record.action === "deleted"));
 
@@ -86,7 +86,7 @@ describe("change / -d delete", () => {
       const cl = await r.newCl("has-files");
       await r.open("edit", ["a.txt"], { cl });
 
-      const del = await r.runSd(["change", "-d", cl]);
+      const del = await r.runSd(["change", "delete", cl]);
       assert.notEqual(del.status, 0, "delete with opened files must fail");
       assert.match(errorMessage(del.stdout, "change"), /has\s+\d+\s+opened\s+file/i);
 
@@ -107,7 +107,7 @@ describe("change / -d delete", () => {
       // Revert opened files so the only thing keeping the CL alive is the shelf.
       await r.runSd(["revert", "-c", cl, "a.txt"]);
 
-      const del = await r.runSd(["change", "-d", cl]);
+      const del = await r.runSd(["change", "delete", cl]);
       assert.notEqual(del.status, 0, "delete with shelf must fail");
       assert.match(errorMessage(del.stdout, "change"), /shelved/i);
     } finally {
@@ -118,7 +118,7 @@ describe("change / -d delete", () => {
   it("refuses to delete the default CL", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const del = await r.runSd(["change", "-d", "default"]);
+      const del = await r.runSd(["change", "delete", "default"]);
       assert.notEqual(del.status, 0, "deleting default CL must fail");
       assert.match(errorMessage(del.stdout, "change"), /default\s+change\s+can'?t\s+be\s+deleted/i);
     } finally {
@@ -129,7 +129,7 @@ describe("change / -d delete", () => {
   it("reports a clear error when the CL is unknown", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const del = await r.runSd(["change", "-d", "ffff.99"]);
+      const del = await r.runSd(["change", "delete", "ffff.99"]);
       assert.notEqual(del.status, 0);
       assert.match(errorMessage(del.stdout, "change"), /Change\s+ffff\.99\s+unknown/);
     } finally {
@@ -246,7 +246,7 @@ describe("change / create-and-reopen workflow", () => {
       assert.equal((await r.runSd(["change", cl])).status, 0);
       await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
 
-      const del = await r.runSd(["change", "-d", cl]);
+      const del = await r.runSd(["change", "delete", cl]);
       assert.notEqual(del.status, 0, "delete with opened files must fail");
       assert.match(errorMessage(del.stdout, "change"), /has\s+\d+\s+opened\s+file/i);
     } finally {
@@ -263,7 +263,7 @@ describe("change / submit protection", () => {
       assert.equal((await r.runSd(["change", cl])).status, 0);
       await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
 
-      const blocked = await r.runSd(["change", "--block-submit", cl, "-m", "protect"]);
+      const blocked = await r.runSd(["change", "-b", cl, "-d", "protect"]);
       assert.equal(blocked.status, 0, blocked.stderr);
 
       const opened = await r.runSd(["opened"]);
@@ -293,15 +293,15 @@ describe("change / submit protection", () => {
     }
   });
 
-  it("unblocks a changelist with --allow-submit so submit can proceed", async () => {
+  it("unblocks a changelist with -a so submit can proceed", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const cl = "feature-x";
       assert.equal((await r.runSd(["change", cl])).status, 0);
       await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
 
-      assert.equal((await r.runSd(["change", "--block-submit", cl, "-m", "protect"])).status, 0);
-      const unblocked = await r.runSd(["change", "--allow-submit", cl]);
+      assert.equal((await r.runSd(["change", "-b", cl, "-d", "protect"])).status, 0);
+      const unblocked = await r.runSd(["change", "-a", cl]);
       assert.equal(unblocked.status, 0, unblocked.stderr);
       assert.ok(successData(unblocked.stdout, "change").some((record) => record.cl === cl && record.action === "allow-submit"));
 

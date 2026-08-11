@@ -1,7 +1,7 @@
 // Lifecycle-hook policy: which control suppressed a hook, and that a suppressed
 // hook never runs.
 //
-// These live on MemoryPal deliberately. runLifecycleHook returns for --no-hooks,
+// These live on MemoryPal deliberately. runLifecycleHook returns for -k,
 // config-disabled and preview BEFORE it resolves the hooks directory or spawns
 // anything, so a suppressed hook never reaches a process and proving suppression
 // needs no real git. What stays on the production PAL in
@@ -87,13 +87,13 @@ async function newRepo(): Promise<TestRepo> {
 }
 
 describe("lifecycle hook policy", () => {
-  it("reports the post-checkout hook as skipped by flag for --no-hooks, and does not run it", async () => {
+  it("reports the post-checkout hook as skipped by flag for -k, and does not run it", async () => {
     const r = await newRepo();
     try {
       const markerPath = installOwnHook(r);
       await seedMovingStream(r);
 
-      const switched = await r.runSd(["stream", "default", "--no-hooks"]);
+      const switched = await r.runSd(["stream", "default", "-k"]);
       assert.equal(switched.status, 0, switched.stderr);
 
       const entry = postCheckout(switched);
@@ -110,7 +110,7 @@ describe("lifecycle hook policy", () => {
     const r = await newRepo();
     try {
       const markerPath = installOwnHook(r);
-      const disabled = await r.runSd(["config", "set", "--workspace", "lifecycleHooks.enabled", "false"]);
+      const disabled = await r.runSd(["config", "set", "-e", "lifecycleHooks.enabled", "false"]);
       assert.equal(disabled.status, 0, disabled.stderr);
 
       await seedMovingStream(r);
@@ -158,7 +158,7 @@ describe("lifecycle hook policy", () => {
       // repo that never sets the key.
       assert.match(defaulted.stdout, /"lifecycleHooks\.enabled"[^}]*"value":\s*"true"/);
 
-      const disabled = await r.runSd(["config", "set", "--workspace", "lifecycleHooks.enabled", "false"]);
+      const disabled = await r.runSd(["config", "set", "-e", "lifecycleHooks.enabled", "false"]);
       assert.equal(disabled.status, 0, disabled.stderr);
 
       const listed = await r.runSd(["config", "list"]);
@@ -234,11 +234,11 @@ function postMerge(res: { stdout: string }): HookEntry | undefined {
 }
 
 describe("lifecycle hook policy on the pull boundary", () => {
-  it("reports the post-merge hook as skipped by flag for --no-hooks, and does not run it", async () => {
+  it("reports the post-merge hook as skipped by flag for -k, and does not run it", async () => {
     const f = await createPullFixture();
     try {
       resetMarker(f);
-      const pull = await f.repo.runSd(["pull", "--no-hooks"]);
+      const pull = await f.repo.runSd(["pull", "-k"]);
       assert.equal(pull.status, 0, pull.stdout + pull.stderr);
 
       const entry = postMerge(pull);
@@ -271,7 +271,7 @@ describe("lifecycle hook policy on the pull boundary", () => {
   it("reports the post-merge hook as skipped by config when lifecycleHooks.enabled is false, and does not run it", async () => {
     const f = await createPullFixture();
     try {
-      const disabled = await f.repo.runSd(["config", "set", "--workspace", "lifecycleHooks.enabled", "false"]);
+      const disabled = await f.repo.runSd(["config", "set", "-e", "lifecycleHooks.enabled", "false"]);
       assert.equal(disabled.status, 0, disabled.stderr);
 
       resetMarker(f);

@@ -143,7 +143,7 @@ describe("sync reconcile memory", () => {
       assert.match(readFileAt(cloneB.dir, "log.jsonl"), /A-edit/, "incoming side is preserved in conflict markers");
       assert.match(readFileAt(cloneB.dir, "log.jsonl"), /B-edit/, "current side is preserved in conflict markers");
 
-      const resolved = await cloneB.repo.runSdIn(cloneB.dir, ["resolve", "log.jsonl", "--incoming"]);
+      const resolved = await cloneB.repo.runSdIn(cloneB.dir, ["resolve", "log.jsonl", "-i"]);
       assertOkEnvelope(resolved, "resolve");
       assert.equal(readFileAt(cloneB.dir, "log.jsonl"), "A-edit\n");
 
@@ -190,7 +190,7 @@ describe("sync reconcile memory", () => {
       const conflictsData = conflicts.data as Array<Record<string, unknown>> | undefined;
       assert.equal(conflictsData?.[0]?.path, "log.jsonl");
 
-      const resolved = await cloneB.repo.runSdIn(cloneB.dir, ["resolve", "log.jsonl", "--current"]);
+      const resolved = await cloneB.repo.runSdIn(cloneB.dir, ["resolve", "log.jsonl", "-u"]);
       assertOkEnvelope(resolved, "resolve");
       assert.equal(readFileAt(cloneB.dir, "log.jsonl"), "B-edit\n");
 
@@ -243,7 +243,7 @@ describe("sync reconcile memory", () => {
       assert.match(readFileAt(cloneB.dir, "package-lock.json"), /local/);
       assert.match(readFileAt(cloneB.dir, "package-lock.json"), /remote/);
 
-      assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["resolve", "package-lock.json", "--current"]), "resolve");
+      assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["resolve", "package-lock.json", "-u"]), "resolve");
       assert.equal(readFileAt(cloneB.dir, "package-lock.json"), localLock);
 
       const continued = assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["continue"]), "continue");

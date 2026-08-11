@@ -29,7 +29,7 @@ describe("submit batches index writes", () => {
       const open = await repo.open("edit", edited, { content: "batched\n" });
       assert.equal(open.status, 0, open.stderr || open.stdout);
 
-      const r = await repo.runSdRaw(["submit", "-d", "batch index writes", "--perf"]);
+      const r = await repo.runSdRaw(["submit", "-d", "batch index writes", "-z"]);
       assert.equal(r.status, 0, r.stderr || r.stdout);
       const payload = JSON.parse(r.stdout) as { ok: boolean; command: string };
       assert.equal(payload.ok, true);

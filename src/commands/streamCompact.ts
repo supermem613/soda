@@ -71,8 +71,8 @@ export async function compactCurrentStream(ctx: SdContext, cmdOpts: StreamCompac
   const reason = (cmdOpts.reason ?? "").trim();
   if (!dryRun && reason.length === 0) {
     throw new SodaError({
-      sdMessage: "soda: stream -c requires --reason <text> (or pass -n to preview).",
-      hint: "Example: sd stream -c --reason \"drop oversized POR intermediate blobs\".",
+      sdMessage: "soda: stream -c requires -d <text> (or pass -n to preview).",
+      hint: "Example: sd stream -c -d \"drop oversized POR intermediate blobs\".",
     });
   }
 
@@ -124,7 +124,7 @@ export async function compactCurrentStream(ctx: SdContext, cmdOpts: StreamCompac
   if (!pal.history.isAncestor(baseSha, head.sha, ctx.repoRoot)) {
     throw new SodaError({
       sdMessage: `soda: base ${baseSha} is not an ancestor of HEAD ${head.sha}.`,
-      hint: "Pass --base <rev> that is already in this stream's history, or pull first.",
+      hint: "Pass -b <rev> that is already in this stream's history, or pull first.",
     });
   }
 
@@ -151,7 +151,7 @@ export async function compactCurrentStream(ctx: SdContext, cmdOpts: StreamCompac
   const oversizedObjects = listOversizedObjectsInRange(baseSha, head.sha, ctx.repoRoot, warnThreshold);
   const remediation =
     oversizedObjects.some((o) => o.severity === "block")
-      ? "sd stream -c --reason \"…\" collapses base..HEAD onto one tip-tree commit so intermediate oversized blobs leave the publish range."
+      ? "sd stream -c -d \"…\" collapses base..HEAD onto one tip-tree commit so intermediate oversized blobs leave the publish range."
       : oversizedObjects.length > 0
         ? "Preview found large blobs in the ahead range. Run without -n after review."
         : "No oversized blobs at the scan threshold in base..HEAD.";
@@ -270,7 +270,7 @@ function resolveCompactBase(
   if (explicitBase) {
     const resolved = resolveCommit(explicitBase, ctx.repoRoot);
     if (!resolved) {
-      throw new SodaError({ sdMessage: `soda: unknown --base revision ${explicitBase}.` });
+      throw new SodaError({ sdMessage: `soda: unknown -b revision ${explicitBase}.` });
     }
     return resolved;
   }
@@ -304,8 +304,8 @@ function resolveCompactBase(
   }
 
   throw new SodaError({
-    sdMessage: "soda: stream -c needs a base tip (upstream, lastPushedTip, or --base).",
-    hint: "Pass --base <rev> for the verified tip to collapse onto, usually origin/main.",
+    sdMessage: "soda: stream -c needs a base tip (upstream, lastPushedTip, or -b).",
+    hint: "Pass -b <rev> for the verified tip to collapse onto, usually origin/main.",
   });
 }
 

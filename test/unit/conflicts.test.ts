@@ -164,7 +164,7 @@ describe("conflicts workspace store (versioned)", () => {
       );
       assert.throws(
         () => readConflicts(dir, "wt"),
-        (error: unknown) => error instanceof SodaError && /legacy schema state version 2/i.test(error.sdMessage) && /sd doctor --fix/i.test(error.hint ?? ""),
+        (error: unknown) => error instanceof SodaError && /legacy schema state version 2/i.test(error.sdMessage) && /sd doctor fix/i.test(error.hint ?? ""),
       );
       const migration = migratePersistentStore("worktree-conflicts", { workspaceDir: dir, wtName: "wt" });
       assert.ok(migration?.changed);
@@ -192,7 +192,7 @@ describe("conflicts workspace store (versioned)", () => {
       );
       assert.throws(
         () => readConflicts(dir, "wt"),
-        (error: unknown) => error instanceof SodaError && /legacy schema state version 1/i.test(error.sdMessage) && /sd doctor --fix/i.test(error.hint ?? ""),
+        (error: unknown) => error instanceof SodaError && /legacy schema state version 1/i.test(error.sdMessage) && /sd doctor fix/i.test(error.hint ?? ""),
       );
       const migration = migratePersistentStore("worktree-conflicts", { workspaceDir: dir, wtName: "wt" });
       assert.ok(migration?.changed);

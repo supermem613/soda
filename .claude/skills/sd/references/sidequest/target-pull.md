@@ -62,8 +62,8 @@ If `sd pull <recorded-target>` reports conflicts, keep the operation in this
 sidequest and inspect the recorded chunks:
 
 ```text
-sd conflicts --chunks
-sd resolve <path> [--chunk <id>] --current|--incoming|--base
+sd conflicts -c
+sd resolve <path> [-c <id>] -u|-i|-b
 sd continue
 ```
 
@@ -90,7 +90,7 @@ sd push
 When an explicit target must be supplied, the executable syntax is:
 
 ```text
-sd push <branch> --target <target>
+sd push <branch> -t <target>
 ```
 
 Explicit target metadata records target provenance. When explicit target

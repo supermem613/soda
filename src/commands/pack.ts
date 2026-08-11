@@ -48,10 +48,10 @@ export function registerPack(globals: SdGlobalOpts) {
         const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
         const workingDir = invocationWorkingDir(globals);
         if (modeCount > 1) {
-          throw new SodaError({ sdMessage: "Usage: pack --inspect <file.dpk> | pack --verify <file.dpk>" });
+          throw new SodaError({ sdMessage: "Usage: pack -i <file.dpk> | pack -v <file.dpk>" });
         }
         if (cl || cmdOpts.o || fromDiff) {
-          throw new SodaError({ sdMessage: "Usage: pack --inspect <file.dpk> | pack --verify <file.dpk>" });
+          throw new SodaError({ sdMessage: "Usage: pack -i <file.dpk> | pack -v <file.dpk>" });
         }
         return await inspectOrVerifyPack(workingDir, inspectFile, verifyFile);
       });

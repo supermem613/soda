@@ -3,7 +3,7 @@
 // The real-git sparse-cone MECHANICS (out-of-cone tracked files staying
 // skip-worktree, clean status, in-cone-only commits) are pinned by the
 // production-backend contract in test/contracts/git/sparse-contract.test.ts.
-// This spec exercises the `sd sidequest --sparse` PRODUCT lifecycle wrapped
+// This spec exercises the `sd sidequest -z` PRODUCT lifecycle wrapped
 // around those mechanics, and runs entirely in-process on MemoryPal so it does
 // not spawn real `git`/`sd` subprocesses.
 
@@ -60,7 +60,7 @@ describe("sd sidequest — sparse lifecycle (memory)", () => {
     });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "sparse-lifecycle", "--root", root, "--sparse", "src", "--setup", "off"]);
+      const start = await r.runSd(["sidequest", "start", "sparse-lifecycle", "-r", root, "-z", "src", "-s", "off"]);
       assert.equal(start.status, 0, `sparse sidequest start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       assert.ok(sqPath, `sparse sidequest path missing: ${start.stdout}`);
@@ -87,7 +87,7 @@ describe("sd sidequest — sparse lifecycle (memory)", () => {
 
       assertCleanSparseStatus(await r.runSdIn(sqPath, ["status"]), "final sparse status");
 
-      const invalid = await r.runSd(["sidequest", "start", "invalid-sparse-demo", "--root", root, "--sparse", "missing", "--setup", "off"]);
+      const invalid = await r.runSd(["sidequest", "start", "invalid-sparse-demo", "-r", root, "-z", "missing", "-s", "off"]);
       assert.notEqual(invalid.status, 0, "invalid sparse sidequest start should fail");
       const invalidMessage = (() => {
         try {

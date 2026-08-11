@@ -13,7 +13,7 @@ describe("sd recovery scan", () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-recovery-scan-"));
     try {
-      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
       await repo.open("edit", ["README.md"], { content: "edited\n" });
       const shelve = await repo.runSd(["shelf", "save", "default"]);

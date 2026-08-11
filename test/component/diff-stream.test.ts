@@ -155,7 +155,7 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
 
 async function startFeatureSidequest(r: TestRepo): Promise<{ root: string; sqPath: string }> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-target-")));
-  const start = await r.runSd(["sidequest", "start", "feature", "--root", root]);
+  const start = await r.runSd(["sidequest", "start", "feature", "-r", root]);
   assert.equal(start.status, 0, start.stderr || start.stdout);
   const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
   assert.ok(started.data[0]?.path, "sidequest workspace path is recorded");
@@ -166,7 +166,7 @@ describe("diff / stream preview", () => {
   it("supports current-stream shorthand when the preview base is the empty tree", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
-      const data = await diffData(r, ["--stream", "."]);
+      const data = await diffData(r, ["-s", "."]);
       const file = fileRecord(data, "f.txt");
 
       assert.equal(file.action, "add", "current stream preview can diff from an empty-tree base");
@@ -185,7 +185,7 @@ describe("diff / stream preview", () => {
         fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
         assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
         const outFile = path.join(r.cwd, "vdiff-dot.html");
-        const out = await runCliInProcess(sqPath, ["vdiff", ".", "--html", outFile], r.home);
+        const out = await runCliInProcess(sqPath, ["vdiff", ".", "-o", outFile], r.home);
         assert.equal(out.status, 0, out.stderr || out.stdout);
         const html = fs.readFileSync(outFile, "utf8");
         assert.match(html, /Resolved source/i);
@@ -208,7 +208,7 @@ describe("diff / stream preview", () => {
         fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
         assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
         const outFile = path.join(r.cwd, "vdiff-explicit-dot.html");
-        const out = await runCliInProcess(sqPath, ["vdiff", "--stream", ".", "--html", outFile], r.home);
+        const out = await runCliInProcess(sqPath, ["vdiff", "-s", ".", "-o", outFile], r.home);
         assert.equal(out.status, 0, out.stderr || out.stdout);
         const html = fs.readFileSync(outFile, "utf8");
         assert.match(html, /stream: feature/i);
@@ -228,7 +228,7 @@ describe("diff / stream preview", () => {
         fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
         assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
         const outFile = path.join(r.cwd, "vdiff-stream.html");
-        const out = await runCliInProcess(sqPath, ["vdiff", "feature", "--html", outFile], r.home);
+        const out = await runCliInProcess(sqPath, ["vdiff", "feature", "-o", outFile], r.home);
         assert.equal(out.status, 0, out.stderr || out.stdout);
         const html = fs.readFileSync(outFile, "utf8");
         assert.match(html, /Resolved source/i);
@@ -247,7 +247,7 @@ describe("diff / stream preview", () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
       await initializeOrAdopt(r.cwd);
-      const out = await runCliInProcess(r.cwd, ["diff", "--stream", "feature", "-c", "HEAD"], r.home);
+      const out = await runCliInProcess(r.cwd, ["diff", "-s", "feature", "-c", "HEAD"], r.home);
       assert.notEqual(out.status, 0, "stream and commit source selectors should be rejected together");
       assert.match(out.stderr || out.stdout, /stream and commit/i);
     } finally {
@@ -320,7 +320,7 @@ describe("diff / stream preview", () => {
       r.runGit(["checkout", "main"]);
       commitFile(r, "f.txt", "default\n", "default change");
 
-      const data = await diffData(r, ["--stream", "feature"]);
+      const data = await diffData(r, ["-s", "feature"]);
       const meta = metaRecord(data);
       const file = fileRecord(data, "f.txt");
       const featureTip = r.runGit(["rev-parse", "feature"]).stdout.trim();
@@ -350,7 +350,7 @@ describe("diff / stream preview", () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-stream-diff-")));
     try {
-      const start = await r.runSd(["sidequest", "start", "feature", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feature", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
       const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
       const sqPath = started.data[0].path!;
@@ -359,7 +359,7 @@ describe("diff / stream preview", () => {
       fs.writeFileSync(path.join(sqPath, "f.txt"), "pending\n");
       assert.equal((await r.runSdIn(sqPath, ["assign", "-c", "default", "f.txt"])).status, 0);
 
-      const out = await r.runSdIn(sqPath, ["diff", "--stream", "."]);
+      const out = await r.runSdIn(sqPath, ["diff", "-s", "."]);
       assert.equal(out.status, 0, out.stderr);
       const data = (JSON.parse(out.stdout) as { data: DiffRecord[] }).data;
       const edited = fileRecord(data, "f.txt");
@@ -386,7 +386,7 @@ describe("diff / stream preview", () => {
     try {
       const forkSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
       const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
       const sqPath = started.data[0].path!;
@@ -408,7 +408,7 @@ describe("diff / stream preview", () => {
         registry.sidequests.feat.baseSha = forkSha;
       });
 
-      const out = await r.runSdIn(sqPath, ["diff", "--stream", "."]);
+      const out = await r.runSdIn(sqPath, ["diff", "-s", "."]);
       assert.equal(out.status, 0, out.stderr);
       const data = (JSON.parse(out.stdout) as { data: DiffRecord[] }).data;
 
@@ -428,7 +428,7 @@ describe("diff / stream preview", () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-stream-vdiff-")));
     try {
-      const start = await r.runSd(["sidequest", "start", "feature", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feature", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
       const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
       const sqPath = started.data[0].path!;
@@ -438,7 +438,7 @@ describe("diff / stream preview", () => {
       assert.equal((await r.runSdIn(sqPath, ["assign", "-c", "default", "f.txt"])).status, 0);
 
       const outFile = path.join(r.cwd, "stream-vdiff.html");
-      const out = await r.runSdIn(sqPath, ["vdiff", "--stream", ".", "--html", outFile]);
+      const out = await r.runSdIn(sqPath, ["vdiff", "-s", ".", "-o", outFile]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");

@@ -9,9 +9,9 @@ test("tdiff is registered as a synchronous terminal review command", () => {
   assert.deepEqual(spec.input.flags.map((flag) => flag.name), [
     "-c",
     "-m",
-    "--stream",
-    "--from-diff",
-    "--stdin",
+    "-s",
+    "-p",
+    "-i",
   ]);
 
   const route = readFileSync("src/cli-routes/artifacts.ts", "utf8");

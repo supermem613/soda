@@ -43,10 +43,10 @@ describe("git interlock doctor", () => {
       assert.equal(unhealthy.status, 1, `doctor should fail when a managed hook is missing: ${combineOutput(unhealthy)}`);
       const unhealthyRecord = findInterlock(doctorData(unhealthy.stdout));
       assert.equal(unhealthyRecord.ok, false);
-      assert.match(unhealthyRecord.action ?? unhealthyRecord.hint ?? "", /sd doctor --fix/);
+      assert.match(unhealthyRecord.action ?? unhealthyRecord.hint ?? "", /sd doctor fix/);
 
-      const repaired = await repo.runSd(["doctor", "--fix"]);
-      assert.equal(repaired.status, 0, `doctor --fix should repair the missing managed hook: ${combineOutput(repaired)}`);
+      const repaired = await repo.runSd(["doctor", "fix"]);
+      assert.equal(repaired.status, 0, `doctor fix should repair the missing managed hook: ${combineOutput(repaired)}`);
       assert.equal(fs.existsSync(path.join(managedHooksDir, "reference-transaction")), true);
     } finally {
       repo.destroy();
@@ -72,8 +72,8 @@ describe("git interlock doctor", () => {
       const remediationText = [unhealthyRecord.detail, unhealthyRecord.hint, unhealthyRecord.action].filter((entry): entry is string => Boolean(entry)).join(" ");
       assert.match(remediationText, /sd hooks integrate/i, "doctor should include an sd hooks integrate remediation hint");
 
-      const fixed = await repo.runSd(["doctor", "--fix"]);
-      assert.equal(fixed.status, 1, `doctor --fix should not overwrite a user-owned hooksPath: ${combineOutput(fixed)}`);
+      const fixed = await repo.runSd(["doctor", "fix"]);
+      assert.equal(fixed.status, 1, `doctor fix should not overwrite a user-owned hooksPath: ${combineOutput(fixed)}`);
       assert.equal(repo.runGit(["config", "--get", "core.hooksPath"]).stdout.trim(), customHooksDir);
       assert.equal(fs.existsSync(path.join(customHooksDir, "reference-transaction")), false);
     } finally {

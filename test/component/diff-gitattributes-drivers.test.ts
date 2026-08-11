@@ -122,7 +122,7 @@ describe("sd diff honours .gitattributes materialization under MemoryPal", () =>
       const to = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
       testGitBackend.drainCalls();
-      const out = await r.runSd(["diff", "--from", from, "--to", to]);
+      const out = await r.runSd(["diff", "-i", from, "-t", to]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
       const calls = testGitBackend.drainCalls();
       const payload = JSON.parse(out.stdout) as { data: DiffRecord[] };

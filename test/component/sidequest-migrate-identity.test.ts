@@ -1,7 +1,7 @@
 // A sidequest folded in from a legacy per-repo registry must be born with the
 // origin repo's canonical identity, the value `sd sidequest` matches on.
 // Without it the migrated sidequest is invisible to resolution until a later
-// `sd doctor --fix`.
+// `sd doctor fix`.
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";

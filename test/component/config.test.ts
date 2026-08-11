@@ -27,7 +27,7 @@ describe("sd config", () => {
       const set = await r.runSd(["config", "set", "pack.client", "WORKSPACE-CLIENT"]);
       assert.equal(set.status, 0, set.stdout);
 
-      const get = await r.runSd(["config", "get", "pack.client", "--show-origin"]);
+      const get = await r.runSd(["config", "get", "pack.client", "-g"]);
       assert.equal(get.status, 0, get.stdout);
       const rec = first(get);
       assert.equal(rec.key, "pack.client");
@@ -46,14 +46,14 @@ describe("sd config", () => {
   it("lets workspace config override profile config", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
-      assert.equal((await r.runSd(["config", "set", "user.name", "Profile User", "--profile"])).status, 0);
+      assert.equal((await r.runSd(["config", "set", "user.name", "Profile User", "-p"])).status, 0);
       assert.equal((await r.runSd(["config", "set", "user.name", "Workspace User"])).status, 0);
 
-      const rec = first(await r.runSd(["config", "get", "user.name", "--show-origin"]));
+      const rec = first(await r.runSd(["config", "get", "user.name", "-g"]));
       assert.equal(rec.value, "Workspace User");
       assert.equal(rec.scope, "workspace");
 
-      const profile = first(await r.runSd(["config", "get", "user.name", "--profile", "--show-origin"]));
+      const profile = first(await r.runSd(["config", "get", "user.name", "-p", "-g"]));
       assert.equal(profile.value, "Profile User");
       assert.equal(profile.scope, "profile");
     } finally {
@@ -68,11 +68,11 @@ describe("sd config", () => {
       r.setGitConfig("user.email", "git@example.com");
       r.setGitConfig("soda.client", "GIT-CLIENT");
 
-      const boot = first(await r.runSd(["config", "get", "pack.client", "--show-origin"]));
+      const boot = first(await r.runSd(["config", "get", "pack.client", "-g"]));
       assert.equal(boot.value, "GIT-CLIENT");
       assert.equal(boot.sourceType, "git");
 
-      const migrated = await r.runSd(["config", "migrate", "--profile"]);
+      const migrated = await r.runSd(["config", "migrate", "-p"]);
       assert.equal(migrated.status, 0, migrated.stdout);
       const profilePath = path.join(r.home, ".sd", "config.json");
       const profile = JSON.parse(fs.readFileSync(profilePath, "utf8"));
@@ -138,7 +138,7 @@ describe("sd config", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
       r.setGitConfig("user.name", "");
-      const rec = first(await r.runSd(["config", "get", "user.name", "--show-origin"]));
+      const rec = first(await r.runSd(["config", "get", "user.name", "-g"]));
       assert.equal(rec.value, "soda");
       assert.equal(rec.sourceType, "default");
     } finally {

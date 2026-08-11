@@ -63,7 +63,7 @@ export function registerReword(globals: SdGlobalOpts) {
 async function rewordPending(ctx: SdContext, cl: string, description: string | undefined): Promise<ResultSet> {
   if (description === undefined) {
     throw new SodaError({
-      sdMessage: "soda: rewording a pending changelist requires -d/--description.",
+      sdMessage: "soda: rewording a pending changelist requires -d.",
       hint: "Run 'sd reword -c <cl> -d <description>'.",
     });
   }
@@ -94,7 +94,7 @@ async function rewordPending(ctx: SdContext, cl: string, description: string | u
 async function rewordCommit(ctx: SdContext, commitish: string, description: string | undefined): Promise<ResultSet> {
   if (description === undefined) {
     throw new SodaError({
-      sdMessage: "soda: rewording a commit requires -d/--description.",
+      sdMessage: "soda: rewording a commit requires -d.",
       hint: "Run 'sd reword <commit-ish> -d <description>'.",
     });
   }

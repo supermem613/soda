@@ -55,7 +55,7 @@ describe("submit / index safety", () => {
       assert.notEqual(submit.status, 0);
       const err = json(submit);
       assert.equal(err.error, "soda: opened file missing from workspace: missing.txt");
-      assert.match(err.hint ?? "", /doctor --fix|sd revert/);
+      assert.match(err.hint ?? "", /doctor fix|sd revert/);
     } finally {
       r.destroy();
     }
@@ -88,7 +88,7 @@ describe("submit / index safety", () => {
     const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sidequest-")));
     try {
       const sidequestName = `sidequest-${Date.now()}`;
-      const started = await r.runSd(["sidequest", "start", sidequestName, "--root", tempRoot]);
+      const started = await r.runSd(["sidequest", "start", sidequestName, "-r", tempRoot]);
       assert.equal(started.status, 0, started.stderr || started.stdout);
 
       const startedData = JSON.parse(started.stdout) as { data?: Array<{ path?: string }> };

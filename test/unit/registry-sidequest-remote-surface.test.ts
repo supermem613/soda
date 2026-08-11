@@ -68,7 +68,7 @@ test("documents safe sidequest stream pull and push invariants", () => {
     ...(push.labeledExamples ?? []).map((example) => example.command),
   ].join("\n");
   requireMatch(pullExamples, /\bpull\s+main\b/i);
-  requireMatch(pushExamples, /\bpush(?:\s+--target)?\s+review\b/i);
+  requireMatch(pushExamples, /\bpush(?:\s+-t)?\s+review\b/i);
 });
 
 test("documents the revised bound stream remote lifecycle", () => {
@@ -81,7 +81,7 @@ test("documents the revised bound stream remote lifecycle", () => {
   const syncText = surfaceText(sync);
   const sidequestText = surfaceText(sidequest);
 
-  assert.ok(push.input.flags.some((flag) => flag.name === "--target"), "push target, target-contained, bound sync, and ordinary sync guidance");
+  assert.ok(push.input.flags.some((flag) => flag.name === "-t"), "push target, target-contained, bound sync, and ordinary sync guidance");
   requireMatch(pushText, /\bexplicit(?:ly)?\b[\s\S]{0,120}\btarget\b|\btarget\b[\s\S]{0,120}\bexplicit(?:ly)?\b/i);
   requireMatch(pushText, /\b(?:repo[- ]default|repository[- ]default)\b/i);
   requireMatch(pushText, /\bprovenance\b/i);
@@ -97,7 +97,7 @@ test("documents the revised bound stream remote lifecycle", () => {
   requireMatch(syncText, /\bany\s+worktree\b/i);
   requireMatch(syncText, /\bstored\b[\s\S]{0,120}\bbranch\b[\s\S]{0,120}\bremote\b/i);
   requireMatch(syncText, /\bconflicts?\b[\s\S]{0,120}\bcontinue\b[\s\S]{0,120}\bpublish\w*\b/i);
-  assert.deepEqual(sync.examples, ["sync", "sync -n", "sync --no-hooks"], "sync schema examples stay executable");
+  assert.deepEqual(sync.examples, ["sync", "sync -n", "sync -k"], "sync schema examples stay executable");
 
   requireMatch(sidequestText, /\bordinary\b/i);
   requireMatch(sidequestText, /\bsd\s+pull\b/i);

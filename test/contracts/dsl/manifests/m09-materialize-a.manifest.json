@@ -36,7 +36,7 @@
           "source": {
             "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
             "line": 28,
-            "evidence": "r.runSd([\"sidequest\", \"start\", \"feat\", \"--root\", root])"
+            "evidence": "r.runSd([\"sidequest\", \"start\", \"feat\", \"-r\", root])"
           },
           "fixtureId": "real-sd-repo",
           "parameters": [

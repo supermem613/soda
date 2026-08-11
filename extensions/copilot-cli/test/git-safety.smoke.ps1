@@ -107,7 +107,7 @@ $expectDenied = @($cases | Where-Object { $_.expect -eq 'deny' } | ForEach-Objec
 foreach ($k in $keys) {
     if ($expectDenied -notcontains $k) {
         Write-Host "FAIL: unexpected deny for $k"; $fail++
-    } elseif ($map.$k -notmatch 'sd dev git-interlock disable --reason') {
+    } elseif ($map.$k -notmatch 'sd dev git-interlock disable -d') {
         Write-Host "FAIL: $k reason missing bypass hint: $($map.$k)"; $fail++
     }
 }

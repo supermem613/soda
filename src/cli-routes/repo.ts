@@ -2,10 +2,10 @@
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import { Option, type Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
+import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
 function createNoHooksOption(): Option {
-  const option = new Option("--no-hooks", "skip lifecycle hooks for this command");
+  const option = new Option("-k", "skip lifecycle hooks for this command");
   option.negate = false;
   option.defaultValue = false;
   option.attributeName = () => "noHooks";
@@ -54,7 +54,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-r <remote>", "remote to reconcile against (default: 'origin')")
     .option("-n", "preview without applying")
     .option("-f", "force overwrite of local changes")
-    .option("--fetch-only", "fetch remote-tracking refs only; leave HEAD and the working tree unchanged")
+    .addOption(createRouteOption("-e", "fetch remote-tracking refs only; leave HEAD and the working tree unchanged", "fetchOnly"))
     .addOption(createNoHooksOption())
     .action(lazyAction(async () => {
       const { registerPull } = await import("../commands/pull.js");
@@ -66,7 +66,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Publish the current branch, or publish/bind the current stream to a remote branch")
     .option("-r <remote>", "remote to publish to (default: 'origin')")
     .option("-n", "preview without pushing")
-    .option("--target <branch>", "explicit integration target branch for a named stream")
+    .addOption(createRouteOption("-t <branch>", "explicit integration target branch for a named stream", "target"))
     .action(lazyAction(async () => {
       const { registerPush } = await import("../commands/push.js");
       return registerPush(globals) as CommandAction;
@@ -106,30 +106,51 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
       return registerRewind(globals) as CommandAction;
     }));
 
-  program
+  const mergeCmd = program
     .command("merge [stream]")
-    .description("Merge a local stream into the current stream, or --abort / --continue an in-flight merge")
+    .description("Merge a local stream into the current stream, or abort / continue an in-flight merge")
     .option("-f", "force the merge even with opened files")
-    .option("--abort", "abort an in-flight merge and restore the pre-merge state")
-    .option("--continue", "finalize an in-flight merge once its conflicts are resolved")
     .action(lazyAction(async () => {
       const { registerMerge } = await import("../commands/merge.js");
       return registerMerge(globals) as CommandAction;
     }));
+  mergeCmd
+    .command("abort")
+    .description("Abort an in-flight merge and restore the pre-merge state")
+    .action(lazyAction(async () => {
+      const { registerMerge } = await import("../commands/merge.js");
+      const command = registerMerge(globals);
+      return () => command(undefined, { abort: true });
+    }));
+  mergeCmd
+    .command("continue")
+    .description("Finalize an in-flight merge once its conflicts are resolved")
+    .action(lazyAction(async () => {
+      const { registerMerge } = await import("../commands/merge.js");
+      const command = registerMerge(globals);
+      return () => command(undefined, { continue: true });
+    }));
 
-  program
+  const streamCmd = program
     .command("stream [name]")
-    .description("List streams, create/switch/delete a named stream, or compact unpushed history on the current stream")
-    .option("-d", "delete the named stream")
-    .option("-c, --compact", "collapse unpushed commits on the current stream onto a verified base tip")
-    .option("-n", "with -c/--compact: preview without rewriting")
-    .option("--reason <text>", "with -c/--compact: required reason recorded in the replacement commit")
-    .option("--base <rev>", "with -c/--compact: tip to collapse onto (default: upstream / lastPushedTip)")
-    .option("--threshold <bytes>", "with -c/--compact: oversized blob scan threshold in bytes")
+    .description("List streams, create/switch a named stream, or compact unpushed history on the current stream")
+    .option("-c", "collapse unpushed commits on the current stream onto a verified base tip")
+    .option("-n", "with -c: preview without rewriting")
+    .addOption(createRouteOption("-d <text>", "with -c: required reason recorded in the replacement commit", "reason"))
+    .addOption(createRouteOption("-b <rev>", "with -c: tip to collapse onto (default: upstream / lastPushedTip)", "base"))
+    .addOption(createRouteOption("-t <bytes>", "with -c: oversized blob scan threshold in bytes", "threshold"))
     .addOption(createNoHooksOption())
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       return registerStream(globals) as CommandAction;
+    }));
+  streamCmd
+    .command("delete <name>")
+    .description("Delete the named stream")
+    .action(lazyAction(async () => {
+      const { registerStream } = await import("../commands/stream.js");
+      const command = registerStream(globals);
+      return ((name: string) => command(name, { delete: true })) as CommandAction;
     }));
 
   return program;

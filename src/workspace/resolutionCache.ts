@@ -5,7 +5,7 @@ import type { ResolutionCache, ResolutionCacheEntry, ChunkResolutionEntry } from
 
 // The on-disk schema version this soda writes for resolution-cache.json. v2 is
 // the namespaced-key shape (`file:<hash>`, later `chunk:<sig>`); v1 used bare
-// `<hash>` keys. Normal reads only accept v2; `sd doctor --fix` owns v1 key
+// `<hash>` keys. Normal reads only accept v2; `sd doctor fix` owns v1 key
 // migration so old and new key spaces do not coexist silently.
 const RESOLUTION_CACHE_VERSION = 2 as const;
 
@@ -19,7 +19,7 @@ function emptyCache(): ResolutionCache {
  * merge-transaction.json this is lock-free by contract: every caller (recordMerge
  * auto-apply, applyResolution record) already holds the WORKSPACE lock, so taking
  * it here would re-enter and deadlock. A legacy v1 store fails loudly and points
- * at `sd doctor --fix`.
+ * at `sd doctor fix`.
  */
 export function readResolutionCache(workspaceDir: string): ResolutionCache {
   assertCurrentPersistentStoreById("workspace-resolution-cache", { workspaceDir });
@@ -62,7 +62,7 @@ export function lookupInCache(cache: ResolutionCache, tripleHash: string | undef
  * Look up the durable whole-file resolution for a triple. Returns null for an
  * absent key or an absent/empty tripleHash, so a caller can safely query a v1
  * conflict record that predates content addressing. Reads the namespaced
- * `file:<hash>` key; `sd doctor --fix` migrates legacy bare-hash keys first.
+ * `file:<hash>` key; `sd doctor fix` migrates legacy bare-hash keys first.
  */
 export function lookupResolution(workspaceDir: string, tripleHash: string | undefined | null): ResolutionCacheEntry | null {
   return lookupInCache(readResolutionCache(workspaceDir), tripleHash);

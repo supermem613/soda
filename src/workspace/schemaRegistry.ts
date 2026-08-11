@@ -242,7 +242,7 @@ export function assertRegisteredPersistentWriteTarget(
   if (!descriptor) {
     throw new SodaError({
       sdMessage: `persistent state registry rejected unregistered durable store: ${candidatePath}.`,
-      hint: "Register the store with an explicit policy before writing durable soda state, then run `sd doctor --fix` if existing state needs repair.",
+      hint: "Register the store with an explicit policy before writing durable soda state, then run `sd doctor fix` if existing state needs repair.",
     });
   }
   return descriptor;
@@ -264,9 +264,9 @@ export function assertCurrentPersistentStore(
   }
   if (inspection.status === "legacy" || inspection.status === "mixed") {
     const hint = descriptor.doctorAction === "migrate"
-      ? `Run \`sd doctor --fix\` to migrate ${descriptor.title.toLowerCase()} before running other commands.`
+      ? `Run \`sd doctor fix\` to migrate ${descriptor.title.toLowerCase()} before running other commands.`
       : descriptor.doctorAction === "repair"
-        ? `Run \`sd doctor --fix\` to repair ${descriptor.title.toLowerCase()} before running other commands.`
+        ? `Run \`sd doctor fix\` to repair ${descriptor.title.toLowerCase()} before running other commands.`
         : `Repair or recreate ${descriptor.title.toLowerCase()} before running other commands.`;
     throw new SodaError({
       sdMessage: `soda: ${descriptor.title} uses legacy schema state${inspection.detectedVersion === null ? "" : ` version ${inspection.detectedVersion}`}.`,

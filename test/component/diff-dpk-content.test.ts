@@ -74,7 +74,7 @@ describe("diff dpk content", () => {
     }
   });
 
-  it("sd diff --from-dpk reconstructs a pack from outside any soda repo", async () => {
+  it("sd diff -p reconstructs a pack from outside any soda repo", async () => {
     const r = new TestRepo({ seed: [["a.txt", "line1\nline2\nline3\n", "init"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "line1\nCHANGED\nline3\n" });
@@ -84,12 +84,12 @@ describe("diff dpk content", () => {
       assert.equal(pack.status, 0, pack.stderr || pack.stdout);
 
       // r.home is a bare temp dir with no soda workspace. A .dpk is a portable
-      // artifact, so --from-dpk must reconstruct it without an initialized repo.
-      const view = await r.runCliHarness(["diff", "--from-dpk", packPath], {
+      // artifact, so -p must reconstruct it without an initialized repo.
+      const view = await r.runCliHarness(["diff", "-p", packPath], {
         cwd: r.home,
         skipJournalContract: true,
       });
-      assert.equal(view.status, 0, `sd diff --from-dpk should succeed with no repo: ${view.stderr || view.stdout}`);
+      assert.equal(view.status, 0, `sd diff -p should succeed with no repo: ${view.stderr || view.stdout}`);
       const records = (JSON.parse(view.stdout).data as DiffRecord[]);
       const file = records.find((rec) => rec.kind === "file" && rec.path === "a.txt");
       assert.ok(file, "a.txt file record reconstructed with no repo binding");

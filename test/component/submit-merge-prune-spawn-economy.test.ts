@@ -76,10 +76,10 @@ describe("merge finalize batches its pending-prune reads", () => {
       const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
       assert.equal(conflicts.data.length, 1, "conf.txt is the single conflicting path");
       assert.equal(conflicts.data[0].path, "conf.txt");
-      const resolved = await r.runSdRaw(["resolve", "conf.txt", "--incoming"]);
+      const resolved = await r.runSdRaw(["resolve", "conf.txt", "-i"]);
       assert.equal(resolved.status, 0, resolved.stderr || resolved.stdout);
 
-      const finalize = await r.runSdRaw(["submit", "-d", "finalize merge", "--perf"]);
+      const finalize = await r.runSdRaw(["submit", "-d", "finalize merge", "-z"]);
       assert.equal(finalize.status, 0, finalize.stderr || finalize.stdout);
       const payload = JSON.parse(finalize.stdout) as { ok: boolean; command: string };
       assert.equal(payload.ok, true);

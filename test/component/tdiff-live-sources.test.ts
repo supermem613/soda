@@ -10,7 +10,7 @@ test("sd tdiff renders working tree, commit, stream, and history sources", async
     for (const { args, history } of [
       { args: ["tdiff"], history: false },
       { args: ["tdiff", "-c", "HEAD"], history: false },
-      { args: ["tdiff", "--stream", "."], history: false },
+      { args: ["tdiff", "-s", "."], history: false },
       { args: ["tdiff", "...", "-m", "1"], history: true },
     ]) {
       const result = await repo.runCliHarness(args, { skipJournalContract: true });

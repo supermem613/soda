@@ -61,7 +61,7 @@ describe("case-fold collision: status + doctor + revert on one fixture", () => {
       assert.equal(collision.hint, "sd revert dir/readme.md -f");
       assert.equal(status.summary.clean, false);
 
-      // BOUNDARY: doctor flags read-only and never auto-resolves under --fix.
+      // BOUNDARY: doctor flags read-only and never auto-resolves under fix.
       const report = await r.runSd(["doctor"]);
       const rec = caseCollisionRecord(report.stdout);
       assert.ok(rec, `doctor must flag collision: ${report.stdout}`);
@@ -69,11 +69,11 @@ describe("case-fold collision: status + doctor + revert on one fixture", () => {
       assert.ok(rec?.hint?.includes("sd revert dir/readme.md -f"), `hint missing: ${JSON.stringify(rec)}`);
       assert.notEqual(r.porcelain("dir/readme.md"), "", "doctor must not mutate worktree");
 
-      const fix = await r.runSd(["doctor", "--fix"]);
+      const fix = await r.runSd(["doctor", "fix"]);
       const fixed = caseCollisionRecord(fix.stdout);
-      assert.ok(fixed, `doctor --fix must still flag: ${fix.stdout}`);
+      assert.ok(fixed, `doctor fix must still flag: ${fix.stdout}`);
       assert.equal(fixed?.ok, false);
-      assert.equal(headSha(r), before, "doctor --fix must not rewrite HEAD");
+      assert.equal(headSha(r), before, "doctor fix must not rewrite HEAD");
 
       // BOUNDARY: bare and bulk revert refuse; only -f rewrites HEAD.
       const bare = await r.runSd(["revert", "dir/readme.md"]);

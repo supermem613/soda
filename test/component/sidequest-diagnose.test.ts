@@ -10,7 +10,7 @@ describe("sd sidequest diagnose", () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-diagnose-"));
     try {
-      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
 
       const diagnose = await repo.runSd(["sidequest", "diagnose", "feat"]);
@@ -47,7 +47,7 @@ describe("sd sidequest diagnose", () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-recover-"));
     try {
-      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
       const sqPath = JSON.parse(start.stdout).data[0].path as string;
       const original = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
@@ -59,7 +59,7 @@ describe("sd sidequest diagnose", () => {
       const moved = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
       assert.notEqual(moved, original);
 
-      const recovered = await repo.runSd(["sidequest", "recover", "feat", "--to", original]);
+      const recovered = await repo.runSd(["sidequest", "recover", "feat", "-t", original]);
       assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
 
       const diagnosed = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0] as { streamTip: string; tipHistory: Array<{ op: string }> };
@@ -76,7 +76,7 @@ describe("sd sidequest diagnose", () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-recover-dirty-"));
     try {
-      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
       const sqPath = JSON.parse(start.stdout).data[0].path as string;
       const original = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
@@ -84,7 +84,7 @@ describe("sd sidequest diagnose", () => {
       const dirtyPath = path.join(sqPath, "dirty.txt");
       fs.writeFileSync(dirtyPath, "dirty\n");
 
-      const recovered = await repo.runSd(["sidequest", "recover", "feat", "--to", original]);
+      const recovered = await repo.runSd(["sidequest", "recover", "feat", "-t", original]);
       assert.notEqual(recovered.status, 0, recovered.stderr || recovered.stdout);
       const err = JSON.parse(recovered.stdout);
       assert.match(err.error, /sidequest feat has uncommitted changes\./);
@@ -101,7 +101,7 @@ describe("sd sidequest diagnose", () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "seed"]] });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-stale-"));
     try {
-      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
       const registryPath = path.join(repo.home, ".sd", "sidequests.json");
       const registry = JSON.parse(fs.readFileSync(registryPath, "utf8"));

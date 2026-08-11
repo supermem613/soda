@@ -43,20 +43,4 @@ describe("status summary mode", () => {
     }
   });
 
-  it("treats --summary the same as -s", async () => {
-    const r = new TestRepo({ seed: [["base.txt", "base\n", "seed base"]] });
-    try {
-      r.writeFile("base.txt", "base edited\n");
-      r.writeFile("notes.txt", "draft\n");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
-
-      const short = await r.runSdRaw(["status", "-s"]);
-      const long = await r.runSdRaw(["status", "--summary"]);
-      assert.equal(short.status, 0);
-      assert.equal(long.status, 0);
-      assert.deepEqual(JSON.parse(long.stdout).data, JSON.parse(short.stdout).data);
-    } finally {
-      r.destroy();
-    }
-  });
 });

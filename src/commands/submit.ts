@@ -148,7 +148,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     if (lockedSubmitBlocked) {
       throw new SodaError({
         sdMessage: `soda: changelist ${cl} is blocked from submitting.`,
-        hint: `Run 'sd change --allow-submit ${cl}' to unmark submit blocking for this changelist.`,
+        hint: `Run 'sd change -a ${cl}' to unmark submit blocking for this changelist.`,
       });
     }
 
@@ -161,7 +161,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     if (isNotSubmittable) {
       throw new SodaError({
         sdMessage: `soda: changelist ${cl} is marked not submittable.`,
-        hint: `Run 'sd change --allow-submit ${cl}' to allow submit for this changelist.`,
+        hint: `Run 'sd change -a ${cl}' to allow submit for this changelist.`,
       });
     }
 
@@ -711,7 +711,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
       throw new SodaError({
         sdMessage: `soda: cannot submit; ${carried.length} unresolved conflict(s) in the pending merge: ${paths}.`,
         hint:
-          `Resolve each with 'sd resolve <file> --accept <ref>' (or edit it and run 'sd resolve <file>'), ` +
+          `Resolve each with 'sd resolve <file> -a <ref>' (or edit it and run 'sd resolve <file>'), ` +
           `then submit. 'sd conflicts' lists every unresolved path.`,
       });
     }

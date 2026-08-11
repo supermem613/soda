@@ -124,12 +124,12 @@ test("operations coordinator > a dirty repository with no default-changelist con
   };
 
   const dirtyNonDefault = await run(0);
-  assert.deepEqual(dirtyNonDefault.calls, [["status", "--summary"], ["sync"]]);
+  assert.deepEqual(dirtyNonDefault.calls, [["status", "-s"], ["sync"]]);
   assert.equal(dirtyNonDefault.result.wouldRun.includes("submit"), false);
 
   const defaultContent = await run(2);
   assert.deepEqual(defaultContent.calls, [
-    ["status", "--summary"],
+    ["status", "-s"],
     ["submit", "-d", "dogfood checkpoint"],
     ["sync"],
   ]);

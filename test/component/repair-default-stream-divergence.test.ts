@@ -161,7 +161,7 @@ describe("default-stream divergence repair", () => {
       assert.equal(upToDateRecord.status, "up-to-date");
       assert.equal(upToDateRecord.pushed, false);
 
-      const upToDatePublish = await repo.runSdRaw(["repair", "--publish"]);
+      const upToDatePublish = await repo.runSdRaw(["repair", "-p"]);
       assert.equal(upToDatePublish.status, 0, upToDatePublish.stderr || upToDatePublish.stdout);
       const upToDatePublishRecord = (JSON.parse(upToDatePublish.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
       assert.equal(upToDatePublishRecord.status, "up-to-date");
@@ -179,7 +179,7 @@ describe("default-stream divergence repair", () => {
       assert.equal(aheadRecord.pushed, false);
       assert.equal(remoteBranchSha(repo, remote, "main"), localTip);
 
-      const aheadPublish = await repo.runSdRaw(["repair", "--publish"]);
+      const aheadPublish = await repo.runSdRaw(["repair", "-p"]);
       assert.equal(aheadPublish.status, 0, aheadPublish.stderr || aheadPublish.stdout);
       const aheadPublishRecord = (JSON.parse(aheadPublish.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
       assert.equal(aheadPublishRecord.status, "ahead");
@@ -205,7 +205,7 @@ describe("default-stream divergence repair", () => {
       assert.equal(fastForwardRecord.worktreeUpdated, true);
       assert.equal(repo.runGit(["rev-parse", "HEAD"]).stdout.trim(), remoteTip);
 
-      const publishRepair = await repo.runSdRaw(["repair", "--publish"]);
+      const publishRepair = await repo.runSdRaw(["repair", "-p"]);
       assert.equal(publishRepair.status, 0, publishRepair.stderr || publishRepair.stdout);
       const publishRecord = (JSON.parse(publishRepair.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
       assert.equal(publishRecord.status, "up-to-date");
@@ -223,7 +223,7 @@ describe("default-stream divergence repair", () => {
     try {
       const { localTip, remoteTip } = await makeBoundDefaultDivergence(repo, tmp);
 
-      const preview = await repo.runSdRaw(["repair", "--preview"]);
+      const preview = await repo.runSdRaw(["repair", "-n"]);
       assert.equal(preview.status, 0, preview.stderr || preview.stdout);
       const previewRecord = (JSON.parse(preview.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
       assert.equal(previewRecord.status, "preview");
@@ -260,7 +260,7 @@ describe("default-stream divergence repair", () => {
       const transactionId = String(executeRecord.transactionId ?? "");
       assert.ok(transactionId.length > 0, "repair should surface a durable transaction id");
 
-      const journal = await repo.runSdRaw(["journal", "--command", "repair", "--limit", "1"]);
+      const journal = await repo.runSdRaw(["journal", "-c", "repair", "-m", "1"]);
       assert.equal(journal.status, 0, journal.stderr || journal.stdout);
       const operation = (JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: Record<string, unknown> }> } }).data.operations[0]!;
       assert.equal(operation.detail?.status, "conflicted");
@@ -268,7 +268,7 @@ describe("default-stream divergence repair", () => {
       assert.equal(operation.detail?.transactionId, transactionId);
       assert.deepEqual(asArray(operation.detail?.conflictPath as string | string[] | undefined), ["conf.txt"]);
 
-      const resolved = await repo.runSdRaw(["resolve", "conf.txt", "--accept", "origin/main"]);
+      const resolved = await repo.runSdRaw(["resolve", "conf.txt", "-a", "origin/main"]);
       assert.equal(resolved.status, 0, resolved.stderr || resolved.stdout);
 
       const cont = await repo.runSdRaw(["continue"]);
@@ -298,7 +298,7 @@ describe("default-stream divergence repair", () => {
       assert.match(marker, /LOCAL/);
       assert.match(marker, /REMOTE/);
 
-      const resolved = await repo.runSdRaw(["resolve", "conf.txt", "--accept", "origin/main"]);
+      const resolved = await repo.runSdRaw(["resolve", "conf.txt", "-a", "origin/main"]);
       assert.equal(resolved.status, 0, resolved.stderr || resolved.stdout);
 
       const cont = await repo.runSdRaw(["continue"]);
@@ -345,19 +345,19 @@ describe("default-stream divergence repair", () => {
     }
   });
 
-  it("publishes the repair when --publish is requested", async () => {
+  it("publishes the repair when -p is requested", async () => {
     const repo = new TestRepo({ seed: [["conf.txt", "orig\n", "seed"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-repair-publish-")));
     try {
       const { localTip, remoteTip, remote, up } = await makeBoundDefaultDivergence(repo, tmp);
-      const execute = await repo.runSdRaw(["repair", "--publish"]);
+      const execute = await repo.runSdRaw(["repair", "-p"]);
       assert.equal(execute.status, 0, execute.stderr || execute.stdout);
       const executeRecord = (JSON.parse(execute.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
       assert.equal(executeRecord.status, "conflicted");
       assert.equal(executeRecord.current, localTip);
       assert.equal(executeRecord.incoming, remoteTip);
 
-      const resolved = await repo.runSdRaw(["resolve", "conf.txt", "--accept", "origin/main"]);
+      const resolved = await repo.runSdRaw(["resolve", "conf.txt", "-a", "origin/main"]);
       if (resolved.status !== 0) {
         console.error("resolve output", JSON.stringify(resolved));
       }

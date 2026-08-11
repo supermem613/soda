@@ -87,20 +87,20 @@ describe("journal read verbs", () => {
       assert.equal(detailEnvelope.command, "journal");
       assert.equal(detailEnvelope.data.operation?.eventId, begin!.eventId);
 
-      const filtered = await repo.runSd(["journal", "--command", "change", "--status", "ok"]);
+      const filtered = await repo.runSd(["journal", "-c", "change", "-t", "ok"]);
       assert.equal(filtered.status, 0, filtered.stderr || filtered.stdout);
       const filteredEnvelope = parseEnvelope(filtered.stdout);
       assert.ok(filteredEnvelope.data.operations?.some((record) => record.eventId === begin!.eventId));
 
       const archive = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "soda-journal-")), "journal.zip");
-      const exported = await repo.runSd(["journal", "export", "--output", archive]);
+      const exported = await repo.runSd(["journal", "export", "-o", archive]);
       assert.equal(exported.status, 0, exported.stderr || exported.stdout);
       const exportEnvelope = parseEnvelope(exported.stdout);
       assert.equal(exportEnvelope.data.file, archive);
       assert.ok((exportEnvelope.data.entries ?? 0) > 0, "export wrote at least one entry");
       assert.ok((exportEnvelope.data.records ?? 0) > 0, "export recorded at least one record");
 
-      const imported = await repo.runSd(["journal", "import", "--from", archive]);
+      const imported = await repo.runSd(["journal", "import", "-i", archive]);
       assert.equal(imported.status, 0, imported.stderr || imported.stdout);
       const importEnvelope = parseEnvelope(imported.stdout);
       assert.ok(importEnvelope.data.importedDir, "import reports diagnostic directory");
@@ -138,7 +138,7 @@ describe("journal read verbs", () => {
         ],
       }, captureHost.host);
 
-      const list = await repo.runSd(["journal", "--command", "pull", "--limit", "1"]);
+      const list = await repo.runSd(["journal", "-c", "pull", "-m", "1"]);
       assert.equal(list.status, 0, list.stderr || list.stdout);
       const listEnvelope = parseEnvelope(list.stdout);
       assert.equal(listEnvelope.ok, true);

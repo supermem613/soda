@@ -40,12 +40,12 @@ describe("sd vdiff ... alias resolution", () => {
     assert.doesNotThrow(() => assertHistoryDepthAliasOnly(false, {}));
   });
 
-  it("rejects --html combined with the ... alias with a clear live-serve error", () => {
+  it("rejects -o combined with the ... alias with a clear live-serve error", () => {
     assert.throws(
       () => resolveVdiffEllipsisAlias("...", { html: "out.html" }),
       (err: unknown) => {
-        assert.ok(err instanceof SodaError, "expected a SodaError for the --html guard");
-        assert.match(String((err as SodaError).message), /--html/);
+        assert.ok(err instanceof SodaError, "expected a SodaError for the -o guard");
+        assert.match(String((err as SodaError).message), /-o/);
         return true;
       },
     );

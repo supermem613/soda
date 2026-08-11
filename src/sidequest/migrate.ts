@@ -87,7 +87,7 @@ export async function migrateRepoSidequests(repoRoot: string, workspaceDir: stri
   // identity, the value `sd sidequest` matches on. A legacy per-repo entry
   // predates that field, so mint or read it here and stamp each folded entry;
   // otherwise the migrated sidequest would be invisible to resolution until a
-  // later `sd doctor --fix`.
+  // later `sd doctor fix`.
   const identity = String(ensureRepoIdentity(mainRepoRoot));
   const existing = readGlobalSidequests(homeDir).sidequests;
 

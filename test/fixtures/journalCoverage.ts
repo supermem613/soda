@@ -33,7 +33,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["materialize", ["materialize", "README.md"]],
   ["merge", ["merge"]],
   ["recovery", ["recovery", "scan"]],
-  ["repair", ["repair", "--preview"]],
+  ["repair", ["repair", "-n"]],
   ["report", ["report", "create"]],
   ["pack", ["pack", "default"]],
   ["print", ["print", "nonexistent"]],
@@ -52,5 +52,5 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["redo", ["redo", "missing-event"]],
   ["sync", ["sync", "-n"]],
   ["tdiff", ["tdiff"]],
-  ["vdiff", ["vdiff", "--html", "vdiff-coverage.html"]],
+  ["vdiff", ["vdiff", "-o", "vdiff-coverage.html"]],
 ]);

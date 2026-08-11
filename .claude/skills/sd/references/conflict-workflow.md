@@ -4,8 +4,8 @@ Use the same conflict path for sidequests, stream merges, pull, and sync:
 
 ```text
 operation
-sd conflicts --chunks
-sd resolve <path> [--chunk <id>] --current|--incoming|--base
+sd conflicts -c
+sd resolve <path> [-c <id>] -u|-i|-b
 sd continue
 ```
 
@@ -19,10 +19,10 @@ explicitly isolate the failures first, then rerun the smallest relevant test
 command before finishing.
 
 ```text
-sd sidequest finish <name> --dry-run
+sd sidequest finish <name> -n
 sd sidequest refresh <name>
-sd conflicts --chunks
-sd resolve <path> [--chunk <id>] --current|--incoming|--base
+sd conflicts -c
+sd resolve <path> [-c <id>] -u|-i|-b
 sd continue
 sd sidequest finish <name>
 ```
@@ -34,7 +34,7 @@ sd sidequest finish <name>
 Before you run the real finish command, preview the fold-back with:
 
 ```text
-sd sidequest finish <name> --dry-run
+sd sidequest finish <name> -n
 ```
 
 That preview exposes the stream preview commands for the sidequest. After a successful finish, inspect the resulting merge commit with `sd sidequest inspect <mergeCommit>` or review it with `sd diff -c <mergeCommit>` / `sd vdiff -c <mergeCommit>`. Use `sd sidequest history` to list recently finished sidequests from the finish receipts' commit trailers. The merge commit in the finish receipt is the single source of truth after finish.
@@ -52,8 +52,8 @@ Conflict sides use stable role names:
 Prefer role flags over positional names:
 
 ```text
-sd resolve src/file.ts --current
-sd resolve src/file.ts --chunk <id> --incoming
+sd resolve src/file.ts -u
+sd resolve src/file.ts -c <id> -i
 ```
 
 Only `current`, `incoming`, and `base` are resolvable roles.

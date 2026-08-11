@@ -27,7 +27,7 @@ describe("status phantom OID classification", { timeout: 900_000 }, () => {
   it("uses one read-only hash-object batch and no full diff for ordinary edits", async () => {
     const result = await harness!.runStatus({
       heapMb: 256,
-      args: ["-s", "--perf"],
+      args: ["-s", "-z"],
       collectOutput: true,
     });
     assert.equal(result.status, 0, result.stderr || result.stdout);

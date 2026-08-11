@@ -69,7 +69,7 @@ describe("sd pack / inspect and verify", () => {
       const pendingBeforePreview = r.readPending();
       r.writeFile("unrelated.txt", "drift\n");
 
-      const inspect = await r.runSd(["pack", "--inspect", dpk]);
+      const inspect = await r.runSd(["pack", "-i", dpk]);
       assert.equal(inspect.status, 0, inspect.stderr || inspect.stdout);
       const inspectText = `${inspect.stdout}\n${inspect.stderr}`.toLowerCase();
       assert.ok(inspectText.includes("manifest") || inspectText.includes("identity") || inspectText.includes("package"), "inspect output should identify the package manifest");
@@ -77,7 +77,7 @@ describe("sd pack / inspect and verify", () => {
       assert.match(inspectText, /edit|add|delete/, "inspect output should include the file action");
       assert.match(inspectText, /byte|size|length|count/, "inspect output should include byte count or equivalent metadata");
 
-      const verify = await r.runSd(["pack", "--verify", dpk]);
+      const verify = await r.runSd(["pack", "-v", dpk]);
       assert.equal(verify.status, 0, verify.stderr || verify.stdout);
       const verifyText = `${verify.stdout}\n${verify.stderr}`.toLowerCase();
       assert.match(verifyText, /\bvalid\b/, "verify output should report the archive as valid");
@@ -105,7 +105,7 @@ describe("sd pack / inspect and verify", () => {
           .map(([name, data]) => ({ name, data })),
       ]);
 
-      const verify = await r.runSd(["pack", "--verify", corruptPath]);
+      const verify = await r.runSd(["pack", "-v", corruptPath]);
       assert.notEqual(verify.status, 0, verify.stdout);
       assert.match(json(verify).error ?? "", /missing diff payload/i);
     } finally {

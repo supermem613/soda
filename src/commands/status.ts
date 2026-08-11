@@ -91,7 +91,7 @@ export function registerStatus(globals: SdGlobalOpts) {
 }
 
 /**
- * Wrap a status stage in a perf span so `sd status --perf` (or the repo perf
+ * Wrap a status stage in a perf span so `sd status -z` (or the repo perf
  * toggle) records where wall time goes. When perf capture is off getActivePerf
  * returns undefined and this is a straight pass-through with no measurable cost,
  * so the instrumentation is safe to keep on the hot path permanently.
@@ -571,8 +571,8 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
   const finished = Boolean(mergeCommit);
   const mainRepo = statusMainRepo(entry.repoRoot ? path.resolve(entry.repoRoot) : repoRoot);
   const reclaimHint = finished
-    ? `This sidequest was finished and folded as ${mergeCommit}; its worktree is now an orphaned husk. Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim it with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor --fix'.`
-    : "This sidequest was abandoned; its worktree is now an orphaned husk. Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim it with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor --fix'.";
+    ? `This sidequest was finished and folded as ${mergeCommit}; its worktree is now an orphaned husk. Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim it with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor fix'.`
+    : "This sidequest was abandoned; its worktree is now an orphaned husk. Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim it with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor fix'.";
 
   // A terminal husk carries its full sidequest state and nothing that pretends the
   // worktree is a live line of work. `terminal`/`sidequestState` are the
@@ -630,7 +630,7 @@ function attachOrphanedSidequestSummary(summaryView: Record<string, unknown>, re
     sidequestState: "orphaned",
     sidequestName: sidequest.name ?? "",
     ...(mergeCommit ? { mergeCommit, mergedCommit: mergeCommit } : {}),
-    reclaimHint: "Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim this orphaned sidequest with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor --fix'.",
+    reclaimHint: "Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim this orphaned sidequest with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor fix'.",
   });
 }
 

@@ -40,7 +40,7 @@ describe("sd revert undo capture scope", () => {
       await repo.open("edit", ["a.txt"], { content: "A\n" });
       await repo.open("edit", ["b.txt"], { content: "B\n" });
 
-      const result = await repo.runSdRaw(["revert", "a.txt", "--perf"]);
+      const result = await repo.runSdRaw(["revert", "a.txt", "-z"]);
       assert.equal(result.status, 0, result.stderr || result.stdout);
       assert.equal(repo.readFile("a.txt"), "a\n");
       assert.equal(repo.readFile("b.txt"), "B\n");

@@ -40,13 +40,13 @@ describe("label", () => {
   it("creates an annotated tag and deletes it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "init"]] });
     try {
-      const create = await r.runSd(["label", "-t", "release message", "release-2"]);
+      const create = await r.runSd(["label", "-d", "release message", "release-2"]);
       assert.equal(create.status, 0, create.stderr);
 
       const tagName = r.runGit(["tag", "--list", "release-2"]).stdout.trim();
       assert.equal(tagName, "release-2");
 
-      const deleteOut = await r.runSd(["label", "-o", "release-2"]);
+      const deleteOut = await r.runSd(["label", "delete", "release-2"]);
       assert.equal(deleteOut.status, 0, deleteOut.stderr);
 
       const envelope = parseJson(deleteOut.stdout);

@@ -27,7 +27,7 @@ describe("sd hooks integrate/status workflow", () => {
       const config = repo.runGit(["config", "--local", "core.hooksPath", priorHooksPath]);
       assert.equal(config.status, 0, `failed to seed core.hooksPath: ${combineOutput(config)}`);
 
-      const preview = await repo.runSd(["hooks", "integrate", "--preview"]);
+      const preview = await repo.runSd(["hooks", "integrate", "-n"]);
       assert.equal(preview.status, 0, combineOutput(preview));
       assert.match(combineOutput(preview), /current/i);
       assert.match(combineOutput(preview), /managed/i);
@@ -35,7 +35,7 @@ describe("sd hooks integrate/status workflow", () => {
 
       const managedHooksDir = path.join(repoWorkspaceDir(repo.cwd), "git-hooks").replace(/\\/g, "/");
 
-      const integrate = await repo.runSd(["hooks", "integrate", "--yes"]);
+      const integrate = await repo.runSd(["hooks", "integrate", "-y"]);
       assert.equal(integrate.status, 0, combineOutput(integrate));
       assert.equal(getLocalConfigValue(repo, "core.hooksPath"), managedHooksDir);
 
@@ -44,7 +44,7 @@ describe("sd hooks integrate/status workflow", () => {
       assert.match(combineOutput(status), /integrated/i);
       assert.match(combineOutput(status), /protected/i);
 
-      const rollback = await repo.runSd(["hooks", "integrate", "--rollback"]);
+      const rollback = await repo.runSd(["hooks", "integrate", "-r"]);
       assert.equal(rollback.status, 0, combineOutput(rollback));
       assert.equal(getLocalConfigValue(repo, "core.hooksPath"), priorHooksPath);
     } finally {

@@ -6,7 +6,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import { mutateStreams } from "../../src/workspace/streams.js";
 import { TestRepo } from "./harness.js";
 
-describe("sd merge --abort under autocrlf", () => {
+describe("sd merge abort under autocrlf", () => {
   it("restores merge-touched paths in the worktree's filter form", async () => {
     const repo = new TestRepo({ gitConfig: { "core.autocrlf": "true" } });
     try {
@@ -46,13 +46,13 @@ describe("sd merge --abort under autocrlf", () => {
 
       const merge = await repo.runSd(["merge", "feature-a"]);
       assert.equal(merge.status, 0, `merge must succeed: ${merge.stderr || merge.stdout}`);
-      const abort = await repo.runSd(["merge", "--abort"]);
-      assert.equal(abort.status, 0, `merge --abort must succeed: ${abort.stderr || abort.stdout}`);
+      const abort = await repo.runSd(["merge", "abort"]);
+      assert.equal(abort.status, 0, `merge abort must succeed: ${abort.stderr || abort.stdout}`);
 
       assert.equal(
         fs.readFileSync(repo.abs("conf.txt")).toString("utf8"),
         "orig\r\nkeep\r\n",
-        "merge --abort must restore paths in the worktree's filter form",
+        "merge abort must restore paths in the worktree's filter form",
       );
     } finally {
       repo.destroy();

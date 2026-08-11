@@ -36,15 +36,15 @@ import type { SdContext } from "../context.js";
  * are removed so the workspace reflects reality.
  */
 export function registerApply(globals: SdGlobalOpts) {
-  return async (file: string | undefined, cmdOpts: { f?: boolean; c?: string; dryRun?: boolean; explain?: boolean }) => {
+  return async (file: string | undefined, cmdOpts: { f?: boolean; c?: string; dryRun?: boolean; explain?: string }) => {
     const dryRun = cmdOpts.dryRun === true;
 
     const applyBody = async (ctx: SdContext) => {
-      if (cmdOpts.explain === true && cmdOpts.dryRun !== true) {
-        throw new SodaError({ sdMessage: "soda: --explain requires --dry-run." });
+      if (cmdOpts.explain !== undefined && cmdOpts.dryRun !== true) {
+        throw new SodaError({ sdMessage: "soda: -d <text> requires -n." });
       }
       if (!file) {
-        throw new SodaError({ sdMessage: "Usage: apply <file.dpk> [-f] [-c <cl>] [--dry-run] [--explain]" });
+        throw new SodaError({ sdMessage: "Usage: apply <file.dpk> [-f] [-c <cl>] [-n] [-d <text>]" });
       }
       const absPath = path.resolve(ctx.globals.workingDir ?? process.cwd(), file);
       if (!fs.existsSync(absPath)) {
@@ -85,7 +85,7 @@ export function registerApply(globals: SdGlobalOpts) {
         return new StructuredResult("apply", [
           {
             dryRun: true,
-            explain: cmdOpts.explain === true,
+            explain: cmdOpts.explain !== undefined,
             cl,
             changelist: cl,
             fileCount: plan.length,
@@ -94,7 +94,7 @@ export function registerApply(globals: SdGlobalOpts) {
               path: depotToRepoRel(step.depot),
               action: step.action,
               type: step.type,
-              reason: cmdOpts.explain === true
+              reason: cmdOpts.explain !== undefined
                 ? `planned ${step.action} ${depotToRepoRel(step.depot)} into ${cl}`
                 : undefined,
             })),

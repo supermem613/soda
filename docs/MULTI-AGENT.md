@@ -119,7 +119,7 @@ These hold across every multi-agent run. A design that breaks one is wrong.
    bound `sd sync` use the sidequest stream's bound remote. Sync runs against only
    the bound source branch, while a PR-backed worker may use the exact recorded PR
    target as a separate pull. A different branch or remote is rejected before fetch. Publishing
-   uses the bound push or the executable `sd push <branch> --target <target>`
+   uses the bound push or the executable `sd push <branch> -t <target>`
    command with recorded target provenance. Supplying `--target` records explicit
    provenance; omitting it records repository-default provenance. ✅ (enforced by
    the stream lock)
@@ -152,8 +152,8 @@ recorded review binding but not arbitrary remote selection:
 sd pull                                     # bound source/review branch
 sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
-sd conflicts --chunks                       # if branch divergence is reported
-sd resolve <path> --current                 # or --incoming / --base
+sd conflicts -c                       # if branch divergence is reported
+sd resolve <path> -u                 # or -i / -b
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
 ```
@@ -164,7 +164,7 @@ PR target; a different branch or remote is rejected before fetch. The pull
 preserves the review binding. Clean divergence finalizes locally without leaving
 transaction files opened; only conflicts require `sd continue`. Argumentless push
 publishes through it. A worker may
-also use `sd push <branch> --target <target>` for explicit target metadata;
+also use `sd push <branch> -t <target>` for explicit target metadata;
 supplying `--target` records explicit provenance, while an omitted target records
 repository-default provenance.
 A successful push marks the active sidequest `published`. `sd sidequest finish`
@@ -237,7 +237,7 @@ credential layer.
 ## Sidequest ownership and liveness
 
 Shipped behavior: each sidequest records an **`owner`** — a short id supplied at
-`sd sidequest start --owner <id>`. A driver can use it to group sidequests by
+`sd sidequest start -o <id>`. A driver can use it to group sidequests by
 worker, attempt, or run. soda stores and reports it; it never interprets it. This
 is written **once** at start (the registry is already written then), so it adds
 **no per-command writes**.
@@ -298,7 +298,7 @@ cd "$(sd sidequest path feat-parser | jq -r .data[0].path)"
 
 # Integrator folds them back ONE AT A TIME, refresh-first, from the origin.
 cd <origin-repo>
-sd sidequest finish feat-parser --dry-run   # preview + staleness
+sd sidequest finish feat-parser -n   # preview + staleness
 sd sidequest refresh feat-parser            # if origin moved; resolve inside if conflicted
 sd sidequest finish feat-parser             # 2-parent local merge, prunes the sidequest
 # ...repeat for feat-cli, feat-errors...
@@ -330,7 +330,7 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
   Under a very busy swarm, a caller can see bounded-retry failure instead of FIFO
   queueing. That is a driver backoff concern, not a repo-corruption risk.
 - ✅ **Shipped — sidequest owner:** a sidequest **`owner`** field is stored once at
-  `start --owner` and surfaced in `sd sidequest list` / `abandon --owner`; soda
+  `start -o` and surfaced in `sd sidequest list` / `abandon -o`; soda
   never interprets it.
 - ✅ **Shipped — derived liveness:** `sd sidequest list` derives `lastActivity` on
   read (stream tip time, journal-enriched); there is no heartbeat, timer, or
@@ -352,13 +352,13 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
 The multi-agent version-control layer is ready with the shipped sidequest
 ownership and liveness behavior:
 
-1. **Sidequest `owner`.** `sd sidequest start --owner <id>` stores it once on the
+1. **Sidequest `owner`.** `sd sidequest start -o <id>` stores it once on the
    sidequest entry and reports it from `sd sidequest list`; soda stores and reports
    the id but never interprets it.
 2. **Derived `lastActivity` in `sd sidequest list`.** A read-time projection from
    the sidequest stream tip's committer time, optionally enriched by the latest
    journal event `ts`. No new stored state, no heartbeat.
-3. **`--owner` scope on `sd sidequest list` / `abandon`.** So a driver can
+3. **`-o` scope on `sd sidequest list` / `abandon`.** So a driver can
    find and bulk-reclaim a dead agent's lines without introducing any soda timer
    or auto-expiry.
 

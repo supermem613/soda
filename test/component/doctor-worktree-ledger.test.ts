@@ -47,7 +47,7 @@ describe("doctor worktree ledger component tests", () => {
   it("reports orphaned worktree ledgers without mutating them", async () => {
     const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+      assert.equal((await repo.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
 
       const worktreesRoot = path.join(repo.workspaceRepoDir(), "worktrees");
       const emptyLedgerDir = path.join(worktreesRoot, "empty-orphan");
@@ -85,10 +85,10 @@ describe("doctor worktree ledger component tests", () => {
     }
   });
 
-  it("removes only empty orphan ledgers under --fix and leaves pending-bearing ledgers for manual repair", async () => {
+  it("removes only empty orphan ledgers under fix and leaves pending-bearing ledgers for manual repair", async () => {
     const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+      assert.equal((await repo.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
 
       const worktreesRoot = path.join(repo.workspaceRepoDir(), "worktrees");
       const emptyLedgerDir = path.join(worktreesRoot, "empty-orphan");
@@ -101,25 +101,25 @@ describe("doctor worktree ledger component tests", () => {
         "utf8",
       );
 
-      const fix = await repo.runSd(["doctor", "--fix"]);
+      const fix = await repo.runSd(["doctor", "fix"]);
       assert.equal(fix.status, 1, fix.stdout);
       const records = doctorData(fix.stdout);
       const fixRecords = records.filter((record) => record.name === "worktree-ledger" && record.recordType === "fix");
-      assert.equal(fixRecords.length, 2, "doctor --fix emits worktree-ledger fix records for both outcomes");
+      assert.equal(fixRecords.length, 2, "doctor fix emits worktree-ledger fix records for both outcomes");
 
       const removedRecord = fixRecords.find((record) => record.path === emptyLedgerDir);
-      assert.ok(removedRecord, "doctor --fix reports removal of the empty orphan ledger");
+      assert.ok(removedRecord, "doctor fix reports removal of the empty orphan ledger");
       assert.equal(removedRecord!.ok, true);
       assert.match(removedRecord!.detail.toLowerCase(), /remove|removed/i);
 
       const retainedRecord = fixRecords.find((record) => record.path === pendingLedgerDir);
-      assert.ok(retainedRecord, "doctor --fix reports retention of the pending-bearing orphan ledger");
+      assert.ok(retainedRecord, "doctor fix reports retention of the pending-bearing orphan ledger");
       assert.equal(retainedRecord!.ok, false);
       assert.match(retainedRecord!.detail.toLowerCase(), /retain|pending|manual/i);
 
-      assert.ok(!fs.existsSync(emptyLedgerDir), "doctor --fix removes the empty orphan ledger directory");
-      assert.ok(fs.existsSync(pendingLedgerDir), "doctor --fix retains the pending-bearing orphan ledger directory");
-      assert.ok(fs.existsSync(path.join(pendingLedgerDir, "pending.json")), "doctor --fix retains the pending-bearing ledger content");
+      assert.ok(!fs.existsSync(emptyLedgerDir), "doctor fix removes the empty orphan ledger directory");
+      assert.ok(fs.existsSync(pendingLedgerDir), "doctor fix retains the pending-bearing orphan ledger directory");
+      assert.ok(fs.existsSync(path.join(pendingLedgerDir, "pending.json")), "doctor fix retains the pending-bearing ledger content");
     } finally {
       repo.destroy();
     }
@@ -128,7 +128,7 @@ describe("doctor worktree ledger component tests", () => {
   it("reports a worktree-ledger record for a prunable Git worktree registration", async () => {
     const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+      assert.equal((await repo.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
 
       const worktreeDir = path.join(repo.cwd, "linked-worktree");
       const worktreeAdd = await repo.runGit(["worktree", "add", "--detach", worktreeDir]);
@@ -153,10 +153,10 @@ describe("doctor worktree ledger component tests", () => {
     }
   });
 
-  it("retains a corrupt worktree-ledger pending state under doctor and doctor --fix", async () => {
+  it("retains a corrupt worktree-ledger pending state under doctor and doctor fix", async () => {
     const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+      assert.equal((await repo.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
 
       const ledgerDir = path.join(repo.workspaceRepoDir(), "worktrees", "corrupt-pending");
       fs.mkdirSync(ledgerDir, { recursive: true });
@@ -177,13 +177,13 @@ describe("doctor worktree ledger component tests", () => {
       assert.ok(fs.existsSync(ledgerDir), "plain doctor keeps the ledger directory");
       assert.ok(fs.existsSync(pendingPath), "plain doctor keeps corrupt pending.json");
 
-      const fix = await repo.runSd(["doctor", "--fix"]);
+      const fix = await repo.runSd(["doctor", "fix"]);
       assert.equal(fix.status, 1, fix.stdout);
       const fixRecords = doctorData(fix.stdout).filter((record) => record.name === "worktree-ledger" && record.recordType === "fix");
       const retainedFix = fixRecords.find((record) => record.path === ledgerDir);
-      assert.ok(retainedFix, "doctor --fix emits a retained worktree-ledger fix record");
+      assert.ok(retainedFix, "doctor fix emits a retained worktree-ledger fix record");
       assert.equal(retainedFix!.ok, false);
-      assert.equal(fs.readFileSync(pendingPath, "utf8"), corruptBody, "doctor --fix leaves corrupt pending.json unchanged");
+      assert.equal(fs.readFileSync(pendingPath, "utf8"), corruptBody, "doctor fix leaves corrupt pending.json unchanged");
     } finally {
       repo.destroy();
     }

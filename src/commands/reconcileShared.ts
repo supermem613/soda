@@ -294,7 +294,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   if (!opts.preview && mergeTransactionExists(ctx.workspaceDir, ctx.wtName)) {
     throw new SodaError({
       sdMessage: `soda: a stream merge is in progress; finalize it before reconciling again.`,
-      hint: "Resolve each file ('sd resolve <file> --accept <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
+      hint: "Resolve each file ('sd resolve <file> -a <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
     });
   }
 
@@ -2955,7 +2955,7 @@ function runFetchOnly(
   const fr = fetchUpstream(remote, target, ctx.repoRoot);
   if (fr.kind === "fatal") {
     throw new SodaError({
-      sdMessage: `soda: sd ${opts.label} --fetch-only: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
+      sdMessage: `soda: sd ${opts.label} -e: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
       hint: "Check the remote name and network connectivity.",
     });
   }

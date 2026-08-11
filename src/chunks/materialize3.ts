@@ -257,8 +257,8 @@ export function markerBlob3(
  * single file projection: a deletion if any accepted side is ABSENT (a delete/
  * modify resolved toward the deleting side), otherwise the rendered content. This
  * is the SINGLE authority a resolver consults to decide between writing bytes and
- * removing the file, so `sd resolve --chunk` honors the same absent-side delete
- * semantics as the whole-file `sd resolve --accept` path.
+ * removing the file, so `sd resolve -c` honors the same absent-side delete
+ * semantics as the whole-file `sd resolve -a` path.
  */
 export function chunkProjection(
   chunks: readonly Chunk[],

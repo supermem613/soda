@@ -10,15 +10,15 @@ None.
 Flags
 - -f: Bypass base-revision mismatch and overwrite working files.
 - -c: Apply into existing/named pending CL (default: mint new).
-- --dry-run: Preview the apply plan without changing the workspace.
-- --explain: Describe the planned apply actions; requires --dry-run.
+- -n: Preview the apply plan without changing the workspace.
+- -d: Describe the planned apply actions; requires -n.
 
 Examples
 - Run: sd apply my.dpk
 - Example 2: sd apply -f my.dpk
 - Example 3: sd apply -c default my.dpk
 - Example 4: sd apply -c a1b2.3 my.dpk
-- Example 5: sd apply --dry-run --explain my.dpk
+- Example 5: sd apply -n -d 'show plan' my.dpk
 
 Critical cases
 - Apply a .dpk archive into a new pending changelist.

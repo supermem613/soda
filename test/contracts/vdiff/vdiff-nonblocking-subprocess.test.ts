@@ -23,7 +23,7 @@ describe("vdiff subprocess smoke", () => {
       // ~15.3s cold starts; keep headroom above that without waiting on server life.
       const foregroundReturnBudgetMs = 25_000;
       const startedAt = Date.now();
-      const first = repo.runSd(["vdiff", "--no-window"], 30_000);
+      const first = repo.runSd(["vdiff", "-w"], 30_000);
       const elapsedMs = Date.now() - startedAt;
 
       assert.equal(first.status, 0, first.stderr || first.stdout);
@@ -46,7 +46,7 @@ describe("vdiff subprocess smoke", () => {
 
       assert.equal(await healthz(firstRecord.url), true);
 
-      const second = repo.runSd(["vdiff", "--no-window"], 15_000);
+      const second = repo.runSd(["vdiff", "-w"], 15_000);
       assert.equal(second.status, 0, second.stderr || second.stdout);
       const secondRecord = parseFirstRecord(second.stdout);
       const secondPid = Number(secondRecord.workerPid);

@@ -30,10 +30,10 @@ For stale checkout markers, doctor reports a `semantic-recovery` issue with
 general repair path, run:
 
 ```text
-sd doctor --fix
+sd doctor fix
 ```
 
-`sd doctor --fix` repairs stale checkout markers through the same guarded
+`sd doctor fix` repairs stale checkout markers through the same guarded
 refresh path as `sd recovery fix`.
 
 ## 3. Repair the marker directly

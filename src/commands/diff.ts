@@ -41,13 +41,13 @@ import { invocationWorkingDir } from "./pathPolicy.js";
 export function registerDiff(globals: SdGlobalOpts) {
   return async (files: string[], cmdOpts: { c?: string; stream?: string; fromDpk?: string; from?: string; to?: string }) => {
     // A .dpk pack is a portable, read-only artifact. It is served before the
-    // repo-bound runner so `sd diff --from-dpk <pack>` works from any directory
+    // repo-bound runner so `sd diff -p <pack>` works from any directory
     // without an initialized soda repo, mirroring vdiff's captured-bundle path.
     if (cmdOpts.fromDpk) {
       const io = globals.host ?? productionHost;
       try {
         if (cmdOpts.c || cmdOpts.stream || cmdOpts.from !== undefined || cmdOpts.to !== undefined) {
-          throw new SodaError({ sdMessage: "soda: --from-dpk cannot be combined with other diff source selectors." });
+          throw new SodaError({ sdMessage: "soda: -p cannot be combined with other diff source selectors." });
         }
         const rs = await buildDpkDiffResultSet(invocationWorkingDir(globals), cmdOpts.fromDpk, true);
         io.out(formatResult(rs));
@@ -65,10 +65,10 @@ export function registerDiff(globals: SdGlobalOpts) {
         throw new SodaError({ sdMessage: "soda: stream and commit source selectors cannot be combined." });
       }
       if (cmdOpts.from === undefined && cmdOpts.to !== undefined) {
-        throw new SodaError({ sdMessage: "soda: --to requires --from." });
+        throw new SodaError({ sdMessage: "soda: -t requires -i." });
       }
       if (cmdOpts.from !== undefined && (cmdOpts.c || cmdOpts.stream)) {
-        throw new SodaError({ sdMessage: "soda: --from cannot be combined with other diff source selectors." });
+        throw new SodaError({ sdMessage: "soda: -i cannot be combined with other diff source selectors." });
       }
       const preview = previewAutoDiscoveredPending(readPending(ctx.workspaceDir, ctx.wtName), ctx.repoRoot);
       emitAutoDiscoveryWarnings(preview.warnings);
@@ -165,7 +165,7 @@ export async function buildDiffResultSet(
   if (cmdOpts.from !== undefined) {
     const fromSha = pal.history.revParse(cmdOpts.from, ctx.repoRoot);
     if (!fromSha) {
-      throw new SodaError({ sdMessage: `soda: --from revision ${cmdOpts.from} is unknown.` });
+      throw new SodaError({ sdMessage: `soda: -i revision ${cmdOpts.from} is unknown.` });
     }
     const toRef = cmdOpts.to ?? "HEAD";
     const toSha = pal.history.revParse(toRef, ctx.repoRoot);

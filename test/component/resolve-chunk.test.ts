@@ -1,7 +1,7 @@
-// Increment 5 — per-chunk resolution (`sd resolve <file> --chunk <id> --accept
+// Increment 5 — per-chunk resolution (`sd resolve <file> -c <id> -a
 // <ref>`). A file with two independent conflict regions can be resolved one
 // region at a time, each toward a different side, by chunk id read from
-// `sd conflicts --chunks`. The conflict stays open until every region is decided;
+// `sd conflicts -cs`. The conflict stays open until every region is decided;
 // then submit finalizes a 2-parent merge carrying the per-chunk choices.
 
 import { describe, it } from "node:test";
@@ -21,10 +21,10 @@ interface ChunkRecord {
 }
 
 async function chunks(r: TestRepo): Promise<ChunkRecord[]> {
-  return (JSON.parse((await r.runSdRaw(["conflicts", "--chunks"])).stdout) as { data: ChunkRecord[] }).data;
+  return (JSON.parse((await r.runSdRaw(["conflicts", "-c"])).stdout) as { data: ChunkRecord[] }).data;
 }
 
-describe("#per-chunk sd resolve --chunk", () => {
+describe("#per-chunk sd resolve -c", () => {
   it("resolves two conflict regions independently, each toward a different side, then finalizes", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "L1\nAAA\nL2\nBBB\nL3\n", "c2"]] });
     try {
@@ -55,7 +55,7 @@ describe("#per-chunk sd resolve --chunk", () => {
       // Resolve the FIRST region toward feature-a (the source), the SECOND toward
       // feature-b (the current stream) — proving per-region independence.
       assert.equal(
-        (await r.runSdRaw(["resolve", "conf.txt", "--chunk", first.chunk!, "--accept", "feature-a"])).status,
+        (await r.runSdRaw(["resolve", "conf.txt", "-c", first.chunk!, "-a", "feature-a"])).status,
         0,
         "first region accepts feature-a",
       );
@@ -74,7 +74,7 @@ describe("#per-chunk sd resolve --chunk", () => {
 
       // Resolve the SECOND region toward feature-b.
       assert.equal(
-        (await r.runSdRaw(["resolve", "conf.txt", "--chunk", second.chunk!, "--accept", "feature-b"])).status,
+        (await r.runSdRaw(["resolve", "conf.txt", "-c", second.chunk!, "-a", "feature-b"])).status,
         0,
         "second region accepts feature-b",
       );

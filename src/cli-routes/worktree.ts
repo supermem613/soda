@@ -2,7 +2,7 @@
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
+import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
 export function buildRouteProgram(globals: SdGlobalOpts): Command {
   const program = createRouteProgram();
@@ -20,7 +20,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("status")
     .description("Fast local snapshot: branch, changelists, opened files, conflicts, and freshness tokens")
-    .option("-s, --summary", "Return only data.summary; omit the per-file, conflicts, caseCollisions, and diagnostics arrays")
+    .addOption(createRouteOption("-s", "Return only data.summary; omit the per-file, conflicts, caseCollisions, and diagnostics arrays", "summary"))
     .action(lazyAction(async () => {
       const { registerStatus } = await import("../commands/status.js");
       return registerStatus(globals) as CommandAction;
@@ -30,10 +30,10 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .command("diff [files...]")
     .description("Diff opened files against have-revision")
     .option("-c <cl>", "filter by pending changelist or committed change")
-    .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
-    .option("--from <rev>", "diff the committed range from this revision (read-only)")
-    .option("--to <rev>", "end revision for --from range diff (default: HEAD)")
-    .option("--from-dpk <file>", "diff the contents of a DPK pack (read-only)")
+    .addOption(createRouteOption("-s <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)", "stream"))
+    .addOption(createRouteOption("-i <rev>", "diff the committed range from this revision (read-only)", "from"))
+    .addOption(createRouteOption("-t <rev>", "end revision for -i range diff (default: HEAD)", "to"))
+    .addOption(createRouteOption("-p <file>", "diff the contents of a DPK pack (read-only)", "fromDpk"))
     .action(lazyAction(async () => {
       const { registerDiff } = await import("../commands/diff.js");
       return registerDiff(globals) as CommandAction;
@@ -50,7 +50,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("conflicts")
     .description("List carried conflicts recorded by a stream pull")
-    .option("--chunks", "List one record per conflict chunk (the per-chunk view)")
+    .addOption(createRouteOption("-c", "List one record per conflict chunk (the per-chunk view)", "chunks"))
     .action(lazyAction(async () => {
       const { registerConflicts } = await import("../commands/conflicts.js");
       return registerConflicts(globals) as CommandAction;

@@ -146,7 +146,7 @@ export function tryRemoveWorktreeDir(repoRoot: string, dir: string): boolean {
  * still resolves the repo through `.git`. Emptying the heavy checkout (working
  * files, build outputs, installed deps) reclaims the disk now while leaving a
  * valid, if empty, git worktree that a later `sidequest start` or
- * `sd doctor --fix` sweep removes cleanly. Never throws: a locked entry simply
+ * `sd doctor fix` sweep removes cleanly. Never throws: a locked entry simply
  * survives to the next reclaim.
  */
 export function hollowWorktreeDir(dir: string): void {
@@ -273,7 +273,7 @@ export interface SidequestAudit {
  * directory under the root not tracked as a live sidequest that either git
  * attributes to this repo or cannot be attributed to any repo (a truly stray
  * husk a crashed or pinned finish left behind). With `fix`, remove each
- * best-effort and drop a matching registry entry. Used by `sd doctor [--fix]`;
+ * best-effort and drop a matching registry entry. Used by `sd doctor [fix]`;
  * it never throws.
  *
  * The root (`~/.sd/sidequests`) is SHARED across every repo. A directory backed

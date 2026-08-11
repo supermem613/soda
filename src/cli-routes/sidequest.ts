@@ -2,23 +2,19 @@
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
+import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 import { renderSidequestHelp } from "../cli/sidequest-help.js";
 
 function parseOwnerFromRemaining(remaining: string[]): string | undefined {
-  const literal = remaining.indexOf("--owner");
+  const literal = remaining.indexOf("-o");
   if (literal >= 0 && literal + 1 < remaining.length) {
     return remaining[literal + 1];
-  }
-  const equals = remaining.find((arg) => arg.startsWith("--owner="));
-  if (equals) {
-    return equals.slice("--owner=".length);
   }
   return undefined;
 }
 
 function parseAllFromRemaining(remaining: string[]): boolean {
-  return remaining.includes("--all");
+  return remaining.includes("-a");
 }
 
 function parseRootArgs(command: Command | undefined): string[] {
@@ -42,22 +38,21 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   const sidequestCmd = program
     .command("sidequest [op] [name]")
     .description("Manage sidequests (disposable local worktrees bound to a stream). Run `sd sidequest` for the subcommand list.")
-    .option("--root <dir>", "directory to create the sidequest worktree under")
-    .option("--setup <mode>", "start: dependency bootstrap mode (auto|install|off); default from sidequest.setup config")
-    .option("--from-stream <stream>", "start: create the sidequest worktree from an existing bound stream instead of forking a new child stream")
-    .option("--to <tip>", "recover: reset the sidequest stream to this known-good tip")
-    .option("--owner <id>", "associate an opaque owner id with the sidequest for owner-scoped list/abandon/finish")
-    .option("--metadata <key=value>", "start: set an opaque metadata pair (repeatable); soda stores bounds only")
-    .option("--set <key=value>", "metadata: set an opaque pair (repeatable)")
-    .option("--unset <key>", "metadata: remove a key (repeatable)")
-    .option("--if-match <key=value>", "metadata: CAS gate; each pair must equal the current bag value")
-    .option("--clear", "metadata: remove the entire opaque bag")
-    .option("--all", "finish: fold every sidequest in this repo")
-    .option("-d, --description <text>", "finish: use this authored description as the merge subject and body")
-    .option("--sparse <paths...>", "start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse")
-    .option("--dry-run", "finish: report the finish plan without mutating")
-    .option("--force", "finish: skip the configured finish check and record the bypass on the merge commit")
-    .option("-f", "force abandon even if the sidequest has uncommitted work")
+    .addOption(createRouteOption("-r <dir>", "directory to create the sidequest worktree under", "root"))
+    .addOption(createRouteOption("-s <mode>", "start: dependency bootstrap mode (auto|install|off); default from sidequest.setup config", "setup"))
+    .addOption(createRouteOption("-e <stream>", "start: create the sidequest worktree from an existing bound stream instead of forking a new child stream", "fromStream"))
+    .addOption(createRouteOption("-t <tip>", "recover: reset the sidequest stream to this known-good tip", "to"))
+    .addOption(createRouteOption("-o <id>", "associate an opaque owner id with the sidequest for owner-scoped list/abandon/finish", "owner"))
+    .addOption(createRouteOption("-m <key=value>", "start: set an opaque metadata pair (repeatable); soda stores bounds only", "metadata"))
+    .addOption(createRouteOption("-p <key=value>", "metadata: set an opaque pair (repeatable)", "set"))
+    .addOption(createRouteOption("-u <key>", "metadata: remove a key (repeatable)", "unset"))
+    .addOption(createRouteOption("-i <key=value>", "metadata: CAS gate; each pair must equal the current bag value", "ifMatch"))
+    .addOption(createRouteOption("-x", "metadata: remove the entire opaque bag", "clear"))
+    .addOption(createRouteOption("-a", "finish: fold every sidequest in this repo", "all"))
+    .addOption(createRouteOption("-d <text>", "finish: use this authored description as the merge subject and body", "description"))
+    .addOption(createRouteOption("-z <paths...>", "start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse", "sparse"))
+    .addOption(createRouteOption("-n", "finish: report the finish plan without mutating", "dryRun"))
+    .addOption(createRouteOption("-f", "force abandon or finish despite safety checks", "force"))
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("../commands/sidequest.js");
       const command = registerSidequest(globals) as CommandAction;

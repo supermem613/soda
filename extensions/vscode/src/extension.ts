@@ -75,10 +75,10 @@ class SdClient {
   ) {}
 
   async schemaSummary(): Promise<SchemaSummary> {
-    const raw = await this.runRaw(["schema", "--summary"]);
+    const raw = await this.runRaw(["schema", "-s"]);
     const parsed: unknown = JSON.parse(raw);
     if (!isSchemaSummary(parsed)) {
-      throw new Error("sd schema --summary returned malformed output.");
+      throw new Error("sd schema -s returned malformed output.");
     }
     return parsed;
   }

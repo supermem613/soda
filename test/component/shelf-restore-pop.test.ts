@@ -42,7 +42,7 @@ describe("sd shelf restore is a transactional pop", () => {
     }
   });
 
-  it("retains the shelf when restored with --keep", async () => {
+  it("retains the shelf when restored with -k", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
       const src = await r.newCl("src");
@@ -50,14 +50,14 @@ describe("sd shelf restore is a transactional pop", () => {
       const id = savedId(await r.runSd(["shelf", "save", src]));
 
       const dst = await r.newCl("dst");
-      const u = await r.runSd(["shelf", "restore", id, "--keep", "-c", dst]);
+      const u = await r.runSd(["shelf", "restore", id, "-k", "-c", dst]);
       assert.equal(u.status, 0, u.stderr || u.stdout);
-      assert.equal(r.readFile("a.txt"), "shelved\n", "restore --keep must still write the shelved content");
+      assert.equal(r.readFile("a.txt"), "shelved\n", "restore -k must still write the shelved content");
 
       assert.equal(
         shelfPresent(await r.runSd(["shelf", "list"]), id),
         true,
-        "restore --keep must retain the shelf (apply, not pop)",
+        "restore -k must retain the shelf (apply, not pop)",
       );
     } finally {
       r.destroy();

@@ -31,7 +31,7 @@ export function registerStream(globals: SdGlobalOpts) {
   return async (
     name: string | undefined,
     cmdOpts: {
-      d?: boolean;
+      delete?: boolean;
       c?: boolean;
       compact?: boolean;
       noHooks?: boolean;
@@ -43,12 +43,6 @@ export function registerStream(globals: SdGlobalOpts) {
   ) => {
     const compact = !!(cmdOpts.c || cmdOpts.compact);
     if (compact) {
-      if (cmdOpts.d) {
-        throw new SodaError({
-          sdMessage: "soda: stream -c does not take -d.",
-          hint: "Run 'sd stream -c -n' to preview, or 'sd stream -c --reason \"…\"' to apply.",
-        });
-      }
       if (name !== undefined) {
         throw new SodaError({
           sdMessage: "soda: stream -c does not take a stream name.",
@@ -63,19 +57,19 @@ export function registerStream(globals: SdGlobalOpts) {
       if (cmdOpts.threshold !== undefined) {
         const parsed = Number.parseInt(cmdOpts.threshold, 10);
         if (!Number.isFinite(parsed) || parsed <= 0) {
-          throw new SodaError({ sdMessage: "soda: --threshold must be a positive byte count." });
+          throw new SodaError({ sdMessage: "soda: -t must be a positive byte count." });
         }
         compactOpts.threshold = parsed;
       }
       return registerStreamCompact(globals)(compactOpts);
     }
-    if (!cmdOpts.d && name !== undefined) {
+    if (!cmdOpts.delete && name !== undefined) {
       return runStreamSwitch(globals, name, !!cmdOpts.noHooks);
     }
     return runCommand("stream", globals, async (ctx) => {
-      if (cmdOpts.d) {
+      if (cmdOpts.delete) {
         if (!name) {
-          throw new SodaError({ sdMessage: "Usage: stream -d <name>" });
+          throw new SodaError({ sdMessage: "Usage: stream delete <name>" });
         }
         if (!isValidPendingClName(name)) {
           throw invalidPendingClName(name);
@@ -226,7 +220,7 @@ async function switchStream(
   if (mergeTransactionExists(ctx.workspaceDir, ctx.wtName)) {
     throw new SodaError({
       sdMessage: "soda: a stream merge is in progress; finalize it before switching streams.",
-      hint: "Resolve each file ('sd resolve <file> --accept <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
+      hint: "Resolve each file ('sd resolve <file> -a <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
     });
   }
 

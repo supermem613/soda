@@ -123,10 +123,10 @@ async function launchLiveForegroundWorker(noWindow: boolean, diagnosticsDir = pr
     workerArgs.push("-m", String(routeOpts.historyMax));
   }
   if (routeOpts?.stream) {
-    workerArgs.push("--stream", routeOpts.stream);
+    workerArgs.push("-s", routeOpts.stream);
   }
   if (noWindow) {
-    workerArgs.push("--no-window");
+    workerArgs.push("-w");
   }
   const launch = launchDetachedVdiffWorker(
     process.execPath,
@@ -209,7 +209,7 @@ function workerReadinessTimeoutResult(workerPid: number, sessionId: string, logP
 // The commit-history pane is opened by the `...` alias, which also forces the
 // diff pane to the working tree. Plain `sd vdiff` and path targets stay two-pane.
 // History is live-serve only: the viewer swaps the diff pane per selected commit,
-// so it cannot be captured as a single self-contained `--html` artifact. `-m N`
+// so it cannot be captured as a single self-contained `-o` artifact. `-m N`
 // overrides how many submitted commits are listed.
 export const VDIFF_HISTORY_TOKEN = REVIEW_HISTORY_TOKEN;
 
@@ -227,7 +227,7 @@ export function assertHistoryDepthAliasOnly(ellipsisAlias: boolean, cmdOpts: Vdi
 
 // Resolves whether the target is the `...` alias, which focuses the diff pane on
 // the working tree and enables the commit-history pane. The alias is live-serve
-// only, so it cannot be combined with --html. Plain `sd vdiff` and path targets
+// only, so it cannot be combined with -o. Plain `sd vdiff` and path targets
 // stay two-pane.
 export function resolveVdiffEllipsisAlias(
   target: string | undefined,
@@ -238,8 +238,8 @@ export function resolveVdiffEllipsisAlias(
   }
   if (cmdOpts.html) {
     throw new SodaError({
-      sdMessage: "soda: sd vdiff ... is live-serve only and cannot be combined with --html.",
-      hint: "Open the live viewer without --html, or export a single commit with `sd vdiff -c <commit> --html <file>`.",
+      sdMessage: "soda: sd vdiff ... is live-serve only and cannot be combined with -o.",
+      hint: "Open the live viewer without -o, or export a single commit with `sd vdiff -c <commit> -o <file>`.",
     });
   }
   return true;
@@ -254,8 +254,8 @@ export function registerVdiff(globals: SdGlobalOpts) {
     try {
       ellipsisAlias = resolveVdiffEllipsisAlias(target, cmdOpts);
       // Always validate selector conflicts, including for `...`: a positional
-      // target (history token or otherwise) cannot be combined with --stream,
-      // -c, --stdin, or --from-diff.
+      // target (history token or otherwise) cannot be combined with -s,
+      // -c, -i, or -p.
       assertReviewSourceSelector("vdiff", target, cmdOpts);
       // -m only bounds the history pane, so it requires the ... alias.
       assertHistoryDepthAliasOnly(ellipsisAlias, cmdOpts);
@@ -276,7 +276,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
           const bundle = cmdOpts.stdin
             ? readDiffJson(await readStdin(), "stdin")
             : readDiffFile(resolveFilesystemArtifactPath(workingDir, capturedDiffPath ?? ""));
-          // Captured bundles (--from-diff/--stdin) are offline and have no
+          // Captured bundles (-p/-i) are offline and have no
           // repository binding, so they cannot list commit history. These
           // viewers stay two-pane; only repository-bound live viewers below get
           // the history pane.
@@ -303,7 +303,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
       // works from any directory without an initialized soda repo. It renders
       // as a static two-pane view built from the pack's reconstructed diff and
       // never opens a live pending or history window. Selector conflicts
-      // (--stream/-c/--stdin/--from-diff) are already rejected above.
+      // (-s/-c/-i/-p) are already rejected above.
       if (!ellipsisAlias && typeof target === "string" && target.toLowerCase().endsWith(".dpk")) {
         try {
           const dpkPath = path.isAbsolute(target) ? target : resolveFilesystemArtifactPath(workingDir, target);
@@ -336,7 +336,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // on top of whichever diff pipeline is active.
         const resolvedSource = ellipsisAlias ? undefined : resolveReviewSource(ctx, target, cmdOpts);
         // The `...` alias always shows the working tree by default. Conflicting
-        // -c/--stream selectors are rejected upstream by
+        // -c/-s selectors are rejected upstream by
         // resolveVdiffSourceSelector, so the default view is deterministic.
         const activeDiffOptions = ellipsisAlias
           ? { c: undefined as string | undefined, stream: undefined as string | undefined }
@@ -346,7 +346,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
           return launchLiveForegroundWorker(noWindow, path.join(ctx.workspaceDir, "vdiff"), { stream: activeDiffOptions.stream, historyMax: cmdOpts.m !== undefined ? resolveVdiffHistoryDepth(cmdOpts) : undefined, history: ellipsisAlias });
         }
 
-        // The full bundle inlines every file's content. Static --html and the
+        // The full bundle inlines every file's content. Static -o and the
         // read-only committed/stream previews use it; the live pending window pages
         // file bodies in from /file instead so it boots on the cheap manifest.
         const providers = createVdiffProviders({
@@ -395,7 +395,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // Every live serve persists its collapse/resize layout under .sd/, so
         // plain `sd vdiff` gets the same collapsible files pane as the `...`
         // history viewer. The commit-history providers are added only for the
-        // `...` alias. Static --html returns earlier and never reaches here, so
+        // `...` alias. Static -o returns earlier and never reaches here, so
         // exported snapshots stay two-pane.
         const liveExtras: Partial<VdiffServerOptions> = {
           layoutDir: path.join(ctx.workspaceDir, "vdiff"),

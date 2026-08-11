@@ -326,7 +326,7 @@ export const scenarios: GoldenScenario[] = [
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
       await repo.runSd(["config", "set", "pack.client", "SODA-CLIENT"]);
-      return { repo, result: await repo.runSd(["config", "get", "pack.client", "--show-origin"]) };
+      return { repo, result: await repo.runSd(["config", "get", "pack.client", "-g"]) };
     },
   },
 
@@ -471,11 +471,11 @@ export const scenarios: GoldenScenario[] = [
   },
   {
     name: "conflicts-chunks",
-    description: "sd conflicts --chunks lists one record per conflict chunk",
+    description: "sd conflicts -c lists one record per conflict chunk",
     run: async () => {
       const repo = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
       await makeConflict(repo);
-      return { repo, result: await repo.runSd(["conflicts", "--chunks"]) };
+      return { repo, result: await repo.runSd(["conflicts", "-c"]) };
     },
   },
   {
@@ -501,19 +501,19 @@ export const scenarios: GoldenScenario[] = [
   // --- Misc ------------------------------------------------------------------
   {
     name: "vdiff-html",
-    description: "sd vdiff --html writes an artifact and emits the stdout envelope",
+    description: "sd vdiff -o writes an artifact and emits the stdout envelope",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "one\ntwo\nthree\n", "first"]] });
       await repo.open("edit", ["a.txt"], { content: "one\nTWO\nthree\n" });
-      return { repo, result: await repo.runSd(["vdiff", "--html", repo.abs("vdiff.html")]) };
+      return { repo, result: await repo.runSd(["vdiff", "-o", repo.abs("vdiff.html")]) };
     },
   },
   {
     name: "schema-summary",
-    description: "sd schema --summary returns the command catalog summary",
+    description: "sd schema -s returns the command catalog summary",
     run: async () => {
       const repo = new TestRepo();
-      return { repo, result: await repo.runSd(["schema", "--summary"]) };
+      return { repo, result: await repo.runSd(["schema", "-s"]) };
     },
   },
   {
@@ -565,5 +565,5 @@ export const scenarios: GoldenScenario[] = [
   // this very checkout); running it in a golden would mutate the dev tree.
   // `vdiff` serve mode starts a long-lived localhost HTTP server with a random
   // port and token, so it has no terminating deterministic stdout. The
-  // `vdiff --html` artifact path above covers the vdiff envelope instead.
+  // `vdiff -o` artifact path above covers the vdiff envelope instead.
 ];

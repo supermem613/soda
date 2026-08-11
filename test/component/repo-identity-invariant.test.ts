@@ -19,7 +19,7 @@ describe("sidequest registry writes carry canonical repo identity", () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
 
       const registryPath = path.join(r.home, ".sd", "sidequests.json");

@@ -47,8 +47,8 @@ export function registerPush(globals: SdGlobalOpts) {
       const head = readHeadDirect(ctx.repoRoot);
       if (cmdOpts.target !== undefined) {
         throw new SodaError({
-          sdMessage: "soda: --target is only valid for a named stream.",
-          hint: "Start or switch to a named stream with 'sd stream <name>', then run 'sd push --target <branch>'.",
+          sdMessage: "soda: -t is only valid for a named stream.",
+          hint: "Start or switch to a named stream with 'sd stream <name>', then run 'sd push -t <branch>'.",
         });
       }
       // The default stream is the real branch. A branch positional only means a

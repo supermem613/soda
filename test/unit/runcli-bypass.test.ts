@@ -9,9 +9,9 @@ import { makeCaptureHost } from "../../src/platform/host.js";
 
 const mk = () => makeCaptureHost({ homeDir: fs.mkdtempSync(path.join(os.tmpdir(), "sd-bypass-")) });
 
-test("schema --summary output is captured by the host", async () => {
+test("schema -s output is captured by the host", async () => {
   const cap = mk();
-  const code = await runCli(["schema", "--summary"], cap.host);
+  const code = await runCli(["schema", "-s"], cap.host);
   assert.equal(code, 0);
   assert.ok(cap.stdout().length > 0);
   JSON.parse(cap.stdout());

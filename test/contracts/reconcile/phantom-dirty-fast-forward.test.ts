@@ -16,7 +16,7 @@ import { RealSdRepo } from "../../support/realSdRepo.js";
 // `git merge --ff-only`, which independently refuses to overwrite the
 // phantom-dirty path. The result is `sd sync`/`sd pull` failing with
 // "cannot fast-forward main to origin/main" on a tree soda considers clean,
-// and `sd doctor --fix` finding nothing to repair.
+// and `sd doctor fix` finding nothing to repair.
 //
 // This guard drives the exact shape: the local branch is behind origin, origin
 // advanced the phantom-dirty path, and the only working-tree "change" is a

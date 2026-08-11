@@ -25,7 +25,7 @@ function isDoctorRepairError(err: unknown): boolean {
   return err instanceof Error
     && /legacy schema version/.test(err.message)
     && "hint" in err
-    && /sd doctor --fix/.test(String((err as { hint?: unknown }).hint));
+    && /sd doctor fix/.test(String((err as { hint?: unknown }).hint));
 }
 
 describe("workspace stream migrations", () => {

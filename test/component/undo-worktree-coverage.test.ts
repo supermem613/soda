@@ -111,14 +111,14 @@ describe("undo coverage of raw worktree changes", () => {
       const revert = await repo.runSd(["revert", "-a"]);
       assert.equal(revert.status, 0, revert.stderr || revert.stdout);
 
-      const revertOp = journalOperations((await repo.runSd(["journal", "--limit", "30"])).stdout)
+      const revertOp = journalOperations((await repo.runSd(["journal", "-m", "30"])).stdout)
         .find((op) => op.command === "revert");
       assert.ok(revertOp, "expected the revert to appear in the journal");
       assert.equal(revertOp.undoable, false);
       // Either short-circuit is correct here; both report that nothing moved.
       assert.match(revertOp.undoReason ?? "", /state did not change/);
 
-      const undoable = journalOperations((await repo.runSd(["journal", "undoable", "--limit", "30"])).stdout);
+      const undoable = journalOperations((await repo.runSd(["journal", "undoable", "-m", "30"])).stdout);
       assert.equal(undoable.at(0)?.command, "submit");
 
       const top = undoStack(repo).at(-1);
@@ -205,7 +205,7 @@ describe("undo coverage of raw worktree changes", () => {
       assert.equal(revert.status, 0, revert.stderr || revert.stdout);
       assert.equal(repo.readFile("a.txt"), "a2\n", "the revert still did its job");
 
-      const revertOp = journalOperations((await repo.runSd(["journal", "--limit", "30"])).stdout)
+      const revertOp = journalOperations((await repo.runSd(["journal", "-m", "30"])).stdout)
         .find((op) => op.command === "revert");
       assert.ok(revertOp, "expected the revert to appear in the journal");
       assert.equal(revertOp.undoable, false);

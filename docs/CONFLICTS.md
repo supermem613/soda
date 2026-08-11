@@ -18,7 +18,7 @@ A conflict has three durable sides:
 | `current` | The side the active worktree was on when the transaction started |
 | `incoming` | The side being brought in |
 
-`sd conflicts --chunks` reports those same sides per conflict chunk. Only
+`sd conflicts -c` reports those same sides per conflict chunk. Only
 `base`, `current`, and `incoming` are accepted by `sd resolve` role flags.
 
 ## Unified conflict transaction contract
@@ -79,8 +79,8 @@ The `branch-divergence` finalizer owns this pending pull transaction.
 ```text
 sd pull                                     # argumentless bound-branch pull
 sd pull main                                # exact recorded PR target from the bound remote
-sd conflicts --chunks
-sd resolve <path> --current                 # or --incoming / --base
+sd conflicts -c
+sd resolve <path> -u                 # or -i / -b
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the preserved review binding
 ```
@@ -98,7 +98,7 @@ before that following push. For a conflicted ordinary bound
 `sd sync`, resolve every conflict and run `sd continue`; it finalizes and
 publishes the bound review branch, so do not run `sd sync` again.
 
-Use the executable command `sd push <branch> --target <target>` when explicit
+Use the executable command `sd push <branch> -t <target>` when explicit
 target metadata is needed. Supplying `--target` records explicit target
 provenance; when it is omitted, the repository default target is used and
 recorded as repo-default provenance. A successful push transitions an active
@@ -121,8 +121,8 @@ ref.
 
 ```text
 <operation>
-sd conflicts --chunks
-sd resolve <file> [--chunk <id>] --current|--incoming|--base
+sd conflicts -c
+sd resolve <file> [-c <id>] -u|-i|-b
 sd continue
 ```
 
@@ -146,7 +146,7 @@ transaction.
 The normal sidequest path is refresh-first, so user-facing content conflicts
 should be absorbed inside `sd sidequest refresh`, not during finish.
 
-Before a sidequest finish, preview the fold with `sd sidequest finish <name> --dry-run`.
+Before a sidequest finish, preview the fold with `sd sidequest finish <name> -n`.
 That preview exposes the stream preview commands so you can confirm what would be
 folded back before you land it. After a successful finish, inspect the resulting
 merge commit with `sd sidequest inspect <mergeCommit>` or review it with
@@ -162,13 +162,13 @@ worktree keeps only the directories the merged tree still contains.
 
 ```text
 sd conflicts
-sd conflicts --chunks
+sd conflicts -c
 ```
 
 Plain `sd conflicts` reports one record per conflicted file. Use it for a quick
 inventory.
 
-`sd conflicts --chunks` reports one record per conflict region. Each chunk has a
+`sd conflicts -c` reports one record per conflict region. Each chunk has a
 content-addressed `chunk` id. Use this when resolving part of a file without
 taking a whole side.
 
@@ -176,9 +176,9 @@ The record includes the side refs. Those refs are identities, not positions.
 Prefer role flags in automation because they stay stable across operation types:
 
 ```text
-sd resolve src/file.ts --current
-sd resolve src/file.ts --incoming
-sd resolve src/file.ts --base
+sd resolve src/file.ts -u
+sd resolve src/file.ts -i
+sd resolve src/file.ts -b
 ```
 
 ## Resolving a whole file
@@ -186,9 +186,9 @@ sd resolve src/file.ts --base
 Use a role flag when one side is correct:
 
 ```text
-sd resolve src/file.ts --current
-sd resolve src/file.ts --incoming
-sd resolve src/file.ts --base
+sd resolve src/file.ts -u
+sd resolve src/file.ts -i
+sd resolve src/file.ts -b
 ```
 
 Use bare `sd resolve <file>` only after editing the file yourself and removing
@@ -205,10 +205,10 @@ committed as a resolution.
 ## Resolving one chunk
 
 ```text
-sd conflicts --chunks
-sd resolve src/file.ts --chunk <chunk-id> --current
-sd resolve src/file.ts --chunk <chunk-id> --incoming
-sd resolve src/file.ts --chunk <chunk-id> --base
+sd conflicts -c
+sd resolve src/file.ts -c <chunk-id> -u
+sd resolve src/file.ts -c <chunk-id> -i
+sd resolve src/file.ts -c <chunk-id> -b
 ```
 
 The file remains conflicted until every conflict chunk is decided. Once the last
@@ -268,14 +268,14 @@ chunk decision even when the whole file changed in unrelated regions.
 Run:
 
 ```text
-sd conflicts --chunks
+sd conflicts -c
 ```
 
 Resolve every reported path or chunk, then retry `sd continue`.
 
 ### `sd resolve` says a role is not a side
 
-Use `sd conflicts --chunks` and inspect the role data. `--current`,
+Use `sd conflicts -c` and inspect the role data. `--current`,
 `--incoming`, and `--base` are the role flags. `candidate` and `union` are
 inspection fields, not accepted resolve flags.
 
@@ -289,7 +289,7 @@ remaining chunks or edit the whole file and run bare `sd resolve <file>`.
 Start with:
 
 ```text
-sd conflicts --chunks
+sd conflicts -c
 ```
 
 Compare `base`, `current`, and `incoming`. Use `candidate` and `union` as

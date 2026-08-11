@@ -16,7 +16,7 @@ describe("sd sidequest finish description", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -47,7 +47,7 @@ describe("sd sidequest finish description", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       if (start.status !== 0) {
         throw new Error(`start failed: ${start.stderr || start.stdout}`);
       }
@@ -59,7 +59,7 @@ describe("sd sidequest finish description", () => {
         throw new Error(`submit failed: ${submit.stderr || submit.stdout}`);
       }
 
-      const finish = await r.runSd(["sidequest", "finish", "--all", "-d", "one subject for many folds"]);
+      const finish = await r.runSd(["sidequest", "finish", "-a", "-d", "one subject for many folds"]);
       assert.notEqual(finish.status, 0, `batch finish unexpectedly succeeded: ${finish.stderr || finish.stdout}`);
       const combined = `${finish.stdout}\n${finish.stderr}`;
       assert.match(combined, /description cannot be applied to a batch finish/i, `unexpected batch finish output: ${combined}`);

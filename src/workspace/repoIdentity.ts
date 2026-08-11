@@ -17,7 +17,7 @@
 //
 // The id is minted only when the `.sd` workspace is first created (see
 // ensureRepoBootstrapped). soda never silently backfills an existing workspace:
-// a workspace without an id fails loud and is repaired by `sd doctor --fix`.
+// a workspace without an id fails loud and is repaired by `sd doctor fix`.
 import path from "node:path";
 import crypto from "node:crypto";
 import { fs } from "../platform/hostFs.js";
@@ -43,7 +43,7 @@ function readId(file: string): string | null {
 function workspaceMissingError(): SodaError {
   return new SodaError({
     sdMessage: "soda: this repository's soda workspace predates repo identity.",
-    hint: "Run 'sd doctor --fix' to initialize its repo identity.",
+    hint: "Run 'sd doctor fix' to initialize its repo identity.",
   });
 }
 
@@ -67,7 +67,7 @@ export function tryRepoIdentity(repoRoot: string): RepoIdentity | null {
 
 /**
  * The clone's identity. Fails loud when the repo has no initialized identity, so
- * a stale-schema or uninitialized workspace is repaired via `sd doctor --fix`
+ * a stale-schema or uninitialized workspace is repaired via `sd doctor fix`
  * rather than silently mismatched. Mutating sidequest commands bootstrap the
  * workspace (and its id) before calling this.
  */
@@ -81,7 +81,7 @@ export function repoIdentity(repoRoot: string): RepoIdentity {
 
 /**
  * Mint the clone's durable id if absent and return it. Called when the `.sd`
- * workspace is created and by `sd doctor --fix`. Never overwrites an existing
+ * workspace is created and by `sd doctor fix`. Never overwrites an existing
  * id, and adopts a concurrently-written id on an exclusive-create race.
  */
 export function ensureRepoIdentity(repoRoot: string): RepoIdentity {

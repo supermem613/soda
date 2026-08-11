@@ -35,7 +35,7 @@ const ORIGIN_DIRTY_ERROR = "soda: the origin worktree has uncommitted changes; f
 const CHECK_FAILED_ERROR = "soda: finish check for sidequest feat failed (finish check exited with code 1).";
 
 async function startSidequest(repo: TestRepo, root: string): Promise<{ sqPath: string }> {
-  const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+  const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
   assert.equal(start.status, 0, `sidequest start failed: ${start.stderr || start.stdout}`);
   const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
   return { sqPath };

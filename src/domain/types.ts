@@ -219,7 +219,7 @@ export type ChunkDecision = { kind: "take-ref"; ref: "base" | "ours" | "theirs" 
  * evolution: a store written by a newer soda is refused rather than misread.
  * Each version is additive over the last (only optional fields were added): v2
  * added identity/mode/tripleHash fields, v3 added per-chunk `decisions`. Lower
- * stores are migrated by `sd doctor --fix` before normal commands read them.
+ * stores are migrated by `sd doctor fix` before normal commands read them.
  */
 export interface ConflictState {
   version: 1 | 2 | 3;
@@ -446,7 +446,7 @@ export interface StreamsStateFile extends Omit<StreamsState, "schemaVersion"> {
  * before abandon; `orphaned` is terminal: the fold (or abandon) completed and the
  * stream ref + bookkeeping are gone, but the worktree directory could not be
  * removed (e.g. a process cwd pins it). An orphaned husk is reclaimed
- * best-effort at the next `sidequest start` or by `sd doctor --fix`. `mergedCommit`
+ * best-effort at the next `sidequest start` or by `sd doctor fix`. `mergedCommit`
  * is set when the orphan came from a finish, so `list` can tell a merged husk
  * (work is safe) from an abandoned husk (work was discarded).
  */
@@ -467,7 +467,7 @@ export interface SidequestEntry {
    * is matched to the repo you are in; `repoRoot` is only a human-readable
    * backlink and must never be compared as a raw path. Optional so entries
    * written before this field can still be read; legacy-registry migration
-   * stamps it as entries fold into the global registry, and `sd doctor --fix`
+   * stamps it as entries fold into the global registry, and `sd doctor fix`
    * backfills any entry that predates it.
    */
   repoIdentity?: string;

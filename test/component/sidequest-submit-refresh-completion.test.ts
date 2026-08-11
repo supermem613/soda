@@ -40,7 +40,7 @@ async function createConflictedRefreshFixture(): Promise<{
   const repo = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
   const root = mkRoot();
 
-  const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+  const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
   assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
   const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -58,7 +58,7 @@ async function createConflictedRefreshFixture(): Promise<{
   assert.equal(refreshed.status, "conflicted", "the refresh enters a conflicted state");
   assert.deepEqual(refreshed.conflicts, [{ path: "app.txt" }], "the conflicting path is reported");
 
-  const resolve = await repo.runSdIn(sqPath, ["resolve", "app.txt", "--current"]);
+  const resolve = await repo.runSdIn(sqPath, ["resolve", "app.txt", "-u"]);
   assert.equal(resolve.status, 0, `resolve failed: ${resolve.stderr || resolve.stdout}`);
 
   return { repo, root, sqPath, originTip };
@@ -73,7 +73,7 @@ async function createNoConflictRefreshFixture(): Promise<{
   const repo = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
   const root = mkRoot();
 
-  const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+  const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
   assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
   const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -101,7 +101,7 @@ describe("sd sidequest submit refresh completion", () => {
       assert.equal(landed.status, 0, `submit failed: ${landed.stderr || landed.stdout}`);
 
       const entry = readSidequestRegistryEntry(fixture.repo, "feat");
-      const finishDryRun = await fixture.repo.runSd(["sidequest", "finish", "feat", "--dry-run"]);
+      const finishDryRun = await fixture.repo.runSd(["sidequest", "finish", "feat", "-n"]);
       assert.equal(finishDryRun.status, 0, `finish dry-run failed: ${finishDryRun.stderr || finishDryRun.stdout}`);
       const plan = parseEnvelope(finishDryRun.stdout).data[0] as { stale?: boolean };
 
@@ -115,7 +115,7 @@ describe("sd sidequest submit refresh completion", () => {
       collectEqualFailure(
         plan.stale,
         false,
-        `An assertion failure comparing sd sidequest finish --dry-run data.stale to false: the expected value is false, and the received value is true. Output: ${describeOutput(finishDryRun.stdout, fixture.repo)}`,
+        `An assertion failure comparing sd sidequest finish -n data.stale to false: the expected value is false, and the received value is true. Output: ${describeOutput(finishDryRun.stdout, fixture.repo)}`,
         errors,
       );
       assert.equal(errors.length, 0, errors.join("\n\n"));
@@ -134,7 +134,7 @@ describe("sd sidequest submit refresh completion", () => {
       const entry = readSidequestRegistryEntry(fixture.repo, "feat");
       assert.equal(entry.baseSha, fixture.originTip, "the continue-side refreshed baseSha matches the captured origin tip");
 
-      const finishDryRun = await fixture.repo.runSd(["sidequest", "finish", "feat", "--dry-run"]);
+      const finishDryRun = await fixture.repo.runSd(["sidequest", "finish", "feat", "-n"]);
       assert.equal(finishDryRun.status, 0, `finish dry-run failed: ${finishDryRun.stderr || finishDryRun.stdout}`);
       const plan = parseEnvelope(finishDryRun.stdout).data[0] as { stale?: boolean };
       assert.equal(plan.stale, false, `the continue-side dry-run reports stale false: ${describeOutput(finishDryRun.stdout, fixture.repo)}`);
@@ -150,7 +150,7 @@ describe("sd sidequest submit refresh completion", () => {
       const entry = readSidequestRegistryEntry(fixture.repo, "feat");
       assert.equal(entry.baseSha, fixture.originTip, "the non-conflicting refresh baseSha matches the captured origin tip");
 
-      const finishDryRun = await fixture.repo.runSd(["sidequest", "finish", "feat", "--dry-run"]);
+      const finishDryRun = await fixture.repo.runSd(["sidequest", "finish", "feat", "-n"]);
       assert.equal(finishDryRun.status, 0, `finish dry-run failed: ${finishDryRun.stderr || finishDryRun.stdout}`);
       const plan = parseEnvelope(finishDryRun.stdout).data[0] as { stale?: boolean };
       assert.equal(plan.stale, false, `the non-conflicting dry-run reports stale false: ${describeOutput(finishDryRun.stdout, fixture.repo)}`);

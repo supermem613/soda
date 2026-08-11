@@ -314,7 +314,7 @@ export function repairStreamsState(state: StreamsState, options: RepairStreamsSt
  * fresh repo whose `streams.json` does not yet exist. Stream state is user-owned
  * intent, so a corrupt file fails loud rather than silently resetting.
  *
- * Older stores fail loudly and point at `sd doctor --fix`. The doctor
+ * Older stores fail loudly and point at `sd doctor fix`. The doctor
  * owns explicit migration to schemaVersion 3 so old and new stream formats never
  * coexist silently during normal command execution.
  */
@@ -351,7 +351,7 @@ export function readStreams(workspaceDir: string, options: ReadStreamsOptions = 
     if (!migrate) {
       throw new SodaError({
         sdMessage: `soda: workspace streams.json uses legacy schema version ${loadedSchemaVersion}.`,
-        hint: "Run `sd doctor --fix` to migrate the stream store before running other commands.",
+        hint: "Run `sd doctor fix` to migrate the stream store before running other commands.",
       });
     }
     const next = migrateLegacyStreamsState(parsed, {

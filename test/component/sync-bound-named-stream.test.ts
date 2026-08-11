@@ -46,7 +46,7 @@ describe("bound named-stream sync from the main worktree", () => {
     try {
       assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
       assert.equal(
-        (await r.runSdRaw(["push", "review", "--target", "main"])).status,
+        (await r.runSdRaw(["push", "review", "-t", "main"])).status,
         0,
         "publish and bind review stream",
       );
@@ -86,7 +86,7 @@ describe("bound named-stream sync from the main worktree", () => {
     try {
       assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
       assert.equal(
-        (await r.runSdRaw(["push", "review", "--target", "main"])).status,
+        (await r.runSdRaw(["push", "review", "-t", "main"])).status,
         0,
         "publish and bind review stream",
       );
@@ -157,7 +157,7 @@ describe("bound named-stream sync from the main worktree", () => {
       assert.equal(r.runGit(["remote", "add", "upstream", remote]).status, 0, "add upstream remote");
       assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
       assert.equal(
-        (await r.runSdRaw(["push", "review", "--target", "main"])).status,
+        (await r.runSdRaw(["push", "review", "-t", "main"])).status,
         0,
         "publish and bind review stream",
       );
