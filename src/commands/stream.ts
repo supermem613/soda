@@ -300,8 +300,10 @@ async function switchStream(
     s.current[ctx.wtName] = name;
   });
   // The switch intentionally moved HEAD; record it so the next command's D8
-  // drift check does not flag this as an external rewrite.
-  const movedTo = pal.history.revParse("HEAD", ctx.repoRoot);
+  // drift check does not flag this as an external rewrite. Prefer the fs HEAD
+  // reader over rev-parse: checkout already updated refs, so a spawn here is
+  // pure tax on every moving switch.
+  const movedTo = readHeadDirect(ctx.repoRoot).sha;
   await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
     s.lastKnownHEAD = movedTo;
     s.lastReconcileAt = new Date().toISOString();
