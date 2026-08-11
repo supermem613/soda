@@ -1,0 +1,549 @@
+{
+  "id": "basic-side-effect",
+  "source": {
+    "file": "test/contracts/git/basic-side-effect-contract.test.ts",
+    "test": "runs a side-effect card and compares committed command output"
+  },
+  "steps": [
+    {
+      "id": "side-effect.init",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/harness.ts",
+        "line": 139,
+        "evidence": "assert.equal(initResult.status, 0, \"git init should succeed for contract cards\")"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "init"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [],
+      "obligations": [
+        "git init succeeds before the side-effect fixture setup"
+      ]
+    },
+    {
+      "id": "side-effect.write-hello",
+      "category": "setup",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 85,
+        "evidence": "ctx.writeFile(\"hello.txt\", \"hello\\n\");"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "operation",
+          "role": "semantic",
+          "value": "writeFile"
+        },
+        {
+          "name": "path",
+          "role": "incidental",
+          "value": "hello.txt"
+        },
+        {
+          "name": "content",
+          "role": "incidental",
+          "value": "hello\\n"
+        }
+      ],
+      "facets": [
+        "filesystem-write",
+        "file-content"
+      ],
+      "dependsOn": [
+        "side-effect.init"
+      ],
+      "obligations": [
+        "the side-effect fixture writes hello.txt with hello\\n"
+      ]
+    },
+    {
+      "id": "side-effect.config-user-name",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 35,
+        "evidence": "const userName = ctx.runCommand([\"config\", \"--local\", \"user.name\", \"Contract Card\"]);"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "config"
+        },
+        {
+          "name": "scope",
+          "role": "facet",
+          "value": "--local"
+        },
+        {
+          "name": "key",
+          "role": "semantic",
+          "value": "user.name"
+        },
+        {
+          "name": "value",
+          "role": "incidental",
+          "value": "Contract Card"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [
+        "side-effect.write-hello"
+      ],
+      "obligations": [
+        "the side-effect fixture configures a local user.name"
+      ]
+    },
+    {
+      "id": "side-effect.config-user-email",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 37,
+        "evidence": "const userEmail = ctx.runCommand([\"config\", \"--local\", \"user.email\", \"contract@example.com\"]);"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "config"
+        },
+        {
+          "name": "scope",
+          "role": "facet",
+          "value": "--local"
+        },
+        {
+          "name": "key",
+          "role": "semantic",
+          "value": "user.email"
+        },
+        {
+          "name": "value",
+          "role": "incidental",
+          "value": "contract@example.com"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [
+        "side-effect.config-user-name"
+      ],
+      "obligations": [
+        "the side-effect fixture configures a local user.email"
+      ]
+    },
+    {
+      "id": "side-effect.product-init",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 92,
+        "evidence": "{ args: [\"init\", \"--quiet\"], expectStatus: 0 }"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "init"
+        },
+        {
+          "name": "quiet",
+          "role": "facet",
+          "value": "--quiet"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [
+        "side-effect.config-user-email"
+      ],
+      "obligations": [
+        "the product init command succeeds"
+      ]
+    },
+    {
+      "id": "side-effect.product-add",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 93,
+        "evidence": "{ args: [\"add\", \"hello.txt\"], expectStatus: 0 }"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "add"
+        },
+        {
+          "name": "path",
+          "role": "semantic",
+          "value": "hello.txt"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [
+        "side-effect.product-init"
+      ],
+      "obligations": [
+        "hello.txt is staged for the side-effect commit"
+      ]
+    },
+    {
+      "id": "side-effect.product-commit",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 94,
+        "evidence": "{ args: [\"commit\", \"-m\", \"initial\"], expectStatus: 0 }"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "commit"
+        },
+        {
+          "name": "message",
+          "role": "incidental",
+          "value": "initial"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [
+        "side-effect.product-add"
+      ],
+      "obligations": [
+        "the side-effect file is committed"
+      ]
+    },
+    {
+      "id": "side-effect.product-rev-parse",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 95,
+        "evidence": "{ args: [\"rev-parse\", \"HEAD\"], expectStatus: 0 }"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "rev-parse"
+        },
+        {
+          "name": "ref",
+          "role": "semantic",
+          "value": "HEAD"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "commit-ref"
+      ],
+      "dependsOn": [
+        "side-effect.product-commit"
+      ],
+      "obligations": [
+        "the product rev-parse command succeeds"
+      ]
+    },
+    {
+      "id": "side-effect.product-ls-tree",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 96,
+        "evidence": "{ args: [\"ls-tree\", \"-r\", \"HEAD\"], expectStatus: 0 }"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "ls-tree"
+        },
+        {
+          "name": "recursive",
+          "role": "facet",
+          "value": "-r"
+        },
+        {
+          "name": "ref",
+          "role": "semantic",
+          "value": "HEAD"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "tree"
+      ],
+      "dependsOn": [
+        "side-effect.product-rev-parse"
+      ],
+      "obligations": [
+        "the product ls-tree command succeeds"
+      ]
+    },
+    {
+      "id": "side-effect.product-show",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 97,
+        "evidence": "{ args: [\"show\", \"HEAD:hello.txt\"], expectStatus: 0 }"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "show"
+        },
+        {
+          "name": "object",
+          "role": "semantic",
+          "value": "HEAD:hello.txt"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "blob-content"
+      ],
+      "dependsOn": [
+        "side-effect.product-ls-tree"
+      ],
+      "obligations": [
+        "the product show command succeeds"
+      ]
+    },
+    {
+      "id": "side-effect.observe-symbolic-head",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 105,
+        "evidence": "assert.ok(headRef.stdout.trim().startsWith(\"refs/heads/\"), \"HEAD should point at a local branch ref\");"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "symbolic-ref"
+        },
+        {
+          "name": "ref",
+          "role": "semantic",
+          "value": "HEAD"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "branch-ref"
+      ],
+      "dependsOn": [
+        "side-effect.product-show"
+      ],
+      "obligations": [
+        "HEAD resolves to a local branch reference"
+      ]
+    },
+    {
+      "id": "side-effect.observe-head-commit",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 108,
+        "evidence": "assert.equal(headCommit.status, 0, \"HEAD should resolve to a commit\");"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "rev-parse"
+        },
+        {
+          "name": "ref",
+          "role": "semantic",
+          "value": "HEAD"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "commit-ref"
+      ],
+      "dependsOn": [
+        "side-effect.observe-symbolic-head"
+      ],
+      "obligations": [
+        "HEAD resolves successfully after the side-effect commit"
+      ]
+    },
+    {
+      "id": "side-effect.observe-symbolic-commit",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 112,
+        "evidence": "assert.equal(refCommit.stdout.trim(), headCommit.stdout.trim(), \"HEAD ref and HEAD commit should match\");"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "rev-parse"
+        },
+        {
+          "name": "ref",
+          "role": "generated",
+          "value": "headRef.stdout.trim()"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "commit-ref",
+        "same-commit"
+      ],
+      "dependsOn": [
+        "side-effect.observe-head-commit"
+      ],
+      "obligations": [
+        "the symbolic HEAD ref resolves to the same commit as HEAD"
+      ]
+    },
+    {
+      "id": "side-effect.observe-tree",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 120,
+        "evidence": "assert.ok(lsTree.stdout.includes(\"hello.txt\"), \"the committed tree should include hello.txt\");"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "ls-tree"
+        },
+        {
+          "name": "recursive",
+          "role": "facet",
+          "value": "-r"
+        },
+        {
+          "name": "ref",
+          "role": "semantic",
+          "value": "HEAD"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "tree-entry"
+      ],
+      "dependsOn": [
+        "side-effect.observe-symbolic-commit"
+      ],
+      "obligations": [
+        "the committed tree contains hello.txt"
+      ]
+    },
+    {
+      "id": "side-effect.observe-blob",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 128,
+        "evidence": "assert.equal(show.stdout, \"hello\\n\", \"the committed blob should preserve the file content\");"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "show"
+        },
+        {
+          "name": "object",
+          "role": "semantic",
+          "value": "HEAD:hello.txt"
+        },
+        {
+          "name": "content",
+          "role": "semantic",
+          "value": "hello\\n"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "blob-content"
+      ],
+      "dependsOn": [
+        "side-effect.observe-tree"
+      ],
+      "obligations": [
+        "the committed HEAD blob equals hello\\n"
+      ]
+    },
+    {
+      "id": "side-effect.observe-worktree-bytes",
+      "category": "observation",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 137,
+        "evidence": "assert.ok(actual.equals(expected), \"the worktree should still contain the committed bytes\");"
+      },
+      "fixtureId": "basic-side-effects",
+      "parameters": [
+        {
+          "name": "path",
+          "role": "semantic",
+          "value": "hello.txt"
+        },
+        {
+          "name": "content",
+          "role": "semantic",
+          "value": "hello\\n"
+        }
+      ],
+      "facets": [
+        "worktree-content",
+        "committed-bytes"
+      ],
+      "dependsOn": [
+        "side-effect.observe-blob"
+      ],
+      "obligations": [
+        "the worktree still contains the committed bytes"
+      ]
+    }
+  ]
+}

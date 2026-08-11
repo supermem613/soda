@@ -1,0 +1,305 @@
+{
+  "id": "basic-minimal",
+  "source": {
+    "file": "test/contracts/git/basic-minimal-contract.test.ts",
+    "test": "runs a minimal card on the runner-selected production backend"
+  },
+  "steps": [
+    {
+      "id": "minimal.init",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/harness.ts",
+        "line": 125,
+        "evidence": "assert.equal(initResult.status, 0, \"git init should succeed for contract cards\")"
+      },
+      "fixtureId": "minimal-commit",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "init"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [],
+      "obligations": [
+        "git init succeeds before the minimal card setup"
+      ]
+    },
+    {
+      "id": "minimal.write-hello",
+      "category": "setup",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 18,
+        "evidence": "ctx.writeFile(\"hello.txt\", \"hello\\n\");"
+      },
+      "fixtureId": "minimal-commit",
+      "parameters": [
+        {
+          "name": "operation",
+          "role": "semantic",
+          "value": "writeFile"
+        },
+        {
+          "name": "path",
+          "role": "incidental",
+          "value": "hello.txt"
+        },
+        {
+          "name": "content",
+          "role": "incidental",
+          "value": "hello\\n"
+        }
+      ],
+      "facets": [
+        "filesystem-write",
+        "file-content"
+      ],
+      "dependsOn": [
+        "minimal.init"
+      ],
+      "obligations": [
+        "the minimal fixture writes hello.txt with hello\\n"
+      ]
+    },
+    {
+      "id": "minimal.config-user-name",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 18,
+        "evidence": "assert.equal(userName.status, 0, \"user.name should be configured\")"
+      },
+      "fixtureId": "minimal-commit",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "config"
+        },
+        {
+          "name": "scope",
+          "role": "facet",
+          "value": "--local"
+        },
+        {
+          "name": "key",
+          "role": "semantic",
+          "value": "user.name"
+        },
+        {
+          "name": "value",
+          "role": "incidental",
+          "value": "Contract Card"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [
+        "minimal.write-hello"
+      ],
+      "obligations": [
+        "the local user.name configuration succeeds"
+      ]
+    },
+    {
+      "id": "minimal.config-user-email",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 20,
+        "evidence": "assert.equal(userEmail.status, 0, \"user.email should be configured\")"
+      },
+      "fixtureId": "minimal-commit",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "config"
+        },
+        {
+          "name": "scope",
+          "role": "facet",
+          "value": "--local"
+        },
+        {
+          "name": "key",
+          "role": "semantic",
+          "value": "user.email"
+        },
+        {
+          "name": "value",
+          "role": "incidental",
+          "value": "contract@example.com"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [
+        "minimal.config-user-name"
+      ],
+      "obligations": [
+        "the local user.email configuration succeeds"
+      ]
+    },
+    {
+      "id": "minimal.add-hello",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 24,
+        "evidence": "{ args: [\"add\", \"hello.txt\"], expectStatus: 0 }"
+      },
+      "fixtureId": "minimal-commit",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "add"
+        },
+        {
+          "name": "path",
+          "role": "incidental",
+          "value": "hello.txt"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [
+        "minimal.config-user-email"
+      ],
+      "obligations": [
+        "the minimal card stages its fixture file successfully"
+      ]
+    },
+    {
+      "id": "minimal.commit-initial",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 25,
+        "evidence": "{ args: [\"commit\", \"-m\", \"initial\"], expectStatus: 0 }"
+      },
+      "fixtureId": "minimal-commit",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "commit"
+        },
+        {
+          "name": "message",
+          "role": "incidental",
+          "value": "initial"
+        }
+      ],
+      "facets": [
+        "exit-status"
+      ],
+      "dependsOn": [
+        "minimal.add-hello"
+      ],
+      "obligations": [
+        "the minimal card completes the initial commit"
+      ]
+    },
+    {
+      "id": "minimal.observe-head",
+      "category": "observation",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 33,
+        "evidence": "assert.ok(head.stdout.trim().length > 0, \"HEAD should point at a commit\")"
+      },
+      "fixtureId": "minimal-commit",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "rev-parse"
+        },
+        {
+          "name": "ref",
+          "role": "semantic",
+          "value": "HEAD"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "commit-ref"
+      ],
+      "dependsOn": [
+        "minimal.commit-initial"
+      ],
+      "obligations": [
+        "HEAD resolves to a non-empty commit reference"
+      ]
+    },
+    {
+      "id": "minimal.observe-clean-worktree",
+      "category": "observation",
+      "source": {
+        "file": "test/contracts/git/basic-contract-cards.ts",
+        "line": 40,
+        "evidence": "assert.equal(status.stdout, \"\", \"working tree should be clean\")"
+      },
+      "fixtureId": "minimal-commit",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "status"
+        },
+        {
+          "name": "format",
+          "role": "facet",
+          "value": "--short"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "clean-worktree"
+      ],
+      "dependsOn": [
+        "minimal.observe-head"
+      ],
+      "obligations": [
+        "the working tree status is empty after the commit"
+      ]
+    },
+    {
+      "id": "minimal.capture-git-version",
+      "category": "asserted",
+      "source": {
+        "file": "test/contracts/git/harness.ts",
+        "line": 115,
+        "evidence": "assert.equal(result.status, 0, \"git --version should run for contract cards\")"
+      },
+      "fixtureId": "minimal-commit",
+      "parameters": [
+        {
+          "name": "command",
+          "role": "semantic",
+          "value": "--version"
+        }
+      ],
+      "facets": [
+        "exit-status",
+        "version"
+      ],
+      "dependsOn": [
+        "minimal.observe-clean-worktree"
+      ],
+      "obligations": [
+        "the production Git version is captured for the minimal contract"
+      ]
+    }
+  ]
+}
