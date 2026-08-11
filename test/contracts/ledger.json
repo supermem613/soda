@@ -1,10 +1,10 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-08-11",
-  "laneSpawns": 491,
+  "laneSpawns": 483,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-      "spawns": 44,
+      "spawns": 36,
       "pin": "real sh.exe post-checkout process run-once and nonzero-as-warning"
     },
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
