@@ -10,17 +10,18 @@ const CAP_LADDER = [32, 48, 64, 96, 128, 192, 256];
 // what it needs is two points far enough apart that per-entry retention shows up
 // against the lowest cap on the ladder.
 //
-// The upper point was 40,000. Seeding and deleting that many real files is the
-// dominant cost of this test, and it is linear in the count, so halving it
-// halves the test. The cost is sensitivity: detection needs per-entry retention
-// to push past the 32MB floor, so 20,000 catches a leak of roughly 1.6KB per
-// entry where 40,000 caught roughly 800 bytes. Raise this back if a
-// retention regression ever slips through.
+// The upper point was 40,000, then 20,000. Seeding and deleting that many real
+// files is the dominant cost of this test, and it is linear in the count.
+// Suite contention on Windows pushed the 20,000 mark past the 180s default
+// budget (~188s under concurrency 8 vs ~43s solo), so the mark is 10,000.
+// Sensitivity: detection needs per-entry retention to push past the 32MB floor,
+// so 10,000 catches a leak of roughly 3.2KB per entry where 20,000 caught
+// roughly 1.6KB. Raise this back if a retention regression ever slips through.
 const LOW_MARK = 2_000;
-const HIGH_MARK = 20_000;
+const HIGH_MARK = 10_000;
 
 describe("opened streaming flat cost", { timeout: 900_000 }, () => {
-  it("keeps the sd opened heap floor flat between 2,000 and 20,000 untracked files", async () => {
+  it("keeps the sd opened heap floor flat between 2,000 and 10,000 untracked files", async () => {
     const measured: Record<number, number> = {};
 
     // Each mark gets its own harness on purpose. Reusing one would leave warm
