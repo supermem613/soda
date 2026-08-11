@@ -10,8 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fs } from "./hostFs.js";
 import { readInterlockMeta } from "../git/interlockMeta.js";
-import { localConfigValue } from "../git/configCache.js";
-import { gitInterlockHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
+import { gitInterlockHooksDir, gitInterlockTrustedHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
 import { getActivePerf } from "./perf.js";
 
 interface DetachedVdiffReadyPipe extends NodeJS.ReadableStream {
@@ -352,38 +351,22 @@ function disabledGitHooksPath(): string {
   return dir;
 }
 
-// Resolving the trusted hooks path needs the repo's local core.hooksPath in an
-// integrated repo. Serve it from the per-repo config snapshot so a command that
-// runs many git ops pays at most one `git config` spawn for the whole repo
-// instead of one extra spawn per op. The span documents the resolution and lets
-// a regression guard lock the one-resolution-per-op contract.
-//
-// The snapshot is loaded by a `git config --list` op that itself flows through
-// realGitRun, which re-enters this resolver. A config read fires no hooks, so
-// the reentrancy guard short-circuits that nested call to the empty-hooks
-// bypass and breaks the recursion. The whole path is synchronous, so a single
-// module flag is safe against interleaving.
-let resolvingHooksPath = false;
+// Raw user git keeps the managed guards; trusted git uses the prior-only trusted
+// dir so ref-mutating verbs skip the no-op guard sh.exe tax. Soda still runs
+// post-merge/post-checkout via runLifecycleHook. The path is pure filesystem
+// from interlock meta + workspace layout, so no `git config` spawn is needed.
+// The git-hooks-path span still records one resolution per trusted git op.
 function readConfiguredGitHooksPath(cwd: string): string | null {
-  if (resolvingHooksPath) {
-    return null;
-  }
   const perf = getActivePerf();
   perf?.startSpan("git-hooks-path");
-  resolvingHooksPath = true;
   try {
     if (!fs.existsSync(path.join(cwd, ".git"))) {
       return null;
     }
 
     const interlockMeta = readInterlockMeta(repoWorkspaceDir(cwd));
-    if (!interlockMeta) {
-      return null;
-    }
-
-    return localConfigValue(cwd, "core.hooksPath");
+    return interlockMeta ? gitInterlockTrustedHooksDir(repoWorkspaceDir(cwd)).replace(/\\/g, "/") : null;
   } finally {
-    resolvingHooksPath = false;
     perf?.endSpan("git-hooks-path");
   }
 }
@@ -408,11 +391,10 @@ export function resolveRepoHooksPath(cwd: string): string {
 
 /**
  * The `-c` prefix that makes a real git invocation use soda's trusted-git route:
- * integrated repos route through the managed dispatcher and set the allow flag,
- * while non-integrated repos keep the empty-hooks bypass. sd's own trusted git
- * calls must carry this, otherwise establishing verbs that run inside an already
- * interlocked repo (for example `sd connect` after `sd init`) trip the
- * reference-transaction hook on their own fetch.
+ * raw user git keeps managed guards, while trusted git uses the prior-only
+ * trusted dir so ref-mutating verbs skip the no-op guard sh.exe tax. Soda still
+ * runs post-merge/post-checkout via runLifecycleHook. Non-integrated repos keep
+ * the empty-hooks bypass.
  */
 function trustedGitArgs(configuredHooksPath: string | null): string[] {
   const hooksPath = configuredHooksPath ?? disabledGitHooksPath();
@@ -434,6 +416,7 @@ function trustedGitEnvFor(configuredHooksPath: string | null, env?: NodeJS.Proce
 }
 
 const capturedPriorHooksWorkspaces = new Set<string>();
+const TRUSTED_DELEGATED_HOOKS = ["pre-commit", "pre-push"] as const;
 
 function capturePriorHooks(cwd: string): void {
   if (!fs.existsSync(path.join(cwd, ".git"))) {
@@ -469,6 +452,28 @@ function capturePriorHooks(cwd: string): void {
         if (existing === body) {
           continue;
         }
+      }
+      fs.writeFileSync(delegatedHookPath, body, "utf8");
+      fs.chmodSync(delegatedHookPath, 0o755);
+    }
+
+    const trustedHooksDir = gitInterlockTrustedHooksDir(workspaceDir);
+    fs.mkdirSync(trustedHooksDir, { recursive: true });
+    for (const entry of fs.readdirSync(trustedHooksDir)) {
+      if (!TRUSTED_DELEGATED_HOOKS.some((hookName) => hookName === entry)) {
+        fs.rmSync(path.join(trustedHooksDir, entry), { recursive: true, force: true });
+      }
+    }
+    for (const hookName of TRUSTED_DELEGATED_HOOKS) {
+      const priorHookPath = path.join(interlockMeta.resolvedHooksPath, hookName);
+      const delegatedHookPath = path.join(trustedHooksDir, hookName);
+      if (!fs.existsSync(priorHookPath)) {
+        fs.rmSync(delegatedHookPath, { force: true });
+        continue;
+      }
+      const body = fs.readFileSync(priorHookPath, "utf8");
+      if (fs.existsSync(delegatedHookPath) && fs.readFileSync(delegatedHookPath, "utf8") === body) {
+        continue;
       }
       fs.writeFileSync(delegatedHookPath, body, "utf8");
       fs.chmodSync(delegatedHookPath, 0o755);

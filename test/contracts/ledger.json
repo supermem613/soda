@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-08-11",
-  "laneSpawns": 493,
+  "laneSpawns": 492,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "spawns": 44,
@@ -72,8 +72,8 @@
       "pin": "real pre-push interlock on production git | plain-seed fixture SETUP"
     },
     "test/contracts/git/hooks-path-resolution.test.ts": {
-      "spawns": 8,
-      "pin": "trusted git resolves real hooks path once per op"
+      "spawns": 7,
+      "pin": "trusted hooks dir from interlock meta; zero git config for path resolve"
     },
     "test/contracts/git/basic-phantom-contract.test.ts": {
       "spawns": 4,

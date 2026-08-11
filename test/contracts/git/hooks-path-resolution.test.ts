@@ -9,16 +9,12 @@ import { createPerfSink, runWithPerf } from "../../../src/platform/perf.js";
 import { buildGitInterlockProvenanceRecord, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
 import { removeTempDir } from "../../support/temp.js";
 import { materializePlainSeed } from "./plain-seed.js";
-import { gitInterlockHooksDir, repoWorkspaceDir } from "../../../src/workspace/paths.js";
+import { gitInterlockHooksDir, gitInterlockTrustedHooksDir, repoWorkspaceDir } from "../../../src/workspace/paths.js";
 
 // A trusted git operation must resolve the trusted hooks path exactly once.
-// It used to resolve twice, once to build the `-c` prefix and once to build
-// the env, so every integrated-repo git call spawned a redundant second
-// `git config --get --local core.hooksPath` subprocess. realGitRun now resolves
-// once and shares the value. The "git-hooks-path" span is recorded once per
-// resolution, so counting spans pins the one-resolution-per-operation ratio and
-// fails loudly if a second resolution is reintroduced. Runs under the
-// production PAL so runGitRaw drives the real subprocess backend.
+// The "git-hooks-path" span is recorded once per resolution, so counting spans
+// pins the one-resolution-per-operation ratio. Runs under the production PAL so
+// runGitRaw drives the real subprocess backend.
 describe("trusted git resolves the hooks path once per operation", () => {
   it("resolves the trusted hooks path exactly once for a single git operation", () => {
     const repo = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hooks-once-")));
@@ -54,14 +50,11 @@ describe("trusted git resolves the hooks path once per operation", () => {
     }
   });
 
-  // In an integrated repo the resolver must read the local core.hooksPath from
-  // the shared per-repo config snapshot, not spawn `git config` for every git
-  // op. Establish interlock metadata so the resolver runs its full path, then
-  // run many git ops and assert exactly one config subprocess is spawned for the
-  // whole repo. Before the fix each op spawned its own `git config` read that
-  // bypassed the snapshot, so a regression that reintroduces per-op resolution
-  // drops this count back to zero cache loads and fails here.
-  it("loads core.hooksPath from the shared snapshot once for an integrated repo", () => {
+  // Integrated repos no longer spawn `git config` to learn core.hooksPath for
+  // trusted calls. The trusted path is the workspace git-hooks-trusted dir when
+  // interlock metadata is present. Pin zero config subprocesses across many ops
+  // and assert the trusted dir is materialized.
+  it("uses the trusted hooks dir without spawning git config for an integrated repo", () => {
     const repo = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hooks-shared-")));
     try {
       materializePlainSeed(repo);
@@ -83,7 +76,7 @@ describe("trusted git resolves the hooks path once per operation", () => {
       if (!recorder) {
         throw new Error("expected perf recorder");
       }
-      const opCount = 3; // three ops prove shared snapshot; eight was SETUP spam
+      const opCount = 3;
       runWithPerf(recorder, () => {
         for (let i = 0; i < opCount; i += 1) {
           runGitRaw(["status", "--porcelain"], { cwd: repo });
@@ -93,7 +86,15 @@ describe("trusted git resolves the hooks path once per operation", () => {
       const resolutions = phases.filter((phase) => phase.name === "git-hooks-path").length;
       const configSubprocesses = phases.filter((phase) => phase.name === "git:config").length;
       assert.equal(resolutions, opCount, "each git operation must resolve the trusted hooks path once");
-      assert.equal(configSubprocesses, 1, "many git operations must share one core.hooksPath snapshot load, not spawn git config per op");
+      assert.equal(
+        configSubprocesses,
+        0,
+        "trusted git must not spawn git config to resolve hooks path once interlock metadata exists",
+      );
+      assert.ok(
+        nodeFs.existsSync(gitInterlockTrustedHooksDir(workspaceDir)),
+        "capturePriorHooks must materialize the trusted hooks directory",
+      );
     } finally {
       removeTempDir(repo);
     }

@@ -70,6 +70,10 @@ export function gitInterlockHooksDir(workspaceDir: string): string {
   return path.join(workspaceDir, "git-hooks");
 }
 
+export function gitInterlockTrustedHooksDir(workspaceDir: string): string {
+  return path.join(workspaceDir, "git-hooks-trusted");
+}
+
 export function gitInterlockMetaPath(workspaceDir: string): string {
   return path.join(workspaceDir, "git-hooks-meta.json");
 }
