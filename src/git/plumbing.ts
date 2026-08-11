@@ -46,6 +46,21 @@ export function git(args: string[], opts: GitRunOptions): GitResult {
   };
 }
 
+const lsTreeRecursiveZCache = new Map<string, string>();
+
+export function lsTreeRecursiveZCached(ref: string, cwd: string): GitResult {
+  const key = `${cwd}\0${ref}`;
+  const cached = lsTreeRecursiveZCache.get(key);
+  if (cached !== undefined) {
+    return { status: 0, stdout: cached, stderr: "" };
+  }
+  const result = git(["ls-tree", "-r", "-z", ref], { cwd });
+  if (result.status === 0) {
+    lsTreeRecursiveZCache.set(key, result.stdout);
+  }
+  return result;
+}
+
 export async function gitAsync(args: string[], opts: GitRunOptions): Promise<GitResult> {
   const stdin =
     typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;

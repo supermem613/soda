@@ -5,6 +5,7 @@ import {
   catBlob,
   blobSize,
   hashObjectStdin,
+  lsTreeRecursiveZCached,
   revParse,
   resolveCommit,
   isAncestor,
@@ -575,7 +576,7 @@ export function pushFailedMessage(label: string, remote: string, branch: string,
 }
 
 function lsTreeBlobs(ref: string, cwd: string): Map<string, TreeEntry> {
-  const r = git(["ls-tree", "-r", "-z", ref], { cwd });
+  const r = lsTreeRecursiveZCached(ref, cwd);
   if (r.status !== 0) {
     throw new Error(`git ls-tree ${ref} failed: ${r.stderr.trim()}`);
   }

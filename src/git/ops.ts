@@ -6,7 +6,15 @@ import {
   CHECKOUT_WORKERS_CONFIG_KEY,
   CHECKOUT_WORKERS_DEFAULT,
 } from "../config/schema.js";
-import { git, gitBuf, gitBufAsync, gitStreamAsync, lsTreeInfoZBatched, type GitResult } from "./plumbing.js";
+import {
+  git,
+  gitBuf,
+  gitBufAsync,
+  gitStreamAsync,
+  lsTreeInfoZBatched,
+  lsTreeRecursiveZCached,
+  type GitResult,
+} from "./plumbing.js";
 
 import { fs } from "../platform/hostFs.js";
 
@@ -223,7 +231,7 @@ export function lsTreeNameOnlyZ(ref: string, cwd: string): GitResult {
 }
 
 export function lsTreeRecursiveZ(ref: string, cwd: string): GitResult {
-  return git(["ls-tree", "-r", "-z", ref], { cwd });
+  return lsTreeRecursiveZCached(ref, cwd);
 }
 
 export function lsTreePath(commit: string, repoRel: string, cwd: string): GitResult {

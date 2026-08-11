@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { fs } from "../platform/hostFs.js";
-import { git, catBlobsBatch, hashObjectStdin } from "../git/plumbing.js";
+import { git, catBlobsBatch, hashObjectStdin, lsTreeRecursiveZCached } from "../git/plumbing.js";
 import { mergeTips } from "./mergeTips.js";
 
 /** A blob entry in a commit tree: its mode and sha. */
@@ -52,7 +52,7 @@ export interface MergeCommitsResult {
 }
 
 function lsTree(ref: string, repoRoot: string): Map<string, TreeEntry> {
-  const r = git(["ls-tree", "-r", "-z", ref], { cwd: repoRoot });
+  const r = lsTreeRecursiveZCached(ref, repoRoot);
   if (r.status !== 0) {
     throw new Error(`git ls-tree ${ref} failed: ${r.stderr.trim()}`);
   }
