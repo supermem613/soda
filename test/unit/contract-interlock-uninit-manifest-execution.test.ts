@@ -370,13 +370,13 @@ describe("uninit manifest wiring oracle", () => {
       path.resolve(process.cwd(), "test/contracts/git/interlock-contract-cards.ts"),
       "utf8",
     );
-    const actionTokenByStep = new Map<string, string>([
-      ["uninit-harness-init", "ctx.runCommand("],
-      ["uninit-write-readme", "ctx.writeFile("],
-      ["uninit-config-user-name", "ctx.runCommand("],
-      ["uninit-config-user-email", "ctx.runCommand("],
-      ["uninit-add-readme", "ctx.runCommand("],
-      ["uninit-initial-commit", "ctx.runCommand("],
+    const actionTokenByStep = new Map<string, string | null>([
+      ["uninit-harness-init", "materializePlainSeed("],
+      ["uninit-write-readme", null],
+      ["uninit-config-user-name", null],
+      ["uninit-config-user-email", null],
+      ["uninit-add-readme", null],
+      ["uninit-initial-commit", null],
       ["uninit-install-interlock", "initializeOrAdopt("],
       ["uninit-write-tracked", "ctx.writeFile("],
       ["uninit-add-tracked", "ctx.runCommand("],
@@ -387,6 +387,7 @@ describe("uninit manifest wiring oracle", () => {
       ["uninit-successful-raw-commit", "ctx.runUserCommand("],
     ]);
     const actionTokens = [
+      "materializePlainSeed(",
       "ctx.runCommand(",
       "ctx.runUserCommand(",
       "ctx.writeFile(",
@@ -406,14 +407,16 @@ describe("uninit manifest wiring oracle", () => {
         );
       }
       const expectedAction = actionTokenByStep.get(step.id);
-      assert.ok(expectedAction, `handler ${step.id} should declare one action`);
+      assert.ok(
+        actionTokenByStep.has(step.id),
+        `handler ${step.id} should declare an action policy`,
+      );
       for (const token of actionTokens) {
+        const want = expectedAction === null ? 0 : token === expectedAction ? 1 : 0;
         assert.equal(
           region.split(token).length - 1,
-          token === expectedAction ? 1 : 0,
-          `handler ${step.id} should contain ${
-            token === expectedAction ? "exactly one" : "no"
-          } ${token}`,
+          want,
+          `handler ${step.id} should contain ${want === 1 ? "exactly one" : "no"} ${token}`,
         );
       }
     }
