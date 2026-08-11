@@ -1,23 +1,18 @@
 import type { SdGlobalOpts } from "../domain/types.js";
+import { SodaError } from "../errors.js";
 
 /**
- * SD-style argv preprocessor. Commander throws on `-ztag` (treats it as
- * `-z tag`), so we strip SD-specific global flags before handing the rest to
- * commander.
+ * SD-style argv preprocessor. Commander throws on multi-letter short flags, so
+ * we strip recognized globals and enforce the public single-letter flag contract
+ * before handing the rest to commander.
  *
- * soda is JSON-only: there are no output-format flags. Every command emits
- * JSON; `--help` / usage screens are the only text surface and come from
- * commander directly. Any leftover `--text` / `-ztag` / `-Mj` / `-G` is no
- * longer recognized and commander rejects it as an unknown option.
+ * Public argv contract (matrix v5, hard-cut, no legacy dual-accept):
+ *   - public flags are single-letter only (`-x`)
+ *   - reject `^--[A-Za-z]` and multi-char `-[A-Za-z]…` with EFLAG
+ *   - bare `--` remains end-of-options and stops further flag inspection
+ *   - globals: `-z` perf, `-Z` verbose
  *
- * Recognized global flags (subset implemented today):
- *   -u <user>   user override
- *   -P <pass>   password
- *   -M <n>      max results
- *   -Z          verbose
- *
- * Command-local `-c <cl>` (changelist number) on commands like opened/revert/
- * submit is NOT stripped here — those are parsed per-command.
+ * Command-local single-letter flags (for example `-c <cl>`) are left alone.
  */
 
 export interface ParseResult {
@@ -25,25 +20,37 @@ export interface ParseResult {
   remaining: string[];
 }
 
-const VALUE_FLAGS = new Set(["-u", "-P", "-M"]);
-// Removed: -d (working dir), -i (ini file). These collide with per-command
-// flag usage (-d <cl> deletes a CL on change, -d <description> on submit).
-// soda doesn't connect to a server, so these globals were ceremony.
-// Removed: -p (port). Same rationale. Command-local short flags own their
-// command-specific meanings.
+function rejectPublicFlag(token: string): never {
+  throw new SodaError({
+    sdMessage: `soda: public flag ${token} is not allowed. Use a single-letter flag.`,
+    code: "EFLAG",
+    hint: "Matrix v5: no --name and no multi-character -word public flags.",
+  });
+}
 
 export function preprocessArgv(argv: string[]): ParseResult {
-  // Agent-first and JSON-only: there is no human output format. Every command
-  // emits JSON. `--help` / usage screens are the sole text surface and are
-  // produced by commander, not here.
   const globals: SdGlobalOpts = {};
   const remaining: string[] = [];
 
   let i = 0;
+  let endOfOptions = false;
   while (i < argv.length) {
     const a = argv[i];
 
-    if (a === "--perf") {
+    if (endOfOptions) {
+      remaining.push(a);
+      i += 1;
+      continue;
+    }
+
+    if (a === "--") {
+      remaining.push(a);
+      endOfOptions = true;
+      i += 1;
+      continue;
+    }
+
+    if (a === "-z") {
       globals.perfEnabled = true;
       i += 1;
       continue;
@@ -55,31 +62,14 @@ export function preprocessArgv(argv: string[]): ParseResult {
       continue;
     }
 
-    if (VALUE_FLAGS.has(a) && i + 1 < argv.length) {
-      const v = argv[i + 1];
-      switch (a) {
-        case "-u":
-          globals.user = v;
-          break;
-        case "-P":
-          globals.password = v;
-          break;
-        case "-M":
-          globals.maxResults = parseInt(v, 10);
-          break;
-      }
-      i += 2;
-      continue;
+    // Public double-dash names are rejected (help/version stay commander -h/-V only).
+    if (/^--[A-Za-z]/.test(a)) {
+      rejectPublicFlag(a);
     }
 
-    // Translate SD-style multi-char short flags into commander-friendly
-    // long flags. SD allows -Ro, -Si, -Ssh, etc. Commander only accepts
-    // single-char short flags. Anything matching ^-[A-Za-z]{2,}$ that
-    // wasn't a recognized global above gets a leading dash added.
+    // Multi-character single-dash public flags are rejected (single letter only).
     if (/^-[A-Za-z][A-Za-z0-9]+$/.test(a)) {
-      remaining.push("-" + a);
-      i += 1;
-      continue;
+      rejectPublicFlag(a);
     }
 
     remaining.push(a);
