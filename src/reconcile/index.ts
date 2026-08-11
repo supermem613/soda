@@ -1,5 +1,5 @@
 import { readHeadDirect } from "../git/head.js";
-import { isAncestor } from "../git/plumbing.js";
+import { isAncestorAsync } from "../git/plumbing.js";
 import { mutateState, readState } from "../workspace/pending.js";
 
 export type DriftKind =
@@ -55,8 +55,10 @@ export async function reconcile(workspaceDir: string, wtName: string, repoRoot: 
     drift = "initial";
     message = null;
   } else if (before && headSha) {
-    const beforeIsAncOfAfter = isAncestor(before, headSha, repoRoot);
-    const afterIsAncOfBefore = isAncestor(headSha, before, repoRoot);
+    const [beforeIsAncOfAfter, afterIsAncOfBefore] = await Promise.all([
+      isAncestorAsync(before, headSha, repoRoot),
+      isAncestorAsync(headSha, before, repoRoot),
+    ]);
     if (beforeIsAncOfAfter) {
       // ff-advance is the common, benign case: someone ran `git pull`, made a
       // commit in another window, or `sd submit` itself advanced HEAD. Opened

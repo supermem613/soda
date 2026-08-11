@@ -1070,6 +1070,11 @@ export function isAncestor(ancestor: string, descendant: string, cwd: string): b
   return r.status === 0;
 }
 
+export async function isAncestorAsync(ancestor: string, descendant: string, cwd: string): Promise<boolean> {
+  const r = await gitAsync(["merge-base", "--is-ancestor", ancestor, descendant], { cwd });
+  return r.status === 0;
+}
+
 /**
  * Resolve a remote ref to its current tip without fetching. Returns null when
  * the ref does not exist on the remote. Fails loudly on transport/config errors.
