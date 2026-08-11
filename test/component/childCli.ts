@@ -178,22 +178,60 @@ export class ChildCliHarness {
     };
   }
 
+  /** Deep fixture directory shared by seed/trim so path length stays constant. */
+  untrackedFixtureDir(): string {
+    const parts: string[] = [];
+    for (let depth = 0; depth < 13; depth += 1) {
+      parts.push(`component${String(depth).padStart(4, "0")}`);
+    }
+    return path.join(this.worktreeRoot, ...parts);
+  }
+
   /** Write `count` small untracked files into the worktree. */
   async seedUntracked(count: number): Promise<void> {
     // Long repo-relative paths are what peak memory retains per entry, so the
     // fixture mirrors the benchmark harness with a deep component path around
     // 195 characters. Every file shares the one deep directory and differs only
     // by name, so the directory is created once.
-    const parts: string[] = [];
-    for (let depth = 0; depth < 13; depth += 1) {
-      parts.push(`component${String(depth).padStart(4, "0")}`);
-    }
-    const dir = path.join(this.worktreeRoot, ...parts);
+    const dir = this.untrackedFixtureDir();
     fs.mkdirSync(dir, { recursive: true });
     const indices = Array.from({ length: count }, (_, i) => i);
     await forEachPooled(indices, async (i) => {
       await fsp.writeFile(path.join(dir, `file-${i.toString(36)}.txt`), `${i}\n`, "utf8");
     });
+  }
+
+  /**
+   * Drop untracked fixture files with index >= keepCount. Indices match
+   * seedUntracked naming (`file-${i.toString(36)}.txt`).
+   */
+  async trimUntrackedTo(keepCount: number): Promise<void> {
+    const dir = this.untrackedFixtureDir();
+    let names: string[];
+    try {
+      names = await fsp.readdir(dir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        return;
+      }
+      throw err;
+    }
+    const doomed = names.filter((name) => {
+      const match = /^file-([0-9a-z]+)\.txt$/i.exec(name);
+      if (!match) {
+        return false;
+      }
+      return Number.parseInt(match[1]!, 36) >= keepCount;
+    });
+    await forEachPooled(doomed, async (name) => {
+      await fsp.unlink(path.join(dir, name));
+    });
+  }
+
+  /** Wipe on-disk soda state and re-init so a second measurement is cold. */
+  resetSodaState(): void {
+    fs.rmSync(path.join(this.worktreeRoot, ".sd"), { recursive: true, force: true });
+    this.adopt();
   }
 
   async destroy(): Promise<void> {
