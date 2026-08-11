@@ -18,12 +18,12 @@ describe("cli / empty argv", () => {
   });
 });
 
-describe("cli / --version", () => {
-  it("`sd --version` prints a version and exits 0", async () => {
+describe("cli / -V", () => {
+  it("`sd -V` prints a version and exits 0", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const out = await r.runSd(["--version"]);
-      assert.equal(out.status, 0, `--version failed: ${out.stderr}`);
+      const out = await r.runSd(["-V"]);
+      assert.equal(out.status, 0, `-V failed: ${out.stderr}`);
       assert.match(out.stdout, /\d+\.\d+/, `version output not version-y: ${out.stdout}`);
     } finally {
       r.destroy();

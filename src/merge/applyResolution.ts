@@ -209,7 +209,7 @@ function applyChunkResolution(
     const ids = conflictChunks.map((r) => r.id).join(", ");
     throw new SodaError({
       sdMessage: `soda: ${rec.path} has no conflict chunk '${chunkId}'.`,
-      hint: `Run 'sd conflicts --chunks' to list chunk ids. Chunks: ${ids}.`,
+      hint: `Run 'sd conflicts -c' to list chunk ids. Chunks: ${ids}.`,
     });
   }
 

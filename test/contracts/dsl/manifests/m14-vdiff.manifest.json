@@ -144,7 +144,7 @@
           "source": {
             "file": "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
             "line": 23,
-            "evidence": "const first = repo.runSd([\"vdiff\", \"--no-window\"], 20_000)"
+            "evidence": "const first = repo.runSd([\"vdiff\", \"-w\"], 20_000)"
           },
           "fixtureId": "vdiff-child-sd",
           "parameters": [
@@ -153,7 +153,7 @@
               "role": "semantic",
               "value": [
                 "vdiff",
-                "--no-window"
+                "-w"
               ]
             },
             {
@@ -302,7 +302,7 @@
           "source": {
             "file": "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
             "line": 45,
-            "evidence": "const second = repo.runSd([\"vdiff\", \"--no-window\"], 15_000)"
+            "evidence": "const second = repo.runSd([\"vdiff\", \"-w\"], 15_000)"
           },
           "fixtureId": "vdiff-child-sd",
           "parameters": [
@@ -311,7 +311,7 @@
               "role": "semantic",
               "value": [
                 "vdiff",
-                "--no-window"
+                "-w"
               ]
             },
             {

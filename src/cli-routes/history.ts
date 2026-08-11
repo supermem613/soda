@@ -96,7 +96,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("undo <eventId>")
     .description("Undo a specific undoable sd operation in this workspace by event ID")
-    .option("-n", "preview the targeted undo event without restoring state")
+    .addOption(createRouteOption("-n", "preview the targeted undo event without restoring state", "dryRun"))
     .action(lazyAction(async () => {
       const { registerUndo } = await import("../commands/undoRedo.js");
       return registerUndo(globals) as CommandAction;
@@ -105,7 +105,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("redo <eventId>")
     .description("Redo a specific operation undone by sd undo by event ID")
-    .option("-n", "preview the targeted redo event without restoring state")
+    .addOption(createRouteOption("-n", "preview the targeted redo event without restoring state", "dryRun"))
     .action(lazyAction(async () => {
       const { registerRedo } = await import("../commands/undoRedo.js");
       return registerRedo(globals) as CommandAction;

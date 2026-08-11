@@ -31,7 +31,7 @@ interface StartRecord {
 }
 
 async function start(r: TestRepo, name: string, root: string, extra: string[] = []): Promise<StartRecord> {
-  const res = await r.runSd(["sidequest", "start", name, "--root", root, ...extra]);
+  const res = await r.runSd(["sidequest", "start", name, "-r", root, ...extra]);
   assert.equal(res.status, 0, `start failed: ${res.stderr || res.stdout}`);
   const parsed = JSON.parse(res.stdout) as { ok: boolean; data: StartRecord[] };
   assert.ok(parsed.ok, "start emits an ok envelope");
@@ -97,12 +97,12 @@ describe("sd sidequest start — dependency auto-setup", () => {
     }
   });
 
-  it("honors --setup off to skip bootstrap for a node project", async () => {
+  it("honors -s off to skip bootstrap for a node project", async () => {
     const r = new TestRepo({ seed: [["package.json", '{"name":"demo"}\n', "c1"]] });
     const root = mkRoot();
     try {
-      const rec = await start(r, "feat", root, ["--setup", "off"]);
-      assert.equal(rec.bootstrapStatus, "skipped", "--setup off disables bootstrap");
+      const rec = await start(r, "feat", root, ["-s", "off"]);
+      assert.equal(rec.bootstrapStatus, "skipped", "-s off disables bootstrap");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

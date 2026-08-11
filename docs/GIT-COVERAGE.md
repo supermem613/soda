@@ -10,7 +10,7 @@ raw `git commit` and `git push` with errors pointing to `sd submit` and
 `sd push`. Read-only Git inspection and the raw bypasses below still work.
 `sd doctor` compares the managed `.sd/` metadata with the live Git repo state,
 including the repo path, origin URL, first commit, stream identity, and hook
-path. When stale `.sd` metadata drifts from live Git, `sd doctor --fix` repairs
+path. When stale `.sd` metadata drifts from live Git, `sd doctor fix` repairs
 the safe metadata drift that would otherwise make `sd push` disagree with
 `sd status`. Run `sd uninit` to remove the managed hooks and repo `.sd/`
 workspace when you want the checkout to return to plain Git.
@@ -64,9 +64,9 @@ the generator instead.
 | `git clean -fd` | Remove untracked files and directories from the working tree. | `sd clean` | ✅ full |
 | `git clean -fdx` | Also remove ignored files and directories. | `sd clean -x` | ✅ full |
 | `git diff` | Inspect working-tree changes as a structured per-file record. | `sd diff` | ✅ full |
-| `git diff <a> <b>` | Diff the committed delta between two revisions. | `sd diff --from <a> --to <b>` | ✅ full |
-| `git diff <a>..<b>` | Diff the committed delta across a revision range. | `sd diff --from <a> --to <b>` | ✅ full |
-| `git fetch` | Update remote-tracking refs without changing HEAD or the working tree. | `sd pull --fetch-only` | ✅ full |
+| `git diff <a> <b>` | Diff the committed delta between two revisions. | `sd diff -i <a> -t <b>` | ✅ full |
+| `git diff <a>..<b>` | Diff the committed delta across a revision range. | `sd diff -i <a> -t <b>` | ✅ full |
+| `git fetch` | Update remote-tracking refs without changing HEAD or the working tree. | `sd pull -e` | ✅ full |
 | `git log` | Read commit history for the current stream. | `sd history` | ✅ full |
 | `git rev-parse --abbrev-ref HEAD` | Read the current branch name via data.summary.branch. | `sd status` | ✅ full |
 | `git rev-parse --show-toplevel` | Find the repository root path via data.summary.repoRoot. | `sd status` | ✅ full |
@@ -155,13 +155,13 @@ one-changelist-per-step workflow this enables.
 
 ## Sync with the remote
 
-`sd` exposes a fetch-only reconcile step (`sd pull --fetch-only`), folds the
+`sd` exposes a fetch-only reconcile step (`sd pull -e`), folds the
 fetch into its full reconcile verbs, and adds an append-only union that git's
 working-tree merge cannot express without false conflicts.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git fetch` | `sd pull --fetch-only` | ✅ Updates remote-tracking refs only, leaving HEAD and the working tree untouched. Plain `sd pull` / `sd sync` still fold the fetch into their reconcile step. |
+| `git fetch` | `sd pull -e` | ✅ Updates remote-tracking refs only, leaving HEAD and the working tree untouched. Plain `sd pull` / `sd sync` still fold the fetch into their reconcile step. |
 | `git pull` (catch up / reconcile) | `sd pull` | ✅ Union append-only and disjoint-path divergence, fast-forward the workspace, no push. Reports local commits ahead for `sd push` to land. |
 | `git push` (publish) | `sd push` | ✅ Fast-forward publish for an unrewritten stream, or protected `--force-with-lease` publish after a published named stream is rewritten. Fails loudly when the upstream advanced. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
 | `git pull && git push` (sync a shared branch) | `sd sync` | ✅ Reconciles and publishes the attached default stream in one step, with a contention-retried compare-and-swap. |
@@ -210,7 +210,7 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git revert <commit>` | `sd revert <change>` | ✅ Reverses a submitted change into a new pending CL (no merge commit). |
 | `git restore <f>` / `git checkout -- <f>` | `sd rewind <pathspec>` | ✅ |
 | `git reset --hard` | `git reset --hard` | 🔁 raw git. Destructive ref/worktree rewrites are left to git on purpose. |
-| unpushed history collapse (tip tree kept) | `sd stream -c` | ✨ soda-native. Collapses `base..HEAD` onto one commit with the current tip tree, writes a recovery ref, and reports oversized blobs in the ahead range. Opt-in with required `--reason`; not a path-preserving filter-repo. |
+| unpushed history collapse (tip tree kept) | `sd stream -c` | ✨ soda-native. Collapses `base..HEAD` onto one commit with the current tip tree, writes a recovery ref, and reports oversized blobs in the ahead range. Opt-in with required `-d`; not a path-preserving filter-repo. |
 | `git stash` | `sd shelf save <cl>` | ✅ One-way transform: archives the changelist's files into a shelf, then restores the working tree to have-rev and drains the pending CL, so the workspace is left clean like `git stash`. Prints an immutable shelf id (`s-…`) to address the shelf later. |
 | `git stash pop` | `sd shelf restore <id> [-c <target>]` | ✅ Restores the shelf by id and pops it (the shelf is consumed once the content is safely reopened), matching `git stash pop`. Pass `--keep` to apply without consuming, matching `git stash apply`. |
 | `git clean -fdx` | `sd clean -x` | ✅ Removes untracked and ignored files; a recovery `.dpk` is written first and `sd clean -n` previews. Plain `sd clean` skips ignored files. |
@@ -248,7 +248,7 @@ label.
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
 | `git tag <name>` | `sd label <name>` | ✅ Lightweight or annotated (`-t <msg>`) git tag. |
-| `git tag -d <name>` | `sd label -o <name>` | ✅ |
+| `git tag -d <name>` | `sd label delete <name>` | ✅ |
 | `git tag -l <pattern>` | `sd labels [<pattern>]` | ✅ |
 
 ## soda-native superpowers ✨
@@ -389,7 +389,7 @@ with an empty `git diff HEAD` are ever touched, so a genuine local edit is never
 discarded and a real obstruction still fails loudly with git's own message.
 
 `sd doctor` reports phantom-dirty paths as a `phantom-dirty` check, and
-`sd doctor --fix` restores them from HEAD. See the doctor record shape in
+`sd doctor fix` restores them from HEAD. See the doctor record shape in
 [`OUTPUT.md`](./OUTPUT.md).
 
 ## Case-only path collisions

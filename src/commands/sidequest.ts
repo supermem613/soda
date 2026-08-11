@@ -170,7 +170,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
         case "abandon":
           return runWithDisabledState(
             disabled,
-            () => abandonSidequest(name, Boolean(cmdOpts.f), gctx.homeDir, owner, gctx.mainRepoRoot),
+            () => abandonSidequest(name, Boolean(cmdOpts.force ?? cmdOpts.f), gctx.homeDir, owner, gctx.mainRepoRoot),
           );
         case "path": {
           requireName(verb, name);
@@ -948,8 +948,8 @@ async function updateSidequestMetadataCommand(gctx: GlobalCtx, name: string, arg
   const clear = argv.includes("--clear");
   if (!clear && setRaw.length === 0 && unsetKeys.length === 0) {
     throw new SodaError({
-      sdMessage: "soda: 'sd sidequest metadata' needs --set, --unset, and/or --clear.",
-      hint: "Example: sd sidequest metadata <name> --set run.host=claude --if-match run.host=old",
+      sdMessage: "soda: 'sd sidequest metadata' needs -p, --unset, and/or --clear.",
+      hint: "Example: sd sidequest metadata <name> -p run.host=claude --if-match run.host=old",
     });
   }
 
@@ -1139,7 +1139,7 @@ function diagnoseOne(entry: SidequestEntry): Record<string, unknown> {
     lastPullEventId: lastPull?.eventId ?? null,
     lastPullAt: lastPull?.ts ?? null,
     tipHistory: readTipHistory(entry),
-    recommendation: staleBase ? `Run 'sd sidequest recover ${entry.name} --to <known-good-tip>' before finishing.` : "No semantic sidequest corruption detected.",
+    recommendation: staleBase ? `Run 'sd sidequest recover ${entry.name} -t <known-good-tip>' before finishing.` : "No semantic sidequest corruption detected.",
   };
 }
 
@@ -1676,7 +1676,7 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
   if (expectedBase && expectedBase !== entry.baseSha) {
     throw new SodaError({
       sdMessage: `soda: sidequest ${entry.name} metadata is stale; baseSha ${entry.baseSha} no longer matches merge-base ${expectedBase}.`,
-      hint: `Run 'sd sidequest diagnose ${entry.name}', then 'sd sidequest recover ${entry.name} --to <known-good-tip>' before finishing.`,
+      hint: `Run 'sd sidequest diagnose ${entry.name}', then 'sd sidequest recover ${entry.name} -t <known-good-tip>' before finishing.`,
     });
   }
 

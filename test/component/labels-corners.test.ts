@@ -25,7 +25,7 @@ describe("labels", () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "init"]] });
     try {
       await r.runSd(["label", "release-1"]);
-      await r.runSd(["label", "-t", "release 2", "release-2"]);
+      await r.runSd(["label", "-d", "release 2", "release-2"]);
 
       const out = await r.runSd(["labels"]);
       assert.equal(out.status, 0, out.stderr);

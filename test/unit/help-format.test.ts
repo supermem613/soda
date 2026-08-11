@@ -84,7 +84,7 @@ describe("registry-generated rich help", () => {
     assert.match(help, /sd vdiff \[target\]/);
     assert.match(help, /Use \. for the current stream/);
     assert.match(help, /bare targets try stream first, then commit-ish or pending changelist/);
-    assert.match(help, /cannot be combined with --stream, -c, --stdin, or --from-diff/);
+    assert.match(help, /cannot be combined with -s, -c, -i, or -p/);
     assert.match(help, /commit-history pane is opened by the \.\.\. alias/);
     assert.match(help, /\.\.\. shows the working tree with the commit-history pane/);
     assert.match(help, /Use -c to force commit-ish or pending-changelist interpretation/);
@@ -117,7 +117,7 @@ describe("registry-generated rich help", () => {
     assert.match(sidequestHelp, /Description/);
     assert.match(sidequestHelp, /Arguments/);
     assert.match(sidequestHelp, /Flags/);
-    assert.match(sidequestHelp, /--sparse <paths\.\.\.>/);
+    assert.match(sidequestHelp, /-z <paths\.\.\.>/);
     assert.match(sidequestHelp, /Exit codes/);
     assert.match(sidequestHelp, /Examples/);
     assert.match(sidequestHelp, /Critical cases/);

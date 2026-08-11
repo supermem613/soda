@@ -17,7 +17,7 @@ describe("sd export-state / import-state", () => {
       const opened = await repo.open("edit", ["README.md"], { content: "edited\n" });
       assert.equal(opened.status, 0, opened.stderr || opened.stdout);
 
-      const exported = await repo.runSd(["recovery", "export", "--output", archive]);
+      const exported = await repo.runSd(["recovery", "export", "-o", archive]);
       assert.equal(exported.status, 0, exported.stderr || exported.stdout);
       const exportData = dataOf(exported.stdout) as { file: string; workspaceFiles: number };
       assert.equal(exportData.file, archive);
@@ -28,7 +28,7 @@ describe("sd export-state / import-state", () => {
       const empty = await repo.runSd(["opened"]);
       assert.equal(JSON.parse(empty.stdout).data.changelists.length, 0);
 
-      const imported = await repo.runSd(["recovery", "import", "--from", archive]);
+      const imported = await repo.runSd(["recovery", "import", "-i", archive]);
       assert.equal(imported.status, 0, imported.stderr || imported.stdout);
 
       const after = await repo.runSd(["opened"]);

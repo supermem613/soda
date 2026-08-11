@@ -79,7 +79,7 @@ describe("sd sidequest finish blocks on a dirty overlapping origin path", () => 
       const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"], ["b.txt", "base\n", "c1"]] });
       const root = mkRoot();
       try {
-        const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+        const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
         assert.equal(start.status, 0, `start failed for ${scenario.name}: ${start.stderr || start.stdout}`);
         const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 

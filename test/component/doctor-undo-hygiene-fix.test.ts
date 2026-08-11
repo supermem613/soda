@@ -20,13 +20,13 @@ interface DoctorRecord {
   reclaimedBytes?: number;
 }
 
-test("sd doctor --fix reclaims only grace-expired unreachable undo orphans", async () => {
+test("sd doctor fix reclaims only grace-expired unreachable undo orphans", async () => {
   const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
   try {
-    assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0);
+    assert.equal((await repo.runSd(["doctor", "fix"])).status, 0);
     const fixture = seedUndoHygieneFixFixture(repo);
 
-    const result = await repo.runSd(["doctor", "--fix"]);
+    const result = await repo.runSd(["doctor", "fix"]);
     const records = (JSON.parse(result.stdout) as { data: DoctorRecord[] }).data;
     const fix = records.find((record) => record.name === "undo-hygiene");
 
@@ -37,7 +37,7 @@ test("sd doctor --fix reclaims only grace-expired unreachable undo orphans", asy
     assert.equal(
       noneExist([...fixture.oldOrphanPaths, ...fixture.tempPaths]),
       true,
-      "old orphan dirs still present after --fix (no destructive reclaim wired)",
+      "old orphan dirs still present after fix (no destructive reclaim wired)",
     );
     assert.equal(allExist(fixture.reachablePaths), true, "reachable snapshot pairs are preserved");
     assert.equal(allExist([fixture.recentOrphanPath]), true, "in-grace orphan snapshots are preserved");
@@ -49,7 +49,7 @@ test("sd doctor --fix reclaims only grace-expired unreachable undo orphans", asy
 test("undo hygiene reclaim fails closed while the writer lease is held", async () => {
   const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
   try {
-    assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0);
+    assert.equal((await repo.runSd(["doctor", "fix"])).status, 0);
     const fixture = seedUndoHygieneFixFixture(repo);
     const result = withUndoWriterLease(repo.workspaceRepoDir(), () => reclaimUndoHygiene(repo.workspaceRepoDir()));
 
@@ -77,7 +77,7 @@ function seedManyOrphans(snapshotRoot: string, count: number): string[] {
 test("undo hygiene cleanup removes every grace-expired orphan in a single pass", async () => {
   const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
   try {
-    assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0);
+    assert.equal((await repo.runSd(["doctor", "fix"])).status, 0);
     const fixture = seedUndoHygieneFixFixture(repo);
     const bulkOrphanPaths = seedManyOrphans(fixture.snapshotRoot, 1500);
 
@@ -105,7 +105,7 @@ test("undo hygiene cleanup measures without following a link out of the snapshot
   const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
   const sentinelDir = fs.mkdtempSync(path.join(os.tmpdir(), "undo-hygiene-sentinel-"));
   try {
-    assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0);
+    assert.equal((await repo.runSd(["doctor", "fix"])).status, 0);
     const fixture = seedUndoHygieneFixFixture(repo);
     const sentinelFile = path.join(sentinelDir, "keep.txt");
     fs.writeFileSync(sentinelFile, "s".repeat(100_000), "utf8");

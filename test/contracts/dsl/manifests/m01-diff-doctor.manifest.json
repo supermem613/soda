@@ -616,7 +616,7 @@
       "id": "doctor-case-collision",
       "source": {
         "file": "test/contracts/doctor/case-collision.test.ts",
-        "test": "flags the collision and refuses to auto-resolve it, with or without --fix"
+        "test": "flags the collision and refuses to auto-resolve it, with or without fix"
       },
       "steps": [
         {
@@ -797,7 +797,7 @@
             "case-collision-commit-sibling"
           ],
           "obligations": [
-            "Capture HEAD before doctor --fix so any history rewrite would be observable."
+            "Capture HEAD before doctor fix so any history rewrite would be observable."
           ]
         },
         {
@@ -875,7 +875,7 @@
           "source": {
             "file": "test/contracts/doctor/case-collision.test.ts",
             "line": 50,
-            "evidence": "const fix = await r.runSd([\"doctor\", \"--fix\"])"
+            "evidence": "const fix = await r.runSd([\"doctor\", \"fix\"])"
           },
           "fixtureId": "doctor-case-collision-fixture",
           "parameters": [
@@ -884,7 +884,7 @@
               "role": "semantic",
               "value": [
                 "doctor",
-                "--fix"
+                "fix"
               ]
             },
             {
@@ -903,7 +903,7 @@
             "case-collision-worktree-observation"
           ],
           "obligations": [
-            "Doctor --fix must still refuse to resolve the case collision because only explicit sd revert -f may rewrite HEAD."
+            "Doctor fix must still refuse to resolve the case collision because only explicit sd revert -f may rewrite HEAD."
           ]
         },
         {
@@ -912,7 +912,7 @@
           "source": {
             "file": "test/contracts/doctor/case-collision.test.ts",
             "line": 54,
-            "evidence": "assert.equal(r.git([\"rev-parse\", \"HEAD\"]).stdout.trim(), head, \"sd doctor --fix must not rewrite HEAD\")"
+            "evidence": "assert.equal(r.git([\"rev-parse\", \"HEAD\"]).stdout.trim(), head, \"sd doctor fix must not rewrite HEAD\")"
           },
           "fixtureId": "doctor-case-collision-fixture",
           "parameters": [
@@ -940,7 +940,7 @@
             "case-collision-doctor-fix"
           ],
           "obligations": [
-            "The HEAD object id after doctor --fix must equal the captured pre-report HEAD."
+            "The HEAD object id after doctor fix must equal the captured pre-report HEAD."
           ]
         }
       ]
@@ -949,7 +949,7 @@
       "id": "doctor-phantom-dirty-repair",
       "source": {
         "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
-        "test": "detects and restores an autocrlf phantom under --fix; reports a phantom-dirty worktree without --fix and leaves it untouched"
+        "test": "detects and restores an autocrlf phantom under fix; reports a phantom-dirty worktree without fix and leaves it untouched"
       },
       "steps": [
         {
@@ -1103,7 +1103,7 @@
           "source": {
             "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
             "line": 41,
-            "evidence": "const fix = await r.runSd([\"doctor\", \"--fix\"])"
+            "evidence": "const fix = await r.runSd([\"doctor\", \"fix\"])"
           },
           "fixtureId": "doctor-phantom-fix-fixture",
           "parameters": [
@@ -1112,7 +1112,7 @@
               "role": "semantic",
               "value": [
                 "doctor",
-                "--fix"
+                "fix"
               ]
             },
             {
@@ -1136,7 +1136,7 @@
             "phantom-fix-empty-diff-precondition"
           ],
           "obligations": [
-            "sd doctor --fix must report the phantom-dirty conf.txt record as repaired with fixStatus restored."
+            "sd doctor fix must report the phantom-dirty conf.txt record as repaired with fixStatus restored."
           ]
         },
         {
@@ -1145,7 +1145,7 @@
           "source": {
             "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
             "line": 58,
-            "evidence": "assert.equal(r.porcelain(\"conf.txt\"), \"\", \"the worktree must be clean after sd doctor --fix\")"
+            "evidence": "assert.equal(r.porcelain(\"conf.txt\"), \"\", \"the worktree must be clean after sd doctor fix\")"
           },
           "fixtureId": "doctor-phantom-fix-fixture",
           "parameters": [
@@ -1170,7 +1170,7 @@
             "phantom-fix-doctor"
           ],
           "obligations": [
-            "The worktree must be clean after doctor --fix restores the phantom path."
+            "The worktree must be clean after doctor fix restores the phantom path."
           ]
         },
         {
@@ -1279,7 +1279,7 @@
             "phantom-report-seed-commit"
           ],
           "obligations": [
-            "sd doctor without --fix must report the phantom-dirty path with ok:false and perform no repair."
+            "sd doctor without fix must report the phantom-dirty path with ok:false and perform no repair."
           ]
         },
         {
@@ -1288,7 +1288,7 @@
           "source": {
             "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
             "line": 68,
-            "evidence": "assert.notEqual(r.porcelain(\"conf.txt\"), \"\", \"sd doctor without --fix must not mutate the worktree\")"
+            "evidence": "assert.notEqual(r.porcelain(\"conf.txt\"), \"\", \"sd doctor without fix must not mutate the worktree\")"
           },
           "fixtureId": "doctor-phantom-report-fixture",
           "parameters": [

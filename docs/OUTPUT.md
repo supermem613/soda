@@ -6,7 +6,7 @@ contract new commands learn from so the surface stays consistent and optimal for
 the agents that drive it.
 
 soda is **agent-first** and **JSON-only**. The text surfaces are `sd help`,
-explicit `--help` screens, the global `sd --version` exception, and the
+explicit `--help` screens, the global `sd -V` exception, and the
 deliberately human-facing `sd tdiff` review surface. Invalid non-help usage
 returns a JSON error envelope. Every other byte a
 command writes to stdout is one JSON envelope.
@@ -86,7 +86,7 @@ The complete set of emit sites (keep this list whole when adding fields):
 
 `sd schema` is the one envelope exception: it emits the catalog object directly
 (it *is* the schema), but still carries `schemaVersion` and `timingMs`.
-`sd --version` is the global human-readable text exception.
+`sd -V` is the global human-readable text exception.
 
 `sd tdiff` is the terminal-review exception. On an interactive terminal it
 owns the screen until the user exits. When redirected, it emits deterministic
@@ -127,7 +127,7 @@ Examples in-tree:
 - `status` → `{ summary: { ..., mainRepo: { root, name, repository, remoteUrl }, blockedSubmit: string[] }, files: [ ... ], conflicts: [ { path, cls } ] }`
 - `filelog` → `{ files: [ { path, revisions: [ { cl, date, description } ] } ] }`
 - `log` → `{ streams: [ { name, current, ahead, remote?, remoteBranch?, commits: [ { sha, subject } ] } ] }`
-- `doctor` → flat records `{ name, ok, detail, issueKind?, path?, action?, fixStatus? }`, one per check finding. Worktree-ledger records use `name: "worktree-ledger"` and `issueKind: "orphaned-worktree-ledger"`; `fixStatus` is `removed` when `sd doctor --fix` reclaimed the ledger, `retained` when pending changelist files require manual inspection, and `failed` when cleanup could not complete. A `phantom-dirty` record (`{ issueKind: "phantom-dirty", path, fixStatus: "restored" }`) marks a working-tree file git flagged modified but byte-identical to HEAD after filters; `sd doctor --fix` restores it from HEAD and reports `fixStatus: "restored"`. A `registered-temp-residue` record carries the exact residue path in `path`; plain `sd doctor` reports it without mutation, while `sd doctor --fix` removes only registry-owned residue and reports `fixStatus: "removed"` or `fixStatus: "failed"`. A `case-collision` record (`{ issueKind: "case-collision", path, hint }`) marks a case-only path collision in the git index that a case-insensitive filesystem cannot materialize; `sd doctor` reports it read-only even under `--fix`, because resolving it rewrites HEAD, and the record's `path` is the git-dirty variant with a hint to run `sd revert <path> -f`.
+- `doctor` → flat records `{ name, ok, detail, issueKind?, path?, action?, fixStatus? }`, one per check finding. Worktree-ledger records use `name: "worktree-ledger"` and `issueKind: "orphaned-worktree-ledger"`; `fixStatus` is `removed` when `sd doctor fix` reclaimed the ledger, `retained` when pending changelist files require manual inspection, and `failed` when cleanup could not complete. A `phantom-dirty` record (`{ issueKind: "phantom-dirty", path, fixStatus: "restored" }`) marks a working-tree file git flagged modified but byte-identical to HEAD after filters; `sd doctor fix` restores it from HEAD and reports `fixStatus: "restored"`. A `registered-temp-residue` record carries the exact residue path in `path`; plain `sd doctor` reports it without mutation, while `sd doctor fix` removes only registry-owned residue and reports `fixStatus: "removed"` or `fixStatus: "failed"`. A `case-collision` record (`{ issueKind: "case-collision", path, hint }`) marks a case-only path collision in the git index that a case-insensitive filesystem cannot materialize; `sd doctor` reports it read-only even under `fix`, because resolving it rewrites HEAD, and the record's `path` is the git-dirty variant with a hint to run `sd revert <path> -f`.
 
 `vdiff` is a flat `ResultSet`. In live mode the foreground process returns after
 the detached worker is ready and emits one record with `url`, `window`,
@@ -291,7 +291,7 @@ same commit. Known in-repo consumers:
 | Consumer | Reads | On a shape change |
 | --- | --- | --- |
 | `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.summary` stream, branch, defaultBranch, initialized) | update the field path |
-| `src/vscodeCore/index.ts` + `extensions/vscode/src/generated/sodaCore.ts` | `sd diff` (flat), `sd schema --summary`, `sd materialize`; pins `schemaVersion` | update the soda-owned core, regenerate the extension adapter, and rerun the VS Code core/build guards |
+| `src/vscodeCore/index.ts` + `extensions/vscode/src/generated/sodaCore.ts` | `sd diff` (flat), `sd schema -s`, `sd materialize`; pins `schemaVersion` | update the soda-owned core, regenerate the extension adapter, and rerun the VS Code core/build guards |
 | `src/vdiff/html.ts` + server | the `sd diff` / merge bundle | keep the bundle flat (§6) |
 
 The VS Code extension's contract parsing lives in `src/vscodeCore/index.ts`.

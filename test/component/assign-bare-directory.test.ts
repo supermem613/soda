@@ -91,7 +91,7 @@ describe("opened-file commands reject bare directories", () => {
       repo.writeFile("dir/a.txt", "a\n");
       repo.runGit(["add", "dir/a.txt"]);
       repo.runGit(["commit", "-qm", "add-dir"]);
-      const result = await repo.runSd(["diff", "--from", "HEAD~1", "--to", "HEAD", "dir"]);
+      const result = await repo.runSd(["diff", "-i", "HEAD~1", "-t", "HEAD", "dir"]);
       const envelope = errorEnvelope(result.stdout);
 
       assert.equal(result.status, 1, result.stdout || result.stderr);

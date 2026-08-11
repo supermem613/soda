@@ -26,7 +26,7 @@ describe("git interlock uninit CAS restore", () => {
       const priorHooksPath = ".user-hooks";
       assert.equal(repo.runGit(["config", "--local", "core.hooksPath", priorHooksPath]).status, 0);
 
-      const integrate = await repo.runSd(["hooks", "integrate", "--yes"]);
+      const integrate = await repo.runSd(["hooks", "integrate", "-y"]);
       assert.equal(integrate.status, 0, combineOutput(integrate));
 
       const uninit = await repo.runSd(["uninit"]);
@@ -47,7 +47,7 @@ describe("git interlock uninit CAS restore", () => {
       const divergedHooksPath = ".diverged-hooks";
       assert.equal(repo.runGit(["config", "--local", "core.hooksPath", priorHooksPath]).status, 0);
 
-      const integrate = await repo.runSd(["hooks", "integrate", "--yes"]);
+      const integrate = await repo.runSd(["hooks", "integrate", "-y"]);
       assert.equal(integrate.status, 0, combineOutput(integrate));
       assert.equal(repo.runGit(["config", "--local", "core.hooksPath", divergedHooksPath]).status, 0);
 

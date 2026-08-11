@@ -107,7 +107,7 @@ describe("sd shelf restore", () => {
     try {
       const src = await r.newCl("protected-src");
       await r.open("edit", ["a.txt"], { cl: src, content: "shelved\n" });
-      assert.equal((await r.runSd(["change", "--block-submit", src, "-m", "protect"])).status, 0);
+      assert.equal((await r.runSd(["change", "-b", src, "-d", "protect"])).status, 0);
       const sh = await r.runSd(["shelf", "save", src]);
       assert.equal(sh.status, 0, sh.stderr);
 
@@ -138,7 +138,7 @@ describe("sd shelf restore", () => {
       const src = await r.newCl("protected-all-src");
       await r.open("edit", ["a.txt"], { cl: src, content: "a2\n" });
       await r.open("edit", ["b.txt"], { cl: src, content: "b2\n" });
-      assert.equal((await r.runSd(["change", "--block-submit", src, "-m", "protect all"])).status, 0);
+      assert.equal((await r.runSd(["change", "-b", src, "-d", "protect all"])).status, 0);
       const sh = await r.runSd(["shelf", "save", src]);
       assert.equal(sh.status, 0, sh.stderr);
 

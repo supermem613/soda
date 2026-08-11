@@ -1,6 +1,6 @@
 // Increment 7 — per-chunk rerere across separate merges (the moat).
 //
-// A chunk resolved by `sd resolve --chunk` in one merge is taught to the cache,
+// A chunk resolved by `sd resolve -c` in one merge is taught to the cache,
 // content-addressed by its chunk id. In a LATER, independent merge whose
 // WHOLE-file triple differs (a different second chunk), the first chunk's triple
 // recurs byte-identically and is auto-resolved at record time, so the user is only
@@ -51,7 +51,7 @@ interface ChunkRecord {
 }
 
 async function chunks(r: TestRepo): Promise<ChunkRecord[]> {
-  return (JSON.parse((await r.runSdRaw(["conflicts", "--chunks"])).stdout) as { data: ChunkRecord[] }).data;
+  return (JSON.parse((await r.runSdRaw(["conflicts", "-c"])).stdout) as { data: ChunkRecord[] }).data;
 }
 
 describe("#per-chunk rerere across merges", () => {
@@ -103,8 +103,8 @@ describe("#per-chunk rerere across merges", () => {
 
       // Resolve BOTH chunks per-chunk, teaching each to the chunk cache. X is taken
       // toward the stream (feature-a); Y toward origin.
-      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--chunk", m1[0].chunk!, "--accept", "feature-a"])).status, 0);
-      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--chunk", m1[1].chunk!, "--accept", "origin/shared-a"])).status, 0);
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "-c", m1[0].chunk!, "-a", "feature-a"])).status, 0);
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "-c", m1[1].chunk!, "-a", "origin/shared-a"])).status, 0);
       assert.deepEqual(await chunks(r), [], "merge 1 fully resolved");
       assert.equal((await r.runSdRaw(["submit", "-d", "finalize merge 1"])).status, 0, "merge 1 finalizes");
 

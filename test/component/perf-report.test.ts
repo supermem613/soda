@@ -22,10 +22,10 @@ describe("perf report", () => {
     }
   });
 
-  it("perf on via --perf flag: writes report with runtime and git spans", async () => {
+  it("perf on via -z flag: writes report with runtime and git spans", async () => {
     const repo = new TestRepo({ seed: [["file.txt", "content\n", "seed"]] });
     try {
-      const r = await repo.runSdRaw(["status", "--perf"]);
+      const r = await repo.runSdRaw(["status", "-z"]);
       assert.equal(r.status, 0, r.stderr);
       const payload = JSON.parse(r.stdout) as { ok: boolean };
       assert.equal(payload.ok, true);

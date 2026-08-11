@@ -16,7 +16,7 @@ describe("sd sidequest recovery", () => {
     const repo = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await repo.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `sidequest start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 

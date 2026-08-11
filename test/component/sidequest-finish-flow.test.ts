@@ -15,7 +15,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
@@ -23,7 +23,7 @@ describe("sd sidequest finish flow", () => {
 
       const beforeList = JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0];
 
-      const dryRun = await r.runSd(["sidequest", "finish", "feat", "--dry-run"]);
+      const dryRun = await r.runSd(["sidequest", "finish", "feat", "-n"]);
       assert.equal(dryRun.status, 0, `dry-run failed: ${dryRun.stderr || dryRun.stdout}`);
       const plan = JSON.parse(dryRun.stdout).data[0];
       assert.equal(plan.status, "planned", "dry-run reports a plan");
@@ -31,8 +31,8 @@ describe("sd sidequest finish flow", () => {
       assert.equal(plan.stale, false);
       assert.deepEqual(plan.next, ["sd sidequest finish feat"]);
       assert.ok(plan.review, "dry-run includes review metadata");
-      assert.equal(plan.review.diffCommand, "sd diff --stream feat", "dry-run review diff command");
-      assert.equal(plan.review.vdiffCommand, "sd vdiff --stream feat", "dry-run review vdiff command");
+      assert.equal(plan.review.diffCommand, "sd diff -s feat", "dry-run review diff command");
+      assert.equal(plan.review.vdiffCommand, "sd vdiff -s feat", "dry-run review vdiff command");
       assert.ok(plan.base, "dry-run includes a sidequest base");
       assert.ok(plan.tip, "dry-run includes a sidequest tip");
       const afterList = JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0];
@@ -48,7 +48,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -71,7 +71,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -96,7 +96,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -129,7 +129,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -144,7 +144,7 @@ describe("sd sidequest finish flow", () => {
       assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "origin\n", "refresh leaves origin unmodified");
       assert.match(fs.readFileSync(path.join(sqPath, "conf.txt"), "utf8"), /<{7}|={7}|>{7}/, "conflict markers are in the sidequest");
 
-      assert.equal((await r.runSdIn(sqPath, ["resolve", "conf.txt", "--current"])).status, 0, "resolve failed");
+      assert.equal((await r.runSdIn(sqPath, ["resolve", "conf.txt", "-u"])).status, 0, "resolve failed");
       const cont = await r.runSdIn(sqPath, ["continue"]);
       assert.equal(cont.status, 0, `continue failed: ${cont.stderr || cont.stdout}`);
       assert.equal(JSON.parse(cont.stdout).data[0].status, "refreshed", "continue finalizes the refresh");
@@ -179,7 +179,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -201,7 +201,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -230,7 +230,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -255,7 +255,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -307,7 +307,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
 
       const review = JSON.parse((await r.runSd(["sidequest", "review", "feat"])).stdout).data[0];
@@ -315,7 +315,7 @@ describe("sd sidequest finish flow", () => {
       assert.equal(review.name, "feat", "review returns the sidequest name");
       assert.deepEqual(
         review.reviewCommands,
-        ["sd diff --stream feat", "sd vdiff --stream feat"],
+        ["sd diff -s feat", "sd vdiff -s feat"],
         "review returns stream review commands",
       );
     } finally {
@@ -328,7 +328,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -382,7 +382,7 @@ describe("sd sidequest finish flow", () => {
         0,
         "config set sidequest.finishCheck failed",
       );
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -435,7 +435,7 @@ describe("sd sidequest finish flow", () => {
         0,
         "config set sidequest.finishCheck failed",
       );
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -458,7 +458,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -475,7 +475,7 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("bypasses a failing finish check with --force and records the bypass on the merge commit", async () => {
+  it("bypasses a failing finish check with -f and records the bypass on the merge commit", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -484,27 +484,27 @@ describe("sd sidequest finish flow", () => {
         0,
         "config set sidequest.finishCheck failed",
       );
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
 
-      const finish = await r.runSd(["sidequest", "finish", "feat", "--force"]);
-      assert.equal(finish.status, 0, `--force must bypass the failing check: ${finish.stderr || finish.stdout}`);
+      const finish = await r.runSd(["sidequest", "finish", "feat", "-f"]);
+      assert.equal(finish.status, 0, `-f must bypass the failing check: ${finish.stderr || finish.stdout}`);
       const finishResult = JSON.parse(finish.stdout).data[0];
-      assert.equal(finishResult.status, "finished", "--force finishes despite the failing check");
-      assert.equal(finishResult.finishCheck.bypassed, true, "--force records the bypass in the finish result");
+      assert.equal(finishResult.status, "finished", "-f finishes despite the failing check");
+      assert.equal(finishResult.finishCheck.bypassed, true, "-f records the bypass in the finish result");
       const mergeCommit = finishResult.receipt.mergeCommit;
       const log = r.runGitIn(r.cwd, ["log", "-1", "--format=%B", mergeCommit]);
       assert.equal(log.status, 0, log.stderr);
       assert.match(
         log.stdout,
-        /(^|\n)Sidequest-Finish-Check: bypassed via --force(\n|$)/,
-        "merge commit records the --force bypass",
+        /(^|\n)Sidequest-Finish-Check: bypassed via -f(\n|$)/,
+        "merge commit records the -f bypass",
       );
-      assert.ok(!fs.existsSync(sqPath), "--force finish prunes the sidequest worktree");
+      assert.ok(!fs.existsSync(sqPath), "-f finish prunes the sidequest worktree");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
@@ -520,7 +520,7 @@ describe("sd sidequest finish flow", () => {
         0,
         "config set sidequest.finishCheck failed",
       );
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -528,7 +528,7 @@ describe("sd sidequest finish flow", () => {
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
 
       const originHeadBefore = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
-      const dry = await r.runSd(["sidequest", "finish", "feat", "--dry-run"]);
+      const dry = await r.runSd(["sidequest", "finish", "feat", "-n"]);
       assert.equal(dry.status, 0, `dry-run failed: ${dry.stderr || dry.stdout}`);
       const plan = JSON.parse(dry.stdout).data[0];
       assert.equal(plan.status, "planned", "dry-run reports a plan");
@@ -553,7 +553,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -590,7 +590,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -628,7 +628,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -669,7 +669,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -693,7 +693,7 @@ describe("sd sidequest finish flow", () => {
       assert.equal(summary?.mainRepo?.root, r.cwd, "status summary preserves the origin repo root for an orphaned husk");
       assert.equal(summary?.mainRepo?.name, path.basename(r.cwd), "status summary names the origin repo for an orphaned husk");
       assert.match(summary?.reclaimHint ?? "", /leave the sidequest directory before running 'sd sidequest reclaim'/i, "status summary tells the user to leave the sidequest directory before reclaiming it");
-      assert.match(summary?.reclaimHint ?? "", /sd doctor --fix|start(?:ing)? a new sidequest/i, "status summary includes a reclaim hint");
+      assert.match(summary?.reclaimHint ?? "", /sd doctor fix|start(?:ing)? a new sidequest/i, "status summary includes a reclaim hint");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
@@ -704,7 +704,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"], ["b.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -748,7 +748,7 @@ describe("sd sidequest finish flow", () => {
       const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"], ["b.txt", "base\n", "c1"]] });
       const root = mkRoot();
       try {
-        const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+        const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
         assert.equal(start.status, 0, `start failed for ${scenario.name}: ${start.stderr || start.stdout}`);
         const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -773,7 +773,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
@@ -813,7 +813,7 @@ describe("sd sidequest finish flow", () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 

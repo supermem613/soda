@@ -79,7 +79,7 @@ describe("sd doctor repo metadata", () => {
       assert.equal(findDoctorRecord(records, "repo-meta-first-commit")?.ok, false, read.stdout);
       assert.deepEqual(readMeta(repo), before, "plain doctor should not mutate repo metadata");
 
-      const fix = await repo.runSd(["doctor", "--fix"]);
+      const fix = await repo.runSd(["doctor", "fix"]);
       assert.equal(fix.status, 0, fix.stdout);
       const repaired = readMeta(repo);
       assert.equal(repaired.repoPath, repo.cwd);

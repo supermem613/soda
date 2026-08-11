@@ -8,17 +8,15 @@ Arguments
 None.
 
 Flags
-- -d: Delete CL.
-- --block-submit: Mark a pending CL as protected from submit.
-- --allow-submit: Remove submit protection from a pending CL.
-- -m: Optional reason for submit protection.
-- --message: Optional reason for submit protection.
+- -b: Mark a pending CL as protected from submit.
+- -a: Remove submit protection from a pending CL.
+- -d: Optional reason for submit protection.
 
 Examples
 - Run: sd change fix-auth (create named CL)
-- Example 2: sd change -d 1234.5 (delete CL)
-- Example 3: sd change --block-submit fix-auth -m 'wip'
-- Example 4: sd change --allow-submit fix-auth
+- Example 2: sd change delete 1234.5 (delete CL)
+- Example 3: sd change -b fix-auth -d 'wip'
+- Example 4: sd change -a fix-auth
 
 Critical cases
 - Create, delete, or protect/unprotect a named pending CL.

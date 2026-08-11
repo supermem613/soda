@@ -7,6 +7,8 @@ import { createPerfSink, runWithPerf, type PerfRecorder } from "../platform/perf
 import { readPerfToggle } from "../dev/perfToggle.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { profileDir } from "../config/paths.js";
+import { SodaError } from "../errors.js";
+import { formatRawError } from "../formatters/index.js";
 
 /**
  * In-process entry that never calls process.exit so a test harness can run many
@@ -111,6 +113,11 @@ export async function runCli(
   } catch (err) {
     if (err instanceof ExitSignal) {
       return err.code;
+    }
+    if (err instanceof SodaError) {
+      const command = deriveCommandName(argv) ?? "sd";
+      host.out(formatRawError(command, err.sdMessage, err.hint ?? "Run 'sd help' for usage.", { schema: `sd schema ${command}` }));
+      return err.exitCode;
     }
     throw err;
   }

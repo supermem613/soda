@@ -50,7 +50,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("conflicts")
     .description("List carried conflicts recorded by a stream pull")
-    .option("-c", "List one record per conflict chunk (the per-chunk view)")
+    .addOption(createRouteOption("-c", "List one record per conflict chunk (the per-chunk view)", "chunks"))
     .action(lazyAction(async () => {
       const { registerConflicts } = await import("../commands/conflicts.js");
       return registerConflicts(globals) as CommandAction;

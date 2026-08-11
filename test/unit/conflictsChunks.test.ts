@@ -38,7 +38,7 @@ function recordsFor(rs: ReturnType<typeof buildConflictsResult>): Array<Record<s
   return rs.data as Array<Record<string, unknown>>;
 }
 
-describe("sd conflicts --chunks (per-conflict-region view)", () => {
+describe("sd conflicts -cs (per-conflict-region view)", () => {
   it("default output is unchanged (one record per file, whole-file sides)", () => {
     const dir = tmpWorkspace();
     try {

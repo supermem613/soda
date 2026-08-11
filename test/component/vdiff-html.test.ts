@@ -404,7 +404,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(assign.status, 0, assign.stderr);
 
       const outFile = path.join(r.cwd, "vdiff.html");
-      const out = await r.runSdRaw(["vdiff", "--html", outFile]);
+      const out = await r.runSdRaw(["vdiff", "-o", outFile]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
@@ -486,7 +486,7 @@ describe("vdiff / standalone HTML", () => {
     try {
       await r.open("edit", ["src/app.ts"], { content: "const alpha = 1;\nconst beta = 20;\n" });
       const outFile = path.join(r.cwd, "vdiff.html");
-      const out = await r.runSdRaw(["vdiff", "--html", outFile, "--perf"]);
+      const out = await r.runSdRaw(["vdiff", "-o", outFile, "-z"]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const perf = readSinglePerfReport(r.cwd);
@@ -543,7 +543,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(diff.status, 0, diff.stderr);
 
       const outFile = path.join(r.cwd, "pending-vdiff.html");
-      const out = await runCliInProcess(r.cwd, ["vdiff", "--stdin", "--html", outFile], r.home, diff.stdout);
+      const out = await runCliInProcess(r.cwd, ["vdiff", "-i", "-o", outFile], r.home, diff.stdout);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");
@@ -572,7 +572,7 @@ describe("vdiff / standalone HTML", () => {
       const sha = (JSON.parse(submit.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange;
 
       const outFile = path.join(r.cwd, "committed-vdiff.html");
-      const out = await r.runSdRaw(["vdiff", "-c", sha, "--html", outFile]);
+      const out = await r.runSdRaw(["vdiff", "-c", sha, "-o", outFile]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");
@@ -598,7 +598,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(edit.status, 0, edit.stderr);
 
       const outFile = path.join(r.cwd, "stream-vdiff.html");
-      const out = await r.runSdRaw(["vdiff", "--stream", ".", "--html", outFile, "--perf"]);
+      const out = await r.runSdRaw(["vdiff", "-s", ".", "-o", outFile, "-z"]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const perf = readSinglePerfReport(r.cwd);
@@ -660,7 +660,7 @@ describe("vdiff / standalone HTML", () => {
   it("documents the app-window launcher and server-only switch", async () => {
     const out = await runCliInProcess(here, ["schema"], os.homedir());
     assert.equal(out.status, 0, out.stderr || out.stdout);
-    assert.match(out.stdout, /--no-window/);
+    assert.match(out.stdout, /-w/);
     assert.doesNotMatch(out.stdout, /--no-open/);
   });
 
@@ -700,7 +700,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(captured.status, 0, captured.stderr);
 
       const outFile = path.join(offlineDir, "stdin.html");
-      const out = await runCliInProcess(offlineDir, ["vdiff", "--stdin", "--html", outFile], os.homedir(), captured.stdout);
+      const out = await runCliInProcess(offlineDir, ["vdiff", "-i", "-o", outFile], os.homedir(), captured.stdout);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");
@@ -718,7 +718,7 @@ describe("vdiff / standalone HTML", () => {
       await initializeOrAdopt(r.cwd);
       const head = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       const outFile = path.join(r.cwd, "vdiff-commit.html");
-      const out = await runCliInProcess(r.cwd, ["vdiff", head, "--html", outFile], r.home);
+      const out = await runCliInProcess(r.cwd, ["vdiff", head, "-o", outFile], r.home);
       assert.equal(out.status, 0, out.stderr || out.stdout);
       const html = fs.readFileSync(outFile, "utf8");
       assert.match(html, /Resolved source/i);
@@ -729,15 +729,15 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("vdiff ... history mode is rejected with --html (live-serve only)", async () => {
+  it("vdiff ... history mode is rejected with -o (live-serve only)", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
       const outFile = path.join(r.cwd, "vdiff-ellipsis.html");
       fs.rmSync(outFile, { force: true });
-      const out = await runCliInProcess(r.cwd, ["vdiff", "...", "--html", outFile], r.home);
-      assert.notEqual(out.status, 0, "history mode cannot be exported as a static --html artifact");
+      const out = await runCliInProcess(r.cwd, ["vdiff", "...", "-o", outFile], r.home);
+      assert.notEqual(out.status, 0, "history mode cannot be exported as a static -o artifact");
       assert.match(out.stderr || out.stdout, /\.\.\./);
-      assert.match(out.stderr || out.stdout, /--html/i);
+      assert.match(out.stderr || out.stdout, /-o/i);
       assert.match(out.stderr || out.stdout, /live-serve only/i);
       assert.equal(fs.existsSync(outFile), false, "history mode should not generate HTML output");
     } finally {
@@ -745,27 +745,27 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("vdiff rejects multiple source selectors covering target with --stream, -c, --stdin, and --from-diff", async () => {
+  it("vdiff rejects multiple source selectors covering target with -s, -c, -i, and -p", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed"]] });
     try {
       const stdinContent = JSON.stringify({ ok: true, command: "diff", data: [] });
       const diffFile = path.join(r.cwd, "from-diff.json");
       fs.writeFileSync(diffFile, "{}\n");
       const cases = [
-        ["vdiff", ".", "--stream", "."],
+        ["vdiff", ".", "-s", "."],
         ["vdiff", "HEAD", "-c", "HEAD~1"],
         ["vdiff", "...", "-c", "HEAD"],
-        ["vdiff", "...", "--stream", "."],
-        ["vdiff", "--stream", ".", "-c", "HEAD"],
-        ["vdiff", ".", "--stdin", "--html", path.join(r.cwd, "stdin-conflict.html")],
-        ["vdiff", ".", "--from-diff", diffFile, "--html", path.join(r.cwd, "from-diff-conflict.html")],
+        ["vdiff", "...", "-s", "."],
+        ["vdiff", "-s", ".", "-c", "HEAD"],
+        ["vdiff", ".", "-i", "-o", path.join(r.cwd, "stdin-conflict.html")],
+        ["vdiff", ".", "-p", diffFile, "-o", path.join(r.cwd, "from-diff-conflict.html")],
       ];
       for (const args of cases) {
         const out = await runCliInProcess(
           r.cwd,
           args,
           r.home,
-          args.includes("--stdin") ? stdinContent : undefined,
+          args.includes("-i") ? stdinContent : undefined,
         );
         assert.notEqual(out.status, 0, `${args.join(" ")} should be rejected`);
         assert.match(out.stderr || out.stdout, /source selector conflict/i);
@@ -781,7 +781,7 @@ describe("vdiff / standalone HTML", () => {
       const diffFile = path.join(offlineDir, "not-diff.json");
       fs.writeFileSync(diffFile, JSON.stringify({ ok: true, command: "status", data: [] }));
 
-      const out = await runCliInProcess(offlineDir, ["vdiff", "--from-diff", diffFile, "--html", "out.html"], os.homedir());
+      const out = await runCliInProcess(offlineDir, ["vdiff", "-p", diffFile, "-o", "out.html"], os.homedir());
       assert.equal(out.status, 1);
       const payload = JSON.parse(out.stdout) as { ok: boolean; error: string; hint?: string };
       assert.equal(payload.ok, false);
@@ -956,7 +956,7 @@ describe("vdiff history pane (source browser)", () => {
     assert.doesNotMatch(staticHtml, /(?:'|")\/shutdown(?:'|")/, "static HTML does not wire shutdown teardown");
   });
 
-  it("omits the History pane and gutters from the static --html export (no live server)", () => {
+  it("omits the History pane and gutters from the static -o export (no live server)", () => {
     const html = renderVdiffHtml(manifest);
     assert.doesNotMatch(html, /data-vdiff-history-pane/, "no history pane in a static snapshot");
     assert.doesNotMatch(html, /data-vdiff-gutter/, "no collapse gutters in a static snapshot");

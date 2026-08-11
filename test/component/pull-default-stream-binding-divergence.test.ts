@@ -132,7 +132,7 @@ describe("bound default-stream divergence repair", () => {
       assert.match(markered, /LOCAL/);
       assert.match(markered, /REMOTE/);
 
-      const journal = await repo.runSdRaw(["journal", "--command", "pull", "--limit", "1"]);
+      const journal = await repo.runSdRaw(["journal", "-c", "pull", "-m", "1"]);
       assert.equal(journal.status, 0, journal.stderr || journal.stdout);
       const operation = (JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: Record<string, unknown> }> } }).data.operations[0]!;
       assert.equal(operation.detail?.status, "conflicted");
@@ -144,7 +144,7 @@ describe("bound default-stream divergence repair", () => {
       assert.equal(operation.detail?.transactionId, transactionId);
       assert.deepEqual(asArray(operation.detail?.conflictPath as string | string[] | undefined), ["conf.txt"]);
 
-      assert.equal((await repo.runSdRaw(["resolve", "conf.txt", "--accept", "origin/main"])).status, 0);
+      assert.equal((await repo.runSdRaw(["resolve", "conf.txt", "-a", "origin/main"])).status, 0);
       const cont = await repo.runSdRaw(["continue"]);
       assert.equal(cont.status, 0, cont.stderr || cont.stdout);
 
@@ -181,7 +181,7 @@ describe("bound default-stream divergence repair", () => {
       assert.equal(syncRecord.current, localTip);
       assert.equal(syncRecord.incoming, remoteTip);
 
-      assert.equal((await repo.runSdRaw(["resolve", "conf.txt", "--accept", "origin/main"])).status, 0);
+      assert.equal((await repo.runSdRaw(["resolve", "conf.txt", "-a", "origin/main"])).status, 0);
       const cont = await repo.runSdRaw(["continue"]);
       assert.equal(cont.status, 0, cont.stderr || cont.stdout);
       const contRecord = (JSON.parse(cont.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;

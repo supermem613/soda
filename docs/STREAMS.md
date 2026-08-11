@@ -42,8 +42,8 @@ refresh-first:
 ```bash
 sd pull                                     # argumentless bound-branch pull
 sd pull main                                # exact recorded PR target from the bound remote
-sd conflicts --chunks                       # if branch divergence is reported
-sd resolve <path> --current                 # or --incoming / --base
+sd conflicts -c                       # if branch divergence is reported
+sd resolve <path> -u                 # or -i / -b
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the preserved review binding
 ```
@@ -122,13 +122,13 @@ soda is a thin layer over git, so a stream is a real git construct — just not 
   If a worktree's current stream is a named stream while HEAD is attached to a git
   branch, `sd submit` targets `refs/sd/streams/<name>` while `sd sync` reconciles the
   attached branch, so the two never converge. `sd doctor` reports this as
-  `named-stream-attached-head`, and `sd doctor --fix` rebinds the worktree to the
+  `named-stream-attached-head`, and `sd doctor fix` rebinds the worktree to the
   `default` stream on the attached branch.
 - **Storage.** `.sd/streams.json` stores the current stream and its bindings.
   The refs are the source of truth for commits; `streams.json` caches each tip.
   Atomic writes may leave `streams.json.tmp.<pid>.<timestamp>` or equivalent
   registered temporary files; `sd doctor` detects them as `registered-temp-residue`
-  findings, plain `sd doctor` reports them without mutation, and `sd doctor --fix`
+  findings, plain `sd doctor` reports them without mutation, and `sd doctor fix`
   removes only registry-owned residue with `fixStatus: "removed"` or
   `fixStatus: "failed"`. These residue files are excluded from undo snapshots.
 
@@ -289,7 +289,7 @@ foo; the current stream is the implicit context for push/pull.
 
 | Command | Behavior |
 | --- | --- |
-| `sd push <branch> [--target <target>]` | publish the current stream to `<branch>` — create it if new, fast-forward if your tip is ahead, else **refuse** and point you to `sd pull <branch>` (push never reconciles). Records `<branch>` as the binding and records explicit or repository-default target provenance. A *different* branch later **retargets**. |
+| `sd push <branch> [-t <target>]` | publish the current stream to `<branch>` — create it if new, fast-forward if your tip is ahead, else **refuse** and point you to `sd pull <branch>` (push never reconciles). Records `<branch>` as the binding and records explicit or repository-default target provenance. A *different* branch later **retargets**. |
 | `sd push` | publish to the already-bound branch. Binding **unchanged**. Refuses (with guidance) if the stream is unbound. |
 | `sd pull <branch>` | integrate `<branch>` into the **current** stream, and bind/retarget to it. |
 | `sd pull` | integrate the already-bound branch into the current stream. |
@@ -483,13 +483,13 @@ A bound stream is the remote-facing review identity. A published sidequest is th
 ```bash
 sd stream review
 sd pull teammate-work
-sd sidequest start pr-review --from-stream review
+sd sidequest start pr-review -e review
 cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 # ...edit, sd submit...
 sd sync                                     # bound-source pull + bound-review push
 sd pull main                                # separate explicit recorded-target pull
-sd conflicts --chunks
-sd resolve <path> --current
+sd conflicts -c
+sd resolve <path> -u
 sd continue
 sd push                                     # argumentless push to the bound review branch
 sd sidequest status pr-review
@@ -498,11 +498,11 @@ sd sidequest close pr-review
 
 Key rules:
 
-- `sd sidequest start --from-stream <stream>` reuses the already-bound stream; it does not create a child review stream.
+- `sd sidequest start -e <stream>` reuses the already-bound stream; it does not create a child review stream.
 - Stream switching remains guarded inside an active sidequest.
 - A bound named stream uses ordinary `sd sync` from the main worktree or a PR-backed sidequest; it pulls only the stored source branch and then pushes that binding. It does not select a PR target.
 - An explicit `sd pull <target>` is separate and is allowed only for the exact recorded PR target from the bound remote; other pull branches or remotes are rejected before fetch. The target pull preserves the review binding.
-- `sd push <branch> --target <target>` publishes with explicit target metadata. Supplying `--target` records explicit target provenance; omitting it uses the repository default target and records repo-default provenance. Argumentless `sd push` publishes the stored binding.
+- `sd push <branch> -t <target>` publishes with explicit target metadata. Supplying `-t` records explicit target provenance; omitting it uses the repository default target and records repo-default provenance. Argumentless `sd push` publishes the stored binding.
 - A successful push transitions an active sidequest to `published`; `sd sidequest finish` refuses a published sidequest. The terminal choices are `sd sidequest close <name>` after review or `sd sidequest abandon <name>` to discard it.
 - `target-contained` is an allowed fast-forward outcome of an explicit recorded-target pull; its following argumentless `sd push` may empty the review. If a bound `sd sync` conflicts, resolve it and run `sd continue`; that finalizes and publishes the bound review branch, so do not run `sd sync` again.
 - `sd sidequest status` reports the local review tip, remote review tip, drift, and the bound PR anchors.

@@ -16,7 +16,7 @@ const body = hookSource.slice(setEnvVarStart, newAliasIndex);
 describe("sd-status.ps1 prompt hook", () => {
   it("Set-EnvVar invokes status with the summary flag", () => {
     assert.match(body, /&\s*\$sdCommand\.Source\s+'status'/);
-    assert.match(body, /'status'\s+('-s'|'--summary')/);
-    assert.doesNotMatch(body, /&\s*\$sdCommand\.Source\s+'status'(?!\s+('-s'|'--summary'))/);
+    assert.match(body, /'status'\s+'-s'/);
+    assert.doesNotMatch(body, /&\s*\$sdCommand\.Source\s+'status'(?!\s+'-s')/);
   });
 });

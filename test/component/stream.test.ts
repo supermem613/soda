@@ -249,7 +249,7 @@ describe("stream / status awareness", () => {
       assert.notEqual(raw.status, 0, "status must fail until doctor migrates legacy stream state");
       const payload = JSON.parse(raw.stdout) as { error: string; hint?: string };
       assert.match(payload.error, /legacy schema version 2/);
-      assert.match(payload.hint ?? "", /sd doctor --fix/);
+      assert.match(payload.hint ?? "", /sd doctor fix/);
     } finally {
       r.destroy();
     }
@@ -283,7 +283,7 @@ describe("stream / status awareness", () => {
       assert.notEqual(raw.status, 0, "status must fail until doctor removes mixed stream state markers");
       const payload = JSON.parse(raw.stdout) as { error: string; hint?: string };
       assert.match(payload.error, /legacy schema version 2/);
-      assert.match(payload.hint ?? "", /sd doctor --fix/);
+      assert.match(payload.hint ?? "", /sd doctor fix/);
     } finally {
       r.destroy();
     }
@@ -296,7 +296,7 @@ describe("stream / delete", () => {
     try {
       await r.runSd(["stream", "feature-x"]);
       await r.runSd(["stream", "default"]); // switch away first
-      const del = await r.runSd(["stream", "-d", "feature-x"]);
+      const del = await r.runSd(["stream", "delete", "feature-x"]);
       assert.equal(del.status, 0, del.stderr);
 
       assert.notEqual(
@@ -314,7 +314,7 @@ describe("stream / delete", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["stream", "feature-x"]); // current
-      const del = await r.runSd(["stream", "-d", "feature-x"]);
+      const del = await r.runSd(["stream", "delete", "feature-x"]);
       assert.notEqual(del.status, 0, "deleting the current stream must fail");
       assert.match(del.stderr + del.stdout, /current|switch/i);
     } finally {
@@ -325,7 +325,7 @@ describe("stream / delete", () => {
   it("refuses to delete the default stream", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      const del = await r.runSd(["stream", "-d", "default"]);
+      const del = await r.runSd(["stream", "delete", "default"]);
       assert.notEqual(del.status, 0, "deleting default must fail");
     } finally {
       r.destroy();

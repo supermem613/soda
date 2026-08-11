@@ -86,7 +86,7 @@ describe("vdiff / merge renderer", () => {
   it("degrades an offline export to the equivalent sd resolve command", () => {
     const html = renderVdiffHtml(mergeBundle());
     assert.match(html, /sd resolve /, "offline mode copies a CLI resolve command");
-    assert.match(html, /--chunk /, "the per-chunk offline command names the chunk");
-    assert.match(html, /--accept /, "the offline command names the accepted side ref");
+    assert.match(html, /-c /, "the per-chunk offline command names the chunk");
+    assert.match(html, /-a /, "the offline command names the accepted side ref");
   });
 });

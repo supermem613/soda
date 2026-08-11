@@ -37,7 +37,7 @@ record with explicit facets (`orig`, `changed`, optional `diff`) and the
 implementation-supported metadata (`action`, `type`, `ocd`, `depotSpec`,
 `baseRev`, `mappedSpec`). The `sd diff` stream is the inspectable projection of
 this bundle; the DPK archive form is the transport/archival projection of the
-same logical change. `sd pack`, `sd diff`, and `sd diff --stream <name>` are the
+same logical change. `sd pack`, `sd diff`, and `sd diff -s <name>` are the
 shipped projections, and the round-trip is distinct from `sd apply` support.
 During rollout, existing renderer compatibility remains by continuing to support
 the current `kind:"file"` / `kind:"chunk"` stream as a projection over the same
@@ -51,10 +51,10 @@ document.
 
 ```bash
 sd tdiff                         # review the working tree in the terminal
-sd tdiff --from-diff diff.json   # review captured diff JSON offline
+sd tdiff -p diff.json   # review captured diff JSON offline
 sd tdiff change.dpk              # review a portable pack offline
 sd tdiff -c HEAD                 # review one commit
-sd tdiff --stream .              # review the current stream
+sd tdiff -s .              # review the current stream
 sd tdiff ... -m 50               # review the working tree with selectable history
 ```
 
@@ -79,9 +79,9 @@ mutation controls.
 
 ```bash
 sd vdiff                         # open the visual diff in an app window
-sd vdiff --no-window             # serve the live visual diff without opening an app window
-sd vdiff --html vdiff.html       # write a self-contained HTML artifact
-sd vdiff --from-diff diff.json   # open a captured bundle read-only
+sd vdiff -w             # serve the live visual diff without opening an app window
+sd vdiff -o vdiff.html       # write a self-contained HTML artifact
+sd vdiff -p diff.json   # open a captured bundle read-only
 sd vdiff foo.dpk                 # render a portable pack read-only
 sd vdiff [target]                # optional target selection (stream, commit-ish, or CL)
 sd vdiff ...                      # open the viewer with the commit-history pane, focused on the working tree
@@ -92,7 +92,7 @@ sd vdiff ... -m 50                # list up to 50 commits in the history pane (d
 A bare target tries stream first and then a commit-ish or pending changelist.
 Use `-c` to force commit-ish or pending-changelist interpretation. Examples:
 `sd vdiff feature-x` (bare stream
-candidate), `sd vdiff abc1234` (commit-ish target), `sd vdiff --stream
+candidate), `sd vdiff abc1234` (commit-ish target), `sd vdiff -s
 feature-x` (explicit stream), and `sd vdiff -c fix-auth` (explicit changelist). A
 positional target cannot be combined with `--stream`, `-c`, `--stdin`, or
 `--from-diff`, and `--stream` cannot be combined with `-c`.
@@ -117,7 +117,7 @@ across launches through a small state file under `.sd/`. Plain `sd vdiff` and
 path targets stay two-pane with no History pane. The History pane is live-serve
 only: it never appears in a static `--html` snapshot, and combining `...` with
 `--html` fails with a clear error. Export a single commit instead with
-`sd vdiff -c <sha> --html <file>`.
+`sd vdiff -c <sha> -o <file>`.
 
 By default live `sd vdiff` starts a detached worker and returns after that worker
 reports readiness. The worker owns the loopback server and app-window launch, so
@@ -126,7 +126,7 @@ success record includes the server `url`, `sessionId`, `workerPid`, `logPath`,
 and `sessionPath`; live mode omits `recordCount` because the browser fetches diff
 data lazily from the worker.
 
-`sd vdiff --no-window` uses the same detached worker and readiness contract but
+`sd vdiff -w` uses the same detached worker and readiness contract but
 does not open an app window. It is for subprocess contracts, CI, and headless
 environments where the caller wants the URL and worker diagnostics without a
 visible browser.
@@ -163,7 +163,7 @@ hydration does not replace the review surface or interrupt jump navigation. Each
 hydrated file section requests and caches blame for its own file and changelist
 instead of using active-file data. Committed blame rows expose human-readable
 author, summary, and date while retaining commit identity for downstream
-linking. For `sd vdiff --stream <stream>`, blame remains lazy and uses each
+linking. For `sd vdiff -s <stream>`, blame remains lazy and uses each
 hydrated file's target-side content for added and context lines and old-side
 content for deleted lines. vdiff preserves the source unified diff rather than
 fabricating context when old and target hunk positions cannot be reconciled
@@ -185,9 +185,9 @@ sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
 sd diff .          # opened files under the invocation directory
 sd diff src/...    # opened files under src recursively
 sd diff src        # rejected: a bare directory is not a selector, use sd diff src/...
-sd diff --from <a> --to <b>          # committed delta between two revisions (read-only)
-sd diff --from <a> --to <b> src/...  # narrow the range diff to a pathspec
-sd diff --from-dpk <file.dpk>        # diff the reconstructed contents of a portable pack (read-only)
+sd diff -i <a> -t <b>          # committed delta between two revisions (read-only)
+sd diff -i <a> -t <b> src/...  # narrow the range diff to a pathspec
+sd diff -i-dpk <file.dpk>        # diff the reconstructed contents of a portable pack (read-only)
 ```
 
 `--from <rev>` switches `sd diff` into a read-only two-revision mode: it reports
@@ -449,7 +449,7 @@ two worktrees never edit the same region.
 | --- | --- | --- |
 | `sd diff [-c <cl>] [<file>...]` | change + offline visualizer data | structured JSON: flat `kind`-tagged stream (`meta`/`file`/`chunk`) |
 | `sd tdiff [target]` | synchronous terminal review | interactive TUI on a terminal; deterministic read-only text when redirected |
-| `sd vdiff [--from-diff <file>\|--stdin] [--html <file>]` | visual diff surface | live localhost server by default; static HTML artifact with `--html`; captured `sd diff` JSON accepted offline |
+| `sd vdiff [-p <file>\|-i] [-o <file>]` | visual diff surface | live localhost server by default; static HTML artifact with `-o`; captured `sd diff` JSON accepted offline |
 | `sd chunks [<file>]` | chunk ownership (focused) | `ChunkView[]` (7 fields) |
 | `sd chunk -c <cl> <file>:<a>-<b>` | assign chunk(s) | `ChunkResult` |
 | `sd chunk -d <file>:<a>-<b>` | unassign chunk(s) | `ChunkResult` |

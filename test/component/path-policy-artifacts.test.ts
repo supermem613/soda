@@ -75,7 +75,7 @@ describe("path policy artifact and worktree bases", () => {
       fs.mkdirSync(nested, { recursive: true });
       await writeDiffBundle(repo, nested);
 
-      const result = await runStandaloneCli(nested, repo.home, ["vdiff", "--from-diff", "diff.json", "--html", "out.html"]);
+      const result = await runStandaloneCli(nested, repo.home, ["vdiff", "-p", "diff.json", "-o", "out.html"]);
 
       assert.equal(result.status, 0, result.stdout || result.stderr);
       assert.equal(fs.existsSync(path.join(nested, "out.html")), true);
@@ -92,7 +92,7 @@ describe("path policy artifact and worktree bases", () => {
       fs.mkdirSync(nested, { recursive: true });
       writePackableDiffBundle(nested);
 
-      const result = await repo.runCliHarness(["pack", "--from-diff", "diff.json", "-o", "out.dpk"], {
+      const result = await repo.runCliHarness(["pack", "-p", "diff.json", "-o", "out.dpk"], {
         cwd: nested,
         skipJournalContract: true,
       });
@@ -111,14 +111,14 @@ describe("path policy artifact and worktree bases", () => {
       const nested = repo.abs("nested");
       fs.mkdirSync(nested, { recursive: true });
 
-      const journal = await repo.runCliHarness(["journal", "export", "--output", "journal.zip"], {
+      const journal = await repo.runCliHarness(["journal", "export", "-o", "journal.zip"], {
         cwd: nested,
         skipJournalContract: true,
       });
       assert.equal(journal.status, 0, journal.stdout || journal.stderr);
       assert.equal(fs.existsSync(path.join(nested, "journal.zip")), true);
 
-      const recovery = await repo.runCliHarness(["recovery", "export", "--output", "recovery.zip"], {
+      const recovery = await repo.runCliHarness(["recovery", "export", "-o", "recovery.zip"], {
         cwd: nested,
         skipJournalContract: true,
       });

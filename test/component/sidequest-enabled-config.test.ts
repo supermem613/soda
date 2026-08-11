@@ -101,7 +101,7 @@ describe("sidequest.enabled config", () => {
       const commands = [
         ["sidequest", "finish", "blocked"],
         ["sidequest", "refresh", "blocked"],
-        ["sidequest", "recover", "blocked", "--to", "HEAD"],
+        ["sidequest", "recover", "blocked", "-t", "HEAD"],
       ];
 
       for (const args of commands) {
@@ -177,7 +177,7 @@ describe("sidequest.enabled config", () => {
         "utf8",
       );
 
-      await r.runSd(["sidequest", "recover", "legacy", "--to", "HEAD"]);
+      await r.runSd(["sidequest", "recover", "legacy", "-t", "HEAD"]);
 
       const legacyRegistry = JSON.parse(fs.readFileSync(legacyPath, "utf8")) as {
         sidequests: Record<string, unknown>;

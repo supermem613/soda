@@ -73,7 +73,7 @@ A bound stream can stay remote-facing while the actual work happens in an isolat
 ```bash
 sd stream review
 sd pull teammate-review-branch              # adopt + bind the review branch
-sd sidequest start pr-review --from-stream review
+sd sidequest start pr-review -e review
 cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 # ...edit, sd submit...
 
@@ -81,8 +81,8 @@ cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 sd sync
 # Pull the exact recorded PR target from the bound remote only when needed.
 sd pull main                                # only when main is the recorded PR target
-sd conflicts --chunks                       # if branch divergence is reported
-sd resolve <path> --current                 # or --incoming / --base
+sd conflicts -c                       # if branch divergence is reported
+sd resolve <path> -u                 # or -i / -b
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # publish to the preserved review binding
 ```
@@ -100,7 +100,7 @@ source/recorded-target allowlist applies when the stream is current in the main
 worktree or inside a sidequest.
 
 Publishing can be explicit with the executable command
-`sd push <branch> --target <target>`. Supplying `--target` records explicit
+`sd push <branch> -t <target>`. Supplying `-t` records explicit
 target provenance. When `--target` is omitted, soda uses the repository default
 target and records repo-default provenance instead. A successful `sd push`
 transitions an active PR-backed sidequest to `published`; `sd sidequest finish`
@@ -132,7 +132,7 @@ Every command emits a structured JSON envelope: `{ ok, command, data }` on
 success, `{ ok, command, error, hint }` on failure. Invalid non-help usage also
 uses JSON and may include `missingParameter`, `schema`, or `help` pointers. soda
 is **JSON-only**: there is no human or tagged output format. The text surfaces
-are `sd help`, explicit `--help` screens, and the global `sd --version`
+are `sd help`, explicit `--help` screens, and the global `sd -V`
 exception. `sd schema` is the machine-readable catalog of every command, flag,
 and output shape.
 
@@ -143,7 +143,7 @@ and output shape.
 - `sd pack` writes the portable `.dpk` archive form for transport and archival.
 - `sd diff` emits the inspectable lossless change-bundle form for tooling and
   rendering.
-- `sd diff --stream <name>` emits the aggregate stream bundle as a read-only
+- `sd diff -s <name>` emits the aggregate stream bundle as a read-only
   preview; DPK <-> diff transforms are separate from `sd apply` support.
 
 Use a pack to back a step up, rewind to it, ship it to another machine, or
@@ -161,7 +161,7 @@ inspection still works. `sd doctor` compares the managed sidecar metadata with t
 live Git repo state for the repo path, origin URL, first commit, stream identity,
 and hook path. It cross-references each per-worktree ledger with live stream
 bindings and Git worktrees, flags orphaned worktree ledger issues, and retains
-ledgers with pending changelist files for manual inspection. `sd doctor --fix`
+ledgers with pending changelist files for manual inspection. `sd doctor fix`
 removes reclaimable orphan ledgers so `sd status`, `sd push`, and the managed
 hooks stay aligned.
 `sd uninit` removes the managed hook config and the repo `.sd/` workspace.
@@ -266,7 +266,7 @@ adopted repo.
 | `sd init` | Adopt the current git repo: mint the repo identity, install the git interlock, and create the `.sd` workspace. soda initializes git in place with `--initial-branch=main`, so both `.git` and `.sd` stay inside the repo. Idempotent — a no-op success on an already-adopted repo. |
 | `sd clone <url> [dir]` | Clone a repo with git, then adopt it as the final step so the fresh clone is immediately soda-ready. Omit `dir` to use the remote's humanish repository name (for example, `dreaming` for `https://github.com/supermem613/dreaming`). |
 | `sd connect <url> [dir]` | Attach soda to an existing local repo (recording its origin), then adopt it. |
-| `sd doctor [--fix]` | Diagnose the workspace; `--fix` repairs or adopts a git-only repo through the same primitive. |
+| `sd doctor [fix]` | Diagnose the workspace; `fix` repairs or adopts a git-only repo through the same primitive. |
 | `sd hooks integrate` | Configure the current repo to use soda-managed git hooks integration. |
 | `sd hooks status` | Report whether the current repo has soda-managed git hooks integration enabled. |
 
@@ -278,14 +278,14 @@ change auto-tracks into the `default` changelist.
 | Command | What it does |
 | --- | --- |
 | `sd opened [<path>]` | Lists opened files grouped by pending changelist (each CL header followed by its files), including per-CL `blockedOperations` when submit is protected. Pass a path to scope to one subtree: only that subtree is walked and only its opened files are shown. A directory with more than 1024 opened files collapses to a single `{ dir, count }` summary; drill in with `sd opened <dir>`. |
-| `sd change [<name>] [--block-submit <cl>] [--allow-submit <cl>] [-m <reason>] [-d <cl>]` | Create a named pending CL (`sd change <name>`), delete one (`-d`), or protect/unprotect a CL from submit with `--block-submit` / `--allow-submit`. The optional reason is recorded with the block. |
+| `sd change [<name>] [-b <cl>] [-a <cl>] [-d <reason>] [delete <cl>]` | Create a named pending CL (`sd change <name>`), delete one (`delete <cl>`), or protect/unprotect a CL from submit with `-b` / `-a`. The optional reason is recorded with the block. |
 | `sd assign -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). `.`, `...`, globs, and `dir/...` match against opened files under the invocation directory. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | Assign a file's changed lines to a changelist so one dirty file splits across several CLs. `-d` returns the chunk to default. |
 | `sd chunks [<pathspec>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The optional pathspec uses opened-file selectors. The structured read paired with `sd chunk`. |
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
-| `sd diff [<pathspec>...]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. Pathspecs use opened-file selectors. `sd diff --from-dpk <file.dpk>` reads a portable pack and reports its reconstructed change read-only. |
+| `sd diff [<pathspec>...]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. Pathspecs use opened-file selectors. `sd diff -i-dpk <file.dpk>` reads a portable pack and reports its reconstructed change read-only. |
 | `sd tdiff [target]` | Review captured JSON, DPK files, the working tree, changelists, commits, streams, or history synchronously in the terminal. Interactive terminals expose navigation and the shared seven mutation actions; piped and CI output is deterministic and read-only. |
-| `sd vdiff [target]` | Open, serve, or write the standalone visual diff surface with a progressive review stream that hydrates file bodies in the background and keeps the left pane as jump navigation; the existing offline bundle and static HTML artifact flow remain available. `sd vdiff .` targets the current stream; bare targets try stream first and then a commit-ish or pending changelist, while `-c` forces commit-ish or pending-changelist interpretation. A positional `.dpk` pack (`sd vdiff <file.dpk>`) renders the pack's reconstructed change read-only as a static two-pane view, and honors `--html` for a static artifact. The `sd vdiff ...` alias opens the live viewer with a collapsible **History** pane that lists submitted commits; selecting one swaps the diff pane to that commit (equivalent to `sd vdiff -c <sha>`) and focuses the diff pane on the working tree by default. Use `-m <n>` to change how many commits are listed (default 25). Plain `sd vdiff` and path targets stay two-pane. The History pane is live-serve only, so it never appears in a static `--html` snapshot. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
+| `sd vdiff [target]` | Open, serve, or write the standalone visual diff surface with a progressive review stream that hydrates file bodies in the background and keeps the left pane as jump navigation; the existing offline bundle and static HTML artifact flow remain available. `sd vdiff .` targets the current stream; bare targets try stream first and then a commit-ish or pending changelist, while `-c` forces commit-ish or pending-changelist interpretation. A positional `.dpk` pack (`sd vdiff <file.dpk>`) renders the pack's reconstructed change read-only as a static two-pane view, and honors `-o` for a static artifact. The `sd vdiff ...` alias opens the live viewer with a collapsible **History** pane that lists submitted commits; selecting one swaps the diff pane to that commit (equivalent to `sd vdiff -c <sha>`) and focuses the diff pane on the working tree by default. Use `-m <n>` to change how many commits are listed (default 25). Plain `sd vdiff` and path targets stay two-pane. The History pane is live-serve only, so it never appears in a static `-o` snapshot. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS; blocked CLs are refused before a commit is created. |
 
 ### Streams & the daily loop
@@ -294,11 +294,11 @@ change auto-tracks into the `default` changelist.
 | --- | --- |
 | `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete the current stream context (the reserved `default` stream is the base stream; branch binding is an implementation detail). |
 | `sd history` | Stream-first history view: the current stream and the other streams, with their unpushed stacks. |
-| `sd status` | Unified working-tree view: current stream identity, the default base stream's binding, upstream ahead/behind, opened files grouped by CL, and a `summary.blockedSubmit` list for CLs protected from submit. Carries `summary.initialized`; on an un-adopted repo it degrades to a git-only snapshot with `initialized: false` and creates no `.sd`. `sd status -s` (alias `sd status --summary`) returns only the `data.summary` object without the per-file arrays, for cheap prompt/scripting use. |
+| `sd status` | Unified working-tree view: current stream identity, the default base stream's binding, upstream ahead/behind, opened files grouped by CL, and a `summary.blockedSubmit` list for CLs protected from submit. Carries `summary.initialized`; on an un-adopted repo it degrades to a git-only snapshot with `initialized: false` and creates no `.sd`. `sd status -s` (alias `sd status -s`) returns only the `data.summary` object without the per-file arrays, for cheap prompt/scripting use. |
 | `sd pull [<remote-branch>] [-r <remote>] [-n] [-f]` | Reconcile inbound from the current stream without publishing. An unbound named stream advances its default base then rebases, **carrying your uncommitted CLs across**. A bound stream also reconciles its remote branch and records a union merge on true divergence rather than refusing. `-n` previews without mutating. |
 | `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. `--abort` / `--continue` an in-flight merge. |
-| `sd conflicts [--chunks]` | List carried conflicts as data. `--chunks` lists one record per conflict chunk with role-labeled `base`, `current`, and `incoming` data plus advice. See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md). |
-| `sd resolve <file> [--accept <ref>] [--chunk <id>] [--current\|--incoming\|--base]` | Clear a carried conflict for one concrete file. Bare form accepts the reconciled worktree (refuses while markers remain); role flags accept stable conflict sides; `--chunk <id>` accepts one chunk. |
+| `sd conflicts [-c]` | List carried conflicts as data. `-c` lists one record per conflict chunk with role-labeled `base`, `current`, and `incoming` data plus advice. See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md). |
+| `sd resolve <file> [-a <ref>] [-c <id>] [-u\|-i\|-b]` | Clear a carried conflict for one concrete file. Bare form accepts the reconciled worktree (refuses while markers remain); role flags accept stable conflict sides; `-c <id>` accepts one chunk. |
 | `sd continue` | Continue the active conflict transaction after every recorded conflict is resolved. |
 | `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
 | `sd push [<remote-branch>] [-r <remote>] [-n]` | Publish the current stream. On `default` this updates the attached branch binding; on named streams `<remote-branch>` creates or retargets the bound remote branch. A rewritten published stream uses a protected `--force-with-lease` update rather than overwriting a moved remote. |
@@ -319,13 +319,13 @@ flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 
 | Command | What it does |
 | --- | --- |
-| `sd sidequest start <name> [--root <dir>] [--sparse <paths...>] [--from-stream <stream>]` | Fork a local stream off the current state, or reuse an existing PR-bound stream with `--from-stream`, and check it out as a linked worktree without switching the caller. `--sparse` creates a no-checkout sparse worktree that materializes only the requested tracked paths. |
+| `sd sidequest start <name> [-r <dir>] [-z <paths...>] [-e <stream>]` | Fork a local stream off the current state, or reuse an existing PR-bound stream with `-e`, and check it out as a linked worktree without switching the caller. `-z` creates a no-checkout sparse worktree that materializes only the requested tracked paths. |
 | `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, and `originAhead`: commits the origin gained since the fork point). Bare `sd sidequest` is invalid usage and returns a JSON error with schema and help pointers. |
-| `sd sidequest finish [<name>] [--dry-run]` | Finish a local-only sidequest from its origin worktree or from inside the sidequest. `--dry-run` reports the plan. After refresh, finish lands a 2-parent merge and prunes the sidequest. Published PR-backed sidequests use `close`, not `finish`. |
+| `sd sidequest finish [<name>] [-n]` | Finish a local-only sidequest from its origin worktree or from inside the sidequest. `-n` reports the plan. After refresh, finish lands a 2-parent merge and prunes the sidequest. Published PR-backed sidequests use `close`, not `finish`. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest first. Clean refresh updates the sidequest base; conflicted refresh records conflicts inside the sidequest for `sd resolve` + `sd continue`. |
 | `sd sidequest status <name>` | Show whether a sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
 | `sd sidequest close <name>` | Retire a clean PR-backed sidequest after the review completes without folding it locally. |
-| `sd sidequest diagnose [<name>]` / `sd sidequest recover <name> --to <sha>` | Inspect sidequest health or restore a sidequest stream and worktree to a known-good commit. |
+| `sd sidequest diagnose [<name>]` / `sd sidequest recover <name> -t <sha>` | Inspect sidequest health or restore a sidequest stream and worktree to a known-good commit. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. Refuses uncommitted work unless `-f`. |
 | `sd sidequest reclaim [<name>]` | Reclaim a registered orphaned sidequest worktree in the same scope as `sd sidequest list`; without a name it considers every registered orphaned target in scope and reports `removed`, `retained`, or `skipped` if any are retained. |
 | `sd sidequest path <name>` | Print the sidequest's worktree absolute path (a CLI can't change your shell's cwd; use for `cd`/scripting). |
@@ -346,7 +346,7 @@ flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 | `sd revert <pathspec|change>` | Revert open files or a submitted change; pathspecs target files, while a submitted change id reverses an earlier change. |
 | `sd reword [<commit-ish>] -d <desc>` / `sd reword -c <cl> -d <desc>` | Rewrite the current commit message or a pending changelist description. |
 | `sd undo <eventId>` / `sd redo <eventId>` | Restore or reapply a specific undoable local soda operation. `--dry-run` previews either action. |
-| `sd label <name>` / `sd labels` / `sd label -o <name>` | Map labels to git tags. |
+| `sd label <name>` / `sd labels` / `sd label delete <name>` | Map labels to git tags. |
 | `sd config <get|set|unset|list|path|import>` | Manages soda-owned profile and workspace settings. See [`docs/CONFIG.md`](./docs/CONFIG.md). |
 | `sd clean [-n] [-x]` | Remove untracked files after first writing a recovery archive. `-n` previews; `-x` includes ignored files. |
 | `sd recovery <scan|export|import|fix>` | Inspect, export, import, or repair soda recovery state. |
@@ -357,7 +357,7 @@ flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 
 | Command | What it does |
 | --- | --- |
-| `sd pack [<cl>] -o <out.dpk>` | Build a portable `.dpk` archive of a pending or submitted CL. `sd pack --from-diff <diff.json> -o <out.dpk>` packs captured diff JSON; `sd pack --inspect <file.dpk>` and `--verify <file.dpk>` inspect or validate an archive. |
+| `sd pack [<cl>] -o <out.dpk>` | Build a portable `.dpk` archive of a pending or submitted CL. `sd pack -p <diff.json> -o <out.dpk>` packs captured diff JSON; `sd pack -i <file.dpk>` and `--verify <file.dpk>` inspect or validate an archive. |
 | `sd apply [-f] [-c <cl>] <file.dpk>` | Applies a `.dpk` into a pending CL (new by default, named via `-c`). |
 | `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <id>` / `sd shelf delete <id>` | Moves a pending CL into a `.dpk` in the `.sd/` workspace (never touches git stash) and prints an immutable shelf id (`s-…`); `save` is a one-way transform that drains the change and restores the working tree to have-rev. `list` shows each shelf's id, source change, and file count; `show`/`delete` address a shelf by its id, with the source change name kept only as metadata. |
 | `sd shelf restore <id> [-c <target>] [--keep]` | Restores a shelf by id into the workspace and pops it (one-way, like `git stash pop`); pass `--keep` to apply the shelf without consuming it (like `git stash apply`). |
@@ -373,17 +373,17 @@ blueprint for the visual diff layer — are documented in
 ### Visual and terminal review
 
 Use `sd vdiff .` to open a live visual diff for the current stream, or
-`sd vdiff --no-window` to start the local worker and print its diagnostics
+`sd vdiff -w` to start the local worker and print its diagnostics
 without launching a browser. The live result includes `url`, `window`,
 `sessionId`, `workerPid`, `logPath`, and `sessionPath`; it intentionally omits
 `recordCount` because the worker loads file bodies lazily. Use
-`sd vdiff --html vdiff.html` for a static artifact, `sd vdiff --from-diff
+`sd vdiff -o vdiff.html` for a static artifact, `sd vdiff -p
 diff.json` for an offline bundle, and `sd vdiff ...` for the live viewer with
 the History pane. See [`docs/DIFF.md`](./docs/DIFF.md) for selectors and viewer
 behavior, and [`docs/OUTPUT.md`](./docs/OUTPUT.md) for the output schema.
 
 Use `sd tdiff` for the same review data and actions in the current terminal.
-`sd tdiff --from-diff diff.json`, `sd tdiff change.dpk`, stream, commit, and
+`sd tdiff -p diff.json`, `sd tdiff change.dpk`, stream, commit, and
 history selectors are supported. When stdout is redirected, `sd tdiff` prints
 sanitized read-only text and does not expose mutation controls.
 
@@ -408,7 +408,7 @@ architecture, and local dogfood workflow.
 Everything `soda` needs that git cannot express lives in a `.sd/` directory at
 the repo root, a sibling of `.git`. `.sd/` is created by exactly one mechanism,
 the `initializeOrAdopt` primitive, reached only through `sd init`, `sd clone`,
-`sd connect`, or `sd doctor --fix`. No other command ever creates it; they fail
+`sd connect`, or `sd doctor fix`. No other command ever creates it; they fail
 loud with `run \`sd init\`` on an un-adopted repo (only `sd status` degrades
 gracefully to a git-only snapshot with `"initialized": false`).
 
@@ -486,7 +486,7 @@ day-to-day specifics that flow from them.
   text.
 - **JSON only.** Every command emits a JSON envelope; there is no human or
   tagged output format. Only `sd help`, explicit `--help` screens, and
-  `sd --version` are plain text. Invalid non-help usage returns JSON with schema
+  `sd -V` are plain text. Invalid non-help usage returns JSON with schema
   or help pointers. Every command, flag, and output shape is described by
   `sd schema`.
 

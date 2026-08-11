@@ -84,19 +84,18 @@ Commands:
   - push [options] [branch]
     Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly
     establishes or changes the stream binding, while argumentless `sd push` publishes using the
-    stored branch and remote binding. `sd push --target <target>` records explicit target
-    provenance in the existing PR metadata fields. When `--target` is omitted, push preserves an
-    existing recorded target; only a stream with no recorded target falls back to the repository
-    default and records repo-default provenance. Push branch and remote arguments follow push
-    binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes
-    applies to pull before fetch, not to push.
+    stored branch and remote binding. `sd push -t <target>` records explicit target provenance in
+    the existing PR metadata fields. When `-t` is omitted, push preserves an existing recorded
+    target; only a stream with no recorded target falls back to the repository default and records
+    repo-default provenance. Push branch and remote arguments follow push binding/publication
+    rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull
+    before fetch, not to push.
 
   - rewind [options] <path@rev>
     Rewind tracked file selectors to a past revision (HEAD unmoved).
 
   - stream [options] [name]
-    List streams, create/switch/delete a named stream, or compact unpushed history on the current
-    stream.
+    List streams, create/switch a named stream, or compact unpushed history on the current stream.
 
   - sync [options]
     Run the ordinary pull then push workflow. A bound named stream, whether it is current in the
@@ -176,8 +175,8 @@ Commands:
     Get, set, list, migrate, and manage repo-default soda configuration.
 
   - doctor [options]
-    Verify environment, configuration, streams, and recovery semantics; with --fix, repair safe
-    doctor issues.
+    Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair
+    safe doctor issues.
 
   - help [options] [topic]
     Show help for a command or topic.

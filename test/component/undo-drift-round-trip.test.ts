@@ -216,7 +216,7 @@ describe("undo and redo across a dirtied workspace", () => {
 
       fs.unlinkSync(path.join(repo.cwd, "b.txt"));
 
-      const preview = await repo.runSd(["undo", submitEntry.eventId, "--dry-run"]);
+      const preview = await repo.runSd(["undo", submitEntry.eventId, "-n"]);
       assert.equal(preview.status, 0, preview.stderr || preview.stdout);
       const payload = JSON.parse(preview.stdout) as { data: { wouldStashWorkspaceChanges: boolean } };
       assert.equal(payload.data.wouldStashWorkspaceChanges, true);

@@ -112,7 +112,7 @@ describe("sd sync clean-union divergence finalizes without opening files", () =>
       // (feature-b.txt) surfacing in the worktree, so the sync event detail
       // must name it. Assert on the serialized detail so the fix is free to
       // choose the field, but cannot omit the path.
-      const journal = await repo.runSdRaw(["journal", "--command", "sync", "--limit", "1"]);
+      const journal = await repo.runSdRaw(["journal", "-c", "sync", "-m", "1"]);
       assert.equal(journal.status, 0, journal.stderr || journal.stdout);
       const op = (JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: unknown }> } }).data.operations[0]!;
       assert.match(

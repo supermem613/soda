@@ -95,7 +95,7 @@ describe("sd status — empty orphaned sidequest husk (no .git)", () => {
       assert.equal(mainRepo.name, "repo", "status reports the origin repo basename when no remote is configured");
       assert.equal(mainRepo.repository, null, "status reports null origin repository when no remote is configured");
       assert.equal(mainRepo.remoteUrl, null, "status reports null origin remote URL when no remote is configured");
-      assert.match(String(summary.reclaimHint), /sd doctor --fix|start a new sidequest/, "status includes a reclaim hint");
+      assert.match(String(summary.reclaimHint), /sd doctor fix|start a new sidequest/, "status includes a reclaim hint");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

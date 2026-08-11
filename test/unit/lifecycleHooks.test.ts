@@ -45,7 +45,7 @@ function markerLines(markerPath: string): number {
 }
 
 describe("runLifecycleHook skip decisions", () => {
-  it("skips for --no-hooks without running the hook", () => {
+  it("skips for -k without running the hook", () => {
     const dir = makeHookDir();
     try {
       const entry = runLifecycleHook(dir.cwd, "post-merge", [], { noHooks: true, configEnabled: true });

@@ -173,7 +173,7 @@ cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
 
 # Fold back, refresh-first. Run finish from the ORIGIN worktree.
 cd <origin-repo>
-sd sidequest finish feature-x --dry-run   # preview; also tells you if it is stale
+sd sidequest finish feature-x -n   # preview; also tells you if it is stale
 sd sidequest finish feature-x             # 2-parent local merge commit, then prunes it
 sd sidequest finish feature-x -d "feature-x: ship the parser"  # write a real subject and body
 ```
@@ -209,8 +209,8 @@ instead of treating every remote branch as interchangeable:
 sd pull                                     # bound source/review branch
 sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
-sd conflicts --chunks                       # if branch divergence is reported
-sd resolve <path> --current                 # or --incoming / --base
+sd conflicts -c                       # if branch divergence is reported
+sd resolve <path> -u                 # or -i / -b
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
 ```
@@ -224,7 +224,7 @@ target preserves the review branch binding. Clean divergence finalizes locally
 in the pull command and leaves no opened transaction files. Only conflicts
 require `sd resolve` and `sd continue`.
 
-Use the executable command `sd push <branch> --target <target>` for explicit
+Use the executable command `sd push <branch> -t <target>` for explicit
 target metadata. Supplying `--target` records explicit target provenance;
 omitting it uses the repository default target and records repo-default
 provenance. A successful push transitions an active sidequest to `published`;
@@ -246,9 +246,9 @@ content conflict produces.) You resolve, then continue; nothing lands half-merge
 
 ```bash
 # After the operation reports a conflicted status:
-sd conflicts --chunks                       # one record per conflict region
-sd resolve <path> --current                 # or --incoming | --base
-sd resolve <path> --chunk <id> --incoming   # take just one region
+sd conflicts -c                       # one record per conflict region
+sd resolve <path> -u                 # or -i | -b
+sd resolve <path> -c <id> -i   # take just one region
 sd continue                                 # finalizes once everything is resolved
 ```
 
@@ -333,7 +333,7 @@ tree:
 
 ```bash
 sd stream -c -n
-sd stream -c --reason "drop oversized POR blobs from unpushed history"
+sd stream -c -d "drop oversized POR blobs from unpushed history"
 sd push
 ```
 
@@ -371,15 +371,15 @@ Rules:
 
 ## Summary
 
-Repair is preview-first: use `sd repair --preview` to inspect the plan, then run `sd repair` to execute it; add `sd repair --publish` to publish the repaired tip after verification.
+Repair is preview-first: use `sd repair -n` to inspect the plan, then run `sd repair` to execute it; add `sd repair -p` to publish the repaired tip after verification.
 
 | Goal | Command |
 | --- | --- |
-| Preview a safe default-stream repair plan | `sd repair --preview` |
+| Preview a safe default-stream repair plan | `sd repair -n` |
 | Execute a safe default-stream repair transaction | `sd repair` |
-| Publish the repaired tip after verification | `sd repair --publish` |
+| Publish the repaired tip after verification | `sd repair -p` |
 | Preview unpushed tip-tree collapse | `sd stream -c -n` |
-| Collapse unpushed history (grant + `--reason`) | `sd stream -c --reason "..."` |
+| Collapse unpushed history (grant + `-d`) | `sd stream -c -d "..."` |
 | Snapshot the current step | `sd pack default -o "$STEPS/NN-slug.dpk"` |
 | Rewind to an earlier step | `sd revert -a` then `sd apply -f <pack>` |
 | Replay a step elsewhere | `sd apply <pack>` (`-f` to override base) |
@@ -388,7 +388,7 @@ Repair is preview-first: use `sd repair --preview` to inspect the plan, then run
 | Publish the current branch | `sd push` |
 | Undo a submitted step | `sd revert <change>` |
 | Isolate a contained task in its own worktree | `sd sidequest start <name>` … `sd sidequest finish <name>` |
-| Resolve a conflict (any operation) | `sd conflicts --chunks`, `sd resolve <path> --current/--incoming/--base`, `sd continue` |
+| Resolve a conflict (any operation) | `sd conflicts -c`, `sd resolve <path> -u/-i/-b`, `sd continue` |
 | Discard a conflicting operation | `sd abort` |
 | Land the finished work | `sd submit -d "<summary>"` |
 

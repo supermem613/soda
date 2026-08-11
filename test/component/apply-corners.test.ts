@@ -97,7 +97,7 @@ describe("apply", () => {
       assert.equal(r.readFile("a.txt"), "base\n");
 
       const pendingBefore = r.readPending() as PendingState;
-      const previewOut = await r.runSd(["apply", "--dry-run", "--explain", archivePath]);
+      const previewOut = await r.runSd(["apply", "-n", "-d", "show plan", archivePath]);
       assert.equal(previewOut.status, 0, previewOut.stderr);
 
       const previewText = `${previewOut.stdout}\n${previewOut.stderr}`;

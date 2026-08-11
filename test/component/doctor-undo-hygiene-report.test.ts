@@ -18,7 +18,7 @@ interface DoctorRecord {
 test("sd doctor reports undo hygiene counts without deleting", async () => {
   const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
   try {
-    assert.equal((await repo.runSd(["doctor", "--fix"])).status, 0);
+    assert.equal((await repo.runSd(["doctor", "fix"])).status, 0);
     const fixture = seedUndoHygieneFixture(repo);
     const before = readUndoHygieneBytes(fixture);
 

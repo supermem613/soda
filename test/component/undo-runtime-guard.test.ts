@@ -55,7 +55,7 @@ describe("undo runtime guards", () => {
   it("records vdiff journal events as non-undoable inspection events", async () => {
     const repo = new TestRepo({ seed: [["README.md", "# seeded\n", "seed README"]] });
     try {
-      const result = await repo.runSd(["vdiff", "--html", "vdiff-guard.html"]);
+      const result = await repo.runSd(["vdiff", "-o", "vdiff-guard.html"]);
       assert.equal(result.status, 0, result.stderr || result.stdout);
 
       const records = readJournalRecords(repo);

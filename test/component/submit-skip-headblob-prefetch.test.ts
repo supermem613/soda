@@ -37,7 +37,7 @@ describe("submit skips the HEAD-blob prefetch when there is no chunk ownership",
       const open = await repo.open("edit", edited, { content: editedContent });
       assert.equal(open.status, 0, open.stderr || open.stdout);
 
-      const r = await repo.runSdRaw(["submit", "-d", "no ownership prefetch", "--perf"]);
+      const r = await repo.runSdRaw(["submit", "-d", "no ownership prefetch", "-z"]);
       assert.equal(r.status, 0, r.stderr || r.stdout);
 
       const perfDir = path.join(repoWorkspaceDir(repo.cwd), "perf");

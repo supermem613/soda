@@ -57,7 +57,7 @@ describe("pending state schema migration", () => {
       assert.ok(schemaCheck, "persistent-state-schema check is present");
       assert.equal(schemaCheck!.ok, true);
       const pendingRecord = (schemaCheck!.records ?? []).find((record) => record.issueKind === "worktree-pending");
-      assert.ok(pendingRecord, "legacy pending state is handled by doctor --fix");
+      assert.ok(pendingRecord, "legacy pending state is handled by doctor fix");
       assert.equal(pendingRecord!.ok, true);
       assert.equal(pendingRecord!.action, "migrated");
 

@@ -81,8 +81,8 @@ describe("#1 sd merge <stream> — local stream merge", () => {
       assert.match(JSON.parse(blocked.stdout).error, /conflict|unresolved|resolve/i, "submit explains the gate");
 
       // Resolve by ref: accept the source side.
-      const resolved = await r.runSdRaw(["resolve", "conf.txt", "--accept", "feature-a"]);
-      assert.equal(resolved.status, 0, `resolve --accept <source> must clear: ${resolved.stderr || resolved.stdout}`);
+      const resolved = await r.runSdRaw(["resolve", "conf.txt", "-a", "feature-a"]);
+      assert.equal(resolved.status, 0, `resolve -a <source> must clear: ${resolved.stderr || resolved.stdout}`);
       assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "AAA\n", "accept feature-a writes its bytes");
 
       // Finalize: a correct 2-parent merge commit on the current stream.
@@ -170,7 +170,7 @@ describe("#1 sd merge <stream> — local stream merge", () => {
       assert.notEqual(toOther.status, 0, "cannot switch to another stream mid-merge");
 
       // After resolving and finalizing, switching works again.
-      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "feature-a"])).status, 0);
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "-a", "feature-a"])).status, 0);
       assert.equal((await r.runSdRaw(["submit", "-d", "merge"])).status, 0);
       assert.equal((await r.runSdRaw(["stream", "default"])).status, 0, "switching is allowed once the merge is finalized");
     } finally {

@@ -8,7 +8,7 @@ import { makeCaptureHost } from "../../src/platform/host.js";
 
 test("route parse error returns a JSON error envelope via the host and a nonzero code", async () => {
   const cap = makeCaptureHost({ homeDir: fs.mkdtempSync(path.join(os.tmpdir(), "sd-route-")) });
-  const code = await runCli(["status", "--totally-unknown-flag"], cap.host);
+  const code = await runCli(["status", "-q"], cap.host);
   assert.notEqual(code, 0);
   assert.equal(cap.stderr(), "");
   const parsed = JSON.parse(cap.stdout()) as { ok: boolean; command: string; schema?: string; help?: string; };
@@ -20,7 +20,7 @@ test("route parse error returns a JSON error envelope via the host and a nonzero
 
 test("routed command help prints to stderr", async () => {
   const cap = makeCaptureHost({ homeDir: fs.mkdtempSync(path.join(os.tmpdir(), "sd-route-")) });
-  const code = await runCli(["status", "--help"], cap.host);
+  const code = await runCli(["status", "-h"], cap.host);
   assert.equal(code, 0);
   assert.equal(cap.stdout(), "");
   assert.match(cap.stderr(), /Usage: sd status/);
@@ -28,8 +28,8 @@ test("routed command help prints to stderr", async () => {
 
 test("sidequest help lists the sparse-worktree flag", async () => {
   const cap = makeCaptureHost({ homeDir: fs.mkdtempSync(path.join(os.tmpdir(), "sd-route-")) });
-  const code = await runCli(["sidequest", "start", "my-sidequest", "--sparse", "src/a.ts", "src/b.ts", "--help"], cap.host);
+  const code = await runCli(["sidequest", "start", "my-sidequest", "-z", "src/a.ts", "src/b.ts", "-h"], cap.host);
   assert.equal(code, 0);
   assert.equal(cap.stdout(), "");
-  assert.match(cap.stderr(), /--sparse <paths\.\.\.>/);
+  assert.match(cap.stderr(), /-z <paths\.\.\.>/);
 });

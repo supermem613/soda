@@ -30,16 +30,16 @@ Hook output is captured into the command's JSON envelope as `data.hooks[]` rathe
 The integration workflow is explicit and reversible.
 
 - `sd hooks integrate` runs in preview mode by default. It reports the current hooks configuration, whether the repo is already managed, and whether the managed hooks are installed and healthy.
-- `sd hooks integrate --yes` installs the managed hooks, writes the managed dispatcher config, and marks the repository as protected.
+- `sd hooks integrate -y` installs the managed hooks, writes the managed dispatcher config, and marks the repository as protected.
 - `sd hooks status` reports the same state in a compact form so it is easy to see whether the repo is integrated, protected, or needs attention.
-- `sd hooks integrate --rollback` restores the prior hooks path recorded in the provenance sidecar and undoes the managed integration for the current repo state. If no prior path was recorded, the rollback is a no-op.
+- `sd hooks integrate -r` restores the prior hooks path recorded in the provenance sidecar and undoes the managed integration for the current repo state. If no prior path was recorded, the rollback is a no-op.
 
 ## Provenance sidecar
 
 The integration writes a small provenance sidecar in the repo workspace to remember the prior hooks path, the generation, and the time of the integration.
 
 - The sidecar is the source of truth for rollback.
-- It lets `sd hooks integrate --rollback` restore the previous state without guessing.
+- It lets `sd hooks integrate -r` restore the previous state without guessing.
 - If the repo's hooks path changed after integration, the rollback is conservative: it keeps the current config rather than overwriting a newer user choice.
 
 ## Doctor and unprotected state

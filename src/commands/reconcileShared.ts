@@ -294,7 +294,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   if (!opts.preview && mergeTransactionExists(ctx.workspaceDir, ctx.wtName)) {
     throw new SodaError({
       sdMessage: `soda: a stream merge is in progress; finalize it before reconciling again.`,
-      hint: "Resolve each file ('sd resolve <file> --accept <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
+      hint: "Resolve each file ('sd resolve <file> -a <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
     });
   }
 

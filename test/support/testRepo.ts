@@ -56,7 +56,7 @@ export function supportsSidequestRefreshInterop(): boolean {
 const SUBPROCESS_ONLY_COMMANDS = new Set(["vdiff", "update"]);
 
 function requiresSubprocess(command: string | undefined, args: readonly string[]): boolean {
-  if (command === "vdiff" && args.includes("--html")) {
+  if (command === "vdiff" && args.includes("-o")) {
     return false;
   }
   return command !== undefined && SUBPROCESS_ONLY_COMMANDS.has(command);
@@ -640,7 +640,7 @@ export class TestRepo {
       if (arg === "--") {
         break;
       }
-      if (arg === "help" || arg === "--help" || arg === "-h") {
+      if (arg === "help" || arg === "-h") {
         return;
       }
     }

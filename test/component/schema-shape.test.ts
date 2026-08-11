@@ -94,7 +94,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
       const cl = "feature-x";
       assert.equal((await r.runSd(["change", cl])).status, 0);
       await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
-      assert.equal((await r.runSd(["change", "--block-submit", cl, "-m", "protect"])).status, 0);
+      assert.equal((await r.runSd(["change", "-b", cl, "-d", "protect"])).status, 0);
 
       const data = dataOf(await r.runSd(["status"]), "status") as Record<string, unknown>;
       assert.ok("summary" in data, "status data missing summary");

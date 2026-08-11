@@ -6,15 +6,15 @@ import { TestRepo } from "./harness.js";
 const VERBS = ["start", "list", "finish", "refresh", "status", "close", "history", "inspect", "review", "abandon", "path", "diagnose", "recover"];
 
 describe("sd sidequest — help and bare behavior", () => {
-  it("sd sidequest --help emits human help on stderr and no stdout", async () => {
+  it("sd sidequest -h emits human help on stderr and no stdout", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      const help = await r.runSd(["sidequest", "--help"]);
+      const help = await r.runSd(["sidequest", "-h"]);
       assert.equal(help.status, 0);
       assert.equal(help.stdout, "", "sidequest help should be emitted on stderr");
       assert.match(help.stderr, /sd sidequest/);
       for (const verb of VERBS) {
-        assert.ok(help.stderr.includes(`sd sidequest ${verb}`), `--help lists ${verb}`);
+        assert.ok(help.stderr.includes(`sd sidequest ${verb}`), `-h lists ${verb}`);
       }
     } finally {
       r.destroy();

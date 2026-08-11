@@ -47,7 +47,7 @@ async function withDoctorRunner<T>(fn: () => Promise<T>): Promise<T> {
 // Real environment checks belong in test/component/.
 describe("doctor", () => {
 
-  it("workspace-fs-parity reports missing exclude and doctor --fix restores it", async () => {
+  it("workspace-fs-parity reports missing exclude and doctor fix restores it", async () => {
     const { runChecks } = await import("../../src/commands/doctor.js");
     const { dir, repo, home } = createDoctorFixture();
     try {
@@ -71,7 +71,7 @@ describe("doctor", () => {
       const after = await runChecks({ workingDir: repo, host }, true);
       const fixed = after.find((c) => c.name === "workspace-fs-parity");
       assert.ok(fixed);
-      assert.equal(fixed!.ok, true, "--fix restores exclude");
+      assert.equal(fixed!.ok, true, "fix restores exclude");
       const exclude = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
       assert.match(exclude, /^\/\.sd\/$/m);
     } finally {
@@ -142,11 +142,11 @@ describe("doctor", () => {
         assert.equal(repoIssue!.recordType, "issue");
         assert.equal(repoIssue!.ok, false);
         assert.match(String(repoIssue!.detail), /(legacy|content|contains)/i);
-        assert.equal(repoIssue!.action, "run sd doctor --fix");
+        assert.equal(repoIssue!.action, "run sd doctor fix");
         assert.equal(profileIssue!.recordType, "issue");
         assert.equal(profileIssue!.ok, false);
         assert.match(String(profileIssue!.detail), /(noncanonical|content|contains)/i);
-        assert.equal(profileIssue!.action, "run sd doctor --fix");
+        assert.equal(profileIssue!.action, "run sd doctor fix");
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
@@ -369,7 +369,7 @@ describe("doctor", () => {
   });
 
 
-  it("detects a missing repo identity and initializes it with --fix", async () => {
+  it("detects a missing repo identity and initializes it with fix", async () => {
     const { dir, repo, home } = createDoctorFixture();
     await withDoctorRunner(async () => {
       try {
@@ -384,13 +384,13 @@ describe("doctor", () => {
         const beforeCheck = before.find((c) => c.name === "repo-identity");
         assert.ok(beforeCheck, "a repo-identity check is reported");
         assert.equal(beforeCheck!.ok, false, "a missing repo identity is detected");
-        assert.ok(!fs.existsSync(idFile), "repo-id is not created without --fix");
+        assert.ok(!fs.existsSync(idFile), "repo-id is not created without fix");
 
         const after = await runChecks(globals, true);
         const afterCheck = after.find((c) => c.name === "repo-identity");
-        assert.ok(afterCheck, "a repo-identity check is reported after --fix");
-        assert.equal(afterCheck!.ok, true, "--fix initializes the repo identity");
-        assert.ok(fs.existsSync(idFile), "repo-id file is created by --fix");
+        assert.ok(afterCheck, "a repo-identity check is reported after fix");
+        assert.equal(afterCheck!.ok, true, "fix initializes the repo identity");
+        assert.ok(fs.existsSync(idFile), "repo-id file is created by fix");
         assert.match(fs.readFileSync(idFile, "utf8").trim(), /^[0-9a-f-]{36}$/, "repo-id is a uuid");
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -471,8 +471,8 @@ describe("doctor", () => {
 
         const after = await runChecks(globals, true);
         const afterCheck = after.find((c) => c.name === "sidequest-identity");
-        assert.ok(afterCheck, "a sidequest-identity check is reported after --fix");
-        assert.equal(afterCheck!.ok, true, "--fix backfills the missing repo identity");
+        assert.ok(afterCheck, "a sidequest-identity check is reported after fix");
+        assert.equal(afterCheck!.ok, true, "fix backfills the missing repo identity");
 
         const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
           sidequests: Record<string, { repoIdentity?: string }>;
@@ -508,8 +508,8 @@ describe("doctor", () => {
         assert.equal(structure!.ok, true, "perf and dev are canonical, so the repo .sd layout is healthy");
 
         await runChecks(globals, true);
-        assert.equal(fs.existsSync(perfDir), true, "--fix preserves the perf report directory");
-        assert.equal(fs.existsSync(devDir), true, "--fix preserves the dev toggle directory");
+        assert.equal(fs.existsSync(perfDir), true, "fix preserves the perf report directory");
+        assert.equal(fs.existsSync(devDir), true, "fix preserves the dev toggle directory");
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
@@ -543,7 +543,7 @@ describe("doctor", () => {
     });
   });
 
-  it("prunes perf reports to the newest retention window with --fix", async () => {
+  it("prunes perf reports to the newest retention window with fix", async () => {
     const { dir, repo, home } = createDoctorFixture();
     await withDoctorRunner(async () => {
       try {
@@ -558,8 +558,8 @@ describe("doctor", () => {
 
         const after = await runChecks(globals, true);
         const check = after.find((c) => c.name === "perf-reports");
-        assert.ok(check, "a perf-reports check is reported after --fix");
-        assert.equal(check!.ok, true, "--fix prunes down to within the retention window");
+        assert.ok(check, "a perf-reports check is reported after fix");
+        assert.equal(check!.ok, true, "fix prunes down to within the retention window");
 
         const remaining = fs.readdirSync(perfDir).filter((n) => n.endsWith(".json")).sort();
         assert.equal(remaining.length, 20, "exactly the newest 20 reports remain");

@@ -16,7 +16,7 @@ import { TestRepo } from "./harness.js";
 
 /**
  * Round 1: teach the cache. feature-a and feature-b diverge conf.txt over the
- * common base "orig\n" (triple = orig|BBB|AAA), then a resolve --accept feature-a
+ * common base "orig\n" (triple = orig|BBB|AAA), then a resolve -a feature-a
  * records the resolution (-> AAA) into the content-addressed cache.
  */
 async function teachCache(r: TestRepo): Promise<void> {
@@ -35,7 +35,7 @@ async function teachCache(r: TestRepo): Promise<void> {
     1,
     "round 1 has one conflict to resolve (the cache is empty)",
   );
-  assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "feature-a"])).status, 0, "round 1 resolve clears");
+  assert.equal((await r.runSdRaw(["resolve", "conf.txt", "-a", "feature-a"])).status, 0, "round 1 resolve clears");
   assert.equal((await r.runSdRaw(["submit", "-d", "merge a"])).status, 0, "round 1 finalizes");
 }
 

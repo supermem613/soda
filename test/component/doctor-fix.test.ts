@@ -77,8 +77,8 @@ describe("sd doctor health checks", () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       // Adopt the repo so the managed git interlock is healthy; a git-only repo
-      // is deliberately flagged by plain `sd doctor` until `sd doctor --fix`.
-      assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+      // is deliberately flagged by plain `sd doctor` until `sd doctor fix`.
+      assert.equal((await r.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
       const read = await r.runSd(["doctor"]);
       assert.equal(read.status, 0, read.stdout);
       const semantic = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "semantic-recovery");
@@ -91,7 +91,7 @@ describe("sd doctor health checks", () => {
   it("emits no records at all when every check is healthy", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+      assert.equal((await r.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
       const read = await r.runSd(["doctor"]);
       assert.equal(read.status, 0, read.stdout);
       const data = doctorData(read.stdout);
@@ -138,8 +138,8 @@ describe("sd doctor health checks", () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       // Adopt the repo so the managed git interlock is healthy; a git-only repo
-      // is deliberately flagged by plain `sd doctor` until `sd doctor --fix`.
-      assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+      // is deliberately flagged by plain `sd doctor` until `sd doctor fix`.
+      assert.equal((await r.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
       const registryPath = path.join(r.home, ".sd", "sidequests.json");
       const unrelatedRepo = path.join(r.home, "other-repo");
       const unrelatedWorktree = path.join(r.home, ".sd", "sidequests", "other-broken");
@@ -178,11 +178,11 @@ describe("sd doctor health checks", () => {
       const record = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "sidequest-integrity");
       assert.equal(record, undefined, "doctor does not report unrelated repo sidequest integrity failures");
 
-      const fix = await r.runSd(["doctor", "--fix"]);
+      const fix = await r.runSd(["doctor", "fix"]);
       assert.equal(fix.status, 0, fix.stdout);
       const afterRegistry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, unknown> };
-      assert.ok(afterRegistry.sidequests["other-broken"], "doctor --fix leaves unrelated repo sidequest bookkeeping untouched");
-      assert.ok(fs.existsSync(unrelatedWorktree), "doctor --fix leaves unrelated repo sidequest files untouched");
+      assert.ok(afterRegistry.sidequests["other-broken"], "doctor fix leaves unrelated repo sidequest bookkeeping untouched");
+      assert.ok(fs.existsSync(unrelatedWorktree), "doctor fix leaves unrelated repo sidequest files untouched");
     } finally {
       r.destroy();
     }
@@ -210,7 +210,7 @@ describe("sd doctor health checks", () => {
       assert.ok(schemaRecord, "top-level doctor reports the legacy streams schema");
       assert.equal(schemaRecord!.ok, false);
 
-      const fix = await r.runSd(["doctor", "--fix"]);
+      const fix = await r.runSd(["doctor", "fix"]);
       assert.equal(fix.status, 0, fix.stdout);
       const persisted = JSON.parse(fs.readFileSync(path.join(r.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
       assert.equal(persisted.schemaVersion, 4);
@@ -292,27 +292,27 @@ describe("sd doctor health checks", () => {
         "utf8",
       );
 
-      const fix = await r.runSd(["doctor", "--fix"]);
+      const fix = await r.runSd(["doctor", "fix"]);
       assert.equal(fix.status, 0, fix.stdout);
-      assert.ok(!fs.existsSync(profileSafeIssueDir), "doctor --fix removes the safe profile structural issue");
-      assert.ok(!fs.existsSync(repoSafeIssueDir), "doctor --fix removes the safe repo structural issue");
-      assert.ok(!fs.existsSync(path.join(r.home, ".sd", "sidequests", "empty-bookkeeping")), "doctor --fix removes empty sidequest bookkeeping");
+      assert.ok(!fs.existsSync(profileSafeIssueDir), "doctor fix removes the safe profile structural issue");
+      assert.ok(!fs.existsSync(repoSafeIssueDir), "doctor fix removes the safe repo structural issue");
+      assert.ok(!fs.existsSync(path.join(r.home, ".sd", "sidequests", "empty-bookkeeping")), "doctor fix removes empty sidequest bookkeeping");
 
       const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, unknown> };
-      assert.equal(registry.sidequests["empty-bookkeeping"], undefined, "doctor --fix removes broken empty sidequest bookkeeping");
+      assert.equal(registry.sidequests["empty-bookkeeping"], undefined, "doctor fix removes broken empty sidequest bookkeeping");
 
-      assert.ok(!fs.existsSync(profileUnsafeIssueDir), "doctor --fix removes the profile structural issue with content");
-      assert.ok(!fs.existsSync(repoUnsafeIssueDir), "doctor --fix removes the repo structural issue with content");
+      assert.ok(!fs.existsSync(profileUnsafeIssueDir), "doctor fix removes the profile structural issue with content");
+      assert.ok(!fs.existsSync(repoUnsafeIssueDir), "doctor fix removes the repo structural issue with content");
     } finally {
       r.destroy();
     }
   });
 });
 
-it("flags settled registered atomic temp residue under doctor and removes it under --fix", async () => {
+it("flags settled registered atomic temp residue under doctor and removes it under fix", async () => {
   const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
   try {
-    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+    assert.equal((await r.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
 
     const residuePath = path.join(r.workspaceRepoDir(), "streams.json.tmp.12345.1700000000000");
     fs.mkdirSync(path.dirname(residuePath), { recursive: true });
@@ -326,22 +326,22 @@ it("flags settled registered atomic temp residue under doctor and removes it und
     assert.equal(reportRecord!.ok, false, "sd doctor flags settled residue as a problem");
     assert.ok(fs.existsSync(residuePath), "sd doctor reports residue without deleting it");
 
-    const fix = await r.runSd(["doctor", "--fix"]);
-    assert.ok(!fs.existsSync(residuePath), "doctor --fix removes registered atomic temp residue");
+    const fix = await r.runSd(["doctor", "fix"]);
+    assert.ok(!fs.existsSync(residuePath), "doctor fix removes registered atomic temp residue");
 
     const residueRecord = doctorData(fix.stdout).find((record) => record.issueKind === "registered-temp-residue" && record.path === residuePath);
-    assert.ok(residueRecord, "doctor --fix removes registered atomic temp residue");
-    assert.equal(residueRecord!.fixStatus, "removed", "doctor --fix removes registered atomic temp residue");
+    assert.ok(residueRecord, "doctor fix removes registered atomic temp residue");
+    assert.equal(residueRecord!.fixStatus, "removed", "doctor fix removes registered atomic temp residue");
   } finally {
     r.destroy();
   }
 });
 
-it("treats a concurrent unlink race as convergence under doctor --fix", async () => {
+it("treats a concurrent unlink race as convergence under doctor fix", async () => {
   const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
   const memFs = getHostFs();
   try {
-    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+    assert.equal((await r.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
 
     const residuePath = path.join(r.workspaceRepoDir(), "streams.json.tmp.12345.1700000000000");
     fs.mkdirSync(path.dirname(residuePath), { recursive: true });
@@ -372,16 +372,16 @@ it("treats a concurrent unlink race as convergence under doctor --fix", async ()
     }) as HostFs;
 
     setHostFs(racingFs);
-    const fix = await r.runSd(["doctor", "--fix"]);
+    const fix = await r.runSd(["doctor", "fix"]);
     setHostFs(memFs);
 
     assert.ok(raced, "the injected unlink race fired");
-    assert.equal(fix.status, 0, `doctor --fix converges green after a concurrent unlink race: ${fix.stdout}`);
+    assert.equal(fix.status, 0, `doctor fix converges green after a concurrent unlink race: ${fix.stdout}`);
     assert.ok(!fs.existsSync(residuePath), "the settled residue is gone after the race");
     const record = doctorData(fix.stdout).find((rec) => rec.issueKind === "registered-temp-residue" && rec.path === residuePath);
-    assert.ok(record, "doctor --fix reports the raced residue");
-    assert.equal(record!.ok, true, "doctor --fix reports the raced residue as converged, not failed");
-    assert.equal(record!.fixStatus, "removed", "doctor --fix reports the raced residue as removed");
+    assert.ok(record, "doctor fix reports the raced residue");
+    assert.equal(record!.ok, true, "doctor fix reports the raced residue as converged, not failed");
+    assert.equal(record!.fixStatus, "removed", "doctor fix reports the raced residue as removed");
   } finally {
     setHostFs(memFs);
     r.destroy();
@@ -391,7 +391,7 @@ it("treats a concurrent unlink race as convergence under doctor --fix", async ()
 it("removes stale registered atomic temp residue across profile, journal, and worktree stores", async () => {
   const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
   try {
-    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+    assert.equal((await r.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
 
     const undoDir = path.join(r.workspaceRepoDir(), "journal", "undo");
     fs.mkdirSync(undoDir, { recursive: true });
@@ -411,25 +411,25 @@ it("removes stale registered atomic temp residue across profile, journal, and wo
       fs.utimesSync(residuePath, staleMtime, staleMtime);
     }
 
-    const fix = await r.runSd(["doctor", "--fix"]);
+    const fix = await r.runSd(["doctor", "fix"]);
     const records = doctorData(fix.stdout);
     for (const residuePath of residuePaths) {
-      assert.ok(!fs.existsSync(residuePath), `doctor --fix removes ${residuePath}`);
+      assert.ok(!fs.existsSync(residuePath), `doctor fix removes ${residuePath}`);
       const record = records.find(
         (rec) => rec.issueKind === "registered-temp-residue" && rec.path === residuePath,
       );
-      assert.ok(record, `doctor --fix reports pruning ${residuePath}`);
-      assert.equal(record!.fixStatus, "removed", `doctor --fix marks ${residuePath} removed`);
+      assert.ok(record, `doctor fix reports pruning ${residuePath}`);
+      assert.equal(record!.fixStatus, "removed", `doctor fix marks ${residuePath} removed`);
     }
   } finally {
     r.destroy();
   }
 });
 
-it("does not flag an in-grace atomic temp under either doctor or doctor --fix", async () => {
+it("does not flag an in-grace atomic temp under either doctor or doctor fix", async () => {
   const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
   try {
-    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+    assert.equal((await r.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
 
     const freshPath = path.join(r.workspaceRepoDir(), "streams.json.tmp.777.1700000000000");
     fs.mkdirSync(path.dirname(freshPath), { recursive: true });
@@ -437,7 +437,7 @@ it("does not flag an in-grace atomic temp under either doctor or doctor --fix", 
     const now = new Date();
     fs.utimesSync(freshPath, now, now);
 
-    for (const args of [["doctor"], ["doctor", "--fix"]]) {
+    for (const args of [["doctor"], ["doctor", "fix"]]) {
       const run = await r.runSd(args);
       assert.equal(run.status, 0, `sd ${args.join(" ")} stays green for an in-flight atomic temp`);
       assert.equal(
@@ -452,10 +452,10 @@ it("does not flag an in-grace atomic temp under either doctor or doctor --fix", 
   }
 });
 
-it("flags manual atomic temp residue identically under doctor and doctor --fix without deleting it", async () => {
+it("flags manual atomic temp residue identically under doctor and doctor fix without deleting it", async () => {
   const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
   try {
-    assert.equal((await r.runSd(["doctor", "--fix"])).status, 0, "doctor --fix adopts the repo");
+    assert.equal((await r.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
 
     const shelfResidue = path.join(r.workspaceRepoDir(), "shelves", "default.dpk.123.tmp");
     fs.mkdirSync(path.dirname(shelfResidue), { recursive: true });
@@ -463,7 +463,7 @@ it("flags manual atomic temp residue identically under doctor and doctor --fix w
     const stale = new Date(Date.now() - 60 * 60_000);
     fs.utimesSync(shelfResidue, stale, stale);
 
-    for (const args of [["doctor"], ["doctor", "--fix"]]) {
+    for (const args of [["doctor"], ["doctor", "fix"]]) {
       const run = await r.runSd(args);
       assert.notEqual(run.status, 0, `sd ${args.join(" ")} stays non-green while manual residue remains`);
       const record = doctorData(run.stdout).find(
@@ -480,7 +480,7 @@ it("flags manual atomic temp residue identically under doctor and doctor --fix w
 });
 
 describe("sd doctor stale opened repair", () => {
-  it("reports safe stale opened metadata without mutating it and repairs only the safe entries under --fix", async () => {
+  it("reports safe stale opened metadata without mutating it and repairs only the safe entries under fix", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       const pendingFile = pendingStatePath(r);
@@ -527,22 +527,22 @@ describe("sd doctor stale opened repair", () => {
       assert.equal(record!.ok, false, "the safe stale opened record is reported as unhealthy");
       assert.deepEqual(JSON.parse(fs.readFileSync(pendingFile, "utf8")), before, "plain doctor does not mutate pending metadata");
 
-      const fix = await r.runSd(["doctor", "--fix"]);
-      assert.equal(fix.status, 0, "doctor --fix should repair safe stale opened metadata without failing");
+      const fix = await r.runSd(["doctor", "fix"]);
+      assert.equal(fix.status, 0, "doctor fix should repair safe stale opened metadata without failing");
       const fixedRecord = findDoctorCheck(doctorData(fix.stdout), (check) => check.name === "stale-opened");
-      assert.ok(fixedRecord, "doctor --fix includes a stale-opened check");
-      assert.equal(fixedRecord!.ok, true, "after --fix the stale-opened check is resolved");
+      assert.ok(fixedRecord, "doctor fix includes a stale-opened check");
+      assert.equal(fixedRecord!.ok, true, "after fix the stale-opened check is resolved");
       const after = JSON.parse(fs.readFileSync(pendingFile, "utf8")) as typeof staleState;
-      assert.equal(after.changelists.default.files.length, 1, "doctor --fix removes the safe stale opened record");
-      assert.equal(after.changelists.default.files[0].workspacePath, unsafePath, "doctor --fix leaves the unsafe stale opened record in place");
+      assert.equal(after.changelists.default.files.length, 1, "doctor fix removes the safe stale opened record");
+      assert.equal(after.changelists.default.files[0].workspacePath, unsafePath, "doctor fix leaves the unsafe stale opened record in place");
     } finally {
       r.destroy();
     }
   });
 });
 
-describe("sd doctor --fix sidequest root reclaim", () => {
-  it("flags a stray sidequest-root dir on read, then reclaims it under --fix", async () => {
+describe("sd doctor fix sidequest root reclaim", () => {
+  it("flags a stray sidequest-root dir on read, then reclaims it under fix", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -563,12 +563,12 @@ describe("sd doctor --fix sidequest root reclaim", () => {
       assert.equal(journalCommands(r).includes("doctor"), false, "plain doctor stays journal-exempt");
 
       // Fix path: reclaim the stray dir without snapshotting recovery state.
-      const fix = await r.runSd(["doctor", "--fix"]);
+      const fix = await r.runSd(["doctor", "fix"]);
       const fixedCheck = doctorData(fix.stdout).find((d) => d.name === "sidequest-root");
-      assert.ok(fixedCheck, "doctor --fix includes a sidequest-root check");
-      assert.equal(fixedCheck!.ok, true, "after --fix the root is clean");
-      assert.ok(!fs.existsSync(stray), "doctor --fix removed the stray dir");
-      assert.equal(journalCommands(r).includes("doctor"), false, "doctor --fix stays journal-exempt");
+      assert.ok(fixedCheck, "doctor fix includes a sidequest-root check");
+      assert.equal(fixedCheck!.ok, true, "after fix the root is clean");
+      assert.ok(!fs.existsSync(stray), "doctor fix removed the stray dir");
+      assert.equal(journalCommands(r).includes("doctor"), false, "doctor fix stays journal-exempt");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

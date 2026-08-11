@@ -23,7 +23,7 @@ describe("sd sidequest finish propagates committed blobs, tolerating worktree dr
       // the native checkout form is CRLF.
       r.commit("conf.txt", "base\r\nkeep\r\n", "seed");
 
-      const start = await r.runSd(["sidequest", "start", "feat", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 

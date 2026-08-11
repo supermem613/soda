@@ -2,7 +2,7 @@
 // transaction:
 //
 //   true divergence -> records exactly one conflict + a durable MergeTransaction
-//   -> markers materialize -> submit refuses -> `sd resolve <file> --accept <ref>`
+//   -> markers materialize -> submit refuses -> `sd resolve <file> -a <ref>`
 //   clears -> submit yields a CORRECT 2-parent merge commit (never a 1-parent
 //   commit that drops the merged parent) -> crash-safe across a kill between the
 //   record write and the marker flush.
@@ -209,11 +209,11 @@ describe("stream<->remote-branch true divergence", () => {
 
       // Resolve BY REF: accept the remote-branch side. The funnel writes that
       // side's exact bytes and clears the record.
-      const resolved = await r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"]);
+      const resolved = await r.runSdRaw(["resolve", "conf.txt", "-a", "origin/shared"]);
       assert.equal(
         resolved.status,
         0,
-        `resolve --accept <ref> must clear the merge conflict: ${resolved.stderr || resolved.stdout}`,
+        `resolve -a <ref> must clear the merge conflict: ${resolved.stderr || resolved.stdout}`,
       );
       assert.equal(
         fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"),
@@ -259,7 +259,7 @@ describe("stream<->remote-branch true divergence", () => {
     try {
       await makeDivergence(r, tmp);
       assert.equal((await r.runSdRaw(["pull"])).status, 0, "the divergence pull records the conflict");
-      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"])).status, 0);
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "-a", "origin/shared"])).status, 0);
 
       const submit = await r.runSdRaw(["submit", "-d", "default"]);
       assert.notEqual(submit.status, 0, "merge finalize must reject the placeholder description");
@@ -349,7 +349,7 @@ describe("stream<->remote-branch true divergence", () => {
       assert.equal(boundBranch(r, "feature-x"), "shared", "the divergent pull binds the unbound stream");
 
       // Resolve and finalize: still a correct 2-parent merge.
-      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"])).status, 0);
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "-a", "origin/shared"])).status, 0);
       assert.equal((await r.runSdRaw(["submit", "-d", "merge"])).status, 0);
       const newTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
       const parents = r.runGit(["rev-list", "--parents", "-n", "1", newTip]).stdout.trim().split(/\s+/).slice(1);
@@ -414,7 +414,7 @@ describe("stream<->remote-branch true divergence", () => {
 
       // Finalize stays offline: it merges over the tip recorded at pull time, so
       // submit succeeds rather than trapping the user with a refusal.
-      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"])).status, 0);
+      assert.equal((await r.runSdRaw(["resolve", "conf.txt", "-a", "origin/shared"])).status, 0);
       const submit = await r.runSdRaw(["submit", "-d", "merge"]);
       assert.equal(submit.status, 0, `finalize must not be blocked by a moved remote: ${submit.stderr || submit.stdout}`);
 
@@ -508,7 +508,7 @@ describe("stream<->remote-branch true divergence", () => {
       assert.match(markered, /STREAM/, "the local side is preserved in the conflict markers");
       assert.match(markered, /REMOTE/, "the incoming side is preserved in the conflict markers");
 
-      const resolved = await r.runSdRaw(["resolve", "conf.txt", "--accept", "origin/shared"]);
+      const resolved = await r.runSdRaw(["resolve", "conf.txt", "-a", "origin/shared"]);
       assert.equal(
         resolved.status,
         0,

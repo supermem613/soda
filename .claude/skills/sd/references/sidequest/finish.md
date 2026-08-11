@@ -33,7 +33,7 @@ sidequest** itself. Any other worktree is refused.
 - From inside the sidequest the fold is cwd-independent: it advances the origin
   ref at the object level and the origin worktree refreshes lazily on its next
   command. It cannot delete the directory it is standing in, so it reports
-  `orphaned`; `sd doctor --fix` or the next `sd sidequest start` reclaims it.
+  `orphaned`; `sd doctor fix` or the next `sd sidequest start` reclaims it.
 
 For a heavy worktree (a large `node_modules`, tens of thousands of files), an
 origin finish spends a few extra seconds removing the directory (~7s for 30k
@@ -45,8 +45,8 @@ and let the reclaim happen later.
 Finish a whole batch in one call, for unattended multi-agent operation:
 
 ```text
-sd sidequest finish --all
-sd sidequest finish --owner <id>
+sd sidequest finish -a
+sd sidequest finish -o <id>
 ```
 
 - `--all` finishes every sidequest in this repo; `--owner <id>` restricts to that
@@ -78,9 +78,9 @@ sd config unset sidequest.finishCheck
 - The check runs in the refreshed sidequest worktree before the merge exists. A
   failure blocks finish, leaves the origin untouched, and keeps the sidequest
   active so it can be fixed and finished again.
-- `sd sidequest finish <name> --dry-run` reports the resolved gate as
+- `sd sidequest finish <name> -n` reports the resolved gate as
   `finishCheck: { configured, mode, command, cwd }` without running it.
-- `sd sidequest finish <name> --force` skips the gate and audits the bypass by
+- `sd sidequest finish <name> -f` skips the gate and audits the bypass by
   recording `Sidequest-Finish-Check: bypassed via --force` on the merge commit
   and `finishCheck.bypassed: true` in the result. Use it only when a fold must
   land despite a red or unrunnable check.
@@ -109,22 +109,22 @@ origin tip for the baseline.
 ## Standard path
 
 ```text
-sd sidequest finish <name> --dry-run
+sd sidequest finish <name> -n
 sd sidequest refresh <name>
-sd conflicts --chunks
-sd resolve <path> [--chunk <id>] --current|--incoming|--base
+sd conflicts -c
+sd resolve <path> [-c <id>] -u|-i|-b
 sd continue
 sd sidequest finish <name>
 ```
 
-If `--dry-run` reports the sidequest is not stale, `sd sidequest finish <name>` can land directly.
+If `-n` reports the sidequest is not stale, `sd sidequest finish <name>` can land directly.
 
 ## Preview, review, and inspect after finish
 
 Preview the fold before you land it:
 
 ```text
-sd sidequest finish <name> --dry-run
+sd sidequest finish <name> -n
 ```
 
 That preview exposes the stream preview commands so you can inspect the planned merge before finish. A successful finish emits a receipt that names the merge commit. After finish, review the fold with:
@@ -157,7 +157,7 @@ Every finish reports `cleanup` in its result:
 | Value | Meaning |
 | --- | --- |
 | `pruned` | The fold committed and the worktree directory was removed. |
-| `orphaned` | The fold committed but the directory could not be removed yet (finish from inside, or a process pinned it). Reclaimed by `sd doctor --fix` or the next `sd sidequest start`. |
+| `orphaned` | The fold committed but the directory could not be removed yet (finish from inside, or a process pinned it). Reclaimed by `sd doctor fix` or the next `sd sidequest start`. |
 | `finishing` | The stream advanced during finish, so the sidequest was not pruned. Re-run `sd sidequest finish <name>`. |
 
 ## Stale sidequest rule
@@ -181,9 +181,9 @@ Refresh outcomes:
 Run conflict commands from the sidequest worktree when refresh conflicts.
 
 ```text
-sd conflicts --chunks
-sd resolve <path> --current
-sd resolve <path> --chunk <id> --incoming
+sd conflicts -c
+sd resolve <path> -u
+sd resolve <path> -c <id> -i
 sd continue
 ```
 

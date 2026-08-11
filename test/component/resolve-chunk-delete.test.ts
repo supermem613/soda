@@ -4,7 +4,7 @@
 // (absent). Resolving that chunk toward the deleting side must DELETE the file,
 // never write an empty file; the finalize then carries the deletion. Resolving
 // toward the surviving side keeps its content. This is the chunk model honoring
-// the same absent-side semantics the whole-file `sd resolve --accept` already has.
+// the same absent-side semantics the whole-file `sd resolve -a` already has.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -24,7 +24,7 @@ interface ChunkRecord {
 }
 
 async function chunks(r: TestRepo): Promise<ChunkRecord[]> {
-  return (JSON.parse((await r.runSdRaw(["conflicts", "--chunks"])).stdout) as { data: ChunkRecord[] }).data;
+  return (JSON.parse((await r.runSdRaw(["conflicts", "-c"])).stdout) as { data: ChunkRecord[] }).data;
 }
 
 // Build a feature-a-deletes / feature-b-modifies conflict on conf.txt, merged
@@ -63,7 +63,7 @@ describe("#per-chunk delete/modify", () => {
       // Resolve the chunk toward the DELETING side -> the file is removed, never
       // left as an empty file.
       assert.equal(
-        (await r.runSdRaw(["resolve", "conf.txt", "--chunk", c.chunk!, "--accept", "feature-a"])).status,
+        (await r.runSdRaw(["resolve", "conf.txt", "-c", c.chunk!, "-a", "feature-a"])).status,
         0,
         "resolving the chunk toward the deleting side succeeds",
       );
@@ -87,7 +87,7 @@ describe("#per-chunk delete/modify", () => {
     try {
       const c = (await chunks(r))[0];
       assert.equal(
-        (await r.runSdRaw(["resolve", "conf.txt", "--chunk", c.chunk!, "--accept", "feature-b"])).status,
+        (await r.runSdRaw(["resolve", "conf.txt", "-c", c.chunk!, "-a", "feature-b"])).status,
         0,
         "resolving toward the surviving (modify) side succeeds",
       );

@@ -21,7 +21,7 @@ describe("sd sidequest finish directory hygiene", () => {
     });
     const root = mkRoot();
     try {
-      const start = await r.runSd(["sidequest", "start", "retire", "--root", root]);
+      const start = await r.runSd(["sidequest", "start", "retire", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 

@@ -123,7 +123,7 @@ describe("undo/redo operation history", () => {
       const cl = "feature";
       assert.equal((await undoRepo.runSd(["change", cl])).status, 0);
       await undoRepo.open("edit", ["a.txt"], { cl, content: "pending\n" });
-      const blocked = await undoRepo.runSd(["change", "--block-submit", cl, "-m", "protect"]);
+      const blocked = await undoRepo.runSd(["change", "-b", cl, "-d", "protect"]);
       assert.equal(blocked.status, 0, blocked.stderr || blocked.stdout);
 
       const undoEventId = latestUndoEventId(undoRepo);
@@ -140,7 +140,7 @@ describe("undo/redo operation history", () => {
       const cl = "feature";
       assert.equal((await redoRepo.runSd(["change", cl])).status, 0);
       await redoRepo.open("edit", ["a.txt"], { cl, content: "pending\n" });
-      const blocked = await redoRepo.runSd(["change", "--block-submit", cl, "-m", "protect"]);
+      const blocked = await redoRepo.runSd(["change", "-b", cl, "-d", "protect"]);
       assert.equal(blocked.status, 0, blocked.stderr || blocked.stdout);
 
       const undoEventId = latestUndoEventId(redoRepo);
@@ -265,7 +265,7 @@ describe("undo/redo operation history", () => {
       const undoEventId = historyBefore.undo.at(-1)?.eventId;
       assert.ok(undoEventId);
 
-      const dryRun = await repo.runSd(["undo", undoEventId, "--dry-run"]);
+      const dryRun = await repo.runSd(["undo", undoEventId, "-n"]);
       assert.equal(dryRun.status, 0, dryRun.stderr || dryRun.stdout);
       const dryRunEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun: boolean }>(dryRun.stdout);
       assert.equal(dryRunEnvelope.command, "undo");

@@ -35,7 +35,7 @@ function isDoctorFixError(err: unknown): boolean {
   return err instanceof Error
     && /legacy schema state|legacy schema version/i.test(err.message)
     && "hint" in err
-    && /sd doctor --fix/.test(String((err as { hint?: unknown }).hint));
+    && /sd doctor fix/.test(String((err as { hint?: unknown }).hint));
 }
 
 describe("persistent state doctor inspection", () => {

@@ -76,13 +76,13 @@ describe("missing workspace opened files", () => {
       assert.match(err.error ?? "", /ghost-a\.txt/);
       assert.match(err.error ?? "", /ghost-b\.txt/);
       assert.match(err.error ?? "", /keep\.txt/);
-      assert.match(err.hint ?? "", /doctor --fix/);
+      assert.match(err.hint ?? "", /doctor fix/);
     } finally {
       r.destroy();
     }
   });
 
-  it("doctor --fix drops ghost adds and restores missing edits from HEAD", async () => {
+  it("doctor fix drops ghost adds and restores missing edits from HEAD", async () => {
     const r = new TestRepo({
       seed: [["tracked.txt", "tracked-head\n", "base"]],
     });
@@ -111,7 +111,7 @@ describe("missing workspace opened files", () => {
       const missingPaths = missing.map((row) => row.path).sort();
       assert.deepEqual(missingPaths, ["ghost-add.txt", "never-in-head.txt", "tracked.txt"]);
 
-      const fix = await r.runSd(["doctor", "--fix"]);
+      const fix = await r.runSd(["doctor", "fix"]);
       assert.equal(json(fix).ok, true, fix.stderr || fix.stdout);
       const fixed = doctorRows(fix, "missing-workspace-opened");
       assert.equal(fixed.length, 3, fix.stdout);

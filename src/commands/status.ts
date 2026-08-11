@@ -91,7 +91,7 @@ export function registerStatus(globals: SdGlobalOpts) {
 }
 
 /**
- * Wrap a status stage in a perf span so `sd status --perf` (or the repo perf
+ * Wrap a status stage in a perf span so `sd status -z` (or the repo perf
  * toggle) records where wall time goes. When perf capture is off getActivePerf
  * returns undefined and this is a straight pass-through with no measurable cost,
  * so the instrumentation is safe to keep on the hot path permanently.

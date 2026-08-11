@@ -36,8 +36,8 @@ const boundSourceSync = [
   /\bsd resolve\b[\s\S]{0,300}\bsd continue\b[\s\S]{0,300}(?:\bsd sync\b|publish\w*)/i,
 ];
 const pushTargetContract = [
-  /\bsd\s+push\s+<branch>\s+--target\s+<target>(?=\s|`|$)/i,
-  /(?:explicit|specified|provided)[\s\S]{0,180}(?:target|--target)[\s\S]{0,180}(?:provenance|metadata)|(?:target|--target)[\s\S]{0,180}(?:explicit|specified|provided)[\s\S]{0,180}(?:provenance|metadata)/i,
+  /\bsd\s+push\s+<branch>\s+-t\s+<target>(?=\s|`|$)/i,
+  /(?:explicit|specified|provided)[\s\S]{0,180}(?:target|-t)[\s\S]{0,180}(?:provenance|metadata)|(?:target|-t)[\s\S]{0,180}(?:explicit|specified|provided)[\s\S]{0,180}(?:provenance|metadata)/i,
   /(?:repo(?:sitory)?[- ]default|default (?:repository|repo) target|repo(?:sitory)? default)[\s\S]{0,220}(?:target|provenance|used|source)/i,
 ];
 const publicationLifecycle = [

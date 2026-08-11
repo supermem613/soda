@@ -51,9 +51,9 @@ export function createSdClient(options: SdClientOptions): SdClient {
     async checkCapabilities() {
       const resolved = resolveExecutable(options);
       if (!resolved.ok) {
-        return { ok: false, failure: resolved.failure, diagnostics: diagnostics(options.executable ?? "sd", ["schema", "--summary"]) };
+        return { ok: false, failure: resolved.failure, diagnostics: diagnostics(options.executable ?? "sd", ["schema", "-s"]) };
       }
-      const args = ["schema", "--summary"];
+      const args = ["schema", "-s"];
       const output = await runner(commandFor(resolved.data, args, options.cwd));
       const meta = diagnostics(resolved.data.display, args, output.stdout || output.stderr);
       const parsed = parseSchemaSummary(output.stdout);
@@ -78,7 +78,7 @@ export function createSdClient(options: SdClientOptions): SdClient {
     },
 
     async status() {
-      const result = await invoke<{ summary: StatusSummary }>(["status", "--summary"]);
+      const result = await invoke<{ summary: StatusSummary }>(["status", "-s"]);
       if (!result.ok) return result;
       const summary = result.data.summary;
       if (!summary || typeof summary.clean !== "boolean") {

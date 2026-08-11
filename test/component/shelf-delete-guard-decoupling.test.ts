@@ -39,7 +39,7 @@ describe("sd shelf decoupling from source changelist", () => {
       // Deleting that changelist must succeed even though a shelf records it as
       // its source. Shelf identity is the id, so the two lifetimes are
       // independent and no filename delete-guard couples them.
-      const del = await r.runSd(["change", "-d", src]);
+      const del = await r.runSd(["change", "delete", src]);
       assert.equal(del.status, 0, `expected change delete to succeed with a coexisting shelf: ${del.stdout}`);
 
       // The shelf survives the changelist deletion, still addressable by id.

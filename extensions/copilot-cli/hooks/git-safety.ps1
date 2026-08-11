@@ -420,9 +420,9 @@ function Get-CallDenyReason($argsRaw, [string]$baseCwd) {
 
     $replacement = $SD_REPLACEMENT[$mutatingSub]
     if ($replacement) {
-        return "Raw 'git $mutatingSub' is blocked in this sd-managed repo. Use '$replacement' instead, or run 'sd dev git-interlock disable --reason <why>' to bypass."
+        return "Raw 'git $mutatingSub' is blocked in this sd-managed repo. Use '$replacement' instead, or run 'sd dev git-interlock disable -d <why>' to bypass."
     }
-    return "Raw 'git $mutatingSub' mutates this sd-managed repo and is blocked. Use the equivalent 'sd' command, or run 'sd dev git-interlock disable --reason <why>' to bypass."
+    return "Raw 'git $mutatingSub' mutates this sd-managed repo and is blocked. Use the equivalent 'sd' command, or run 'sd dev git-interlock disable -d <why>' to bypass."
 }
 
 # ---- Dispatch ---------------------------------------------------------------

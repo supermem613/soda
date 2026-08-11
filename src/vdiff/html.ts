@@ -1607,7 +1607,7 @@ function chunkAccept(m,chunkId,ref){
   if(liveActionUrl){
     executeAction({action:'resolveTakeChunk',path:String(m.path),chunk:chunkId,ref:ref});
   }else{
-    copyGenerated('sd resolve '+q(String(m.path))+' --chunk '+q(chunkId)+' --accept '+q(ref));
+    copyGenerated('sd resolve '+q(String(m.path))+' -c '+q(chunkId)+' -a '+q(ref));
   }
 }
 
@@ -1615,7 +1615,7 @@ function wholeFileAccept(m,ref){
   if(liveActionUrl){
     executeAction({action:'resolveTakeRef',path:String(m.path),ref:ref});
   }else{
-    copyGenerated('sd resolve '+q(String(m.path))+' --accept '+q(ref));
+    copyGenerated('sd resolve '+q(String(m.path))+' -a '+q(ref));
   }
 }
 

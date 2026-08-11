@@ -73,7 +73,7 @@ async function makeRemoteAhead(
   return { localTip, remoteTip, remote };
 }
 
-describe("sd pull --fetch-only", () => {
+describe("sd pull -e", () => {
   it("advances the remote-tracking ref but leaves HEAD and the worktree untouched", async () => {
     const repo = new TestRepo({ seed: [["conf.txt", "orig\n", "seed"]] });
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-pull-fetch-only-")));
@@ -83,7 +83,7 @@ describe("sd pull --fetch-only", () => {
 
       const worktreeBefore = fs.readFileSync(path.join(repo.cwd, "conf.txt"), "utf8");
 
-      const res = await repo.runSdRaw(["pull", "--fetch-only"]);
+      const res = await repo.runSdRaw(["pull", "-e"]);
       assert.equal(res.status, 0, res.stderr || res.stdout);
       const record = (JSON.parse(res.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
 
@@ -120,7 +120,7 @@ describe("sd pull --fetch-only", () => {
       writeDefaultBinding(repo, "origin", "main");
       const tip = repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
-      const res = await repo.runSdRaw(["pull", "--fetch-only"]);
+      const res = await repo.runSdRaw(["pull", "-e"]);
       assert.equal(res.status, 0, res.stderr || res.stdout);
       const record = (JSON.parse(res.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
       assert.equal(record.fetched, tip);

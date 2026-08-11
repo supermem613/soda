@@ -52,7 +52,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-d <text>", "finish: use this authored description as the merge subject and body", "description"))
     .addOption(createRouteOption("-z <paths...>", "start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse", "sparse"))
     .addOption(createRouteOption("-n", "finish: report the finish plan without mutating", "dryRun"))
-    .option("-f", "force abandon even if the sidequest has uncommitted work")
+    .addOption(createRouteOption("-f", "force abandon or finish despite safety checks", "force"))
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("../commands/sidequest.js");
       const command = registerSidequest(globals) as CommandAction;

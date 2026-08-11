@@ -32,7 +32,7 @@ These never bend. A change that violates one is a bug.
    human or tagged output format; only `sd help` / `--help` is plain text.
 7. **One creator of `.sd`.** The soda workspace (`.sd/`) is created by exactly one
    mechanism: the `initializeOrAdopt` primitive, reached only through an
-   establishing verb (`sd init`, `sd clone`, `sd connect`) or `sd doctor --fix`.
+   establishing verb (`sd init`, `sd clone`, `sd connect`) or `sd doctor fix`.
    Every other repo-scoped command fails loud with `run \`sd init\`` on an
    un-adopted repo and creates nothing. The sole exception is `sd status`, which
    returns a git-only degraded snapshot flagged `initialized: false` and still
@@ -191,7 +191,7 @@ sd pull                   # ✅ on a stream: fetch + advance the default, rebase
                           #    first-class worktree conflict — pull never aborts
 sd status                 # ✅ shows opened files and flags carried conflicts
 sd conflicts              # ✅ list the carried conflicts as base/ours/theirs
-sd resolve auth.ts --accept origin/main   # ✅ clear one by ref, or edit the markers away
+sd resolve auth.ts -a origin/main   # ✅ clear one by ref, or edit the markers away
 sd submit -d "..."        # ✅ land your work once reconciled
 ```
 

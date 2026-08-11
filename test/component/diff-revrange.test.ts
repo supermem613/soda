@@ -1,4 +1,4 @@
-// Two-/arbitrary-revision diff: `sd diff --from <A> --to <B>` renders the same
+// Two-/arbitrary-revision diff: `sd diff -i <A> -t <B>` renders the same
 // structured per-file record as the opened-file and committed-change paths, for
 // the delta between two commits, and honors a trailing pathspec filter.
 
@@ -51,7 +51,7 @@ describe("diff / two-revision range", () => {
       commitFile(r, "b.txt", "new-b\n", "c3");
       const to = revParse(r, "HEAD");
 
-      const data = await diffData(r, ["--from", from, "--to", to]);
+      const data = await diffData(r, ["-i", from, "-t", to]);
 
       const a = fileRecord(data, "a.txt");
       assert.equal(a.action, "edit", "a.txt is an edit between the two revisions");
@@ -75,7 +75,7 @@ describe("diff / two-revision range", () => {
       commitFile(r, "b.txt", "new-b\n", "c3");
       const to = revParse(r, "HEAD");
 
-      const data = await diffData(r, ["--from", from, "--to", to, "a.txt"]);
+      const data = await diffData(r, ["-i", from, "-t", to, "a.txt"]);
       const files = data.filter((d) => d.kind === "file").map((d) => d.path);
       assert.deepEqual(files, ["a.txt"], "pathspec filters the range diff to a.txt only");
     } finally {

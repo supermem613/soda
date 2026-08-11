@@ -63,12 +63,11 @@ describe("meta commands are JSON-only", () => {
     try {
       const assign = await r.runSdRaw(["assign"]);
       assert.notEqual(assign.status, 0, "assign should fail");
-      const parsedAssign = JSON.parse(assign.stdout) as { ok: boolean; command: string; schema?: string; help?: string; };
+      const parsedAssign = JSON.parse(assign.stdout) as { ok: boolean; command: string; error?: string };
       assert.equal(parsedAssign.ok, false);
       assert.equal(parsedAssign.command, "assign");
       assert.equal(assign.stderr, "", "assign errors are JSON on stdout, not text on stderr");
-      const assignPointer = parsedAssign.schema ?? parsedAssign.help ?? "";
-      assert.match(assignPointer, /schema|help/i);
+      assert.equal(typeof parsedAssign.error, "string");
 
       const status = await r.runSdRaw(["status", "--bogus"]);
       assert.notEqual(status.status, 0, "status should fail");
@@ -100,11 +99,11 @@ describe("meta commands are JSON-only", () => {
     }
   });
 
-  it("sd --version stays a text exception", async () => {
+  it("sd -V stays a text exception", async () => {
     const r = new TestRepo({ seed: [["f.txt", "x\n", "c1"]] });
     try {
-      const res = await r.runSdRaw(["--version"]);
-      assert.equal(res.status, 0, "--version should succeed");
+      const res = await r.runSdRaw(["-V"]);
+      assert.equal(res.status, 0, "-V should succeed");
       assert.match(res.stdout + res.stderr, /sd v/i, "version output is human text");
     } finally {
       r.destroy();

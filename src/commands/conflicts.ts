@@ -85,7 +85,7 @@ function addChunkRecords(records: Array<Record<string, unknown>>, c: CarryConfli
       incoming: sideB64(chunk.theirs),
       advice: [
         `Inspect current, incoming, and base before resolving ${c.path}.`,
-        `Resolve with: sd resolve ${c.path} --chunk ${chunk.id} --current|--incoming|--base.`,
+        `Resolve with: sd resolve ${c.path} -c ${chunk.id} -u|-i|-b.`,
       ],
       status: decision ? "resolved" : "unresolved",
       ...(decision ? { accepted: decision.ref } : {}),

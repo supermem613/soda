@@ -80,7 +80,7 @@ describe("submit perf breakdown", () => {
       const open = await repo.open("edit", ["a.txt"], { content: "changed\n" });
       assert.equal(open.status, 0, open.stderr || open.stdout);
 
-      const r = await repo.runSdRaw(["submit", "-d", "perf submit", "--perf"]);
+      const r = await repo.runSdRaw(["submit", "-d", "perf submit", "-z"]);
       assert.equal(r.status, 0, r.stderr || r.stdout);
       const payload = JSON.parse(r.stdout) as { ok: boolean; command: string };
       assert.equal(payload.ok, true);

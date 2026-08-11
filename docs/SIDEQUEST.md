@@ -55,7 +55,7 @@ local-only child stream:
 ```bash
 sd stream review
 sd pull teammate-review-branch
-sd sidequest start pr-review --from-stream review
+sd sidequest start pr-review -e review
 ```
 
 The stream remains the remote-facing identity and records both its bound remote
@@ -67,8 +67,8 @@ over that stream. Its ordinary bound pull/push loop is:
 sd pull                                     # pull the bound source/review branch
 sd sync                                     # pull that bound source, then push it
 sd pull main                                # separate: exact recorded PR target
-sd conflicts --chunks                       # if branch divergence is reported
-sd resolve <path> --current                 # or --incoming / --base
+sd conflicts -c                       # if branch divergence is reported
+sd resolve <path> -u                 # or -i / -b
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # publish to the bound review branch
 ```
@@ -83,7 +83,7 @@ the review binding. A clean divergence finalizes immediately as a local
 two-parent merge and leaves no opened transaction files. A conflicted pull keeps
 the transaction for `sd resolve` and `sd continue`.
 
-Use the executable command `sd push <branch> --target <target>` when publishing
+Use the executable command `sd push <branch> -t <target>` when publishing
 with explicit target metadata. Supplying `--target` records explicit target
 provenance; without it, the repository default target is used and recorded as
 repo-default provenance. A successful push transitions an active sidequest to
@@ -154,7 +154,7 @@ git worktree add --detach <root>/<name> refs/sd/streams/<name>
 A Soda worktree-ledger is the per-worktree state record under `.sd/worktrees/<name>/`;
 it is not the Git worktree directory itself. `sd doctor` checks that ledger against
 live stream bindings and Git worktrees, and it can flag orphaned ledgers that are
-safe to reclaim. `sd doctor --fix` removes reclaimable orphaned ledgers, while
+safe to reclaim. `sd doctor fix` removes reclaimable orphaned ledgers, while
 ledgers with pending changelist files are retained for manual inspection.
 
 The sidequest name is one identity across four layers: the registry key, the
@@ -169,7 +169,7 @@ back into the origin without the cwd being inside it. Per-worktree soda state
 still lives in the origin repo's shared `.sd/worktrees/<name>/`; only the
 registry of which sidequests exist went global.
 
-For sparse sidequests, `sd sidequest start --sparse <paths...>` changes the
+For sparse sidequests, `sd sidequest start -z <paths...>` changes the
 checkout mechanics: it creates a no-checkout worktree (`git worktree add
 --detach --no-checkout`), initializes cone-mode sparse-checkout, and
 materializes only the requested tracked paths. The sidequest still shares the
@@ -226,7 +226,7 @@ a `semantic-recovery` issue. Repair through sd:
 ```bash
 sd recovery scan
 sd doctor
-sd recovery fix      # or sd doctor --fix
+sd recovery fix      # or sd doctor fix
 sd recovery scan
 sd opened
 ```
@@ -236,8 +236,8 @@ opened changelist created by the stale checkout, and a clean status against the
 current HEAD. The operator cookbook lives in
 [../.claude/skills/sd/references/recovery.md](../.claude/skills/sd/references/recovery.md).
 
-`sd recovery export --output <file>` writes a portable recovery archive. Use
-`sd recovery import --from <file>` to restore one, then run `sd recovery scan`
+`sd recovery export -o <file>` writes a portable recovery archive. Use
+`sd recovery import -i <file>` to restore one, then run `sd recovery scan`
 or `sd doctor` to confirm the workspace state.
 
 ---
@@ -265,7 +265,7 @@ detects the project's package manager from the checkout and runs a
 | none of the above | Skipped silently (not a Node project). |
 
 For sparse sidequests, bootstrap is scoped to the materialized tree rather than
-the whole worktree. In Yarn Berry workspaces, `sd sidequest start --sparse ...`
+the whole worktree. In Yarn Berry workspaces, `sd sidequest start -z ...`
 uses `yarn workspaces focus` when the `workspace-tools` plugin is available; if
 it is missing, the bootstrap fails clearly on the start record. Non-sparse setup
 still runs the full install path.
@@ -293,8 +293,8 @@ sidequest entry so a failed or interrupted install stays visible.
 Control it per invocation or by config:
 
 ```bash
-sd sidequest start feature-x --setup off       # skip bootstrap for this start
-sd sidequest start feature-x --setup install    # force install; fail loud if undetectable
+sd sidequest start feature-x -pup off       # skip bootstrap for this start
+sd sidequest start feature-x -pup install    # force install; fail loud if undetectable
 sd config set sidequest.setup off                # default off for this repo
 ```
 
@@ -307,14 +307,14 @@ sd config set sidequest.setup off                # default off for this repo
 
 ```bash
 # On main (the default stream). Fork a sidequest at the current HEAD.
-sd sidequest start feature-x --owner worker-a
+sd sidequest start feature-x -o worker-a
 # -> creates refs/sd/streams/feature-x at HEAD,
 #    git worktree add --detach <root>/feature-x,
 #    registers the sidequest. The JSON "path" is where it lives.
 
 # A sparse sidequest creates a no-checkout worktree and only materializes the
 # requested tracked paths.
-sd sidequest start feature-x --sparse src/cli docs
+sd sidequest start feature-x -z src/cli docs
 # -> creates cone-mode sparse-checkout, materializes only src/cli and docs,
 #    and rejects invalid sparse paths before the sidequest is registered.
 
@@ -331,13 +331,13 @@ sd submit -d "first step"      # commits onto refs/sd/streams/feature-x
 
 # Preview the fold-back. Run this from the ORIGIN worktree.
 cd <origin-repo>
-sd sidequest finish feature-x --dry-run
+sd sidequest finish feature-x -n
 
 # If the origin moved, refresh first. Conflicts are resolved inside the sidequest.
 sd sidequest refresh feature-x
 cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
-sd conflicts --chunks
-sd resolve app.txt --current     # or --incoming / --base / manual edit + bare resolve
+sd conflicts -c
+sd resolve app.txt -u     # or -i / -b / manual edit + bare resolve
 sd continue
 
 # Fold the refreshed work back into the origin LOCAL repo.
@@ -368,7 +368,7 @@ in the origin worktree. Commit or shelve work you want in the sidequest first.
 
 The sidequest directory is `<root>/<name>`, where `<root>` is, in precedence order:
 
-1. the `--root <dir>` flag on `sd sidequest start`;
+1. the `-r <dir>` flag on `sd sidequest start`;
 2. the `sidequest.root` config key (see [`CONFIG.md`](./CONFIG.md));
 3. the global default `~/.sd/sidequests/<name>`.
 
@@ -418,10 +418,10 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
   sidequest's fork point. A non-zero `originAhead` tells an agent the origin has
   moved on, so refresh is required before finish can mutate the origin. It is derived on demand from
   `git rev-list <fork-base>..<origin-tip> --count`; no stored state. `owner` is
-  assigned once at `sd sidequest start --owner <id>`; `lastActivity` is derived on
+  assigned once at `sd sidequest start -o <id>`; `lastActivity` is derived on
   read from the sidequest stream tip's committer time (optionally enriched by the
   latest journal event timestamp), with no heartbeat and no stored liveness state.
-  Use `sd sidequest list --owner <id>` to scope the view or `sd sidequest abandon
+  Use `sd sidequest list -o <id>` to scope the view or `sd sidequest abandon
   <name> --owner <id>` for coordinator-driven reclamation. Run inside a repo it
   scopes to that repo; run outside any repo it lists every sidequest. Bare `sd
   sidequest` with no subcommand prints the subcommand help instead of listing; use
@@ -439,12 +439,12 @@ skills and agency (session refs, host ids). Product code never interprets keys.
 | Pair count | 32 | Provisional until measured |
 | Total key+value UTF-8 bytes | 16384 | Provisional until measured |
 
-- **Create:** `sd sidequest start <name> --metadata key=value` (repeatable).
-- **Update:** `sd sidequest metadata <name> --set key=value` / `--unset key` / `--clear`, with optional `--if-match key=value` CAS. A CAS miss refuses the whole write.
+- **Create:** `sd sidequest start <name> -m key=value` (repeatable).
+- **Update:** `sd sidequest metadata <name> -p key=value` / `--unset key` / `--clear`, with optional `--if-match key=value` CAS. A CAS miss refuses the whole write.
 - **Read:** missing `metadata` is an empty bag. Empty bags are not persisted.
 - **Clear:** finish/abandon that orphan a husk delete the bag; full prune/reclaim delete the entry (and the bag with it).
 - **Registry version:** stays at **2**. Additive field only (migrate-on-read / normalize-on-write). Do not bump the global registry version for this bag.
-- **Doctor:** `sd doctor` check `sidequest-metadata` reports `invalid-pair`, `oversized-bag`, and `orphan-bag`. `sd doctor --fix` drops offending pairs or clears orphan bags; it never deletes a sidequest entry, worktree, or stream.
+- **Doctor:** `sd doctor` check `sidequest-metadata` reports `invalid-pair`, `oversized-bag`, and `orphan-bag`. `sd doctor fix` drops offending pairs or clears orphan bags; it never deletes a sidequest entry, worktree, or stream.
 
 Reserved key conventions for AI hosts live in the sd skill, not in soda.
 
@@ -489,9 +489,9 @@ sidequest worktree, not the origin. The origin stays untouched.
 ```bash
 sd sidequest refresh feature-x
 cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
-sd conflicts --chunks
-sd resolve app.txt --chunk <id> --incoming
-sd resolve app.txt --current
+sd conflicts -c
+sd resolve app.txt -c <id> -i
+sd resolve app.txt -u
 sd continue
 ```
 
@@ -555,8 +555,8 @@ refused, so a sidequest never folds into the wrong line of work.
 
 For unattended multi-agent operation, `finish` folds a whole batch in one call:
 
-- `sd sidequest finish --all` finishes **every** sidequest in this repo.
-- `sd sidequest finish --owner <id>` finishes only that owner's sidequests.
+- `sd sidequest finish -a` finishes **every** sidequest in this repo.
+- `sd sidequest finish -o <id>` finishes only that owner's sidequests.
 
 Batch finish is deterministic (entries ordered by name) and self-heals co-based
 staleness: when folding one sidequest advances the origin, a later sidequest
@@ -637,11 +637,11 @@ Bypassing the gate:
 Recommended finish flow:
 
 ```bash
-sd sidequest finish feature-x --dry-run
+sd sidequest finish feature-x -n
 sd sidequest refresh feature-x
 cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
-sd conflicts --chunks
-sd resolve app.txt --current
+sd conflicts -c
+sd resolve app.txt -u
 sd continue
 cd <origin-repo>
 sd sidequest finish feature-x
@@ -714,7 +714,7 @@ reports `orphaned`, and the directory can be reclaimed later with
 ## Reviewing and inspecting finished sidequests
 
 - Preview the fold-back before you land a sidequest:
-  `sd sidequest finish <name> --dry-run`
+  `sd sidequest finish <name> -n`
   This exposes the stream preview commands that show what would be folded back.
 - Review active sidequests with:
   `sd sidequest review <name>`
@@ -733,14 +733,14 @@ reports `orphaned`, and the directory can be reclaimed later with
 
 | Command | What it does |
 | --- | --- |
-| `sd sidequest start <name> [--root <dir>] [--from-stream <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `--from-stream`, and check it out as a linked worktree. Returns the worktree `path`. |
+| `sd sidequest start <name> [-r <dir>] [-e <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `-e`, and check it out as a linked worktree. Returns the worktree `path`. |
 | `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot, scope). Runs from anywhere; outside a repo it lists all. |
-| `sd sidequest finish [<name>] [--dry-run] [--force] [--owner <id>] [--all] [-d <text> | --description <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `--force` skips the gate and records the bypass on the merge commit. `-d, --description <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `--owner <id>` / `--all` finish a whole batch, auto-refreshing co-based sidequests. |
+| `sd sidequest finish [<name>] [-n] [-f] [-o <id>] [-a] [-d <text> | --description <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `-f` skips the gate and records the bypass on the merge commit. `-d, --description <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `-o <id>` / `-a` finish a whole batch, auto-refreshing co-based sidequests. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
 | `sd sidequest status <name>` | Show whether the sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
 | `sd sync` (inside a bound PR-backed sidequest) | Pull only the bound source branch and then publish the bound review branch; explicit recorded-target pulls remain separate. |
 | `sd sidequest close <name>` | Retire a clean PR-backed sidequest after the review completes. |
-| `sd sidequest diagnose [<name>]` / `sd sidequest recover <name> --to <sha>` | Inspect sidequest health or restore a sidequest stream and worktree to a known-good commit. |
+| `sd sidequest diagnose [<name>]` / `sd sidequest recover <name> -t <sha>` | Inspect sidequest health or restore a sidequest stream and worktree to a known-good commit. |
 | `sd sidequest review [<name>]` | Review an active sidequest, or review the named sidequest if more than one exists. |
 | `sd sidequest history` | List recently finished sidequests from the finish receipts' commit trailers. |
 | `sd sidequest inspect <mergeCommit|name>` | Inspect a finished sidequest by merge commit or by sidequest name. |
@@ -771,8 +771,8 @@ Run conflict commands from the sidequest path:
 ```bash
 sd sidequest path <name>
 cd <that-path>
-sd conflicts --chunks
-sd resolve <path> [--chunk <id>] --current|--incoming|--base
+sd conflicts -c
+sd resolve <path> [-c <id>] -u|-i|-b
 sd continue
 ```
 
@@ -820,7 +820,7 @@ sd sidequest reclaim <name>
 ```
 
 If the directory is pinned, leave that pinned sidequest directory alone first; once
-the pin is gone, rerun the reclaim command. `sd doctor --fix` remains the
+the pin is gone, rerun the reclaim command. `sd doctor fix` remains the
 repo-scoped audit for unregistered stray directories under the configured
 sidequest root, so it is for the repo-wide sweep of directories that are not
 backed by a registered sidequest entry.

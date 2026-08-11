@@ -78,12 +78,12 @@ describe("schema", () => {
     // soda is JSON-only: the envelope says JSON is the only output and there is
     // no human/text format flag.
     assert.match(schema.envelope.stdout, /JSON/);
-    assert.match(schema.envelope.stdout, /only `sd help` and explicit `--help` screens are plain text/i);
+    assert.match(schema.envelope.stdout, /only `sd help` and explicit `-h` screens are plain text/i);
     assert.match(schema.envelope.stdout, /Invalid non-help usage returns a JSON error envelope/);
     assert.match(schema.envelope.stdout, /missingParameter/);
     assert.match(schema.envelope.stdout, /schema/);
     assert.match(schema.envelope.stdout, /help/);
-    assert.match(schema.envelope.stdout, /--version flag is the text exception/);
+    assert.match(schema.envelope.stdout, /-V flag is the text exception/);
 
     const flagNames = new Set(schema.globalFlags.map((f) => f.name));
     for (const flag of ["--text", "-ztag", "--json", "-Mj", "-G"]) {
@@ -232,6 +232,6 @@ describe("schema", () => {
     const sidequest = schema.commands.find((c) => c.path.join(" ") === "sidequest");
     assert.ok(sidequest, "sidequest command missing from schema");
     const flagNames = new Set(sidequest!.input?.flags?.map((flag) => flag.name));
-    assert.ok(flagNames?.has("--sparse"), "sidequest schema omits --sparse");
+    assert.ok(flagNames?.has("-z"), "sidequest schema omits -z");
   });
 });

@@ -22,7 +22,7 @@ function tmpWorkspace(): string {
 function assertDoctorFixError(error: unknown, expectedStore: string): void {
   assert.ok(error instanceof SodaError, `${expectedStore} should raise a SodaError`);
   assert.match(error.sdMessage, /legacy schema/i, `${expectedStore} should report a legacy schema problem`);
-  assert.ok(typeof error.hint === "string" && /sd doctor --fix/i.test(error.hint), `${expectedStore} should point at doctor --fix`);
+  assert.ok(typeof error.hint === "string" && /sd doctor fix/i.test(error.hint), `${expectedStore} should point at doctor fix`);
 }
 
 describe("persistent state registry migrations", () => {

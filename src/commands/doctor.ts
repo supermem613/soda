@@ -965,7 +965,7 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
       name: "oversized-publish-range",
       ok: true,
       detail: "no upstream/base tip to compare; skipped",
-      hint: "bind a remote branch or pass --base to sd stream -c when collapsing history",
+      hint: "bind a remote branch or pass -b to sd stream -c when collapsing history",
     };
   }
   // Empty range is the common doctor path. Compare before ancestry so a tip
@@ -978,7 +978,7 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
       name: "oversized-publish-range",
       ok: false,
       detail: `upstream tip ${base.slice(0, 12)} is not an ancestor of HEAD`,
-      hint: "sd pull to reconcile before publish, or sd stream -c --base <rev> only after ancestry is valid",
+      hint: "sd pull to reconcile before publish, or sd stream -c -b <rev> only after ancestry is valid",
     };
   }
 
@@ -1584,12 +1584,12 @@ function describeRecoverySidequest(sq: import("./recoveryScan.js").RecoverySideq
 function recommendRecoverySidequest(sq: import("./recoveryScan.js").RecoverySidequest): string {
   if (sq.issue === "missing-worktree") {
     return sq.streamTip
-      ? `restore the worktree with \`sd sidequest recover ${sq.name} --to ${sq.streamTip}\``
-      : `restore the worktree with \`sd sidequest recover ${sq.name} --to <known-good-commit>\``;
+      ? `restore the worktree with \`sd sidequest recover ${sq.name} -t ${sq.streamTip}\``
+      : `restore the worktree with \`sd sidequest recover ${sq.name} -t <known-good-commit>\``;
   }
   return sq.mergedCommit
     ? `the merged work is safe at ${sq.mergedCommit}; inspect it with \`sd sidequest inspect ${sq.mergedCommit}\`, then abandon the husk with \`sd sidequest abandon ${sq.name}\``
-    : `recover the stream with \`sd sidequest recover ${sq.name} --to <known-good-commit>\``;
+    : `recover the stream with \`sd sidequest recover ${sq.name} -t <known-good-commit>\``;
 }
 
 async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {

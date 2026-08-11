@@ -711,7 +711,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
       throw new SodaError({
         sdMessage: `soda: cannot submit; ${carried.length} unresolved conflict(s) in the pending merge: ${paths}.`,
         hint:
-          `Resolve each with 'sd resolve <file> --accept <ref>' (or edit it and run 'sd resolve <file>'), ` +
+          `Resolve each with 'sd resolve <file> -a <ref>' (or edit it and run 'sd resolve <file>'), ` +
           `then submit. 'sd conflicts' lists every unresolved path.`,
       });
     }
