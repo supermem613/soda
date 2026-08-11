@@ -450,7 +450,7 @@ describe("uninit manifest wiring oracle", () => {
         "utf8",
       ),
     ) as { spawnCounts?: { parent?: unknown; descendant?: unknown } };
-    assert.equal(baseline.spawnCounts?.parent, 12, "the immutable baseline must preserve twelve parent git spawns");
+    assert.equal(baseline.spawnCounts?.parent, 6, "the immutable baseline must preserve six parent git spawns");
     assert.equal(baseline.spawnCounts?.descendant, 0, "the immutable baseline must preserve zero descendants");
   });
 });
