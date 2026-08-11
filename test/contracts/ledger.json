@@ -60,7 +60,7 @@
       "pin": "real sparse-cone skip-worktree; MemGit cannot reproduce"
     },
     "test/contracts/git/merge-commits-large-blob-contract.test.ts": {
-      "spawns": 15,
+      "spawns": 14,
       "pin": "real merge blob reads beyond sync maxBuffer"
     },
     "test/contracts/git/interlock-uninit-contract.test.ts": {

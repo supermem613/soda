@@ -471,7 +471,7 @@ export const scenarios: GoldenScenario[] = [
   },
   {
     name: "conflicts-chunks",
-    description: "sd conflicts -cs lists one record per conflict chunk",
+    description: "sd conflicts -c lists one record per conflict chunk",
     run: async () => {
       const repo = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
       await makeConflict(repo);

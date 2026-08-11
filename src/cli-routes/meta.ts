@@ -34,7 +34,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Health check: verify environment and configuration")
     .action(lazyAction(async () => {
       const { doctorCommand } = await import("../commands/doctor.js");
-      return ((...args: unknown[]) => {
+      return (() => {
         return doctorCommand({ fix: false }, globals);
       }) as CommandAction;
     }));
