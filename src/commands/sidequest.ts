@@ -257,19 +257,15 @@ function requireName(verb: string, name: string | undefined): void {
 }
 
 function parseOwnerFromArgv(argv: string[]): string | undefined {
-  const literal = argv.findIndex((arg) => arg === "--owner");
+  const literal = argv.findIndex((arg) => arg === "-o");
   if (literal >= 0 && literal + 1 < argv.length) {
     return argv[literal + 1];
-  }
-  const equals = argv.find((arg) => arg.startsWith("--owner="));
-  if (equals) {
-    return equals.slice("--owner=".length);
   }
   return undefined;
 }
 
 function parseSparsePathsFromArgv(argv: string[]): string[] | undefined {
-  const sparseIndex = argv.findIndex((arg) => arg === "--sparse");
+  const sparseIndex = argv.findIndex((arg) => arg === "-z");
   if (sparseIndex < 0) {
     return undefined;
   }
@@ -284,21 +280,18 @@ function parseSparsePathsFromArgv(argv: string[]): string[] | undefined {
   return paths.length > 0 ? paths : undefined;
 }
 
-/** Collect repeatable `--metadata key=value` / `--metadata=key=value` tokens. */
+/** Collect repeatable `-m key=value` tokens. */
 function parseMetadataPairsFromArgv(argv: string[]): string[] {
   const pairs: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--metadata") {
+    if (arg === "-m") {
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith("--")) {
         pairs.push(next);
         i += 1;
       }
       continue;
-    }
-    if (arg.startsWith("--metadata=")) {
-      pairs.push(arg.slice("--metadata=".length));
     }
   }
   return pairs;
@@ -395,10 +388,10 @@ function longestTrackedPath(repoRoot: string, ref: string): string {
   return longest;
 }
 
-/** Self-parse the boolean `--all` from argv, mirroring parseOwnerFromArgv, so batch
+/** Self-parse the boolean `-a` from argv, mirroring parseOwnerFromArgv, so batch
  * finish works regardless of which commander registration parsed the flags. */
 function parseAllFromArgv(argv: string[]): boolean {
-  return argv.some((arg) => arg === "--all");
+  return argv.some((arg) => arg === "-a");
 }
 
 /**
@@ -406,7 +399,7 @@ function parseAllFromArgv(argv: string[]): boolean {
  * entry carries its origin repo's identity, captured at start. Identity is never
  * derived from the raw repoRoot path (that is the fragile compare this class
  * fixed), so an entry without a stored identity simply does not match; repair a
- * stale registry with `sd doctor --fix`.
+ * stale registry with `sd doctor fix`.
  */
 function belongsToRepo(entry: SidequestEntry, hereIdentity: RepoIdentity): boolean {
   return entry.repoIdentity !== undefined && sameRepoIdentity(entry.repoIdentity as RepoIdentity, hereIdentity);
@@ -517,7 +510,7 @@ async function startSidequest(
   }
   fs.mkdirSync(root, { recursive: true });
 
-  // Ordinary sidequests fork a child stream at the fork point; `--from-stream`
+  // Ordinary sidequests fork a child stream at the fork point; `-e`
   // reuses the inherited bound stream instead.
   if (!fromStreamOpt) {
     const mk = pal.refs.updateRef(sidequestRef, baseSha, ctx.repoRoot);
@@ -1083,7 +1076,7 @@ export async function reclaimSidequests(name: string | undefined, gctx: GlobalCt
     const firstRetained = retained[0];
     throw new SodaError({
       sdMessage: `soda: could not reclaim sidequest ${firstRetained.name}.`,
-      hint: "Run 'sd sidequest reclaim <name>' to retry this orphan, or 'sd doctor --fix' for broader repo-scoped stray worktree audits.",
+      hint: "Run 'sd sidequest reclaim <name>' to retry this orphan, or 'sd doctor fix' for broader repo-scoped stray worktree audits.",
       exitCode: 1,
       detail: {
         command: "sidequest",
@@ -1409,7 +1402,7 @@ function resolvePublishedSidequestReview(entry: SidequestEntry): PublishedSidequ
   if (!sourceRef || !targetRef) {
     throw new SodaError({
       sdMessage: `soda: stream ${entry.stream} is missing PR anchors needed to inspect or close sidequest ${entry.name}.`,
-      hint: "Run 'sd status' to inspect the binding, then establish or repair binding metadata with 'sd push <branch> --target <target>' before retrying.",
+      hint: "Run 'sd status' to inspect the binding, then establish or repair binding metadata with 'sd push <branch> -t <target>' before retrying.",
     });
   }
   const localTip = safeStreamTip(entry);
@@ -1535,7 +1528,7 @@ async function finishSidequest(
   all?: boolean,
   description?: string,
 ): Promise<StructuredResult> {
-  // Batch fan-in: `--owner <id>` or `--all` finish every matching sidequest in
+  // Batch fan-in: `-o <id>` or `-a` finish every matching sidequest in
   // this repo. A name always names a single target and wins over batch flags.
   if (description && !name && (owner || all)) {
     throw new SodaError({
@@ -1606,7 +1599,7 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
   if (entry.state === "orphaned") {
     throw new SodaError({
       sdMessage: `soda: sidequest ${entry.name} is orphaned; its work was already finished${entry.mergedCommit ? ` as ${entry.mergedCommit}` : ""}.`,
-      hint: "Its directory could not be removed earlier. Run 'sd doctor --fix', or start a new sidequest to reclaim it.",
+      hint: "Its directory could not be removed earlier. Run 'sd doctor fix', or start a new sidequest to reclaim it.",
     });
   }
 
@@ -1667,8 +1660,8 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
       tip: tipCommit,
       finishCheck,
       review: {
-        diffCommand: `sd diff --stream ${entry.name}`,
-        vdiffCommand: `sd vdiff --stream ${entry.name}`,
+        diffCommand: `sd diff -s ${entry.name}`,
+        vdiffCommand: `sd vdiff -s ${entry.name}`,
       },
       next: stale ? [`sd sidequest refresh ${entry.name}`] : [`sd sidequest finish ${entry.name}`],
     }]);
@@ -1693,7 +1686,7 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
   // loudly when there is no real test script.
   const finishCheckConfig = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir })
     .resolve("sidequest.finishCheck")?.value;
-  // --force bypasses the gate for the rare case an operator must fold despite a
+  // -f bypasses the gate for the rare case an operator must fold despite a
   // red or unrunnable check. It is only a real bypass when a check is actually
   // configured; on off/unset there is nothing to skip, so no bypass is recorded.
   const bypassCheck = force && planSidequestCheck(entry.path, finishCheckConfig).configured;
@@ -2334,7 +2327,7 @@ export function finishCleanup(outcome: PruneOutcome): { cleanup: "pruned" | "orp
  *     whole directory. A clean removal drops the registry entry and returns
  *     `removed`; a directory that cannot be removed (a process cwd pins it)
  *     leaves the entry `orphaned` with `mergedCommit` recorded, reclaimed later
- *     by `sidequest start` or `sd doctor --fix`.
+ *     by `sidequest start` or `sd doctor fix`.
  *   - "hollow" (from inside the sidequest): the process stands in the dir as its
  *     cwd and cannot remove it, so empty the heavy checkout in place, keep the
  *     dir plus its `.git` link, and mark the entry `orphaned`. The dangling husk
@@ -2427,7 +2420,7 @@ function reviewCommandsForCommit(commit: string | null): string[] {
 }
 
 function reviewCommandsForStream(stream: string): string[] {
-  return [`sd diff --stream ${stream}`, `sd vdiff --stream ${stream}`];
+  return [`sd diff -s ${stream}`, `sd vdiff -s ${stream}`];
 }
 
 function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: string, tip: string, checkBypassed: boolean, description?: string): string {
@@ -2439,10 +2432,10 @@ function buildFinishSidequestDescription(entry: SidequestEntry, currentRefName: 
     `Sidequest-Origin-Stream: ${entry.originStream}`,
     `Sidequest-Origin-Ref: ${entry.originRef}`,
   ];
-  // Durable audit: a --force fold records the skipped gate on the merge commit
+  // Durable audit: a -f fold records the skipped gate on the merge commit
   // itself, so history shows a sidequest finish without passing its check.
   if (checkBypassed) {
-    trailerLines.push("Sidequest-Finish-Check: bypassed via --force");
+    trailerLines.push("Sidequest-Finish-Check: bypassed via -f");
   }
   if (description) {
     return [description, "", ...trailerLines].join("\n");

@@ -2,7 +2,7 @@
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
+import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
 export function buildRouteProgram(globals: SdGlobalOpts): Command {
   const program = createRouteProgram();
@@ -41,11 +41,11 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("resolve <file>")
     .description("Clear a carried conflict after reconciling the file")
-    .option("--accept <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')")
-    .option("--chunk <id>", "accept just one conflict chunk by id (from 'sd conflicts --chunks'); requires --accept")
-    .option("--current", "accept the current side of the conflict")
-    .option("--incoming", "accept the incoming side of the conflict")
-    .option("--base", "accept the base side of the conflict")
+    .addOption(createRouteOption("-a <ref>", "accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')", "accept"))
+    .addOption(createRouteOption("-c <id>", "accept just one conflict chunk by id (from 'sd conflicts -c'); requires -a", "chunk"))
+    .addOption(createRouteOption("-u", "accept the current side of the conflict", "current"))
+    .addOption(createRouteOption("-i", "accept the incoming side of the conflict", "incoming"))
+    .addOption(createRouteOption("-b", "accept the base side of the conflict", "base"))
     .action(lazyAction(async () => {
       const { registerResolve } = await import("../commands/resolve.js");
       return registerResolve(globals) as CommandAction;
@@ -77,16 +77,23 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
       return registerSubmit(globals) as CommandAction;
     }));
 
-  program
+  const changeCmd = program
     .command("change [cl]")
     .description("Create, delete, or protect/unprotect a named pending changelist")
-    .option("-d <cl>", "delete the specified pending changelist")
-    .option("--block-submit <cl>", "mark the specified pending changelist as protected from submit")
-    .option("--allow-submit <cl>", "remove submit protection from the specified pending changelist")
-    .option("-m, --message <reason>", "optional reason to record when blocking submit")
+    .addOption(createRouteOption("-b <cl>", "mark the specified pending changelist as protected from submit", "blockSubmit"))
+    .addOption(createRouteOption("-a <cl>", "remove submit protection from the specified pending changelist", "allowSubmit"))
+    .addOption(createRouteOption("-d <reason>", "optional reason to record when blocking submit", "message"))
     .action(lazyAction(async () => {
       const { registerChange } = await import("../commands/change.js");
       return registerChange(globals) as CommandAction;
+    }));
+  changeCmd
+    .command("delete <cl>")
+    .description("Delete the specified pending changelist")
+    .action(lazyAction(async () => {
+      const { registerChange } = await import("../commands/change.js");
+      const command = registerChange(globals);
+      return ((cl: string) => command(cl, { delete: true })) as CommandAction;
     }));
 
   const shelf = program
@@ -121,7 +128,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .command("restore <id>")
     .description("Restore a shelf into a pending changelist")
     .option("-c <cl>", "target changelist (default: default)")
-    .option("--keep", "keep the shelf after restoring instead of consuming it")
+    .addOption(createRouteOption("-k", "keep the shelf after restoring instead of consuming it", "keep"))
     .action(lazyAction(async () => {
       const { registerShelfRestore } = await import("../commands/shelfRestore.js");
       return registerShelfRestore(globals) as CommandAction;

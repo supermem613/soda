@@ -2,7 +2,7 @@
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { createRouteProgram, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
+import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 
 export function buildRouteProgram(globals: SdGlobalOpts): Command {
   const program = createRouteProgram();
@@ -43,8 +43,8 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("reword [commit-ish]")
     .description("Reword a pending changelist description or rewrite the current HEAD commit")
-    .option("-c, --change <cl>", "reword a pending changelist instead of a commit")
-    .option("-d, --description <description>", "new description")
+    .addOption(createRouteOption("-c <cl>", "reword a pending changelist instead of a commit", "change"))
+    .addOption(createRouteOption("-d <description>", "new description", "description"))
     .action(lazyAction(async () => {
       const { registerReword } = await import("../commands/reword.js");
       return registerReword(globals) as CommandAction;
@@ -68,14 +68,21 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
       return registerFilelog(globals) as CommandAction;
     }));
 
-  program
-    .command("label <name>")
+  const labelCmd = program
+    .command("label [name]")
     .description("Create, annotate, or delete a label (git tag)")
-    .option("-o", "delete the label instead of creating")
-    .option("-t <msg>", "create an annotated label with this message")
+    .addOption(createRouteOption("-d <msg>", "create an annotated label with this message", "message"))
     .action(lazyAction(async () => {
       const { registerLabel } = await import("../commands/label.js");
       return registerLabel(globals) as CommandAction;
+    }));
+  labelCmd
+    .command("delete <name>")
+    .description("Delete a label")
+    .action(lazyAction(async () => {
+      const { registerLabel } = await import("../commands/label.js");
+      const command = registerLabel(globals);
+      return ((name: string) => command(name, { delete: true })) as CommandAction;
     }));
 
   program
@@ -89,7 +96,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("undo <eventId>")
     .description("Undo a specific undoable sd operation in this workspace by event ID")
-    .option("--dry-run", "preview the targeted undo event without restoring state")
+    .option("-n", "preview the targeted undo event without restoring state")
     .action(lazyAction(async () => {
       const { registerUndo } = await import("../commands/undoRedo.js");
       return registerUndo(globals) as CommandAction;
@@ -98,7 +105,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("redo <eventId>")
     .description("Redo a specific operation undone by sd undo by event ID")
-    .option("--dry-run", "preview the targeted redo event without restoring state")
+    .option("-n", "preview the targeted redo event without restoring state")
     .action(lazyAction(async () => {
       const { registerRedo } = await import("../commands/undoRedo.js");
       return registerRedo(globals) as CommandAction;

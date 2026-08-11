@@ -2,7 +2,7 @@
 // each command with a dynamic import inside lazyAction. See src/cli/route-runner.ts.
 import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
-import { createRouteProgram, parseRouteProgram, lazyAction, VERSION, type CommandAction } from "../cli/route-runner.js";
+import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, VERSION, type CommandAction } from "../cli/route-runner.js";
 import { productionHost } from "../platform/host.js";
 
 function extractCommandOpts(args: unknown[]): Record<string, unknown> {
@@ -29,23 +29,28 @@ function extractCommandOpts(args: unknown[]): Record<string, unknown> {
 export function buildRouteProgram(globals: SdGlobalOpts): Command {
   const program = createRouteProgram();
 
-  program
+  const doctorCmd = program
     .command("doctor")
     .description("Health check: verify environment and configuration")
-    .option("--fix", "repair safe workspace issues, including stale unreachable undo residue")
     .action(lazyAction(async () => {
       const { doctorCommand } = await import("../commands/doctor.js");
       return ((...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { fix?: boolean };
-        return doctorCommand({ fix: opts.fix === true }, globals);
+        return doctorCommand({ fix: false }, globals);
       }) as CommandAction;
+    }));
+  doctorCmd
+    .command("fix")
+    .description("Repair safe workspace issues, including stale unreachable undo residue")
+    .action(lazyAction(async () => {
+      const { doctorCommand } = await import("../commands/doctor.js");
+      return () => doctorCommand({ fix: true }, globals);
     }));
 
   program
     .command("repair")
     .description("Preview or execute a safe default-stream repair")
-    .option("--preview", "preview the repair plan without opening a durable transaction")
-    .option("--publish", "publish the repaired tip after verification")
+    .addOption(createRouteOption("-n", "preview the repair plan without opening a durable transaction", "preview"))
+    .addOption(createRouteOption("-p", "publish the repaired tip after verification", "publish"))
     .action(lazyAction(async () => {
       const { registerRepair } = await import("../commands/repair.js");
       return ((...args: unknown[]) => {
@@ -57,7 +62,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("schema [path...]")
     .description("Emit the machine-readable command catalog")
-    .option("--summary", "Return only version, command count, and command paths")
+    .addOption(createRouteOption("-s", "Return only version, command count, and command paths", "summary"))
     .action(lazyAction(async () => {
       const { schemaCommand } = await import("../commands/schema.js");
       return ((pathArgs: unknown, opts: unknown) =>
@@ -75,12 +80,10 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("config [op] [args...]")
     .description("Get, set, list, import, and manage repo-default soda configuration")
-    .option("--profile", "use the user profile config (~/.sd/config.json)")
-    .option("--user", "alias for --profile")
-    .option("--workspace", "use the current workspace config (<repo>/.sd/config.json)")
-    .option("--repo", "alias for --workspace")
-    .option("--show-origin", "include the source scope and file for values")
-    .option("--dry-run", "preview config repo-defaults apply without writing workspace config")
+    .addOption(createRouteOption("-p", "use the user profile config (~/.sd/config.json)", "profile"))
+    .addOption(createRouteOption("-e", "use the current workspace config (<repo>/.sd/config.json)", "workspace"))
+    .addOption(createRouteOption("-g", "include the source scope and file for values", "showOrigin"))
+    .addOption(createRouteOption("-n", "preview config repo-defaults apply without writing workspace config", "dryRun"))
     .action(lazyAction(async () => {
       const { registerConfig } = await import("../commands/config.js");
       return registerConfig(globals) as CommandAction;
@@ -89,12 +92,12 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("journal [op]")
     .description("Inspect, export, or import the local journal operation history")
-    .option("--limit <n>", "maximum operations for list/undoable/redoable (default: 50)")
-    .option("--since <iso>", "filter records at or after an ISO timestamp")
-    .option("--command <name>", "filter by command name")
-    .option("--status <ok|error>", "filter by end status")
-    .option("--output <file>", "export: write the journal archive")
-    .option("--from <file>", "import: read the journal archive")
+    .addOption(createRouteOption("-m <n>", "maximum operations for list/undoable/redoable (default: 50)", "limit"))
+    .addOption(createRouteOption("-s <iso>", "filter records at or after an ISO timestamp", "since"))
+    .addOption(createRouteOption("-c <name>", "filter by command name", "command"))
+    .addOption(createRouteOption("-t <ok|error>", "filter by end status", "status"))
+    .addOption(createRouteOption("-o <file>", "export: write the journal archive", "output"))
+    .addOption(createRouteOption("-i <file>", "import: read the journal archive", "from"))
     .action(lazyAction(async () => {
       const { registerJournal } = await import("../commands/journal.js");
       return registerJournal(globals) as CommandAction;
@@ -116,8 +119,8 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("recovery [op]")
     .description("Inspect, export, or import soda recovery state")
-    .option("-o, --output <file>", "export: output state archive path")
-    .option("--from <file>", "import: input state archive path")
+    .addOption(createRouteOption("-o <file>", "export: output state archive path", "output"))
+    .addOption(createRouteOption("-i <file>", "import: input state archive path", "from"))
     .action(lazyAction(async () => {
       const { registerRecovery } = await import("../commands/recovery.js");
       return registerRecovery(globals) as CommandAction;

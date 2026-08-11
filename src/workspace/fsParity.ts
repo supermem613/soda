@@ -165,7 +165,7 @@ export function inspectWorkspaceFsParity(
 /**
  * Ensure private-workspace filesystem invariants. Idempotent and best-effort:
  * never throws for attribute failures, never clears Hidden, never touches
- * permissions. Call from initialize/adopt and `sd doctor --fix`.
+ * permissions. Call from initialize/adopt and `sd doctor fix`.
  */
 export function ensureWorkspaceFsParity(
   repoRoot: string,

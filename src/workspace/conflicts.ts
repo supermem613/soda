@@ -6,7 +6,7 @@ import type { ConflictState } from "../domain/types.js";
 // The on-disk schema version this soda writes for conflicts.json. Each version is
 // additive over the last (only optional fields were added): v2 added identity /
 // mode / tripleHash fields, v3 added per-chunk `decisions`. Normal reads only
-// accept the current store; `sd doctor --fix` owns legacy migration.
+// accept the current store; `sd doctor fix` owns legacy migration.
 const CONFLICTS_VERSION = 3 as const;
 
 const EMPTY: ConflictState = { version: CONFLICTS_VERSION, conflicts: [] };
@@ -15,7 +15,7 @@ const EMPTY: ConflictState = { version: CONFLICTS_VERSION, conflicts: [] };
  * Read the carried-conflict store for a worktree. Strict and fail-loud: a
  * corrupt or future-versioned store raises rather than resetting, because a
  * conflict is unresolved user work and must never be dropped silently. A legacy
- * v1/v2 store fails loudly and points at `sd doctor --fix`.
+ * v1/v2 store fails loudly and points at `sd doctor fix`.
  */
 export function readConflicts(workspaceDir: string, wtName: string): ConflictState {
   assertCurrentPersistentStoreById("worktree-conflicts", { workspaceDir, wtName });

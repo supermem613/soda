@@ -10,7 +10,7 @@ import { SodaError } from "../errors.js";
  *   - public flags are single-letter only (`-x`)
  *   - reject `^--[A-Za-z]` and multi-char `-[A-Za-z]…` with EFLAG
  *   - bare `--` remains end-of-options and stops further flag inspection
- *   - globals: `-z` perf, `-Z` verbose
+ *   - globals: `-z` perf, `-Z` verbose; sidequest reserves `-z <paths...>` for sparse paths
  *
  * Command-local single-letter flags (for example `-c <cl>`) are left alone.
  */
@@ -50,7 +50,7 @@ export function preprocessArgv(argv: string[]): ParseResult {
       continue;
     }
 
-    if (a === "-z") {
+    if (a === "-z" && argv[0] !== "sidequest") {
       globals.perfEnabled = true;
       i += 1;
       continue;
@@ -58,6 +58,14 @@ export function preprocessArgv(argv: string[]): ParseResult {
 
     if (a === "-Z") {
       globals.verbose = true;
+      i += 1;
+      continue;
+    }
+
+    // Internal worker markers are not public options. They are passed to the
+    // vdiff route's direct worker path and must survive this boundary.
+    if (/^--__[A-Za-z0-9-]+$/.test(a)) {
+      remaining.push(a);
       i += 1;
       continue;
     }

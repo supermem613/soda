@@ -16,6 +16,12 @@ describe("preprocessArgv", () => {
     assert.deepEqual(remaining, ["status"]);
   });
 
+  it("keeps sidequest -z for sparse paths", () => {
+    const { globals, remaining } = preprocessArgv(["sidequest", "start", "feature", "-z", "src"]);
+    assert.equal(globals.perfEnabled, undefined);
+    assert.deepEqual(remaining, ["sidequest", "start", "feature", "-z", "src"]);
+  });
+
   it("enables verbose via -Z", () => {
     const { globals, remaining } = preprocessArgv(["-Z", "status"]);
     assert.equal(globals.verbose, true);

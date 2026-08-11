@@ -68,12 +68,12 @@ export function assertReviewSourceSelector(
   if (explicitSelectors.length > 1) {
     throw new SodaError({
       sdMessage: `soda: ${commandName} source selector conflict: explicit source selectors cannot be combined.`,
-      hint: "Choose one of --stream, -c, --stdin, or --from-diff.",
+      hint: "Choose one of -s, -c, -i, or -p.",
     });
   }
   if (target !== undefined && explicitSelectors.length > 0) {
     throw new SodaError({
-      sdMessage: `soda: ${commandName} source selector conflict: positional target cannot be combined with --stream, -c, --stdin, or --from-diff.`,
+      sdMessage: `soda: ${commandName} source selector conflict: positional target cannot be combined with -s, -c, -i, or -p.`,
       hint: "Choose either a positional target or an explicit source selector, but not both.",
     });
   }

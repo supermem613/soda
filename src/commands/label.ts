@@ -5,10 +5,10 @@ import { SodaError } from "../errors.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 /**
- * sd label [-o] [-t <annotated-msg>] <name>
+ * sd label [-d <annotated-msg>] <name>
  *   sd label <name>                  → create lightweight tag at HEAD.
- *   sd label -t "<msg>" <name>       → create annotated tag at HEAD.
- *   sd label -o <name>               → delete the tag.
+ *   sd label -d "<msg>" <name>       → create annotated tag at HEAD.
+ *   sd label delete <name>            → delete the tag.
  *
  * Maps to git's tag verbs:
  *   create lightweight: git tag <name>
@@ -20,14 +20,14 @@ import type { SdGlobalOpts } from "../domain/types.js";
  * editor — only the imperative create/delete shape is supported.
  */
 export function registerLabel(globals: SdGlobalOpts) {
-  return async (name: string | undefined, cmdOpts: { o?: boolean; t?: string }) => {
+  return async (name: string | undefined, cmdOpts: { delete?: boolean; message?: string }) => {
     return runCommand("label", globals, async (ctx) => {
       if (!name) {
-        throw new SodaError({ sdMessage: "Usage: label [-o] [-t <annotated-msg>] <name>" });
+        throw new SodaError({ sdMessage: "Usage: label [delete] <name> [-d <annotated-msg>]" });
       }
       const rs = new ResultSet("label");
 
-      if (cmdOpts.o) {
+      if (cmdOpts.delete) {
         const r = pal.refs.tagDelete(name, ctx.repoRoot);
         if (r.status !== 0) {
           throw new SodaError({ sdMessage: `soda: could not delete label ${name}: ${r.stderr.trim()}` });
@@ -39,8 +39,8 @@ export function registerLabel(globals: SdGlobalOpts) {
         return rs;
       }
 
-      const r = cmdOpts.t
-        ? pal.refs.tagAnnotated(name, cmdOpts.t, ctx.repoRoot)
+      const r = cmdOpts.message
+        ? pal.refs.tagAnnotated(name, cmdOpts.message, ctx.repoRoot)
         : pal.refs.tagCreate(name, ctx.repoRoot);
       if (r.status !== 0) {
         throw new SodaError({ sdMessage: `soda: could not create label ${name}: ${r.stderr.trim()}` });
@@ -48,7 +48,7 @@ export function registerLabel(globals: SdGlobalOpts) {
       rs.addRecord(
         [
           { tag: "label", value: name },
-          { tag: "action", value: cmdOpts.t ? "created-annotated" : "created" },
+          { tag: "action", value: cmdOpts.message ? "created-annotated" : "created" },
         ],
         `Label ${name} created.`,
       );

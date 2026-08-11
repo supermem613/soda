@@ -1,4 +1,4 @@
-import { Command, type OutputConfiguration } from "commander";
+import { Command, Option, type OutputConfiguration } from "commander";
 import { formatRawError, type StructuredErrorEnvelopeDetails } from "../formatters/index.js";
 import { productionHost, ExitSignal } from "../platform/host.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -28,8 +28,15 @@ export function createRouteProgram(): Command {
   program
     .name("sd")
     .description("Agent-first version control for ordinary git repos")
-    .version(VERSION);
+    .helpOption("-h")
+    .version(VERSION, "-V");
   return program;
+}
+
+export function createRouteOption(flags: string, description: string, attributeName: string): Option {
+  const option = new Option(flags, description);
+  option.attributeName = () => attributeName;
+  return option;
 }
 
 function isHelpRequest(args: readonly string[]): boolean {
@@ -37,7 +44,7 @@ function isHelpRequest(args: readonly string[]): boolean {
     if (arg === "--") {
       return false;
     }
-    if (arg === "help" || arg === "--help" || arg === "-h") {
+    if (arg === "help" || arg === "-h") {
       return true;
     }
   }

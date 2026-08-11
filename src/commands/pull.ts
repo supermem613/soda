@@ -22,7 +22,7 @@ import type { LifecycleHookEntry } from "../git/lifecycleHooks.js";
  *   -r  remote name (default origin).
  *   -n  preview. Reports behind/ahead counts without mutating anything.
  *   -f  force. Discards conflicting local working-tree changes.
- *   --fetch-only  fetch remote-tracking refs and stop. HEAD, the working tree,
+ *   -e  fetch remote-tracking refs and stop. HEAD, the working tree,
  *       and streams are left untouched; nothing is published. This is the
  *       structured substitute for a bare `git fetch`.
  */

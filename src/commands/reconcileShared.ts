@@ -2955,7 +2955,7 @@ function runFetchOnly(
   const fr = fetchUpstream(remote, target, ctx.repoRoot);
   if (fr.kind === "fatal") {
     throw new SodaError({
-      sdMessage: `soda: sd ${opts.label} --fetch-only: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
+      sdMessage: `soda: sd ${opts.label} -e: git fetch ${remote} ${target} failed: ${fr.stderr.trim()}`,
       hint: "Check the remote name and network connectivity.",
     });
   }

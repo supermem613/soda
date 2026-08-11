@@ -12,7 +12,7 @@
  *     `previewAutoDiscoveredPending` with `persistExplicitRebase: false`, or
  *     that overlay will write the pending file it was asked only to preview.
  *  2. Its own body performs no workspace write for any argument or flag it
- *     accepts. A command that mutates under a flag such as `--fix` is
+ *     accepts. A command that mutates under a flag such as `fix` is
  *     classified per invocation elsewhere and does not belong here.
  *
  * `runReadCommand` still runs `refreshStaleCheckout`, which repairs a checkout

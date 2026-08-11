@@ -81,4 +81,15 @@ describe("cli flag contract v5 (preprocess)", () => {
     assert.equal(globals.verbose, true);
     assert.deepEqual(remaining, ["status"]);
   });
+
+  it("passes internal worker markers starting with --__", () => {
+    const { remaining } = preprocessArgv(["vdiff", "--__vdiff-worker", "--__vdiff-history"]);
+    assert.deepEqual(remaining, ["vdiff", "--__vdiff-worker", "--__vdiff-history"]);
+  });
+
+  it("leaves sidequest -z for sparse paths (does not enable perf)", () => {
+    const { globals, remaining } = preprocessArgv(["sidequest", "start", "x", "-z", "src"]);
+    assert.equal(globals.perfEnabled, undefined);
+    assert.deepEqual(remaining, ["sidequest", "start", "x", "-z", "src"]);
+  });
 });

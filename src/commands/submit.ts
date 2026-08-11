@@ -148,7 +148,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     if (lockedSubmitBlocked) {
       throw new SodaError({
         sdMessage: `soda: changelist ${cl} is blocked from submitting.`,
-        hint: `Run 'sd change --allow-submit ${cl}' to unmark submit blocking for this changelist.`,
+        hint: `Run 'sd change -a ${cl}' to unmark submit blocking for this changelist.`,
       });
     }
 
@@ -161,7 +161,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     if (isNotSubmittable) {
       throw new SodaError({
         sdMessage: `soda: changelist ${cl} is marked not submittable.`,
-        hint: `Run 'sd change --allow-submit ${cl}' to allow submit for this changelist.`,
+        hint: `Run 'sd change -a ${cl}' to allow submit for this changelist.`,
       });
     }
 

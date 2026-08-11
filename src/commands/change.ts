@@ -7,11 +7,10 @@ import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 
 type ChangeCommandOpts = {
- d?: string;
+ delete?: boolean;
  blockSubmit?: string;
  allowSubmit?: string;
  message?: string;
- m?: string;
 };
 
 /**
@@ -19,9 +18,9 @@ type ChangeCommandOpts = {
 *
 * Modes:
 *   sd change <name>             — create the named CL if absent, else report it exists
-*   sd change -d <cl>            — delete the named changelist
-*   sd change --block-submit <cl> [--message <reason>] — mark a CL as protected from submit
-*   sd change --allow-submit <cl> — clear submit protection from a CL
+*   sd change delete <cl>         — delete the named changelist
+*   sd change -b <cl> [-d <reason>] — mark a CL as protected from submit
+*   sd change -a <cl>             — clear submit protection from a CL
 *
 * A pending CL is just a named bucket: the name is its identity. Files enter a
 * CL via `sd assign -c <name>`; a description is the commit message and is set
@@ -33,21 +32,24 @@ export function registerChange(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: ChangeCommandOpts) => {
     return runCommand("change", globals, async (ctx) => {
       const hasProtectionFlag = cmdOpts.blockSubmit !== undefined || cmdOpts.allowSubmit !== undefined;
-      if (hasProtectionFlag && cmdOpts.d !== undefined) {
-        throw new SodaError({ sdMessage: "Use either -d <cl> for deletion or a protection flag, not both." });
+      if (hasProtectionFlag && cmdOpts.delete) {
+        throw new SodaError({ sdMessage: "Use either change delete <cl> or a protection flag, not both." });
       }
 
       if (cmdOpts.blockSubmit !== undefined) {
-        return setSubmitProtection(ctx.workspaceDir, ctx.wtName, cmdOpts.blockSubmit, cmdOpts.message ?? cmdOpts.m);
+        return setSubmitProtection(ctx.workspaceDir, ctx.wtName, cmdOpts.blockSubmit, cmdOpts.message);
       }
 
       if (cmdOpts.allowSubmit !== undefined) {
         return clearSubmitProtection(ctx.workspaceDir, ctx.wtName, cmdOpts.allowSubmit);
       }
 
-      // -d <cl>: delete the named changelist.
-      if (cmdOpts.d !== undefined) {
-        return deleteChange(ctx.workspaceDir, ctx.wtName, cmdOpts.d);
+      // `change delete <cl>` deletes the named changelist.
+      if (cmdOpts.delete) {
+        if (cl === undefined) {
+          throw new SodaError({ sdMessage: "Usage: change delete <cl>" });
+        }
+        return deleteChange(ctx.workspaceDir, ctx.wtName, cl);
       }
 
       // Bareword `sd change <name>`: create the named CL if absent, else
@@ -60,7 +62,7 @@ export function registerChange(globals: SdGlobalOpts) {
 
       // No CL name and no flags: there is nothing to do.
       throw new SodaError({
-        sdMessage: "soda: 'sd change' requires a changelist name or -d <cl> (delete CL).",
+        sdMessage: "soda: 'sd change' requires a changelist name or the delete subcommand.",
       });
     });
   };

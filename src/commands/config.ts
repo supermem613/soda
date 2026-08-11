@@ -114,7 +114,7 @@ function configGet(
   showOrigin: boolean,
 ): ResultSet {
   if (args.length !== 1) {
-    throw new SodaError({ sdMessage: "Usage: config get <key> [--profile|--workspace] [--show-origin]" });
+    throw new SodaError({ sdMessage: "Usage: config get <key> [-p|-e] [-g]" });
   }
   const key = parseConfigKey(args[0]);
   const entry = scope ? resolver.getScope(scope, key) : resolver.resolve(key);
@@ -126,7 +126,7 @@ function configGet(
 
 async function configSet(resolver: ConfigResolver, scope: ConfigScope, args: string[]): Promise<ResultSet> {
   if (args.length !== 2) {
-    throw new SodaError({ sdMessage: "Usage: config set <key> <value> [--profile|--workspace]" });
+    throw new SodaError({ sdMessage: "Usage: config set <key> <value> [-p|-e]" });
   }
   const entry = await resolver.set(scope, parseConfigKey(args[0]), args[1]);
   return entriesResult([entry], true);
@@ -143,33 +143,33 @@ async function configRepoDefaults(
   if (subcommand !== "apply" && scope !== "profile") {
     throw new SodaError({
       sdMessage: "soda: repo defaults are stored in profile config.",
-      hint: "Use --profile with `sd config repo-defaults`.",
+      hint: "Use -p with `sd config repo-defaults`.",
     });
   }
   switch (subcommand) {
     case "list":
       if (args.length !== 1) {
-        throw new SodaError({ sdMessage: "Usage: config repo-defaults list --profile" });
+        throw new SodaError({ sdMessage: "Usage: config repo-defaults list -p" });
       }
       return repoDefaultsResult(resolver.listRepoDefaults());
     case "set":
       if (args.length !== 4) {
-        throw new SodaError({ sdMessage: "Usage: config repo-defaults set --profile <match> <key> <value>" });
+        throw new SodaError({ sdMessage: "Usage: config repo-defaults set -p <match> <key> <value>" });
       }
       return repoDefaultsResult([await resolver.setRepoDefault(args[1], args[2], args[3])]);
     case "unset":
       if (args.length !== 3) {
-        throw new SodaError({ sdMessage: "Usage: config repo-defaults unset --profile <match> <key>" });
+        throw new SodaError({ sdMessage: "Usage: config repo-defaults unset -p <match> <key>" });
       }
       return repoDefaultsResult([await resolver.unsetRepoDefault(args[1], args[2])]);
     case "remove":
       if (args.length !== 2) {
-        throw new SodaError({ sdMessage: "Usage: config repo-defaults remove --profile <match>" });
+        throw new SodaError({ sdMessage: "Usage: config repo-defaults remove -p <match>" });
       }
       return repoDefaultsActionResult([await resolver.removeRepoDefault(args[1])]);
     case "apply":
       if (args.length !== 1) {
-        throw new SodaError({ sdMessage: "Usage: config repo-defaults apply [--dry-run]" });
+        throw new SodaError({ sdMessage: "Usage: config repo-defaults apply [-n]" });
       }
       return repoDefaultsApplyResult(await resolver.applyRepoDefaults(ctx?.meta.originUrl ?? null, dryRun));
     default:
@@ -182,7 +182,7 @@ async function configRepoDefaults(
 
 async function configUnset(resolver: ConfigResolver, scope: ConfigScope, args: string[]): Promise<ResultSet> {
   if (args.length !== 1) {
-    throw new SodaError({ sdMessage: "Usage: config unset <key> [--profile|--workspace]" });
+    throw new SodaError({ sdMessage: "Usage: config unset <key> [-p|-e]" });
   }
   const key = parseConfigKey(args[0]);
   await resolver.unset(scope, key);
@@ -217,7 +217,7 @@ function configPath(resolver: ConfigResolver, scope: ConfigScope | null, ctx: Sd
 
 async function configMigrate(resolver: ConfigResolver, scope: ConfigScope, args: string[]): Promise<ResultSet> {
   if (args.length !== 0) {
-    throw new SodaError({ sdMessage: "Usage: config migrate [--profile|--workspace]" });
+    throw new SodaError({ sdMessage: "Usage: config migrate [-p|-e]" });
   }
   const migrated = await resolver.migrateGit(scope);
   const rs = entriesResult(migrated, true);

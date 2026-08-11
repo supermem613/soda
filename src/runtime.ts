@@ -51,7 +51,7 @@ const ESTABLISHING_VERBS = new Set(["init", "clone", "connect"]);
 
 /**
  * The initialization gate. A repo-scoped command requires a soda workspace that
- * an establishing verb (or `sd doctor --fix`) has created. When the cwd is
+ * an establishing verb (or `sd doctor fix`) has created. When the cwd is
  * inside a repo whose `.sd` is not initialized, fail loud with "run `sd init`"
  * and touch nothing. When the cwd is not in a repo at all, do nothing here: the
  * context builder surfaces the not-a-repo error. Runs before journal capture and

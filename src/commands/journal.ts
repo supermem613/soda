@@ -268,8 +268,8 @@ function parseLimit(value: string | undefined): number {
   const limit = Number.parseInt(value, 10);
   if (!Number.isInteger(limit) || String(limit) !== value || limit < 0) {
     throw new SodaError({
-      sdMessage: "soda: journal --limit must be a non-negative integer.",
-      hint: "Use --limit 50, or omit it for the default.",
+      sdMessage: "soda: journal -m must be a non-negative integer.",
+      hint: "Use -m 50, or omit it for the default.",
     });
   }
   return limit;
@@ -281,14 +281,14 @@ function parseSince(value: string | undefined): number | null {
   }
   const since = Date.parse(value);
   if (Number.isNaN(since)) {
-    throw new SodaError({ sdMessage: "soda: journal --since must be an ISO timestamp." });
+    throw new SodaError({ sdMessage: "soda: journal -s must be an ISO timestamp." });
   }
   return since;
 }
 
 async function exportJournal(journalRoot: string, opts: JournalOptions, workingDir: string): Promise<{ file: string; entries: number; records: number }> {
   if (!opts.output) {
-    throw new SodaError({ sdMessage: "soda: journal export requires --output <file>." });
+    throw new SodaError({ sdMessage: "soda: journal export requires -o <file>." });
   }
   const file = resolveFilesystemArtifactPath(workingDir, opts.output);
   const entries = collectJournalEntries(journalRoot);
@@ -309,7 +309,7 @@ async function exportJournal(journalRoot: string, opts: JournalOptions, workingD
 
 async function importJournal(journalRoot: string, opts: JournalOptions, workingDir: string): Promise<{ importedDir: string; entries: number; records: number }> {
   if (!opts.from) {
-    throw new SodaError({ sdMessage: "soda: journal import requires --from <file>." });
+    throw new SodaError({ sdMessage: "soda: journal import requires -i <file>." });
   }
   const archive = await readArchive(resolveFilesystemArtifactPath(workingDir, opts.from));
   const manifest = archive.get("manifest.json");

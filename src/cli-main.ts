@@ -3,7 +3,7 @@ import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError, type StructuredErrorEnvelopeDetails } from "./formatters/index.js";
 import { formatTopLevelHelp, renderCommandHelp, type HelpOutputShape } from "./cli/help-format.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
-import { applyExitOverride } from "./cli/route-runner.js";
+import { applyExitOverride, createRouteOption } from "./cli/route-runner.js";
 import { moduleDir, readSodaVersion } from "./platform/installRoot.js";
 
 const VERSION = readSodaVersion(moduleDir(import.meta.url));
@@ -52,7 +52,7 @@ function isHelpRequest(args: readonly string[]): boolean {
     if (arg === "--") {
       return false;
     }
-    if (arg === "help" || arg === "--help" || arg === "-h") {
+    if (arg === "help" || arg === "-h") {
       return true;
     }
   }
@@ -91,7 +91,7 @@ function buildUsageErrorDetails(remaining: readonly string[], message: string): 
 }
 
 function isVersionRequest(args: readonly string[]): boolean {
-  return args.includes("--version") || args.includes("-V");
+  return args.includes("-V");
 }
 
 export function buildProgram(globals: SdGlobalOpts): Command {
@@ -104,7 +104,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
   program
     .name("sd")
     .description("Agent-first version control for ordinary git repos")
-    .version(VERSION);
+    .helpOption("-h")
+    .version(VERSION, "-V");
 
   const dev = new Command("dev");
   dev.description("Developer-only commands");
@@ -115,7 +116,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
   gitInterlock
     .command("disable")
     .description("Disable raw git interlock hooks locally for this repo")
-    .requiredOption("--reason <reason>", "reason for the bypass")
+    .addOption(createRouteOption("-d <reason>", "reason for the bypass", "reason"))
     .action(lazyAction(async () => {
       const { devCommand } = await import("./commands/dev.js");
       return (...args: unknown[]) => {
@@ -174,9 +175,9 @@ export function buildProgram(globals: SdGlobalOpts): Command {
   hooks
     .command("integrate")
     .description("Preview or install managed git hooks integration")
-    .option("--preview", "Report current and managed hooks routing without mutating core.hooksPath")
-    .option("--yes", "Install managed hooks and adopt the prior core.hooksPath")
-    .option("--rollback", "Restore the captured prior core.hooksPath")
+    .addOption(createRouteOption("-n", "Report current and managed hooks routing without mutating core.hooksPath", "preview"))
+    .addOption(createRouteOption("-y", "Install managed hooks and adopt the prior core.hooksPath", "yes"))
+    .addOption(createRouteOption("-r", "Restore the captured prior core.hooksPath", "rollback"))
     .action(lazyAction(async () => {
       const { registerHooksIntegrate } = await import("./commands/hooks.js");
       return (...args: unknown[]) => {
@@ -242,7 +243,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Abort the active conflict transaction");
   program
     .command("merge [stream]")
-    .description("Merge a local stream into the current stream, or --abort / --continue an in-flight merge");
+    .description("Merge a local stream into the current stream, or abort / continue an in-flight merge");
   program
     .command("stream [name]")
     .description("List streams, or create/switch to a named stream (hidden line of work)");
@@ -257,9 +258,9 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Review a diff synchronously in the terminal")
     .option("-c <commit>", "show a committed change as a read-only bundle")
     .option("-m <count>", "max submitted commits to list in history mode (default 25)")
-    .option("--stream <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)")
-    .option("--from-diff <file>", "render captured sd diff JSON output")
-    .option("--stdin", "read captured sd diff JSON output from stdin")
+    .addOption(createRouteOption("-s <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)", "stream"))
+    .addOption(createRouteOption("-p <file>", "render captured sd diff JSON output", "fromDiff"))
+    .addOption(createRouteOption("-i", "read captured sd diff JSON output from stdin", "stdin"))
     .action(lazyAction(async () => {
       const { registerTdiff } = await import("./commands/tdiff.js");
       return registerTdiff(globals) as CommandAction;
@@ -374,7 +375,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .command("restore <id>")
     .description("Restore a shelf into a pending changelist")
     .option("-c <cl>", "target changelist (default: default)")
-    .option("--keep", "keep the shelf after restoring instead of consuming it")
+    .option("-k", "keep the shelf after restoring instead of consuming it")
     .action(lazyAction(async () => {
       const { registerShelfRestore } = await import("./commands/shelfRestore.js");
       return registerShelfRestore(globals) as CommandAction;

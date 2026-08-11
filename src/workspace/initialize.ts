@@ -16,7 +16,7 @@ export interface InitializeOptions {
 /**
  * The single mechanism that creates or adopts a soda workspace. `sd init` calls
  * it directly; `sd clone`/`sd connect` call it as their explicit final step; and
- * `sd doctor --fix` reuses it so adoption has exactly one codepath. It is
+ * `sd doctor fix` reuses it so adoption has exactly one codepath. It is
  * idempotent: on an already-initialized repo it preserves durable identity while
  * refreshing stale live-Git metadata and never reinstalls a healthy interlock.
  *

@@ -30,21 +30,21 @@ import type { SdContext } from "../context.js";
  * the current stream. A fast-forward or disjoint merge records cleanly and
  * finalizes with no conflicts to resolve.
  *
- * sd merge --abort backs out of an in-flight merge, restoring the pre-merge
- * worktree and dropping the transaction. sd merge --continue finalizes it,
+ * sd merge abort backs out of an in-flight merge, restoring the pre-merge
+ * worktree and dropping the transaction. sd merge continue finalizes it,
  * identical to `sd submit`.
  */
 export function registerMerge(globals: SdGlobalOpts) {
   return async (source: string | undefined, cmdOpts: { f?: boolean; abort?: boolean; continue?: boolean }) => {
     return runCommand("merge", globals, async (ctx) => {
-      // The three modes are mutually exclusive: a stream to merge, --abort, or
-      // --continue. Reject conflicting combinations rather than silently pick one.
+      // The three modes are mutually exclusive: a stream to merge, abort, or
+      // continue. Reject conflicting combinations rather than silently pick one.
       const modes = [source ? "merge" : null, cmdOpts.abort ? "abort" : null, cmdOpts.continue ? "continue" : null].filter(
         (m): m is string => m !== null,
       );
       if (modes.length > 1) {
         throw new SodaError({
-          sdMessage: `soda: 'sd merge' takes exactly one of: <stream>, --abort, --continue (got ${modes.join(" + ")}).`,
+          sdMessage: `soda: 'sd merge' takes exactly one of: <stream>, abort, continue (got ${modes.join(" + ")}).`,
         });
       }
       if (cmdOpts.abort) {
@@ -55,7 +55,7 @@ export function registerMerge(globals: SdGlobalOpts) {
       }
       if (!source) {
         throw new SodaError({
-          sdMessage: "soda: 'sd merge' needs a stream to merge, or --abort / --continue.",
+          sdMessage: "soda: 'sd merge' needs a stream to merge, or abort / continue.",
           hint: "Run 'sd stream' to list streams.",
         });
       }
@@ -162,7 +162,7 @@ async function mergeStream(ctx: SdContext, source: string, force: boolean): Prom
   if (mergeTransactionExists(ctx.workspaceDir, ctx.wtName)) {
     throw new SodaError({
       sdMessage: "soda: a stream merge is already in progress; finalize it before starting another.",
-      hint: "Resolve each file ('sd resolve <file> --accept <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
+      hint: "Resolve each file ('sd resolve <file> -a <ref>'), then 'sd submit'. 'sd conflicts' lists what remains.",
     });
   }
 

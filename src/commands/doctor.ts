@@ -106,7 +106,7 @@ function summarizeStructureRepair(label: string, issues: AuditIssue[], repair: R
   }
   const detail = detailParts.join(" | ");
   const hint = retainedDetails.length > 0
-    ? `manual action required: ${retainedDetails.join("; ")}. Remove the retained path after emptying it or move it to a supported location, then re-run \`sd doctor --fix\`.`
+    ? `manual action required: ${retainedDetails.join("; ")}. Remove the retained path after emptying it or move it to a supported location, then re-run \`sd doctor fix\`.`
     : undefined;
   return { detail, hint };
 }
@@ -119,7 +119,7 @@ function structureIssueRecords(name: string, issues: AuditIssue[]): DoctorRecord
     issueKind: issue.kind,
     path: issue.path,
     detail: issue.detail,
-    action: "run sd doctor --fix",
+    action: "run sd doctor fix",
   }));
 }
 
@@ -168,7 +168,7 @@ function sidequestRootRecords(audit: { reclaimable: string[]; removed: string[];
         ? (removed
           ? "removed"
           : "close the process holding this directory open; soda auto-reclaims it at the next `sd sidequest start`")
-        : "run sd doctor --fix",
+        : "run sd doctor fix",
       fixStatus: fix ? (removed ? "removed" : retained ? "failed" : "skipped") : undefined,
       error: fix && retained ? "a live process is holding a file in this directory open, so it cannot be removed yet" : undefined,
     };
@@ -186,7 +186,7 @@ function staleOpenedRecords(
     issueKind: "stale-opened",
     path: record.workspacePath,
     detail: `${record.depotPath} in change ${record.clName} is stale opened metadata`,
-    action: fix ? "removed" : "run sd doctor --fix",
+    action: fix ? "removed" : "run sd doctor fix",
     fixStatus: fix ? "removed" : undefined,
   }));
 }
@@ -232,8 +232,8 @@ async function checkWorktreeLedgers(globals: SdGlobalOpts, fix: boolean): Promis
         ok: false,
         issueKind: "orphaned-worktree-ledger",
         path: entry.path,
-        detail: `reclaimable orphan worktree ledger at ${entry.path}; remove it with sd doctor --fix`,
-        action: "run sd doctor --fix to remove this reclaimable ledger",
+        detail: `reclaimable orphan worktree ledger at ${entry.path}; remove it with sd doctor fix`,
+        action: "run sd doctor fix to remove this reclaimable ledger",
       })),
       ...audit.retained.map((entry) => ({
         recordType: "issue",
@@ -250,7 +250,7 @@ async function checkWorktreeLedgers(globals: SdGlobalOpts, fix: boolean): Promis
       name: "worktree-ledger",
       ok: false,
       detail: `${audit.reclaimable.length} reclaimable orphan worktree ledger(s); ${audit.retained.length} retained pending-bearing ledger(s)`,
-      hint: "run `sd doctor --fix` to remove reclaimable orphan ledgers; retained ledgers need manual inspection",
+      hint: "run `sd doctor fix` to remove reclaimable orphan ledgers; retained ledgers need manual inspection",
       records,
     };
   }
@@ -354,7 +354,7 @@ async function checkProfileSdStructure(globals: SdGlobalOpts, fix: boolean): Pro
       name: "profile-sd-structure",
       ok: false,
       detail: summarizeStructureIssues("profile sd structure", audit.issues),
-      hint: "run `sd doctor --fix` to remove safe stray directories; retained paths may need manual action",
+      hint: "run `sd doctor fix` to remove safe stray directories; retained paths may need manual action",
       records: structureIssueRecords("profile-sd-structure", audit.issues),
     };
   }
@@ -394,7 +394,7 @@ async function checkRepoSdStructure(globals: SdGlobalOpts, fix: boolean): Promis
       name: "repo-sd-structure",
       ok: false,
       detail: summarizeStructureIssues("repo sd structure", issues),
-      hint: "run `sd doctor --fix` to remove safe stray directories; retained paths may need manual action",
+      hint: "run `sd doctor fix` to remove safe stray directories; retained paths may need manual action",
       records: structureIssueRecords("repo-sd-structure", issues),
     };
   }
@@ -430,7 +430,7 @@ async function checkSidequestIntegrity(globals: SdGlobalOpts, fix: boolean): Pro
       name: "sidequest-integrity",
       ok: false,
       detail: `${audit.issues.length} broken active sidequest worktree issue(s)`,
-      hint: "run `sd doctor --fix` to remove stale sidequest bookkeeping",
+      hint: "run `sd doctor fix` to remove stale sidequest bookkeeping",
     };
   }
   const repair = await repairBrokenSidequests(audit);
@@ -451,7 +451,7 @@ async function checkSidequestIntegrity(globals: SdGlobalOpts, fix: boolean): Pro
  * not by its repoRoot path spelling. An entry written before the identity field
  * existed carries only the repoRoot backlink, so identity-scoped resolution
  * silently hides it from every `sd sidequest` subcommand. This check reports
- * such entries for the current repo and, with `--fix`, backfills the identity
+ * such entries for the current repo and, with `fix`, backfills the identity
  * computed from each entry's own repoRoot so they resolve again. Skipped when
  * not in a repo or when the repo has no resolvable identity yet.
  */
@@ -472,14 +472,14 @@ async function checkSidequestIdentity(globals: SdGlobalOpts, fix: boolean): Prom
       name: "sidequest-identity",
       ok: false,
       detail: `${candidates.length} active sidequest(s) missing a repo identity backlink`,
-      hint: "run `sd doctor --fix` to backfill the repo identity so `sd sidequest` can resolve them",
+      hint: "run `sd doctor fix` to backfill the repo identity so `sd sidequest` can resolve them",
       records: candidates.map((candidate) => ({
         recordType: "issue",
         name: "sidequest-identity",
         ok: false,
         path: candidate.entryName,
         detail: `sidequest ${candidate.entryName} is missing repoIdentity and is hidden from sd sidequest resolution`,
-        action: "run `sd doctor --fix` to backfill it",
+        action: "run `sd doctor fix` to backfill it",
       })),
     };
   }
@@ -510,14 +510,14 @@ async function checkSidequestMetadata(globals: SdGlobalOpts, fix: boolean): Prom
       name: "sidequest-metadata",
       ok: false,
       detail: `${findings.length} sidequest metadata finding(s)`,
-      hint: "run `sd doctor --fix` to drop invalid pairs and clear orphan bags",
+      hint: "run `sd doctor fix` to drop invalid pairs and clear orphan bags",
       records: findings.map((finding) => ({
         recordType: "issue",
         name: "sidequest-metadata",
         ok: false,
         path: finding.entryName,
         detail: `${finding.className}: ${finding.detail}`,
-        action: "run `sd doctor --fix` to repair metadata",
+        action: "run `sd doctor fix` to repair metadata",
       })),
     };
   }
@@ -546,7 +546,7 @@ function schemaAction(descriptor: { doctorAction: string }, status: string, fix:
     return fix ? "restore or repair manually" : "repair manually";
   }
   if (descriptor.doctorAction === "migrate" || descriptor.doctorAction === "repair") {
-    return fix ? "manual action required" : "run sd doctor --fix";
+    return fix ? "manual action required" : "run sd doctor fix";
   }
   return fix ? "manual action required" : "inspect and repair manually";
 }
@@ -559,10 +559,10 @@ function schemaHint(descriptor: { doctorAction: string }, status: string, fix: b
     return "restore from backup or repair the unreadable state manually";
   }
   if (descriptor.doctorAction === "migrate") {
-    return fix ? "automatic migration did not finish cleanly; repair this store manually" : "run `sd doctor --fix` to migrate this store";
+    return fix ? "automatic migration did not finish cleanly; repair this store manually" : "run `sd doctor fix` to migrate this store";
   }
   if (descriptor.doctorAction === "repair") {
-    return fix ? "automatic repair did not finish cleanly; inspect this store manually" : "run `sd doctor --fix` to repair this store";
+    return fix ? "automatic repair did not finish cleanly; inspect this store manually" : "run `sd doctor fix` to repair this store";
   }
   return "manual repair is required for this store";
 }
@@ -603,8 +603,8 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
     const ownsPath = descriptor.ownsPath;
 
     // Residue whose descriptor is not auto-prunable, or that fails its ownership
-    // guard, is a real issue a human must resolve. Plain doctor and --fix surface
-    // it identically. Neither deletes it, so --fix never claims it was fixed.
+    // guard, is a real issue a human must resolve. Plain doctor and fix surface
+    // it identically. Neither deletes it, so fix never claims it was fixed.
     if (descriptor.doctorAction !== "prune" || !ownsPath || !ownsPath(residue.path, ctx)) {
       manual += 1;
       records.push({
@@ -654,7 +654,7 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
     }
 
     // Settled, owned, prune-eligible residue is a real problem. Plain doctor
-    // reports it, --fix removes it and reports only what it actually deleted.
+    // reports it, fix removes it and reports only what it actually deleted.
     if (!fix) {
       stale += 1;
       records.push({
@@ -664,7 +664,7 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
         issueKind: "registered-temp-residue",
         path: residue.path,
         detail: `registered atomic temp residue at ${residue.path}`,
-        action: "run sd doctor --fix",
+        action: "run sd doctor fix",
       });
       continue;
     }
@@ -771,7 +771,7 @@ async function checkUndoHygiene(
       ok,
       issueKind: ok ? undefined : "undo-hygiene",
       detail,
-      action: ok ? "removed grace-expired unreachable undo residue" : "retry sd doctor --fix",
+      action: ok ? "removed grace-expired unreachable undo residue" : "retry sd doctor fix",
       fixStatus: ok ? "fixed" : "blocked",
       orphanDirs: reclaim.scan.orphanSnapshotDirs,
       pendingOrphanDirs: reclaim.scan.pendingOrphanSnapshotDirs,
@@ -797,7 +797,7 @@ async function checkUndoHygiene(
     ok: false,
     issueKind: "undo-hygiene",
     detail,
-    action: "run `sd doctor --fix`",
+    action: "run `sd doctor fix`",
     orphanDirs: scan.orphanSnapshotDirs,
     pendingOrphanDirs: scan.pendingOrphanSnapshotDirs,
     staleTempFiles: scan.staleTempFiles,
@@ -831,7 +831,7 @@ async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean):
       name: "persistent-state-schema",
       ok: false,
       detail: `${problems.length} registered persistent store(s) need schema attention`,
-      hint: "run `sd doctor --fix` to migrate doctor-owned stores and inspect any remaining manual repairs",
+      hint: "run `sd doctor fix` to migrate doctor-owned stores and inspect any remaining manual repairs",
       records: problems.map(({ descriptor, inspection }) => ({
         recordType: "issue",
         name: "persistent-state-schema",
@@ -938,7 +938,7 @@ export async function runChecks(
 /**
  * Scan blobs reachable only from the local ahead range (upstream..HEAD). Reports
  * GitHub-risky sizes and points at `sd stream -c` when the range is non-empty.
- * Read-only: compact is opt-in and never auto-run from doctor --fix.
+ * Read-only: compact is opt-in and never auto-run from doctor fix.
  *
  * Base tip resolution is filesystem-only. Doctor runs on every contract fixture;
  * failed `rev-parse` of missing upstreams is a real git process and must not tax
@@ -997,14 +997,14 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
     name: "oversized-publish-range",
     ok,
     detail: `${oversized.length} large blob(s) in publish range (${blocking.length} >= ${STREAM_COMPACT_HARD_BLOB_BYTES} bytes)`,
-    hint: 'sd stream -c -n --base <upstream> then sd stream -c --reason "…" to collapse the ahead range onto the tip tree',
+    hint: 'sd stream -c -n -b <upstream> then sd stream -c -d "…" to collapse the ahead range onto the tip tree',
     records: oversized.slice(0, 20).map((o) => ({
       recordType: "issue",
       name: o.path || o.oid.slice(0, 12),
       ok: o.severity !== "block",
       detail: `${o.bytes} bytes (${o.severity}) oid=${o.oid.slice(0, 12)} path=${o.path || "(object)"}`,
       action: "sd stream -c",
-      hint: 'sd stream -c --reason "drop oversized intermediate blobs"',
+      hint: 'sd stream -c -d "drop oversized intermediate blobs"',
     })),
   };
 }
@@ -1054,7 +1054,7 @@ function resolvePublishBaseTipFs(
 // The perf breakdown (`--perf`, `sd dev perf`) writes one JSON report per capture
 // under `.sd/perf/`, so an always-available opt-in flag accumulates reports
 // without bound. Doctor caps the directory at the newest reports and prunes the
-// rest under `--fix`. Newest is decided by filename: reports are named with a
+// rest under `fix`. Newest is decided by filename: reports are named with a
 // leading ISO timestamp, so a lexical sort is chronological.
 const PERF_REPORT_RETENTION = 20;
 
@@ -1089,14 +1089,14 @@ async function checkPerfReports(globals: SdGlobalOpts, fix: boolean): Promise<Ch
       name: "perf-reports",
       ok: false,
       detail: `${total} perf reports exceed retention of ${PERF_REPORT_RETENTION}; ${stale.length} prunable`,
-      hint: "run `sd doctor --fix` to prune old perf reports",
+      hint: "run `sd doctor fix` to prune old perf reports",
       records: [{
         recordType: "issue",
         name: "perf-reports",
         ok: false,
         path: perfDir,
         detail: `${stale.length} perf report(s) beyond the newest ${PERF_REPORT_RETENTION}`,
-        action: "run `sd doctor --fix` to prune old perf reports",
+        action: "run `sd doctor fix` to prune old perf reports",
       }],
     };
   }
@@ -1176,14 +1176,14 @@ async function checkRepoMeta(globals: SdGlobalOpts, fix: boolean): Promise<Check
       name: "repo-meta",
       ok: false,
       detail: `${issues.length} repo metadata issue(s)`,
-      hint: "run `sd doctor --fix` to repair stale repo metadata",
+      hint: "run `sd doctor fix` to repair stale repo metadata",
       records: issues.map((issue) => ({
         recordType: "issue",
         name: issue.name,
         ok: false,
         detail: issue.detail,
-        action: "run sd doctor --fix",
-        hint: "run `sd doctor --fix` to repair stale repo metadata",
+        action: "run sd doctor fix",
+        hint: "run `sd doctor fix` to repair stale repo metadata",
       })),
     };
   }
@@ -1211,7 +1211,7 @@ async function checkRepoMeta(globals: SdGlobalOpts, fix: boolean): Promise<Check
 /**
  * Private-workspace filesystem parity with `.git`: clone-local `/.sd/` exclude
  * and, on Windows, Hidden on the real `.sd` directory root. Skipped when not in
- * a repo or when no `.sd` workspace exists yet. `--fix` is best-effort and never
+ * a repo or when no `.sd` workspace exists yet. `fix` is best-effort and never
  * blocks other repairs when attributes cannot be set.
  */
 async function checkWorkspaceFsParity(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
@@ -1240,14 +1240,14 @@ async function checkWorkspaceFsParity(globals: SdGlobalOpts, fix: boolean): Prom
       name: "workspace-fs-parity",
       ok: false,
       detail: `workspace filesystem parity degraded: ${before.issues.join("; ")}`,
-      hint: "run `sd doctor --fix` to restore exclude and Windows Hidden settings",
+      hint: "run `sd doctor fix` to restore exclude and Windows Hidden settings",
       records: before.issues.map((issue) => ({
         recordType: "issue",
         name: "workspace-fs-parity",
         ok: false,
         path: workspaceDir,
         detail: issue,
-        action: "run `sd doctor --fix` to restore exclude and Windows Hidden settings",
+        action: "run `sd doctor fix` to restore exclude and Windows Hidden settings",
       })),
     };
   }
@@ -1276,14 +1276,14 @@ async function checkWorkspaceFsParity(globals: SdGlobalOpts, fix: boolean): Prom
     name: "workspace-fs-parity",
     ok: false,
     detail: `workspace filesystem parity degraded: ${after.issues.join("; ")}`,
-    hint: "re-run `sd doctor --fix` after resolving attribute/permission blockers",
+    hint: "re-run `sd doctor fix` after resolving attribute/permission blockers",
     records: after.issues.map((issue) => ({
       recordType: "issue",
       name: "workspace-fs-parity",
       ok: false,
       path: workspaceDir,
       detail: issue,
-      action: "re-run `sd doctor --fix` after resolving attribute/permission blockers",
+      action: "re-run `sd doctor fix` after resolving attribute/permission blockers",
       fixStatus: "failed",
     })),
   };
@@ -1292,7 +1292,7 @@ async function checkWorkspaceFsParity(globals: SdGlobalOpts, fix: boolean): Prom
 /**
  * Every soda workspace must carry a durable repo identity (`.sd/repo-id`), the
  * path- and history-independent id sidequest resolution matches on. A workspace
- * created before that schema is missing it; `--fix` mints one. Skipped when not
+ * created before that schema is missing it; `fix` mints one. Skipped when not
  * in a repo or when the repo has no `.sd` workspace yet (nothing to initialize).
  */
 async function checkRepoIdentity(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
@@ -1313,7 +1313,7 @@ async function checkRepoIdentity(globals: SdGlobalOpts, fix: boolean): Promise<C
   if (present) {
     return { name: "repo-identity", ok: true, detail: "repo identity is initialized" };
   }
-  // A single `--fix` must fully adopt a git-only repo. Adoption runs through the
+  // A single `fix` must fully adopt a git-only repo. Adoption runs through the
   // one initializeOrAdopt primitive so doctor produces the same complete `.sd`
   // workspace (durable id, meta, and interlock hooks) that `sd init` does. It is
   // identity-first and idempotent, so the run converges healthy in one pass and
@@ -1335,14 +1335,14 @@ async function checkRepoIdentity(globals: SdGlobalOpts, fix: boolean): Promise<C
     name: "repo-identity",
     ok: false,
     detail: "repo identity file .sd/repo-id is missing",
-    hint: "run `sd doctor --fix` to initialize it",
-    records: [{ recordType: "issue", name: "repo-identity", ok: false, path: idFile, detail: "repo identity file .sd/repo-id is missing", action: "run `sd doctor --fix` to initialize it" }],
+    hint: "run `sd doctor fix` to initialize it",
+    records: [{ recordType: "issue", name: "repo-identity", ok: false, path: idFile, detail: "repo identity file .sd/repo-id is missing", action: "run `sd doctor fix` to initialize it" }],
   };
 }
 
 /**
  * Scan this repo's sidequest root for worktree directories not backed by a live
- * (active/finishing) sidequest. Read-only by default; with `--fix` it reclaims
+ * (active/finishing) sidequest. Read-only by default; with `fix` it reclaims
  * each husk best-effort and drops a matching registry entry. Skipped (ok) when
  * the command is not run inside a repo.
  */
@@ -1381,7 +1381,7 @@ async function checkSidequestRoot(globals: SdGlobalOpts, fix: boolean): Promise<
     name: "sidequest-root",
     ok,
     detail: `${audit.reclaimable.length} reclaimable sidequest dir(s)`,
-    hint: "run `sd doctor --fix` to reclaim them",
+    hint: "run `sd doctor fix` to reclaim them",
     records: sidequestRootRecords(audit, false),
   };
 }
@@ -1399,7 +1399,7 @@ function missingWorkspaceOpenedRecords(
     detail: `${record.depotPath} in change ${record.clName} is opened for ${record.action} but missing from the workspace`,
     action: fix
       ? (record.heal === "restore-head" ? "restored-from-head" : "removed")
-      : "run sd doctor --fix",
+      : "run sd doctor fix",
     fixStatus: fix
       ? (record.heal === "restore-head" ? "restored" : "removed")
       : undefined,
@@ -1429,7 +1429,7 @@ async function checkMissingWorkspaceOpened(globals: SdGlobalOpts, fix: boolean):
       name: "missing-workspace-opened",
       ok: false,
       detail: `${audit.records.length} opened file(s) missing from workspace`,
-      hint: "run `sd doctor --fix` to drop ghost adds and restore or drop missing edits",
+      hint: "run `sd doctor fix` to drop ghost adds and restore or drop missing edits",
       records: missingWorkspaceOpenedRecords(audit.records, false),
     };
   }
@@ -1467,7 +1467,7 @@ async function checkStaleOpened(globals: SdGlobalOpts, fix: boolean): Promise<Ch
       name: "stale-opened",
       ok: false,
       detail: `${audit.safe.length} safe stale opened record(s)`,
-      hint: "run `sd doctor --fix` to remove safe stale pending metadata",
+      hint: "run `sd doctor fix` to remove safe stale pending metadata",
       records: staleOpenedRecords(audit.safe, false),
     };
   }
@@ -1492,7 +1492,7 @@ function phantomDirtyRecords(paths: string[], fix: boolean): DoctorRecord[] {
     detail: fix
       ? "restored a working-tree file that git reported modified but is byte-identical to HEAD after filters"
       : "git reports this path modified but it is byte-identical to HEAD after filters",
-    action: fix ? "restored" : "run sd doctor --fix",
+    action: fix ? "restored" : "run sd doctor fix",
     fixStatus: fix ? "restored" : undefined,
   }));
 }
@@ -1514,7 +1514,7 @@ async function checkPhantomDirty(globals: SdGlobalOpts, fix: boolean): Promise<C
       name: "phantom-dirty",
       ok: false,
       detail: `${phantoms.length} phantom-dirty working-tree path(s)`,
-      hint: "run `sd doctor --fix` to restore them from HEAD",
+      hint: "run `sd doctor fix` to restore them from HEAD",
       records: phantomDirtyRecords(phantoms, false),
     };
   }
@@ -1532,7 +1532,7 @@ async function checkPhantomDirty(globals: SdGlobalOpts, fix: boolean): Promise<C
 }
 
 // Case collision resolution rewrites HEAD, so this check is read-only even under
-// --fix. A case-insensitive filesystem cannot hold two tracked entries that
+// fix. A case-insensitive filesystem cannot hold two tracked entries that
 // differ only by case, so one is permanently git-dirty. Only the explicit
 // `sd revert <path> -f` may drop the colliding entry and rewrite HEAD. Doctor
 // names the collision and hints that command but never performs it.
@@ -1607,15 +1607,15 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
 
   if (!fix) {
     let detail = "managed git interlock hooks are missing or stale";
-    let hint = "run `sd doctor --fix` to recreate the managed git interlock hooks";
+    let hint = "run `sd doctor fix` to recreate the managed git interlock hooks";
     if (inspection.status === "missing-core-hooks-path") {
       detail = "git interlock hooks are not configured; core.hooksPath is unset";
-      hint = "run `sd doctor --fix` to install the managed git interlock hooks";
+      hint = "run `sd doctor fix` to install the managed git interlock hooks";
     } else if (inspection.status === "developer-disabled") {
       detail = inspection.developerDisabledReason
         ? `git interlock hooks are disabled by a developer (${inspection.developerDisabledReason})`
         : "git interlock hooks are disabled by a developer";
-      hint = "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor --fix`";
+      hint = "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor fix`";
     } else if (inspection.status === "user-owned-hooks-path") {
       detail = `git interlock hooks are not protected: core.hooksPath is set to a user-owned hooksPath (${inspection.configuredHooksPath})`;
       hint = "run `sd hooks integrate` to adopt the soda-managed hooks path and protect this repository";
@@ -1637,7 +1637,7 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
           : inspection.status === "developer-disabled"
             ? `developer-disabled marker at ${inspection.hooksDir}`
             : "managed git interlock hooks need repair",
-        action: inspection.status === "user-owned-hooks-path" ? "run sd hooks integrate" : "run sd doctor --fix",
+        action: inspection.status === "user-owned-hooks-path" ? "run sd hooks integrate" : "run sd doctor fix",
         hint,
       }],
     };
@@ -1650,7 +1650,7 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
       detail: inspection.developerDisabledReason
         ? `git interlock hooks are disabled by a developer (${inspection.developerDisabledReason})`
         : "git interlock hooks are disabled by a developer",
-      hint: "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor --fix`",
+      hint: "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor fix`",
       records: [{
         recordType: "issue",
         name: "git-interlock",
@@ -1659,7 +1659,7 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
         path: inspection.hooksDir,
         detail: `developer-disabled marker at ${inspection.hooksDir}`,
         action: "re-enable with sd dev git-interlock enable",
-        hint: "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor --fix`",
+        hint: "re-enable the hooks with `sd dev git-interlock enable` or remove the developer-disabled marker before running `sd doctor fix`",
       }],
     };
   }
@@ -1693,7 +1693,7 @@ async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<C
       detail: repaired.status === "user-owned-hooks-path"
         ? `core.hooksPath is still set to ${repaired.configuredHooksPath}; hooks are not protected`
         : "managed git interlock hooks could not be repaired",
-      action: repaired.status === "user-owned-hooks-path" ? "run sd hooks integrate" : "run sd doctor --fix",
+      action: repaired.status === "user-owned-hooks-path" ? "run sd hooks integrate" : "run sd doctor fix",
     }],
   };
 }
@@ -1940,7 +1940,7 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
     detail: schemaInfo.legacySchemaVersion === null
       ? "workspace streams.json schema is current"
       : `workspace streams.json uses legacy schema version ${schemaInfo.legacySchemaVersion}`,
-    hint: schemaInfo.legacySchemaVersion === null ? undefined : "run `sd doctor --fix` to migrate the stream store",
+    hint: schemaInfo.legacySchemaVersion === null ? undefined : "run `sd doctor fix` to migrate the stream store",
   });
 
   const checkKinds = [
@@ -1959,7 +1959,7 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
       name: checkKind.name,
       ok: !diagnostic,
       detail: diagnostic ? diagnostic.message : `no ${checkKind.kind.replace(/-/g, " ")} issue detected`,
-      hint: diagnostic ? (fix ? undefined : "run `sd doctor --fix` to repair the stream binding") : undefined,
+      hint: diagnostic ? (fix ? undefined : "run `sd doctor fix` to repair the stream binding") : undefined,
     });
   }
 
@@ -1970,7 +1970,7 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
   const io = globals.host ?? productionHost;
   const fix = opts.fix === true;
   void fix;
-  // Doctor is recovery tooling. `doctor --fix` must not snapshot the broken
+  // Doctor is recovery tooling. `doctor fix` must not snapshot the broken
   // state it is removing, especially retired journal trees that caused bloat.
   const capture = null;
 

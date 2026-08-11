@@ -383,7 +383,7 @@ export function reclaimUndoHygiene(
     let reclaimedBytes = 0;
     const errors: string[] = [];
     // Cleanup is never time-bounded. Every grace-expired unreachable candidate
-    // the scan found is removed in this one pass so sd doctor --fix always
+    // the scan found is removed in this one pass so sd doctor fix always
     // converges instead of leaving residue for the next run.
     const pump = makeUndoProgress(options.onProgress, "cleanup", inspection.candidates.length);
     let processed = 0;
