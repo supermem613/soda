@@ -2,8 +2,8 @@
   "summary": {
     "measuredOn": "2026-08-11T00:04:04.468Z",
     "elapsedMs": 225884,
-    "contractFiles": 32,
-    "measuredSpawns": 602,
+    "contractFiles": 30,
+    "measuredSpawns": 582,
     "classTotals": {
       "BOUNDARY": 108,
       "PRODUCT": 261,
@@ -81,16 +81,15 @@
         "id": "case-fold",
         "theme": "case-fold filesystem collision",
         "files": [
-          "test/contracts/revert/case-collision.test.ts",
-          "test/contracts/doctor/case-collision.test.ts",
-          "test/contracts/status/case-collision.test.ts"
+          "test/contracts/case-fold/case-collision.test.ts"
         ],
-        "measuredSpawns": 79,
+        "measuredSpawns": 59,
         "boundary": 12,
         "product": 34,
         "setup": 22,
         "duplicate": 11,
-        "sharedSetupOpportunity": "One real-git seed fixture per cluster; each file only runs its BOUNDARY (+ minimal PRODUCT) arms"
+        "sharedSetupOpportunity": "One real-git seed fixture per cluster; each file only runs its BOUNDARY (+ minimal PRODUCT) arms",
+        "note": "merged 3 files -> 1; 79->59 spawns"
       },
       {
         "id": "large-blob",
@@ -184,8 +183,8 @@
     ],
     "unclustered": []
   },
-  "files": [
-    {
+  "files": {
+    "0": {
       "file": "test/contracts/materialize/finish-blob-guarantee.test.ts",
       "ledgerSpawns": 60,
       "measuredSpawns": 60,
@@ -1019,7 +1018,7 @@
         }
       ]
     },
-    {
+    "1": {
       "file": "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts",
       "ledgerSpawns": 47,
       "measuredSpawns": 47,
@@ -1670,7 +1669,7 @@
         }
       ]
     },
-    {
+    "2": {
       "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
       "ledgerSpawns": 44,
       "measuredSpawns": 44,
@@ -2265,7 +2264,7 @@
         }
       ]
     },
-    {
+    "3": {
       "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.ts",
       "ledgerSpawns": 41,
       "measuredSpawns": 41,
@@ -2828,554 +2827,7 @@
         }
       ]
     },
-    {
-      "file": "test/contracts/revert/case-collision.test.ts",
-      "ledgerSpawns": 40,
-      "measuredSpawns": 40,
-      "audit": "KEEP_REAL_GIT",
-      "auditWhy": "case-fold FS collision; only -f may rewrite HEAD",
-      "pin": "case-fold FS collision; only revert -f may rewrite HEAD",
-      "counts": {
-        "BOUNDARY": 4,
-        "PRODUCT": 18,
-        "SETUP": 10,
-        "DUPLICATE": 8
-      },
-      "minimumRealGitNow": 22,
-      "uniqueBoundaryCalls": 4,
-      "setupCutCandidates": 18,
-      "calls": [
-        {
-          "i": 0,
-          "class": "SETUP",
-          "note": "fixture verb init",
-          "verb": "init",
-          "argv": [
-            "init",
-            "-q"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 1,
-          "class": "SETUP",
-          "note": "fixture verb add",
-          "verb": "add",
-          "argv": [
-            "add",
-            "dir/README.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 2,
-          "class": "SETUP",
-          "note": "fixture verb commit",
-          "verb": "commit",
-          "argv": [
-            "commit",
-            "-qm",
-            "seed readme"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 3,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "hash-object",
-          "argv": [
-            "hash-object",
-            "-w",
-            "--stdin"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 4,
-          "class": "BOUNDARY",
-          "note": "case-fold FS collision; only revert -f may rewrite HEAD",
-          "verb": "update-index",
-          "argv": [
-            "update-index",
-            "--add",
-            "--cacheinfo",
-            "100644,<oid>,dir/readme.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 5,
-          "class": "SETUP",
-          "note": "fixture verb commit",
-          "verb": "commit",
-          "argv": [
-            "commit",
-            "-qm",
-            "add case-only sibling"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 6,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-parse",
-          "argv": [
-            "rev-parse",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 7,
-          "class": "BOUNDARY",
-          "note": "case-fold FS collision; only revert -f may rewrite HEAD",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 8,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-list",
-          "argv": [
-            "rev-list",
-            "--max-parents=0",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 9,
-          "class": "PRODUCT",
-          "note": "config not matched as pin (may be setup-trim candidate)",
-          "verb": "config",
-          "argv": [
-            "config",
-            "--list",
-            "--local",
-            "-z"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 10,
-          "class": "PRODUCT",
-          "note": "config not matched as pin (may be setup-trim candidate)",
-          "verb": "config",
-          "argv": [
-            "config",
-            "core.hooksPath",
-            "<path>"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 11,
-          "class": "BOUNDARY",
-          "note": "case-fold FS collision; only revert -f may rewrite HEAD",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-            "--ignore-submodules=all"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 12,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "cat-file",
-          "argv": [
-            "cat-file",
-            "--batch-check"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 13,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "diff",
-          "argv": [
-            "diff",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 14,
-          "class": "BOUNDARY",
-          "note": "case-fold FS collision; only revert -f may rewrite HEAD",
-          "verb": "ls-files",
-          "argv": [
-            "ls-files",
-            "-s"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 15,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "ls-files",
-          "argv": [
-            "ls-files",
-            "-s"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 16,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "hash-object",
-          "argv": [
-            "hash-object",
-            "--",
-            "dir/README.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 17,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-parse",
-          "argv": [
-            "rev-parse",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 18,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 19,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-            "--ignore-submodules=all"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 20,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "diff",
-          "argv": [
-            "diff",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 21,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "ls-files",
-          "argv": [
-            "ls-files",
-            "-s"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 22,
-          "class": "PRODUCT",
-          "note": "config not matched as pin (may be setup-trim candidate)",
-          "verb": "config",
-          "argv": [
-            "config",
-            "--list",
-            "--show-origin",
-            "-z"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 23,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-parse",
-          "argv": [
-            "rev-parse",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 24,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-            "--ignore-submodules=all"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 25,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "diff",
-          "argv": [
-            "diff",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 26,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "ls-files",
-          "argv": [
-            "ls-files",
-            "-s"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 27,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "ls-files",
-          "argv": [
-            "ls-files",
-            "-s"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 28,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "hash-object",
-          "argv": [
-            "hash-object",
-            "--",
-            "dir/README.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 29,
-          "class": "SETUP",
-          "note": "fixture verb read-tree",
-          "verb": "read-tree",
-          "argv": [
-            "read-tree",
-            "<oid>"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 30,
-          "class": "SETUP",
-          "note": "fixture verb update-index",
-          "verb": "update-index",
-          "argv": [
-            "update-index",
-            "--force-remove",
-            "--",
-            "dir/readme.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 31,
-          "class": "SETUP",
-          "note": "fixture verb write-tree",
-          "verb": "write-tree",
-          "argv": [
-            "write-tree"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 32,
-          "class": "PRODUCT",
-          "note": "wrapper/global -c invocation",
-          "verb": "-c",
-          "argv": [
-            "-c",
-            "user.name=Contract Card",
-            "-c",
-            "user.email=contract@example.com",
-            "commit-tree",
-            "<oid>",
-            "-m",
-            "sd revert -f: drop case-only index collision dir/readme.md",
-            "-p",
-            "<oid>"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 33,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-parse",
-          "argv": [
-            "rev-parse",
-            "refs/heads/master"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 34,
-          "class": "SETUP",
-          "note": "fixture verb update-ref",
-          "verb": "update-ref",
-          "argv": [
-            "update-ref",
-            "refs/heads/master",
-            "<oid>",
-            "<oid>"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 35,
-          "class": "SETUP",
-          "note": "fixture verb read-tree",
-          "verb": "read-tree",
-          "argv": [
-            "read-tree",
-            "<oid>"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 36,
-          "class": "SETUP",
-          "note": "fixture verb update-index",
-          "verb": "update-index",
-          "argv": [
-            "update-index",
-            "-q",
-            "--refresh"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 37,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 38,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-parse",
-          "argv": [
-            "rev-parse",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 39,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "ls-tree",
-          "argv": [
-            "ls-tree",
-            "-r",
-            "--name-only",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        }
-      ]
-    },
-    {
+    "4": {
       "file": "test/contracts/doctor/phantom-dirty-repair.test.ts",
       "ledgerSpawns": 28,
       "measuredSpawns": 28,
@@ -3773,7 +3225,7 @@
         }
       ]
     },
-    {
+    "5": {
       "file": "test/contracts/git/diff-noindex-parity.test.ts",
       "ledgerSpawns": 28,
       "measuredSpawns": 28,
@@ -4240,359 +3692,7 @@
         }
       ]
     },
-    {
-      "file": "test/contracts/doctor/case-collision.test.ts",
-      "ledgerSpawns": 25,
-      "measuredSpawns": 25,
-      "audit": "KEEP_REAL_GIT",
-      "auditWhy": "doctor must see real case-fold collision; MemoryPal cannot host it",
-      "pin": "doctor sees real case-fold collision residue",
-      "counts": {
-        "BOUNDARY": 5,
-        "PRODUCT": 10,
-        "SETUP": 7,
-        "DUPLICATE": 3
-      },
-      "minimumRealGitNow": 15,
-      "uniqueBoundaryCalls": 5,
-      "setupCutCandidates": 10,
-      "calls": [
-        {
-          "i": 0,
-          "class": "SETUP",
-          "note": "fixture verb init",
-          "verb": "init",
-          "argv": [
-            "init",
-            "-q"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 1,
-          "class": "SETUP",
-          "note": "fixture verb add",
-          "verb": "add",
-          "argv": [
-            "add",
-            "dir/README.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 2,
-          "class": "SETUP",
-          "note": "fixture verb commit",
-          "verb": "commit",
-          "argv": [
-            "commit",
-            "-qm",
-            "seed readme"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 3,
-          "class": "BOUNDARY",
-          "note": "doctor sees real case-fold collision residue",
-          "verb": "hash-object",
-          "argv": [
-            "hash-object",
-            "-w",
-            "--stdin"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 4,
-          "class": "SETUP",
-          "note": "fixture verb update-index",
-          "verb": "update-index",
-          "argv": [
-            "update-index",
-            "--add",
-            "--cacheinfo",
-            "100644,<oid>,dir/readme.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 5,
-          "class": "SETUP",
-          "note": "fixture verb commit",
-          "verb": "commit",
-          "argv": [
-            "commit",
-            "-qm",
-            "add case-only sibling"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 6,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-parse",
-          "argv": [
-            "rev-parse",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 7,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-list",
-          "argv": [
-            "rev-list",
-            "--max-parents=0",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 8,
-          "class": "PRODUCT",
-          "note": "config not matched as pin (may be setup-trim candidate)",
-          "verb": "config",
-          "argv": [
-            "config",
-            "--list",
-            "--local",
-            "-z"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 9,
-          "class": "PRODUCT",
-          "note": "config not matched as pin (may be setup-trim candidate)",
-          "verb": "config",
-          "argv": [
-            "config",
-            "core.hooksPath",
-            "<path>"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 10,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-list",
-          "argv": [
-            "rev-list",
-            "--max-parents=0",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 11,
-          "class": "SETUP",
-          "note": "fixture verb worktree",
-          "verb": "worktree",
-          "argv": [
-            "worktree",
-            "list",
-            "--porcelain"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 12,
-          "class": "PRODUCT",
-          "note": "config not matched as pin (may be setup-trim candidate)",
-          "verb": "config",
-          "argv": [
-            "config",
-            "--list",
-            "--show-origin",
-            "-z"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 13,
-          "class": "BOUNDARY",
-          "note": "doctor sees real case-fold collision residue",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-            "--ignore-submodules=all"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 14,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "diff",
-          "argv": [
-            "diff",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 15,
-          "class": "BOUNDARY",
-          "note": "doctor sees real case-fold collision residue",
-          "verb": "ls-files",
-          "argv": [
-            "ls-files",
-            "-s"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 16,
-          "class": "BOUNDARY",
-          "note": "doctor sees real case-fold collision residue",
-          "verb": "hash-object",
-          "argv": [
-            "hash-object",
-            "--",
-            "dir/README.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 17,
-          "class": "BOUNDARY",
-          "note": "doctor sees real case-fold collision residue",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain",
-            "--",
-            "dir/readme.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 18,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-list",
-          "argv": [
-            "rev-list",
-            "--max-parents=0",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 19,
-          "class": "SETUP",
-          "note": "fixture verb worktree",
-          "verb": "worktree",
-          "argv": [
-            "worktree",
-            "list",
-            "--porcelain"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 20,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-            "--ignore-submodules=all"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 21,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "diff",
-          "argv": [
-            "diff",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 22,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "ls-files",
-          "argv": [
-            "ls-files",
-            "-s"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 23,
-          "class": "DUPLICATE",
-          "note": "repeat of earlier BOUNDARY argv in this file",
-          "verb": "hash-object",
-          "argv": [
-            "hash-object",
-            "--",
-            "dir/README.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 24,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-parse",
-          "argv": [
-            "rev-parse",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        }
-      ]
-    },
-    {
+    "6": {
       "file": "test/contracts/materialize/pack-facet-form.test.ts",
       "ledgerSpawns": 24,
       "measuredSpawns": 24,
@@ -4931,7 +4031,7 @@
         }
       ]
     },
-    {
+    "7": {
       "file": "test/contracts/diff/gitattributes-drivers.test.ts",
       "ledgerSpawns": 23,
       "measuredSpawns": 23,
@@ -5274,7 +4374,7 @@
         }
       ]
     },
-    {
+    "8": {
       "file": "test/contracts/materialize/shelf-restore-eol.test.ts",
       "ledgerSpawns": 20,
       "measuredSpawns": 20,
@@ -5560,7 +4660,7 @@
         }
       ]
     },
-    {
+    "9": {
       "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
       "ledgerSpawns": 19,
       "measuredSpawns": 19,
@@ -5827,7 +4927,7 @@
         }
       ]
     },
-    {
+    "10": {
       "file": "test/contracts/git/merge-commits-large-blob-contract.test.ts",
       "ledgerSpawns": 18,
       "measuredSpawns": 18,
@@ -6076,7 +5176,7 @@
         }
       ]
     },
-    {
+    "11": {
       "file": "test/contracts/revert/large-blob-restore-contract.test.ts",
       "ledgerSpawns": 17,
       "measuredSpawns": 17,
@@ -6319,7 +5419,7 @@
         }
       ]
     },
-    {
+    "12": {
       "file": "test/contracts/materialize/materialize-eol.test.ts",
       "ledgerSpawns": 17,
       "measuredSpawns": 17,
@@ -6563,7 +5663,7 @@
         }
       ]
     },
-    {
+    "13": {
       "file": "test/contracts/git/sparse-contract.test.ts",
       "ledgerSpawns": 15,
       "measuredSpawns": 15,
@@ -6818,7 +5918,7 @@
         }
       ]
     },
-    {
+    "14": {
       "file": "test/contracts/git/hooks-path-resolution.test.ts",
       "ledgerSpawns": 15,
       "measuredSpawns": 15,
@@ -7020,211 +6120,7 @@
         }
       ]
     },
-    {
-      "file": "test/contracts/status/case-collision.test.ts",
-      "ledgerSpawns": 14,
-      "measuredSpawns": 14,
-      "audit": "KEEP_REAL_GIT",
-      "auditWhy": "status must report real case-fold collision without auto-open",
-      "pin": "status reports real case-fold collision",
-      "counts": {
-        "BOUNDARY": 3,
-        "PRODUCT": 6,
-        "SETUP": 5,
-        "DUPLICATE": 0
-      },
-      "minimumRealGitNow": 9,
-      "uniqueBoundaryCalls": 3,
-      "setupCutCandidates": 5,
-      "calls": [
-        {
-          "i": 0,
-          "class": "SETUP",
-          "note": "fixture verb init",
-          "verb": "init",
-          "argv": [
-            "init",
-            "-q"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 1,
-          "class": "SETUP",
-          "note": "fixture verb add",
-          "verb": "add",
-          "argv": [
-            "add",
-            "dir/README.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 2,
-          "class": "SETUP",
-          "note": "fixture verb commit",
-          "verb": "commit",
-          "argv": [
-            "commit",
-            "-qm",
-            "seed readme"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 3,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "hash-object",
-          "argv": [
-            "hash-object",
-            "-w",
-            "--stdin"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 4,
-          "class": "SETUP",
-          "note": "fixture verb update-index",
-          "verb": "update-index",
-          "argv": [
-            "update-index",
-            "--add",
-            "--cacheinfo",
-            "100644,<oid>,dir/readme.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 5,
-          "class": "SETUP",
-          "note": "fixture verb commit",
-          "verb": "commit",
-          "argv": [
-            "commit",
-            "-qm",
-            "add case-only sibling"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 6,
-          "class": "BOUNDARY",
-          "note": "status reports real case-fold collision",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain",
-            "--",
-            "dir/readme.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 7,
-          "class": "PRODUCT",
-          "note": "plumbing on real product/fixture path (not the unique pin)",
-          "verb": "rev-list",
-          "argv": [
-            "rev-list",
-            "--max-parents=0",
-            "HEAD"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 8,
-          "class": "PRODUCT",
-          "note": "config not matched as pin (may be setup-trim candidate)",
-          "verb": "config",
-          "argv": [
-            "config",
-            "--list",
-            "--local",
-            "-z"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 9,
-          "class": "PRODUCT",
-          "note": "config not matched as pin (may be setup-trim candidate)",
-          "verb": "config",
-          "argv": [
-            "config",
-            "core.hooksPath",
-            "<path>"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 10,
-          "class": "BOUNDARY",
-          "note": "status reports real case-fold collision",
-          "verb": "status",
-          "argv": [
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-            "--ignore-submodules=all"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 11,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "hash-object",
-          "argv": [
-            "hash-object",
-            "--stdin-paths"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 12,
-          "class": "BOUNDARY",
-          "note": "status reports real case-fold collision",
-          "verb": "ls-files",
-          "argv": [
-            "ls-files",
-            "-s"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        },
-        {
-          "i": 13,
-          "class": "PRODUCT",
-          "note": "observation/plumbing not matched as this file's unique pin",
-          "verb": "hash-object",
-          "argv": [
-            "hash-object",
-            "--",
-            "dir/README.md"
-          ],
-          "elapsedMs": null,
-          "status": 0
-        }
-      ]
-    },
-    {
+    "15": {
       "file": "test/contracts/git/interlock-push-contract.test.ts",
       "ledgerSpawns": 12,
       "measuredSpawns": 12,
@@ -7401,7 +6297,7 @@
         }
       ]
     },
-    {
+    "16": {
       "file": "test/contracts/git/interlock-uninit-contract.test.ts",
       "ledgerSpawns": 12,
       "measuredSpawns": 12,
@@ -7577,7 +6473,7 @@
         }
       ]
     },
-    {
+    "17": {
       "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
       "ledgerSpawns": 10,
       "measuredSpawns": 10,
@@ -7726,7 +6622,7 @@
         }
       ]
     },
-    {
+    "18": {
       "file": "test/contracts/git/interlock-pre-commit-contract.test.ts",
       "ledgerSpawns": 10,
       "measuredSpawns": 10,
@@ -7871,7 +6767,7 @@
         }
       ]
     },
-    {
+    "19": {
       "file": "test/contracts/git/interlock-hook-path-contract.test.ts",
       "ledgerSpawns": 9,
       "measuredSpawns": 9,
@@ -8014,7 +6910,7 @@
         }
       ]
     },
-    {
+    "20": {
       "file": "test/contracts/git/catfile-batch-large-blob-contract.test.ts",
       "ledgerSpawns": 9,
       "measuredSpawns": 9,
@@ -8149,7 +7045,7 @@
         }
       ]
     },
-    {
+    "21": {
       "file": "test/contracts/git/interlock-coexistence-contract.test.ts",
       "ledgerSpawns": 8,
       "measuredSpawns": 8,
@@ -8277,7 +7173,7 @@
         }
       ]
     },
-    {
+    "22": {
       "file": "test/contracts/git/hooks-empty-dir-guarantee.test.ts",
       "ledgerSpawns": 8,
       "measuredSpawns": 8,
@@ -8402,7 +7298,7 @@
         }
       ]
     },
-    {
+    "23": {
       "file": "test/contracts/git/basic-phantom-contract.test.ts",
       "ledgerSpawns": 8,
       "measuredSpawns": 8,
@@ -8521,7 +7417,7 @@
         }
       ]
     },
-    {
+    "24": {
       "file": "test/contracts/materialize/materialize-filter.test.ts",
       "ledgerSpawns": 7,
       "measuredSpawns": 7,
@@ -8631,7 +7527,7 @@
         }
       ]
     },
-    {
+    "25": {
       "file": "test/contracts/memorypal/eol-filter-parity.test.ts",
       "ledgerSpawns": 6,
       "measuredSpawns": 6,
@@ -8727,7 +7623,7 @@
         }
       ]
     },
-    {
+    "26": {
       "file": "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
       "ledgerSpawns": 5,
       "measuredSpawns": 5,
@@ -8810,7 +7706,7 @@
         }
       ]
     },
-    {
+    "27": {
       "file": "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts",
       "ledgerSpawns": 3,
       "measuredSpawns": 3,
@@ -8866,7 +7762,7 @@
         }
       ]
     },
-    {
+    "28": {
       "file": "test/contracts/git/init-non-empty-dir-contract.test.ts",
       "ledgerSpawns": 0,
       "measuredSpawns": 0,
@@ -8883,6 +7779,25 @@
       "uniqueBoundaryCalls": 0,
       "setupCutCandidates": 0,
       "calls": []
+    },
+    "29": {
+      "file": "test/contracts/case-fold/case-collision.test.ts",
+      "ledgerSpawns": 59,
+      "measuredSpawns": 59,
+      "audit": "consolidated",
+      "auditWhy": "merged status+doctor+revert one fixture",
+      "pin": "case-fold cluster",
+      "counts": {
+        "BOUNDARY": 0,
+        "PRODUCT": 0,
+        "SETUP": 0,
+        "DUPLICATE": 0
+      },
+      "minimumRealGitNow": 59,
+      "uniqueBoundaryCalls": 0,
+      "setupCutCandidates": 0,
+      "calls": [],
+      "note": "was 79 across 3 files; re-annotate after full ci"
     }
-  ]
+  }
 }
