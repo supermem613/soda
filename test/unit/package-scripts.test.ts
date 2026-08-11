@@ -8,32 +8,30 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
 
 describe("package scripts", () => {
-  it("keeps CI on the build plus test contract", () => {
-    // Guards the GitHub Actions failure where CI ran tests from a clean checkout
-    // without dist/cli.js. CI must build before the full suite. The public
-    // `npm run test` path re-enters pretest (build:src again); the optimized
-    // form runs prepare-tests once then the same precompiled runner directly.
+  it("keeps CI on the build plus precompiled suite contract", () => {
+    // Local `npm test` stays on the source runner (no prepare). Full CI pays
+    // prepare-tests once so 449 files do not cold-load through tsx (~9 min measured).
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
 
     const ci = pkg.scripts?.ci ?? "";
     assert.match(ci, /\bnpm run build\b/);
-    const usesPublicTest = /\bnpm run test\b/.test(ci);
-    const usesPrecompiledDirect =
-      /\bnpm run prepare-tests\b/.test(ci) &&
-      /\btest-results\/compiled\/test\/run\.mjs\b/.test(ci);
-    assert.ok(
-      usesPublicTest || usesPrecompiledDirect,
-      `ci must run the full suite after build; got: ${ci}`,
-    );
+    assert.match(ci, /\bnpm run prepare-tests\b/);
+    assert.match(ci, /\btest-results\/compiled\/test\/run\.mjs\b/);
+    assert.match(ci, /--precompiled(?:\s|$)/);
   });
 
-  it("uses the compiled runner for the main test script", () => {
+  it("uses the source runner for the main test script", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
-    assert.match(pkg.scripts?.test ?? "", /\btest-results\/compiled\/test\/run\.mjs\b/);
+    assert.match(pkg.scripts?.test ?? "", /\bnode test\/run\.mjs\b/);
+    assert.equal(
+      /\btest-results\/compiled\/test\/run\.mjs\b/.test(pkg.scripts?.test ?? ""),
+      false,
+      "main test script must not require the compiled mirror",
+    );
   });
 
   it("keeps the normal public scripts", () => {

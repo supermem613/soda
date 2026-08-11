@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const futureModules = {
   types: new URL("../contracts/dsl/types.js", import.meta.url),
@@ -8,10 +9,16 @@ const futureModules = {
   contractCoverage: new URL("../support/contractCoverage.js", import.meta.url),
 };
 
+function moduleExists(moduleUrl: URL): boolean {
+  const jsPath = fileURLToPath(moduleUrl);
+  const tsPath = jsPath.replace(/\.js$/i, ".ts");
+  return existsSync(jsPath) || existsSync(tsPath);
+}
+
 test("contract DSL requires reviewed semantic provenance", async () => {
   for (const moduleUrl of Object.values(futureModules)) {
     assert.equal(
-      existsSync(moduleUrl),
+      moduleExists(moduleUrl),
       true,
       "contract DSL module should exist and enforce reviewed provenance",
     );

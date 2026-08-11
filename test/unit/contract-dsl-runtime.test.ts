@@ -50,7 +50,7 @@ const manifest = makeManifest([
 
 test("manifest contracts execute with reviewed provenance", async (t) => {
   assert.ok(
-    existsSync("test/contracts/dsl/runtime.js"),
+    existsSync("test/contracts/dsl/runtime.ts") || existsSync("test/contracts/dsl/runtime.js"),
     "contract DSL runtime should exist",
   );
 

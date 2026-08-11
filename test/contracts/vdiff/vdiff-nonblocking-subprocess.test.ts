@@ -19,9 +19,11 @@ describe("vdiff subprocess smoke", () => {
       const assigned = repo.runSd(["assign", "-c", "default", "alpha.txt"]);
       assert.equal(assigned.status, 0, assigned.stderr || assigned.stdout);
 
-      const foregroundReturnBudgetMs = 15_000;
+      // Measured under full-suite tsx on Windows: exclusive drain still saw
+      // ~15.3s cold starts; keep headroom above that without waiting on server life.
+      const foregroundReturnBudgetMs = 25_000;
       const startedAt = Date.now();
-      const first = repo.runSd(["vdiff", "--no-window"], 20_000);
+      const first = repo.runSd(["vdiff", "--no-window"], 30_000);
       const elapsedMs = Date.now() - startedAt;
 
       assert.equal(first.status, 0, first.stderr || first.stdout);

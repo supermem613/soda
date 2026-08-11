@@ -47,6 +47,8 @@ function resolveTsxLoaderUrl() {
 // them exclusive from other production-PAL processes while MemoryPal work runs.
 const EXCLUSIVE_FILES = new Set([
   "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts",
+  // Nests a full production vdiff runner; keep it off the concurrent prod lane.
+  "test/unit/contract-descendant-accounting.test.ts",
 ]);
 
 const DESCENDANT_GIT_TRACE_ENV = "SODA_TEST_DESCENDANT_GIT_TRACE";

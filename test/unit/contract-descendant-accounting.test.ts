@@ -6,11 +6,13 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { runChild } from "../support/childProcess.js";
 
-function repositoryRoot(): string {
+function runningFromCompiledMirror(): boolean {
   const current = process.cwd();
-  return path.basename(current) === "compiled" && path.basename(path.dirname(current)) === "test-results"
-    ? path.resolve(current, "..", "..")
-    : current;
+  return path.basename(current) === "compiled" && path.basename(path.dirname(current)) === "test-results";
+}
+
+function repositoryRoot(): string {
+  return runningFromCompiledMirror() ? path.resolve(process.cwd(), "..", "..") : process.cwd();
 }
 
 function endsWithContract(file: unknown, suffixWithoutExt: string): boolean {
@@ -23,9 +25,11 @@ describe("descendant Git accounting", () => {
     const reportDir = await mkdtemp(path.join(tmpdir(), "soda-descendant-accounting-"));
     const reportPath = path.join(reportDir, "runner-report.json");
     const root = repositoryRoot();
-    const compiledRunner = path.join(root, "test-results", "compiled", "test", "run.mjs");
-    const usePrecompiled = existsSync(compiledRunner);
     const vdiffRel = "test/contracts/vdiff/vdiff-nonblocking-subprocess.test";
+    // Nest the same runner mode as the outer suite. A leftover compiled tree must
+    // not force precompiled when the public path is source+tsx.
+    const compiledRunner = path.join(root, "test-results", "compiled", "test", "run.mjs");
+    const usePrecompiled = runningFromCompiledMirror() && existsSync(compiledRunner);
     const runnerArgs = usePrecompiled
       ? [
         compiledRunner,
