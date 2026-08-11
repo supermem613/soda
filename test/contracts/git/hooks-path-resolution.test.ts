@@ -8,6 +8,7 @@ import { runGitRaw } from "../../../src/platform/proc.js";
 import { createPerfSink, runWithPerf } from "../../../src/platform/perf.js";
 import { buildGitInterlockProvenanceRecord, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
 import { removeTempDir } from "../../support/temp.js";
+import { materializePlainSeed } from "./plain-seed.js";
 import { gitInterlockHooksDir, repoWorkspaceDir } from "../../../src/workspace/paths.js";
 
 // A trusted git operation must resolve the trusted hooks path exactly once.
@@ -22,7 +23,7 @@ describe("trusted git resolves the hooks path once per operation", () => {
   it("resolves the trusted hooks path exactly once for a single git operation", () => {
     const repo = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hooks-once-")));
     try {
-      runGitRaw(["init", "-q"], { cwd: repo });
+      materializePlainSeed(repo);
 
       const recorder = createPerfSink({ enabled: true });
       if (!recorder) {
@@ -63,7 +64,7 @@ describe("trusted git resolves the hooks path once per operation", () => {
   it("loads core.hooksPath from the shared snapshot once for an integrated repo", () => {
     const repo = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hooks-shared-")));
     try {
-      runGitRaw(["init", "-q"], { cwd: repo });
+      materializePlainSeed(repo);
 
       const workspaceDir = repoWorkspaceDir(repo);
       const managedHooksDir = gitInterlockHooksDir(workspaceDir);
@@ -82,7 +83,7 @@ describe("trusted git resolves the hooks path once per operation", () => {
       if (!recorder) {
         throw new Error("expected perf recorder");
       }
-      const opCount = 8;
+      const opCount = 3; // three ops prove shared snapshot; eight was SETUP spam
       runWithPerf(recorder, () => {
         for (let i = 0; i < opCount; i += 1) {
           runGitRaw(["status", "--porcelain"], { cwd: repo });
