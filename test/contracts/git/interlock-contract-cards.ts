@@ -144,23 +144,23 @@ export const uninitHandlers: GitManifestHandlersFactory = (ctx, commands) => {
   let blockedOutput = "";
   return {
     "uninit-harness-init": () => {
-    materializePlainSeed(ctx.repoRoot);
-  },
+      materializePlainSeed(ctx.repoRoot);
+    },
     "uninit-write-readme": () => {
-    // seed
-  },
+      // seed
+    },
     "uninit-config-user-name": () => {
-    // seed
-  },
+      // seed
+    },
     "uninit-config-user-email": () => {
-    // seed
-  },
+      // seed
+    },
     "uninit-add-readme": () => {
-    // seed
-  },
+      // seed
+    },
     "uninit-initial-commit": () => {
-    // seed
-  },
+      // seed
+    },
     "uninit-install-interlock": async () => {
       await initializeOrAdopt(ctx.repoRoot);
     },
