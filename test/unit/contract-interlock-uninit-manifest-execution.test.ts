@@ -45,7 +45,6 @@ const expectedSteps = [
       "line": 147,
       "evidence": "      materializePlainSeed(ctx.repoRoot);"
     }
-    }
   },
   {
     "id": "uninit-write-readme",
@@ -63,7 +62,6 @@ const expectedSteps = [
       "file": "test/contracts/git/interlock-contract-cards.ts",
       "line": 150,
       "evidence": "      // seed"
-    }
     }
   },
   {
@@ -83,7 +81,6 @@ const expectedSteps = [
       "line": 153,
       "evidence": "      // seed"
     }
-    }
   },
   {
     "id": "uninit-config-user-email",
@@ -101,7 +98,6 @@ const expectedSteps = [
       "file": "test/contracts/git/interlock-contract-cards.ts",
       "line": 156,
       "evidence": "      // seed"
-    }
     }
   },
   {
@@ -121,7 +117,6 @@ const expectedSteps = [
       "line": 159,
       "evidence": "      // seed"
     }
-    }
   },
   {
     "id": "uninit-initial-commit",
@@ -139,7 +134,6 @@ const expectedSteps = [
       "file": "test/contracts/git/interlock-contract-cards.ts",
       "line": 162,
       "evidence": "      // seed"
-    }
     }
   },
   {
@@ -161,7 +155,6 @@ const expectedSteps = [
       "line": 165,
       "evidence": "      await initializeOrAdopt(ctx.repoRoot);"
     }
-    }
   },
   {
     "id": "uninit-write-tracked",
@@ -180,7 +173,6 @@ const expectedSteps = [
       "line": 168,
       "evidence": "      ctx.writeFile(\"tracked.txt\", \"changed\\n\");"
     }
-    }
   },
   {
     "id": "uninit-add-tracked",
@@ -198,7 +190,6 @@ const expectedSteps = [
       "file": "test/contracts/git/interlock-contract-cards.ts",
       "line": 171,
       "evidence": "      const staged = ctx.runCommand([\"add\", \"tracked.txt\"]);"
-    }
     }
   },
   {
@@ -222,7 +213,6 @@ const expectedSteps = [
       "line": 178,
       "evidence": "      assert.equal(blocked.status, 1, \"the initial raw git commit should be blocked before uninit\");"
     }
-    }
   },
   {
     "id": "uninit-output-interlock",
@@ -241,7 +231,6 @@ const expectedSteps = [
       "file": "test/contracts/git/interlock-contract-cards.ts",
       "line": 181,
       "evidence": "      assert.match(blockedOutput, /raw git commit blocked/i, \"the blocked commit should mention the raw commit interlock\");"
-    }
     }
   },
   {
@@ -262,7 +251,6 @@ const expectedSteps = [
       "line": 184,
       "evidence": "      assert.match(blockedOutput, /sd submit/i, \"the blocked commit should point users to sd submit\");"
     }
-    }
   },
   {
     "id": "uninit-remove-interlock",
@@ -281,7 +269,6 @@ const expectedSteps = [
       "file": "test/contracts/git/interlock-contract-cards.ts",
       "line": 187,
       "evidence": "      uninstallGitInterlock(ctx.repoRoot);"
-    }
     }
   },
   {
