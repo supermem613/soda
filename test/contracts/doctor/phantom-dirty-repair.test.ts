@@ -3,12 +3,11 @@ import { strict as assert } from "node:assert";
 
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
-// Real-git contract: `sd doctor --fix` must detect and repair a phantom-dirty
-// working tree. Under core.autocrlf=true a tracked file whose committed blob is
-// LF-normalized but whose worktree bytes are raw LF is reported modified by
-// `git status` while `git diff HEAD` is empty. Such a phantom blocks a native
-// fast-forward yet soda's own model treats the tree as clean, so before this
-// audit `sd doctor --fix` found nothing to repair and left the tree dirty.
+// Real-git contract: `sd doctor` must detect an autocrlf phantom-dirty path,
+// leave it untouched without --fix, and restore it under --fix. Under
+// core.autocrlf=true a tracked file whose committed blob is LF-normalized but
+// whose worktree bytes are raw LF is reported modified by `git status` while
+// `git diff HEAD` is empty. MemoryPal cannot host that status/diff split.
 
 interface DoctorRecord {
   name: string;
@@ -21,7 +20,9 @@ interface DoctorRecord {
 }
 
 describe("sd doctor repairs a phantom-dirty working tree", () => {
-  it("detects and restores an autocrlf phantom under --fix", async () => {
+  // Report-then-fix is one progression on one phantom. A second RealSdRepo
+  // only rebuilt the same seed.
+  it("reports a phantom without --fix, then restores it under --fix", async () => {
     const r = new RealSdRepo({ gitConfig: { "core.autocrlf": "true" } });
     try {
       // Seed the tracked file with CRLF content. autocrlf=true stores an
@@ -38,34 +39,24 @@ describe("sd doctor repairs a phantom-dirty working tree", () => {
         "precondition: the phantom path must have an empty diff against HEAD",
       );
 
+      const report = await r.runSd(["doctor"]);
+      const reportData = (JSON.parse(report.stdout) as { data: DoctorRecord[] }).data;
+      const flagged = reportData.find((record) => record.issueKind === "phantom-dirty" && record.path === "conf.txt");
+      assert.ok(flagged, `sd doctor must flag the phantom-dirty path: ${JSON.stringify(reportData)}`);
+      assert.equal(flagged?.ok, false, "the un-fixed phantom-dirty record must report ok:false");
+      assert.notEqual(r.porcelain("conf.txt"), "", "sd doctor without --fix must not mutate the worktree");
+
       const fix = await r.runSd(["doctor", "--fix"]);
-      const data = (JSON.parse(fix.stdout) as { data: DoctorRecord[] }).data;
-      const repaired = data.find(
+      const fixData = (JSON.parse(fix.stdout) as { data: DoctorRecord[] }).data;
+      const repaired = fixData.find(
         (record) => record.issueKind === "phantom-dirty" && record.path === "conf.txt" && record.ok === true,
       );
       assert.ok(
         repaired,
-        `sd doctor --fix must report a repaired phantom-dirty record for conf.txt: ${JSON.stringify(data)}`,
+        `sd doctor --fix must report a repaired phantom-dirty record for conf.txt: ${JSON.stringify(fixData)}`,
       );
       assert.equal(repaired?.fixStatus, "restored", "the phantom-dirty record must report it was restored");
       assert.equal(r.porcelain("conf.txt"), "", "the worktree must be clean after sd doctor --fix");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("reports a phantom-dirty worktree without --fix and leaves it untouched", async () => {
-    const r = new RealSdRepo({ gitConfig: { "core.autocrlf": "true" } });
-    try {
-      r.commit("conf.txt", "a\r\nb\r\n", "seed");
-      r.writeFile("conf.txt", "a\nb\n");
-
-      const report = await r.runSd(["doctor"]);
-      const data = (JSON.parse(report.stdout) as { data: DoctorRecord[] }).data;
-      const flagged = data.find((record) => record.issueKind === "phantom-dirty" && record.path === "conf.txt");
-      assert.ok(flagged, `sd doctor must flag the phantom-dirty path: ${JSON.stringify(data)}`);
-      assert.equal(flagged?.ok, false, "the un-fixed phantom-dirty record must report ok:false");
-      assert.notEqual(r.porcelain("conf.txt"), "", "sd doctor without --fix must not mutate the worktree");
     } finally {
       r.destroy();
     }

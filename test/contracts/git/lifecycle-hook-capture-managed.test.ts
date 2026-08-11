@@ -66,6 +66,7 @@ async function createIntegratedRepoWithHooks(): Promise<{
     writeHook(ownHooksDir, "post-merge", postMergeBody);
     writeHook(ownHooksDir, "post-checkout", postCheckoutBody);
 
+    // One status drives capture for every pin below.
     const status = await r.runSd(["status"]);
     assert.equal(status.status, 0, combineOutput(status));
 
@@ -84,48 +85,47 @@ async function createIntegratedRepoWithHooks(): Promise<{
   }
 }
 
-describe("managed lifecycle hook set", () => {
-  it("keeps the managed hook set pinned to the three guard hooks while capturing post-merge and post-checkout bodies", async () => {
-    const { r, managedHooksDir, postMergeBody, postCheckoutBody } = await createIntegratedRepoWithHooks();
+describe("lifecycle hook capture and managed set", () => {
+  // Capture bodies and the managed dispatcher set are one state after status.
+  // Rebuilding the same integrated repo three times only paid SETUP tax.
+  it("captures prior hook bodies and keeps the managed set pinned to the three guard hooks", async () => {
+    const {
+      r,
+      managedHooksDir,
+      preCommitBody,
+      referenceTransactionBody,
+      prePushBody,
+      postMergeBody,
+      postCheckoutBody,
+    } = await createIntegratedRepoWithHooks();
     try {
+      assert.equal(fs.readFileSync(path.join(managedHooksDir, "pre-commit.old"), "utf8"), preCommitBody);
+      assert.equal(
+        fs.readFileSync(path.join(managedHooksDir, "reference-transaction.old"), "utf8"),
+        referenceTransactionBody,
+      );
+      assert.equal(fs.readFileSync(path.join(managedHooksDir, "pre-push.old"), "utf8"), prePushBody);
+
+      const postMergeCapturedPath = path.join(managedHooksDir, "post-merge.old");
+      const postCheckoutCapturedPath = path.join(managedHooksDir, "post-checkout.old");
+      assert.ok(fs.existsSync(postMergeCapturedPath), "expected post-merge.old capture");
+      assert.equal(fs.readFileSync(postMergeCapturedPath, "utf8"), postMergeBody);
+      assert.ok(fs.existsSync(postCheckoutCapturedPath), "expected post-checkout.old capture");
+      assert.equal(fs.readFileSync(postCheckoutCapturedPath, "utf8"), postCheckoutBody);
+
       const inspection = inspectGitInterlock(r.cwd);
       const expectedManagedHooks = ["pre-commit", "reference-transaction", "pre-push"] as const;
-      const managedHookNames = inspection.hooks.map((hook) => hook.name);
-      const managedDispatchers = inspection.hooks.filter((hook) => hook.exists).map((hook) => hook.name);
-
       assert.deepEqual(
-        managedHookNames,
+        inspection.hooks.map((hook) => hook.name),
         expectedManagedHooks,
         "the managed hook set should stay pinned to the three guard hooks",
       );
       assert.deepEqual(
-        managedDispatchers,
+        inspection.hooks.filter((hook) => hook.exists).map((hook) => hook.name),
         expectedManagedHooks,
         "the managed hooks directory should hold dispatcher files for exactly the three guard hooks",
       );
 
-      const postMergeCapturedPath = path.join(managedHooksDir, "post-merge.old");
-      const postCheckoutCapturedPath = path.join(managedHooksDir, "post-checkout.old");
-
-      assert.ok(
-        fs.existsSync(postMergeCapturedPath),
-        "expected the repo's own post-merge body to be captured as post-merge.old in the managed hooks directory",
-      );
-      assert.equal(
-        fs.readFileSync(postMergeCapturedPath, "utf8"),
-        postMergeBody,
-        "expected the repo's own post-merge body to be captured as post-merge.old",
-      );
-
-      assert.ok(
-        fs.existsSync(postCheckoutCapturedPath),
-        "expected the repo's own post-checkout body to be captured as post-checkout.old in the managed hooks directory",
-      );
-      assert.equal(
-        fs.readFileSync(postCheckoutCapturedPath, "utf8"),
-        postCheckoutBody,
-        "expected the repo's own post-checkout body to be captured as post-checkout.old",
-      );
       const managedHookDispatchersOnDisk = fs
         .readdirSync(managedHooksDir)
         .filter((entry) => !entry.endsWith(".old"))

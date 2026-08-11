@@ -22,11 +22,11 @@
         "files": [
           "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
           "test/contracts/reconcile/lifecycle-hook-boundary.test.ts",
-          "test/contracts/git/lifecycle-hook-capture.test.ts",
+          "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
           "test/contracts/git/hooks-path-resolution.test.ts",
           "test/contracts/git/interlock-push-contract.test.ts",
           "test/contracts/git/interlock-uninit-contract.test.ts",
-          "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+          "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
           "test/contracts/git/interlock-pre-commit-contract.test.ts",
           "test/contracts/git/interlock-hook-path-contract.test.ts",
           "test/contracts/git/interlock-coexistence-contract.test.ts",
@@ -4661,7 +4661,7 @@
       ]
     },
     "9": {
-      "file": "test/contracts/git/lifecycle-hook-capture.test.ts",
+      "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
       "ledgerSpawns": 19,
       "measuredSpawns": 19,
       "audit": "KEEP_REAL_GIT",
@@ -6474,7 +6474,7 @@
       ]
     },
     "17": {
-      "file": "test/contracts/git/lifecycle-hook-managed-set.test.ts",
+      "file": "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
       "ledgerSpawns": 10,
       "measuredSpawns": 10,
       "audit": "KEEP_REAL_GIT",
@@ -7799,5 +7799,7 @@
       "calls": [],
       "note": "was 79 across 3 files; re-annotate after full ci"
     }
-  }
+  },
+  "laneSpawns": 557,
+  "fileCount": 29
 }

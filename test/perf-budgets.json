@@ -19,7 +19,7 @@
         "approver": "Marcus Markiewicz"
       }
     ],
-    "laneFileCount": 30,
+    "laneFileCount": 29,
     "spawnWaivers": {
       "//": "DEBT, not blessing. Each entry is a contract that still drives an sd lifecycle; see test/unit/no-scenario-in-contracts.test.ts for the migration plan per file. Lower each number as the scenario moves to MemoryPal, and delete the entry once it is under perFileSpawnBudget.",
       "//unit-change-2026-07-31": "Every number below was RE-MEASURED, not raised. Until 2026-07-31 a spawn meant a git call soda routed through the test backend, which left fixture-owned git processes uncounted even though each one is a real process of the same cost. The unit is now every git process the test file starts. Nothing about these contracts changed; only what the budget can see did. Old value -> new value: lifecycle-hook-checkout-boundary 61 -> 76, lifecycle-hook-boundary 62 -> 91, lifecycle-hook-config-journal 26 -> 36, pack-facet-form 19 -> 25, apply-revert-haverev 38 -> 40, batched-attribution 24 -> 24, finish-blob-guarantee 52 -> 60, materialize-eol 12 -> 16, haverev-recorded-forms 33 -> 37, and phantom-dirty-fast-forward is new at 51 because its fixture cost was previously invisible. The lane baseline moved 683 -> 946 for the same reason. Do NOT read this as headroom: the direction of travel is still down, and a genuinely new spawn still needs a ceilingRaises entry.",
