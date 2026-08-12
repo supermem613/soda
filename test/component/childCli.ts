@@ -178,21 +178,19 @@ export class ChildCliHarness {
     };
   }
 
-  /** Deep fixture directory shared by seed/trim so path length stays constant. */
+  /** Fixture directory shared by seed/trim so path length stays constant. */
   untrackedFixtureDir(): string {
-    const parts: string[] = [];
-    for (let depth = 0; depth < 13; depth += 1) {
-      parts.push(`component${String(depth).padStart(4, "0")}`);
-    }
-    return path.join(this.worktreeRoot, ...parts);
+    // One long segment keeps repo-relative paths near 195 chars for heap-retention
+    // sensitivity without nested-directory walk cost on create/unlink. Interleaved
+    // same-scope medians: long 44711ms vs deep-13 66556ms (n=3 each, all PASS).
+    return path.join(this.worktreeRoot, "c".repeat(180));
   }
 
   /** Write `count` small untracked files into the worktree. */
   async seedUntracked(count: number): Promise<void> {
     // Long repo-relative paths are what peak memory retains per entry, so the
-    // fixture mirrors the benchmark harness with a deep component path around
-    // 195 characters. Every file shares the one deep directory and differs only
-    // by name, so the directory is created once.
+    // fixture keeps repo-relative paths around 195 characters. Every file shares
+    // one directory and differs only by name, so the directory is created once.
     const dir = this.untrackedFixtureDir();
     fs.mkdirSync(dir, { recursive: true });
     const indices = Array.from({ length: count }, (_, i) => i);
