@@ -7,7 +7,7 @@ import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
 import { readIndexPathBlobs } from "./indexRead.js";
-import { readLoose } from "./objectdb.js";
+import { readLoose, writeLoose } from "./objectdb.js";
 import { hashBlob } from "./objects.js";
 
 /**
@@ -316,12 +316,9 @@ export async function hashObjectWriteBatchAsync(repoRelPaths: string[], cwd: str
  * identical to `git hash-object` and to blob ids git reports. Pure compute:
  * safe for read-only commands that must not mutate the object store.
  */
-export function hashObjectNoWrite(content: Buffer, cwd: string): string {
-  const r = gitBuf(["hash-object", "--stdin"], { cwd, stdin: content });
-  if (r.status !== 0) {
-    throw new Error(`git hash-object failed: ${r.stderr}`);
-  }
-  return r.stdout.toString("utf8").trim();
+export function hashObjectNoWrite(content: Buffer, _cwd: string): string {
+  // No path/filter: oid is pure content hash. Keep cwd for call-site parity.
+  return hashBlob(content);
 }
 
 function assertHashObjectBatchPath(repoRelPath: string): void {
@@ -389,6 +386,16 @@ export function hashObjectNoWriteBatch(repoRelPaths: string[], cwd: string): str
  * clean filter.
  */
 export function hashObjectWrite(content: Buffer, cwd: string): string {
+  // No clean filter on this path (--stdin without --path): store blob bytes as-is.
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const oid = hashBlob(content);
+      writeLoose(mainGitDir(cwd), oid, "blob", content);
+      return oid;
+    } catch {
+      // Fall through to git.
+    }
+  }
   const r = gitBuf(["hash-object", "-w", "--stdin"], { cwd, stdin: content });
   if (r.status !== 0) {
     throw new Error(`git hash-object failed: ${r.stderr}`);
@@ -944,6 +951,45 @@ function walkTreeBlobs(
 }
 
 /**
+ * `git diff --cached --name-only -z` when HEAD is loose and the index is readable.
+ * Compares stage-0 index blobs to the HEAD tree only (no worktree).
+ */
+export function diffCachedNamesZViaFs(cwd: string): GitResult | null {
+  if (requireGitBackend().hasRepo?.(cwd) === true) {
+    return null;
+  }
+  try {
+    const headSha = readHeadDirect(cwd).sha;
+    if (!headSha || !CONCRETE_OBJECT_ID.test(headSha)) {
+      return null;
+    }
+    const headBlobs = listCommitBlobPaths(mainGitDir(cwd), headSha);
+    if (!headBlobs) {
+      return null;
+    }
+    const indexEntries = readIndexPathBlobs(cwd);
+    if (!indexEntries) {
+      return null;
+    }
+    const indexMap = new Map(indexEntries.map((e) => [e.path, e.blob]));
+    const names: string[] = [];
+    const paths = new Set<string>([...indexMap.keys(), ...headBlobs.keys()]);
+    for (const p of [...paths].sort()) {
+      const i = indexMap.get(p);
+      const h = headBlobs.get(p);
+      if (i === h) {
+        continue;
+      }
+      // Staged add/modify/delete all surface as a name in --cached --name-only.
+      names.push(p);
+    }
+    return { status: 0, stdout: names.length > 0 ? `${names.join("\0")}\0` : "", stderr: "" };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Tree-to-tree `diff -z --name-status --no-renames left right` when both commits
  * are fully loose. null → keep git.
  */
@@ -1096,6 +1142,24 @@ export function filterAffectedPaths(repoRoot: string, repoRelPaths: string[]): S
   const eolConfig = (bootstrapConfigEntry(repoRoot, "core.eol")?.value ?? "").trim().toLowerCase();
   const conversionConfigured =
     autocrlf === "true" || autocrlf === "input" || (eolConfig !== "" && eolConfig !== "native");
+
+  // No global conversion and no attribute files: check-attr would only report
+  // unspecified, so every path is raw. Skip the spawn.
+  if (!conversionConfigured) {
+    let gitDir: string | null = null;
+    try {
+      gitDir = mainGitDir(repoRoot);
+    } catch {
+      gitDir = null;
+    }
+    const attrFiles = [
+      path.join(repoRoot, ".gitattributes"),
+      ...(gitDir ? [path.join(gitDir, "info", "attributes")] : []),
+    ];
+    if (attrFiles.every((f) => !fs.existsSync(f))) {
+      return affected;
+    }
+  }
 
   const attrs = ["filter", "ident", "text", "eol"];
   const r = gitBuf(["check-attr", "--stdin", "-z", ...attrs], {
@@ -1585,6 +1649,32 @@ export async function readBlobsAtBatch(
 
   if (oids.length === 0) {
     return out;
+  }
+
+  // Loose blobs: fill without cat-file --batch when every oid is unpacked.
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const gitDir = mainGitDir(cwd);
+      let allLoose = true;
+      for (const { oid, path: repoRel } of oids) {
+        const obj = readLoose(gitDir, oid.toLowerCase());
+        if (!obj || obj.type !== "blob") {
+          allLoose = false;
+          break;
+        }
+        out.set(repoRel, obj.body);
+      }
+      if (allLoose) {
+        return out;
+      }
+      for (const p of unique) {
+        out.set(p, null);
+      }
+    } catch {
+      for (const p of unique) {
+        out.set(p, null);
+      }
+    }
   }
 
   // A single git cat-file --batch emits every requested blob concatenated on

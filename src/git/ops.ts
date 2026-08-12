@@ -7,6 +7,7 @@ import {
   CHECKOUT_WORKERS_DEFAULT,
 } from "../config/schema.js";
 import {
+  diffCachedNamesZViaFs,
   diffNameStatusZBetweenViaFs,
   git,
   gitBuf,
@@ -326,11 +327,35 @@ export function statusPorcelain(cwd: string): GitResult {
 }
 
 export function lsTreeNameOnly(ref: string, cwd: string): GitResult {
-  return git(["ls-tree", "-r", "--name-only", ref], { cwd });
+  const z = lsTreeNameOnlyZ(ref, cwd);
+  if (z.status !== 0) {
+    return z;
+  }
+  const names = z.stdout.split("\0").filter((n) => n.length > 0);
+  return { status: 0, stdout: names.length > 0 ? `${names.join("\n")}\n` : "", stderr: z.stderr };
 }
 
 export function lsTreeNameOnlyZ(ref: string, cwd: string): GitResult {
-  return git(["ls-tree", "-r", "--name-only", "-z", ref], { cwd });
+  // Reuse recursive ls-tree (FS or git) and strip to names: `mode type oid\\tpath\\0`.
+  const full = lsTreeRecursiveZCached(ref, cwd);
+  if (full.status !== 0) {
+    return full;
+  }
+  if (full.stdout.length === 0) {
+    return full;
+  }
+  const names: string[] = [];
+  for (const entry of full.stdout.split("\0")) {
+    if (!entry) {
+      continue;
+    }
+    const tab = entry.indexOf("\t");
+    if (tab < 0) {
+      return git(["ls-tree", "-r", "--name-only", "-z", ref], { cwd });
+    }
+    names.push(entry.slice(tab + 1));
+  }
+  return { status: 0, stdout: names.length > 0 ? `${names.join("\0")}\0` : "", stderr: "" };
 }
 
 export function lsTreeRecursiveZ(ref: string, cwd: string): GitResult {
@@ -425,6 +450,16 @@ export function objectSizes(oids: readonly string[], cwd: string): Map<string, n
 }
 
 export function diffNameStatusZ(range: string, cwd: string): GitResult {
+  // `A..B` / `A...B` with concrete oids → tree walk. Triple-dot merge-base form
+  // is approximated as left..right only when both sides are full oids already
+  // resolved by the caller (staleCheckout does that).
+  const m = range.match(/^([0-9a-f]{40,64})\.{2,3}([0-9a-f]{40,64})$/i);
+  if (m) {
+    const viaFs = diffNameStatusZBetweenViaFs(m[1], m[2], cwd);
+    if (viaFs) {
+      return viaFs;
+    }
+  }
   return git(["diff", "-z", "--name-status", "--no-renames", range], { cwd });
 }
 
@@ -457,6 +492,10 @@ export function diffCachedQuiet(repoRel: string, cwd: string): GitResult {
 // matching the guard's per-path check. Omitting an explicit HEAD lets git diff
 // against the empty tree on an unborn HEAD instead of failing.
 export function diffCachedNamesZ(cwd: string): GitResult {
+  const viaFs = diffCachedNamesZViaFs(cwd);
+  if (viaFs) {
+    return viaFs;
+  }
   return git(["diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=all"], { cwd });
 }
 
