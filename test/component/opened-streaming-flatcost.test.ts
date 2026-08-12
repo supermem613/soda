@@ -1,6 +1,4 @@
 import { strict as assert } from "node:assert";
-import fs from "node:fs";
-import path from "node:path";
 import { describe, it } from "node:test";
 import {
   ChildCliHarness,
@@ -44,17 +42,11 @@ async function minPassingHeapFloor(
 
 describe("opened streaming flat cost", { timeout: 900_000 }, () => {
   it("keeps the sd opened heap floor flat between 2,000 and 10,000 untracked files", async () => {
-    // One harness, one bundle, one cached tiered fixture (junction attach).
-    // HIGH is unscoped opened over low+extra; LOW is scoped opened over low/.
-    // Shared template build is once per machine temp; attach is ~ms. opened
-    // streams discovery without persisting auto entries on the read path, so
-    // the second floor does not need resetSodaState or a destructive trim.
-    const harness = ChildCliHarness.create();
+    // Seeded harness template (git seed + sd init + bundle copy) plus junctioned
+    // tiered untracked fixture. HIGH is unscoped opened over low+extra; LOW is
+    // scoped opened over low/. Templates are warmed by prepare-tests.
+    const harness = ChildCliHarness.createSeeded();
     try {
-      harness.buildBundle();
-      fs.writeFileSync(path.join(harness.worktreeRoot, "seed.txt"), "seed\n", "utf8");
-      harness.seedCommit(["seed.txt"], "seed");
-      harness.adopt();
       const { lowRel } = harness.attachUntrackedTieredFixture(LOW_MARK, HIGH_MARK);
 
       const highFloor = await minPassingHeapFloor(harness, HIGH_MARK);

@@ -67,13 +67,64 @@ export class ChildCliHarness {
     return harness;
   }
 
+  /**
+   * Materialize a harness from the cached seeded worktree/home templates
+   * (git seed commit + sd init already done) plus a copy of dist/bundle.
+   * Measured setup ~0.3s vs ~1.3s for create+buildBundle+seedCommit+adopt.
+   */
+  static createSeeded(repoRoot = resolveRepoRoot()): ChildCliHarness {
+    const harness = new ChildCliHarness(repoRoot);
+    harness.createFromSeededTemplate();
+    return harness;
+  }
+
   create(): this {
+    this.allocateTempRoots();
+    fs.writeFileSync(path.join(this.home, ".gitconfig-empty"), "", "utf8");
+    this.applyFixtureEnv();
+    execFileSync("git", ["init", "-q"], {
+      cwd: this.worktreeRoot,
+      env: this.env,
+      stdio: "pipe",
+      encoding: "utf8",
+    });
+    fs.appendFileSync(
+      path.join(this.worktreeRoot, ".git", "config"),
+      "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n" +
+        '[user]\n\temail = "fixture@soda.test"\n\tname = "soda fixture"\n',
+      "utf8",
+    );
+    return this;
+  }
+
+  createFromSeededTemplate(): this {
+    const templates = ensureSeededChildCliTemplates(this.repoRoot);
+    this.allocateTempRoots();
+    fs.cpSync(templates.worktree, this.worktreeRoot, { recursive: true });
+    fs.cpSync(templates.home, this.home, { recursive: true });
+    this.applyFixtureEnv();
+    this.buildBundle();
+    // meta.json records the template build path; rewrite to this worktree so
+    // doctor/path-sensitive callers see the live root. opened tolerates stale
+    // repoPath, but keeping it honest is cheap.
+    const metaPath = path.join(this.worktreeRoot, ".sd", "meta.json");
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { repoPath?: string };
+      meta.repoPath = this.worktreeRoot;
+      fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+    }
+    return this;
+  }
+
+  private allocateTempRoots(): void {
     this.worktreeRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-child-worktree-")));
     this.home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-child-home-")));
     const distRoot = path.join(this.repoRoot, "dist");
     fs.mkdirSync(distRoot, { recursive: true });
     this.bundleDir = fs.realpathSync(fs.mkdtempSync(path.join(distRoot, "child-bundle-")));
-    fs.writeFileSync(path.join(this.home, ".gitconfig-empty"), "", "utf8");
+  }
+
+  private applyFixtureEnv(): void {
     this.env = {
       ...process.env,
       HOME: this.home,
@@ -89,19 +140,6 @@ export class ChildCliHarness {
       GIT_COMMITTER_DATE: "2024-01-02T03:04:05+00:00",
     };
     delete this.env.NODE_OPTIONS;
-    execFileSync("git", ["init", "-q"], {
-      cwd: this.worktreeRoot,
-      env: this.env,
-      stdio: "pipe",
-      encoding: "utf8",
-    });
-    fs.appendFileSync(
-      path.join(this.worktreeRoot, ".git", "config"),
-      "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n" +
-        '[user]\n\temail = "fixture@soda.test"\n\tname = "soda fixture"\n',
-      "utf8",
-    );
-    return this;
   }
 
   buildBundle(): void {
@@ -307,6 +345,56 @@ export class ChildCliHarness {
  * race on the same marker path; the winner's tree is reused. Measured attach
  * path is a junction/symlink, not a copy (~4ms vs ~10s write of 10k files).
  */
+/**
+ * Build-once seeded worktree + home for ChildCliHarness.createSeeded.
+ * Worktree has seed.txt committed and `sd init` already applied; home has the
+ * matching isolated fixture env files. prepare-tests warms this pair.
+ */
+export function ensureSeededChildCliTemplates(repoRoot: string): {
+  worktree: string;
+  home: string;
+} {
+  const dir = path.join(repoRoot, "test-results", "fixtures", "childcli-seeded-v1");
+  const worktree = path.join(dir, "worktree");
+  const home = path.join(dir, "home");
+  const marker = path.join(dir, ".complete");
+  if (fs.existsSync(marker) && fs.existsSync(path.join(worktree, "seed.txt")) && fs.existsSync(path.join(worktree, ".sd"))) {
+    return { worktree, home };
+  }
+  const staging = `${dir}.building-${process.pid}-${Date.now()}`;
+  fs.rmSync(staging, { recursive: true, force: true });
+  const builder = new ChildCliHarness(repoRoot);
+  try {
+    builder.create();
+    builder.buildBundle();
+    fs.writeFileSync(path.join(builder.worktreeRoot, "seed.txt"), "seed\n", "utf8");
+    builder.seedCommit(["seed.txt"], "seed");
+    builder.adopt();
+    fs.mkdirSync(staging, { recursive: true });
+    fs.cpSync(builder.worktreeRoot, path.join(staging, "worktree"), { recursive: true });
+    fs.cpSync(builder.home, path.join(staging, "home"), { recursive: true });
+    fs.writeFileSync(path.join(staging, ".complete"), "seeded\n", "utf8");
+  } finally {
+    // Sync cleanup: this helper is called from prepare-tests and createSeeded.
+    for (const root of [builder.worktreeRoot, builder.home, builder.bundleDir]) {
+      if (root) {
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+      }
+    }
+  }
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    fs.renameSync(staging, dir);
+  } catch {
+    fs.rmSync(staging, { recursive: true, force: true });
+    if (!fs.existsSync(marker)) {
+      throw new Error(`failed to publish seeded child-cli templates at ${dir}`);
+    }
+  }
+  return { worktree, home };
+}
+
 export function ensureTieredUntrackedTemplate(
   repoRoot: string,
   lowCount: number = OPENED_FLATCOST_LOW_MARK,

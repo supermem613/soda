@@ -130,17 +130,21 @@ export async function prepareCompiledTests(root = process.cwd(), { log } = {}) {
       throw new Error("compiled test tree is missing test/run.mjs");
     }
 
-    // Warm the opened-streaming-flatcost tiered fixture once so the test can
-    // junction it in milliseconds instead of writing 10k files per run.
+    // Warm opened-streaming-flatcost fixtures once: tiered untracked tree and
+    // seeded worktree/home templates so the test only pays junction + copy.
     const childCliPath = path.join(outDir, "test", "component", "childCli.js");
-    const { ensureTieredUntrackedTemplate } = await import(pathToFileURL(childCliPath).href);
+    const { ensureTieredUntrackedTemplate, ensureSeededChildCliTemplates } = await import(
+      pathToFileURL(childCliPath).href,
+    );
     const fixtureRoot = ensureTieredUntrackedTemplate(root);
+    const seeded = ensureSeededChildCliTemplates(root);
     const result = {
       ok: true,
       outDir: repoRelative(outDir),
       preparedFiles,
       skipped: [...skipped].sort(),
       openedFlatcostFixture: repoRelative(fixtureRoot),
+      seededChildCliWorktree: repoRelative(seeded.worktree),
     };
     log?.(JSON.stringify(result));
     return result;
