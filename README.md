@@ -360,7 +360,7 @@ flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 | `sd pack [<cl>] -o <out.dpk>` | Build a portable `.dpk` archive of a pending or submitted CL. `sd pack -p <diff.json> -o <out.dpk>` packs captured diff JSON; `sd pack -i <file.dpk>` and `--verify <file.dpk>` inspect or validate an archive. |
 | `sd apply [-f] [-c <cl>] <file.dpk>` | Applies a `.dpk` into a pending CL (new by default, named via `-c`). |
 | `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <id>` / `sd shelf delete <id>` | Moves a pending CL into a `.dpk` in the `.sd/` workspace (never touches git stash) and prints an immutable shelf id (`s-…`); `save` is a one-way transform that drains the change and restores the working tree to have-rev. `list` shows each shelf's id, source change, and file count; `show`/`delete` address a shelf by its id, with the source change name kept only as metadata. |
-| `sd shelf restore <id> [-c <target>] [--keep]` | Restores a shelf by id into the workspace and pops it (one-way, like `git stash pop`); pass `--keep` to apply the shelf without consuming it (like `git stash apply`). |
+| `sd shelf restore <id> [-c <target>] [--keep] [-n] [-d <text>] [-f]` | Restores a shelf by id into the workspace and pops it (one-way, like `git stash pop`). 3-way merges shelved WIP onto current HEAD so sync-then-restore does not overwrite the new base with whole shelved files; pass `--keep` to apply without consuming (like `git stash apply`); `-n`/`-d` preview the plan; `-f` forces whole-file shelved WIP. |
 
 The DPK format is validated against 5598 real archives (100% parse rate,
 edit/add/delete actions interop end-to-end). See
