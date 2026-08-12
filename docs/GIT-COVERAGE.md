@@ -38,7 +38,7 @@ Where the semantics differ from the git command, the row is marked 🟡 and the
 gap is spelled out.
 
 Output is JSON only — there is no human or tagged format. The single exception
-is `sd help` / `--help` usage text.
+is `sd help` / `-h` usage text.
 
 ---
 
@@ -212,7 +212,7 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git reset --hard` | `git reset --hard` | 🔁 raw git. Destructive ref/worktree rewrites are left to git on purpose. |
 | unpushed history collapse (tip tree kept) | `sd stream -c` | ✨ soda-native. Collapses `base..HEAD` onto one commit with the current tip tree, writes a recovery ref, and reports oversized blobs in the ahead range. Opt-in with required `-d`; not a path-preserving filter-repo. |
 | `git stash` | `sd shelf save <cl>` | ✅ One-way transform: archives the changelist's files into a shelf, then restores the working tree to have-rev and drains the pending CL, so the workspace is left clean like `git stash`. Prints an immutable shelf id (`s-…`) to address the shelf later. |
-| `git stash pop` | `sd shelf restore <id> [-c <target>]` | ✅ Restores the shelf by id and pops it (the shelf is consumed once the content is safely reopened), matching `git stash pop`. Pass `--keep` to apply without consuming, matching `git stash apply`. |
+| `git stash pop` | `sd shelf restore <id> [-c <target>]` | ✅ Restores the shelf by id and pops it (the shelf is consumed once the content is safely reopened), matching `git stash pop`. Pass `-k` to apply without consuming, matching `git stash apply`. |
 | `git clean -fdx` | `sd clean -x` | ✅ Removes untracked and ignored files; a recovery `.dpk` is written first and `sd clean -n` previews. Plain `sd clean` skips ignored files. |
 | Checkpoint / rewind a work step | `sd pack` / `sd apply` | ✨ soda-native. A `.dpk` snapshots a changelist outside the branch, so rewinding never rewrites git history. See [`AGENTIC.md`](./AGENTIC.md) and [`PACK-FORMAT.md`](./PACK-FORMAT.md). |
 

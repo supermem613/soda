@@ -143,7 +143,7 @@ elapsed-time, RSS, and truncation fields. It is not part of `npm test`.
 - `sd history` — stream-first history view.
 - `sd journal` — inspect the local journal and query events.
 - `sd undo <event-id>` / `sd redo <event-id>` — replay snapshot-backed recovery
-  by exact event ID. Both take `--dry-run` to preview without restoring.
+  by exact event ID. Both take `-n` to preview without restoring.
 
 ### Undoing across a dirtied workspace
 

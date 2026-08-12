@@ -170,7 +170,7 @@ export async function buildDiffResultSet(
     const toRef = cmdOpts.to ?? "HEAD";
     const toSha = pal.history.revParse(toRef, ctx.repoRoot);
     if (!toSha) {
-      throw new SodaError({ sdMessage: `soda: --to revision ${toRef} is unknown.` });
+      throw new SodaError({ sdMessage: `soda: -t revision ${toRef} is unknown.` });
     }
     const diffTargets = await buildRevRangeDiffTargets(ctx, fromSha, toSha);
     const selected = selectRangeTargetsByPathspec(diffTargets, files, ctx);
