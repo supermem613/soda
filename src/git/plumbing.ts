@@ -5,7 +5,7 @@ import { fs } from "../platform/hostFs.js";
 import { requireGitBackend, runGitRaw, runGitRawAsync, runGitStreamAsync } from "../platform/proc.js";
 import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
-import { readHeadDirect, resolveRefViaFs } from "./head.js";
+import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
 
 /**
  * Thin wrapper around `git` plumbing. We avoid simple-git for these hot calls
@@ -1133,13 +1133,29 @@ export function remoteRefTip(remote: string, ref: string, cwd: string): string |
  * SHA of the first commit on the current branch (root commit). Used as a
  * stable identity for path-move detection.
  */
+// Root commit is immutable for a process lifetime unless history is rewritten.
+// status/doctor/reconcile each ask once; memo by main gitdir collapses those.
+const firstCommitMemo = new Map<string, string | null>();
+
 export function firstCommit(cwd: string): string | null {
+  let key: string;
+  try {
+    key = mainGitDir(cwd);
+  } catch {
+    key = cwd;
+  }
+  if (firstCommitMemo.has(key)) {
+    return firstCommitMemo.get(key) ?? null;
+  }
   const r = git(["rev-list", "--max-parents=0", "HEAD"], { cwd });
   if (r.status !== 0) {
+    firstCommitMemo.set(key, null);
     return null;
   }
   const lines = r.stdout.trim().split(/\r?\n/).filter(Boolean);
-  return lines[lines.length - 1] ?? null;
+  const sha = lines[lines.length - 1] ?? null;
+  firstCommitMemo.set(key, sha);
+  return sha;
 }
 
 export function originUrl(cwd: string): string | null {

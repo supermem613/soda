@@ -1,15 +1,15 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-08-11",
-  "laneSpawns": 403,
+  "laneSpawns": 396,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-      "spawns": 28,
-      "pin": "real sh.exe post-checkout process run-once and nonzero-as-warning; plain seed; revParse HEAD/refs via fs"
+      "spawns": 27,
+      "pin": "real sh.exe post-checkout process run-once and nonzero-as-warning; plain seed; revParse+firstCommit memo"
     },
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-      "spawns": 29,
-      "pin": "real sh.exe post-merge process arms on pull/merge; plain bare+upstream seed; revParse HEAD/refs via fs"
+      "spawns": 28,
+      "pin": "real sh.exe post-merge process arms on pull/merge; plain bare+upstream seed; revParse+firstCommit memo"
     },
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
       "spawns": 34,
@@ -20,8 +20,8 @@
       "pin": "finish cleanliness vs real clean/smudge and real blob OID; revParse HEAD/refs via fs"
     },
     "test/contracts/doctor/phantom-dirty-repair.test.ts": {
-      "spawns": 19,
-      "pin": "doctor report then fix real autocrlf phantom on autocrlf-phantom seed"
+      "spawns": 17,
+      "pin": "doctor report then fix real autocrlf phantom; firstCommit memo across report+fix"
     },
     "test/contracts/materialize/pack-facet-form.test.ts": {
       "spawns": 23,
@@ -112,12 +112,12 @@
       "pin": "real hash-object batch must not block event loop; process boundary"
     },
     "test/contracts/case-fold/case-collision.test.ts": {
-      "spawns": 47,
-      "pin": "case-fold FS collision: status+doctor+revert; case-collision seed; headSha+revParse via fs"
+      "spawns": 45,
+      "pin": "case-fold FS collision: status+doctor+revert; case-collision seed; headSha+revParse+firstCommit memo"
     },
     "test/contracts/git/lifecycle-hook-capture-managed.test.ts": {
-      "spawns": 7,
-      "pin": "real hook file capture of guard+lifecycle bodies and managed dispatcher set on one plain-seed fixture"
+      "spawns": 6,
+      "pin": "real hook file capture of guard+lifecycle bodies; plain-seed; firstCommit memo"
     },
     "test/contracts/git/real-sd-repo-plain-seed.test.ts": {
       "spawns": 0,
