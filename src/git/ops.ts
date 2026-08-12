@@ -21,6 +21,7 @@ import {
 } from "./plumbing.js";
 import { mainGitDir } from "./head.js";
 import { readLoose } from "./objectdb.js";
+import { requireGitBackend } from "../platform/proc.js";
 
 import { fs } from "../platform/hostFs.js";
 
@@ -218,6 +219,9 @@ export function worktreeListPorcelain(cwd: string): GitResult {
  * the git path. Doctor only needs the `worktree <abs>` lines.
  */
 function worktreeListPorcelainViaFs(cwd: string): GitResult | null {
+  if (requireGitBackend().hasRepo?.(cwd) === true) {
+    return null;
+  }
   try {
     const gitDir = mainGitDir(cwd);
     // Main worktree path is parent of the common git dir (not cwd when linked).
@@ -409,27 +413,30 @@ export function objectSizes(oids: readonly string[], cwd: string): Map<string, n
     seen.add(oid);
     unique.push(oid);
   }
-  try {
-    const gitDir = mainGitDir(cwd);
-    let allLoose = true;
-    for (const oid of unique) {
-      if (!/^[0-9a-f]{40,64}$/i.test(oid)) {
-        allLoose = false;
-        break;
+  // MemoryPal owns object bytes; never probe the host loose store for those repos.
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const gitDir = mainGitDir(cwd);
+      let allLoose = true;
+      for (const oid of unique) {
+        if (!/^[0-9a-f]{40,64}$/i.test(oid)) {
+          allLoose = false;
+          break;
+        }
+        const obj = readLoose(gitDir, oid.toLowerCase());
+        if (!obj) {
+          allLoose = false;
+          break;
+        }
+        out.set(oid, obj.body.length);
       }
-      const obj = readLoose(gitDir, oid.toLowerCase());
-      if (!obj) {
-        allLoose = false;
-        break;
+      if (allLoose) {
+        return out;
       }
-      out.set(oid, obj.body.length);
+      out.clear();
+    } catch {
+      out.clear();
     }
-    if (allLoose) {
-      return out;
-    }
-    out.clear();
-  } catch {
-    out.clear();
   }
   const stdin = `${unique.join("\n")}\n`;
   const r = git(["cat-file", "--batch-check"], { cwd, stdin });
@@ -533,10 +540,13 @@ export function mergeBase(a: string, b: string, cwd: string): GitResult {
   if (hit) {
     return hit;
   }
-  const viaFs = mergeBaseViaLoose(a, b, gd);
-  if (viaFs) {
-    mergeBaseMemo.set(key, viaFs);
-    return viaFs;
+  // MemoryPal owns the object graph; never walk host loose objects for it.
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    const viaFs = mergeBaseViaLoose(a, b, gd);
+    if (viaFs) {
+      mergeBaseMemo.set(key, viaFs);
+      return viaFs;
+    }
   }
   const result = git(["merge-base", a, b], { cwd });
   mergeBaseMemo.set(key, result);
@@ -754,6 +764,9 @@ function showBlobBufViaLoose(
   spec: string,
   cwd: string,
 ): { status: number; stdout: Buffer; stderr: string } | null {
+  if (requireGitBackend().hasRepo?.(cwd) === true) {
+    return null;
+  }
   try {
     const gitDir = mainGitDir(cwd);
     if (/^[0-9a-f]{40,64}$/i.test(spec)) {

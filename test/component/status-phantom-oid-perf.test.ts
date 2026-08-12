@@ -24,7 +24,7 @@ describe("status phantom OID classification", { timeout: 900_000 }, () => {
     harness = undefined;
   });
 
-  it("uses one read-only hash-object batch and no full diff for ordinary edits", async () => {
+  it("classifies ordinary edits without full diff or hash-object git spawns", async () => {
     const result = await harness!.runStatus({
       heapMb: 256,
       args: ["-s", "-z"],
@@ -64,8 +64,8 @@ describe("status phantom OID classification", { timeout: 900_000 }, () => {
       false,
       "eligible ordinary edits must not use the full git:diff oracle",
     );
+    // Phantom OID classification hashes worktree bytes in-process (no git:hash-object).
     const hashPhases = report.phases.filter((phase) => phase.name === "git:hash-object");
-    assert.equal(hashPhases.length, 1, "expected one batched git:hash-object phase");
-    assert.deepEqual(hashPhases[0]?.payload?.argv, ["hash-object", "--stdin-paths"]);
+    assert.equal(hashPhases.length, 0, "expected no git:hash-object phase on the FS path");
   });
 });

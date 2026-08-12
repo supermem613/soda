@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fs } from "../platform/hostFs.js";
-import { runGitRaw } from "../platform/proc.js";
+import { requireGitBackend, runGitRaw } from "../platform/proc.js";
 import { resolveGitDir } from "./head.js";
 
 // Per-process, per-repo snapshot of local git config. soda reads
@@ -107,7 +107,10 @@ function loadSnapshot(repoRoot: string): Map<string, string> {
   if (existing) {
     return existing;
   }
-  const fromFs = loadLocalFromFs(repoRoot);
+  // MemoryPal owns config in-process; host `.git/config` is empty/stale and
+  // would hide remote.origin.url so pull/sync short-circuit to up-to-date.
+  const fromFs =
+    requireGitBackend().hasRepo?.(repoRoot) === true ? null : loadLocalFromFs(repoRoot);
   const snap = fromFs ?? loadLocalFromGit(repoRoot);
   snapshots.set(repoRoot, snap);
   return snap;
@@ -208,7 +211,9 @@ function loadBootstrapSnapshot(repoRoot: string): Map<string, { value: string; o
   if (existing) {
     return existing;
   }
-  if (higherGitConfigScopesNullified()) {
+  // Host-local FS only when higher scopes are null and the backend does not own
+  // config (MemoryPal writes soda.client / user.* in-process, not on disk).
+  if (higherGitConfigScopesNullified() && requireGitBackend().hasRepo?.(repoRoot) !== true) {
     const fromLocal = loadBootstrapFromLocalFs(repoRoot);
     if (fromLocal) {
       bootstrapSnapshots.set(repoRoot, fromLocal);
