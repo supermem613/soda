@@ -25,7 +25,9 @@ describe("descendant Git accounting", () => {
     const reportDir = await mkdtemp(path.join(tmpdir(), "soda-descendant-accounting-"));
     const reportPath = path.join(reportDir, "runner-report.json");
     const root = repositoryRoot();
-    const vdiffRel = "test/contracts/vdiff/vdiff-nonblocking-subprocess.test";
+    // init-non-empty is the remaining contract-lane file with child-sd git while
+    // parent stays at 0 (vdiff workers no longer spawn git under the FS cuts).
+    const targetRel = "test/contracts/git/init-non-empty-dir-contract.test";
     // Nest the same runner mode as the outer suite. A leftover compiled tree must
     // not force precompiled when the public path is source+tsx.
     const compiledRunner = path.join(root, "test-results", "compiled", "test", "run.mjs");
@@ -40,7 +42,7 @@ describe("descendant Git accounting", () => {
         "1",
         "--report",
         reportPath,
-        `${vdiffRel}.js`,
+        `${targetRel}.js`,
       ]
       : [
         path.join(root, "test", "run.mjs"),
@@ -50,7 +52,7 @@ describe("descendant Git accounting", () => {
         "1",
         "--report",
         reportPath,
-        `${vdiffRel}.ts`,
+        `${targetRel}.ts`,
       ];
 
     try {
@@ -64,17 +66,16 @@ describe("descendant Git accounting", () => {
           descendantGitSpawns?: number;
         }>;
       };
-      const vdiffContract = report.files?.find((entry) =>
-        endsWithContract(entry.file, vdiffRel),
+      const targetContract = report.files?.find((entry) =>
+        endsWithContract(entry.file, targetRel),
       );
-      assert.ok(vdiffContract, "nested contract report should include the vdiff contract");
-      const parentSpawns = Number(vdiffContract.gitSpawns);
-      const descendantSpawns = Number(vdiffContract.descendantGitSpawns);
-      // Plain-seed vdiff owns zero in-process git; child sd still spawns git.
-      assert.equal(parentSpawns, 0, "vdiff plain-seed fixture owns zero parent git spawns");
+      assert.ok(targetContract, "nested contract report should include the init-non-empty contract");
+      const parentSpawns = Number(targetContract.gitSpawns);
+      const descendantSpawns = Number(targetContract.descendantGitSpawns);
+      assert.equal(parentSpawns, 0, "init-non-empty fixture owns zero parent git spawns");
       assert.ok(
         descendantSpawns > 0,
-        "vdiff should report descendant git spawns from child sd",
+        "init-non-empty should report descendant git spawns from child sd",
       );
       // Parent counter is in-process instrumentation; descendant is the child
       // git trace. They must stay separate ledgers (not double-count).

@@ -1,7 +1,7 @@
 import type { SdGlobalOpts } from "../domain/types.js";
 import { structured } from "../domain/StructuredResult.js";
 import { SodaError } from "../errors.js";
-import { localConfigValue, noteLocalConfigWrite, resetLocalConfigCache } from "../git/configCache.js";
+import { localConfigValue, noteLocalConfigWrite, resetLocalConfigCache, writeLocalConfigValue } from "../git/configCache.js";
 import { inspectGitInterlock, installGitInterlock } from "../git/interlock.js";
 import { readGitInterlockProvenance } from "../git/interlockMeta.js";
 import { runGitRaw } from "../platform/proc.js";
@@ -42,11 +42,13 @@ export function registerHooksIntegrate(globals: SdGlobalOpts) {
         const provenance = readGitInterlockProvenance({ repoRoot, workspaceDir });
         const priorHooksPath = toNormalizedHooksPath(provenance?.priorHooksPath ?? null);
         if (priorHooksPath) {
-          const result = runGitRaw(["config", "core.hooksPath", priorHooksPath], { cwd: repoRoot });
-          if (result.status !== 0) {
-            throw new SodaError({ sdMessage: `sd hooks: could not restore core.hooksPath to '${priorHooksPath}': ${result.stderr.trim() || result.stdout.toString("utf8").trim()}` });
+          if (!writeLocalConfigValue(repoRoot, "core.hooksPath", priorHooksPath)) {
+            const result = runGitRaw(["config", "core.hooksPath", priorHooksPath], { cwd: repoRoot });
+            if (result.status !== 0) {
+              throw new SodaError({ sdMessage: `sd hooks: could not restore core.hooksPath to '${priorHooksPath}': ${result.stderr.trim() || result.stdout.toString("utf8").trim()}` });
+            }
+            noteLocalConfigWrite(repoRoot, "core.hooksPath", priorHooksPath);
           }
-          noteLocalConfigWrite(repoRoot, "core.hooksPath", priorHooksPath);
         }
         resetLocalConfigCache();
         const inspection = inspectGitInterlock(repoRoot);
