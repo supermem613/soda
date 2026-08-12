@@ -217,7 +217,7 @@ describe("shelf restore / three-way guard", () => {
 });
 
 describe("shelf restore / HEAD advanced past basis", () => {
-  it("handles shelf restore when HEAD advanced past the shelf basis", async () => {
+  it("records an edit/edit conflict when HEAD and the shelf both changed the same lines", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       const src = await r.newCl("head-src");
@@ -225,15 +225,23 @@ describe("shelf restore / HEAD advanced past basis", () => {
       await r.runSd(["shelf", "save", src]);
       await r.runSd(["revert", "a.txt"]);
       r.runGit(["checkout", "--", "a.txt"]);
-      // Advance HEAD externally.
+      // Advance HEAD externally with an overlapping edit.
       r.writeFile("a.txt", "head-advanced\n");
       r.runGit(["add", "a.txt"]);
       r.runGit(["commit", "-qm", "advance head"]);
-      // Workspace pristine at NEW have. Pristine-guard should allow.
+      // Workspace pristine at NEW have. Pristine-guard should allow; merge must
+      // not silently overwrite HEAD with the shelved whole file.
       const dst = await r.newCl("head-dst");
       const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
       assert.equal(u.status, 0, `shelf restore after HEAD-advance refused: ${u.stderr}`);
-      assert.equal(r.readFile("a.txt"), "shelved\n");
+      const body = r.readFile("a.txt");
+      assert.match(
+        body,
+        /^(<<<<<<<|=======|>>>>>>>)/m,
+        `overlapping HEAD advance must leave conflict markers, got: ${JSON.stringify(body)}`,
+      );
+      assert.match(body, /shelved/);
+      assert.match(body, /head-advanced/);
     } finally {
       r.destroy();
     }

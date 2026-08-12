@@ -90,6 +90,8 @@ export interface ShelfFile {
   type: string;
   /** Working-tree bytes captured at shelve time. Null for a delete record. */
   content: Buffer | null;
+  /** Original bytes captured at shelve time. Null for an add or missing facet. */
+  orig: Buffer | null;
 }
 
 export interface ShelfView {
@@ -126,6 +128,7 @@ export async function readShelf(workspaceDir: string, id: string): Promise<Shelf
     action: toOpenAction(r),
     type: r.type,
     content: r.action === "delete" ? null : changedFacet(r, entries),
+    orig: r.action === "add" ? null : origFacet(r, entries),
   }));
   return { description: decoded.meta.description, files, provenance: decoded.meta.provenance ?? {} };
 }
@@ -141,6 +144,11 @@ export async function summarizeShelf(workspaceDir: string, id: string): Promise<
 function changedFacet(r: PackRecord, entries: Map<string, Buffer>): Buffer | null {
   const names = facetNames(facetStem(r.seqno, r.depotSpec, r.baseRev));
   return entries.get(names.changed) ?? null;
+}
+
+function origFacet(r: PackRecord, entries: Map<string, Buffer>): Buffer | null {
+  const names = facetNames(facetStem(r.seqno, r.depotSpec, r.baseRev));
+  return entries.get(names.orig) ?? null;
 }
 
 function toOpenAction(r: PackRecord): OpenAction {
