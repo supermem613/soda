@@ -4,10 +4,17 @@ import { preprocessArgv } from "../../src/grammar/preprocess.js";
 import { SodaError } from "../../src/errors.js";
 
 /**
- * Frozen matrix v5 contracts for the public argv surface.
+ * Frozen matrix v5 contracts for the public argv surface, plus the unique
+ * preprocess edges formerly duplicated in preprocess.test.ts.
  * Source of truth: session flag-matrix-proposal.md (FROZEN).
  */
 describe("cli flag contract v5 (preprocess)", () => {
+  it("passes the command through with no format globals (soda is JSON-only)", () => {
+    const { globals, remaining } = preprocessArgv(["status"]);
+    assert.deepEqual(remaining, ["status"]);
+    assert.equal("outputFormat" in globals, false, "there is no output format to select");
+  });
+
   it("enables perf via -z", () => {
     const { globals, remaining } = preprocessArgv(["-z", "status"]);
     assert.equal(globals.perfEnabled, true);
@@ -38,6 +45,18 @@ describe("cli flag contract v5 (preprocess)", () => {
     );
   });
 
+  it("rejects public --name tokens with EFLAG", () => {
+    assert.throws(
+      () => preprocessArgv(["--text", "status"]),
+      (err: unknown) => {
+        assert.ok(err instanceof SodaError);
+        assert.equal(err.code, "EFLAG");
+        assert.match(err.sdMessage, /--text/);
+        return true;
+      },
+    );
+  });
+
   it("rejects multi-character single-dash flags (single-letter only)", () => {
     assert.throws(
       () => preprocessArgv(["status", "-summary"]),
@@ -50,9 +69,21 @@ describe("cli flag contract v5 (preprocess)", () => {
     );
   });
 
-  it("keeps bare -- end-of-options", () => {
-    const { remaining } = preprocessArgv(["diff", "--", "--weird"]);
-    assert.deepEqual(remaining, ["diff", "--", "--weird"]);
+  it("rejects multi-character single-dash flags with EFLAG", () => {
+    assert.throws(
+      () => preprocessArgv(["-ztag", "opened"]),
+      (err: unknown) => {
+        assert.ok(err instanceof SodaError);
+        assert.equal(err.code, "EFLAG");
+        assert.match(err.sdMessage, /-ztag/);
+        return true;
+      },
+    );
+  });
+
+  it("keeps bare -- end-of-options and stops flag inspection", () => {
+    const { remaining } = preprocessArgv(["diff", "--", "--weird", "-summary"]);
+    assert.deepEqual(remaining, ["diff", "--", "--weird", "-summary"]);
   });
 
   it("does not consume removed ceremony globals -u -P -M", () => {
@@ -80,6 +111,18 @@ describe("cli flag contract v5 (preprocess)", () => {
     const { globals, remaining } = preprocessArgv(["-Z", "status"]);
     assert.equal(globals.verbose, true);
     assert.deepEqual(remaining, ["status"]);
+  });
+
+  it("does NOT strip -d (command-local text family)", () => {
+    const { globals, remaining } = preprocessArgv(["change", "-d", "wip"]);
+    assert.equal(globals.workingDir, undefined);
+    assert.deepEqual(remaining, ["change", "-d", "wip"]);
+  });
+
+  it("does NOT eat the token after -p (command-local)", () => {
+    const { globals, remaining } = preprocessArgv(["opened", "-p", "-c", "1234.1"]);
+    assert.equal(globals.port, undefined, "globals.port must not be set");
+    assert.deepEqual(remaining, ["opened", "-p", "-c", "1234.1"]);
   });
 
   it("passes internal worker markers starting with --__", () => {

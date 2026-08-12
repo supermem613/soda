@@ -282,44 +282,7 @@ describe("undo/redo operation history", () => {
     }
   });
 
-  it("read-only commands preserve redo history", async () => {
-    const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
-    try {
-      await repo.open("edit", ["a.txt"], { content: "pending\n" });
-      const submitted = await repo.runSd(["submit", "-d", "edit a"]);
-      assert.equal(submitted.status, 0, submitted.stderr || submitted.stdout);
-
-      const undoEventId = latestUndoEventId(repo);
-      const undo = await repo.runSd(["undo", undoEventId]);
-      assert.equal(undo.status, 0, undo.stderr || undo.stdout);
-
-      const readCommands = [
-        { args: ["opened"], expectedStatus: 0 },
-        { args: ["status"], expectedStatus: 0 },
-        { args: ["schema"], expectedStatus: 0 },
-        { args: ["doctor"], expectedStatus: 0 },
-        { args: ["files", "a.txt"], expectedStatus: 0 },
-        { args: ["print", "a.txt"], expectedStatus: 0 },
-        { args: ["history"], expectedStatus: 0 },
-      ] as const;
-
-      for (const { args, expectedStatus } of readCommands) {
-        const result = await repo.runSd([...args]);
-        assert.equal(result.status, expectedStatus, `${args.join(" ")} failed: ${result.stderr || result.stdout}`);
-      }
-
-      const redoEventId = latestRedoEventId(repo);
-      const redo = await repo.runSd(["redo", redoEventId]);
-      assert.equal(redo.status, 0, redo.stderr || redo.stdout);
-      const redoEnvelope = parseEnvelope<{ command: string; eventId: string; dryRun?: boolean }>(redo.stdout);
-      assert.equal(redoEnvelope.command, "redo");
-      assert.equal(redoEnvelope.data.command, "submit");
-      assert.equal(redoEnvelope.data.eventId, redoEventId);
-      assert.equal(redoEnvelope.data.dryRun, false);
-    } finally {
-      repo.destroy();
-    }
-  });
+  // Read-only redo preservation lives in undo-redo-read-commands.test.ts (broader matrix).
 
   // Undo no longer refuses when the workspace has moved on. It sets the newer
   // state aside and redo brings it back, so the pair is a round trip rather than
