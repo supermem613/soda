@@ -27,11 +27,22 @@ const GITATTRIBUTES_DRIVERS_SEED_FIXTURE = path.resolve(
   process.cwd(),
   "test/fixtures/gitattributes-drivers-seed",
 );
+const HOOK_ADVANCE_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/hook-advance-seed",
+);
+const HOOK_ADVANCE_SEED_DOT_GIT = path.join(HOOK_ADVANCE_SEED_FIXTURE, "dot-git");
 
 export interface FinishBlobSeedMeta {
   parent: string;
   tipCommit: string;
   tipBlob: string;
+}
+
+export interface HookAdvanceSeedMeta {
+  plainHead: string;
+  advance1: string;
+  advance2: string;
 }
 
 function materializeCheckedInSeed(repoRoot: string, fixtureRoot: string): void {
@@ -110,22 +121,18 @@ export function materializeGitattributesDriversSeed(repoRoot: string): void {
   materializeCheckedInSeed(repoRoot, GITATTRIBUTES_DRIVERS_SEED_FIXTURE);
 }
 
-/**
- * Zero-git bare remote at the plain-seed tip (main = plain HEAD).
- * Callers still need git only for later advances that create new commits.
- */
-export function materializePlainBare(remoteDir: string): void {
+function writeBareSkeleton(remoteDir: string, objectsFrom: string, mainSha: string): void {
   fs.mkdirSync(remoteDir, { recursive: true });
   for (const name of fs.readdirSync(remoteDir)) {
     fs.rmSync(path.join(remoteDir, name), { recursive: true, force: true });
   }
-  fs.cpSync(path.join(PLAIN_SEED_DOT_GIT, "objects"), path.join(remoteDir, "objects"), {
+  fs.cpSync(path.join(objectsFrom, "objects"), path.join(remoteDir, "objects"), {
     recursive: true,
   });
   fs.mkdirSync(path.join(remoteDir, "refs", "heads"), { recursive: true });
   fs.mkdirSync(path.join(remoteDir, "info"), { recursive: true });
-  const headSha = fs.readFileSync(path.join(PLAIN_SEED_DOT_GIT, "refs", "heads", "main"), "utf8");
-  fs.writeFileSync(path.join(remoteDir, "refs", "heads", "main"), headSha);
+  const sha = mainSha.endsWith("\n") ? mainSha : `${mainSha}\n`;
+  fs.writeFileSync(path.join(remoteDir, "refs", "heads", "main"), sha);
   fs.writeFileSync(path.join(remoteDir, "HEAD"), "ref: refs/heads/main\n");
   fs.writeFileSync(
     path.join(remoteDir, "config"),
@@ -140,6 +147,34 @@ export function materializePlainBare(remoteDir: string): void {
 	auto = 0
 `,
   );
+}
+
+/**
+ * Zero-git bare remote at the plain-seed tip (main = plain HEAD).
+ * Callers still need git only for later advances that create new commits.
+ */
+export function materializePlainBare(remoteDir: string): void {
+  const headSha = fs.readFileSync(path.join(PLAIN_SEED_DOT_GIT, "refs", "heads", "main"), "utf8");
+  writeBareSkeleton(remoteDir, PLAIN_SEED_DOT_GIT, headSha);
+}
+
+/**
+ * Zero-git bare remote already at the first hook-boundary upstream advance.
+ * Objects include advance2 so a later FS ref move needs no commit/push SETUP.
+ */
+export function materializeHookAdvanceBare(remoteDir: string): HookAdvanceSeedMeta {
+  const meta = JSON.parse(
+    fs.readFileSync(path.join(HOOK_ADVANCE_SEED_FIXTURE, "meta.json"), "utf8"),
+  ) as HookAdvanceSeedMeta;
+  writeBareSkeleton(remoteDir, HOOK_ADVANCE_SEED_DOT_GIT, meta.advance1);
+  return meta;
+}
+
+/** Point a bare remote main ref at a prebuilt OID without spawning git. */
+export function writeBareMainRef(remoteDir: string, sha: string): void {
+  const normalized = sha.trim();
+  fs.mkdirSync(path.join(remoteDir, "refs", "heads"), { recursive: true });
+  fs.writeFileSync(path.join(remoteDir, "refs", "heads", "main"), `${normalized}\n`);
 }
 
 /** Point a non-bare plain seed at a bare origin without spawning git. */

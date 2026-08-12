@@ -11,9 +11,10 @@ import type { JournalEndRecord } from "../../../src/journal/types.js";
 import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import {
-  materializePlainBare,
-  materializePlainUpstream,
+  materializeHookAdvanceBare,
+  writeBareMainRef,
   writeOriginRemote,
+  type HookAdvanceSeedMeta,
 } from "../git/plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
@@ -21,7 +22,7 @@ interface HookBoundaryFixture {
   repo: RealSdRepo;
   scratchRoot: string;
   remoteDir: string;
-  upstreamDir: string;
+  advances: HookAdvanceSeedMeta;
   markerPath: string;
   ownHooksDir: string;
 }
@@ -94,29 +95,16 @@ function buildHookErrorBody(markerPath: string): string {
   return `#!/usr/bin/env sh\nprintf '%s\\n' "$#|$1" >> '${markerPath.replace(/'/g, "'\\''")}'\necho 'hook stderr marker' >&2\nexit 3\n`;
 }
 
-function advanceUpstream(repo: RealSdRepo, upstreamDir: string, contents: string, message: string): void {
-  nodeFs.writeFileSync(path.join(upstreamDir, "README.md"), contents, "utf8");
-  const add = repo.gitIn(upstreamDir, ["add", "README.md"]);
-  assert.equal(add.status, 0, `setup: stage the upstream advance: ${add.stderr || add.stdout}`);
-  const commit = repo.gitIn(upstreamDir, ["commit", "-qm", message]);
-  assert.equal(commit.status, 0, `setup: commit the upstream advance: ${commit.stderr || commit.stdout}`);
-  const push = repo.gitIn(upstreamDir, ["push", "-q", "origin", "main"]);
-  assert.equal(push.status, 0, `setup: push the upstream advance to origin/main: ${push.stderr || push.stdout}`);
-}
-
 async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
   const scratchRoot = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hook-boundary-")));
   const remoteDir = path.join(scratchRoot, "remote.git");
-  const upstreamDir = path.join(scratchRoot, "upstream");
-  // Zero-git seed: plain tip locally, bare remote, and upstream clone twin.
-  // Only advanceUpstream still needs git (new commits + push).
+  // Zero-git seed: plain tip locally; bare origin already at advance1 with
+  // advance2 objects present for a later FS ref move (no add/commit/push).
   const repo = new RealSdRepo({ seed: "plain" });
 
   try {
-    materializePlainBare(remoteDir);
+    const advances = materializeHookAdvanceBare(remoteDir);
     writeOriginRemote(repo.cwd, remoteDir);
-    materializePlainUpstream(upstreamDir, remoteDir);
-    advanceUpstream(repo, upstreamDir, "base\nupstream\n", "advance origin");
 
     // Adopt without runSd so setup does not spend the residual runSd budget.
     // RealSdRepo.runSd still auto-adopts on first call; this only makes the
@@ -140,7 +128,7 @@ async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
     const markerPath = path.join(scratchRoot, "hook-marker.log");
     writeHook(ownHooksDir, "post-merge", buildHookBody(markerPath));
 
-    return { repo, scratchRoot, remoteDir, upstreamDir, markerPath, ownHooksDir };
+    return { repo, scratchRoot, remoteDir, advances, markerPath, ownHooksDir };
   } catch (error) {
     repo.destroy();
     nodeFs.rmSync(scratchRoot, { recursive: true, force: true });
@@ -209,7 +197,7 @@ describe("lifecycle hook boundary", () => {
       // the same kind of fast-forward pull, so it exercises the nonzero-exit
       // policy without a second repository.
       writeHook(fixture.ownHooksDir, "post-merge", buildHookErrorBody(fixture.markerPath));
-      advanceUpstream(fixture.repo, fixture.upstreamDir, "base\nupstream\nsecond\n", "advance origin again");
+      writeBareMainRef(fixture.remoteDir, fixture.advances.advance2);
 
       const failingPull = await fixture.repo.runSd(["pull"]);
       assert.equal(failingPull.status, 0, `setup: sd pull must succeed even when the post-merge hook exits nonzero: ${combineOutput(failingPull)}`);

@@ -1,0 +1,5 @@
+0000000000000000000000000000000000000000 5423b5b1f21f1ecc13be48cb19e819d09efbc899 Contract Card <contract@example.com> 1786457286 -0400	commit (initial): initial
+5423b5b1f21f1ecc13be48cb19e819d09efbc899 f563fbf0c57fc6e43c354ea6170bbaa2439cb067 Soda Fixture <fixture@soda.test> 1786563567 -0400	commit: advance origin
+f563fbf0c57fc6e43c354ea6170bbaa2439cb067 c91c1e7a8d1eb6403b24efbf354efe90a55cfbe3 Soda Fixture <fixture@soda.test> 1786563567 -0400	commit: advance origin again
+c91c1e7a8d1eb6403b24efbf354efe90a55cfbe3 5423b5b1f21f1ecc13be48cb19e819d09efbc899 Soda Fixture <fixture@soda.test> 1786563568 -0400
+5423b5b1f21f1ecc13be48cb19e819d09efbc899 5423b5b1f21f1ecc13be48cb19e819d09efbc899 Soda Fixture <fixture@soda.test> 1786563568 -0400	reset: moving to 5423b5b1f21f1ecc13be48cb19e819d09efbc899
