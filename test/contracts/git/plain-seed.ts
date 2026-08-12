@@ -32,6 +32,8 @@ const HOOK_ADVANCE_SEED_FIXTURE = path.resolve(
   "test/fixtures/hook-advance-seed",
 );
 const HOOK_ADVANCE_SEED_DOT_GIT = path.join(HOOK_ADVANCE_SEED_FIXTURE, "dot-git");
+const PHANTOM_FF_SEED_FIXTURE = path.resolve(process.cwd(), "test/fixtures/phantom-ff-seed");
+const PHANTOM_FF_SEED_DOT_GIT = path.join(PHANTOM_FF_SEED_FIXTURE, "dot-git");
 
 export interface FinishBlobSeedMeta {
   parent: string;
@@ -43,6 +45,12 @@ export interface HookAdvanceSeedMeta {
   plainHead: string;
   advance1: string;
   advance2: string;
+}
+
+export interface PhantomFfSeedMeta {
+  parent: string;
+  advance: string;
+  advanceBlob: string;
 }
 
 function materializeCheckedInSeed(repoRoot: string, fixtureRoot: string): void {
@@ -175,6 +183,18 @@ export function writeBareMainRef(remoteDir: string, sha: string): void {
   const normalized = sha.trim();
   fs.mkdirSync(path.join(remoteDir, "refs", "heads"), { recursive: true });
   fs.writeFileSync(path.join(remoteDir, "refs", "heads", "main"), `${normalized}\n`);
+}
+
+/**
+ * Zero-git bare at the autocrlf-phantom parent tip, with dangling advance objects
+ * (conf.txt a/b/c LF). Call writeBareMainRef(remote, meta.advance) after seed push.
+ */
+export function materializePhantomFfBare(remoteDir: string): PhantomFfSeedMeta {
+  const meta = JSON.parse(
+    fs.readFileSync(path.join(PHANTOM_FF_SEED_FIXTURE, "meta.json"), "utf8"),
+  ) as PhantomFfSeedMeta;
+  writeBareSkeleton(remoteDir, PHANTOM_FF_SEED_DOT_GIT, meta.parent);
+  return meta;
 }
 
 /** Point a non-bare plain seed at a bare origin without spawning git. */
