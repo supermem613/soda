@@ -129,6 +129,9 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Restore a shelf into a pending changelist")
     .option("-c <cl>", "target changelist (default: default)")
     .addOption(createRouteOption("-k", "keep the shelf after restoring instead of consuming it", "keep"))
+    .option("-f", "take shelved WIP whole-file instead of 3-way merging onto current HEAD")
+    .addOption(createRouteOption("-n", "preview the restore merge plan without changing the workspace", "dryRun"))
+    .addOption(createRouteOption("-d <text>", "describe the planned restore actions; requires -n", "explain"))
     .action(lazyAction(async () => {
       const { registerShelfRestore } = await import("../commands/shelfRestore.js");
       return registerShelfRestore(globals) as CommandAction;

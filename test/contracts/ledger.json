@@ -77,7 +77,7 @@
     },
     "test/contracts/runner/descendant-git-probe.test.ts": {
       "spawns": 5,
-      "pin": "cheap nested runner probe for descendant git accounting"
+      "pin": "minimal production-PAL probe for runner descendant-git accounting"
     },
     "test/contracts/git/interlock-push-contract.test.ts": {
       "spawns": 4,
