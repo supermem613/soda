@@ -1,18 +1,91 @@
-import { runGitRaw } from "../platform/proc.js";
+import path from "node:path";
+import { fs } from "../platform/hostFs.js";
+import { requireGitBackend, runGitRaw } from "../platform/proc.js";
+import { resolveGitDir } from "./head.js";
 
 // Per-process, per-repo snapshot of local git config. soda reads
-// remote.origin.url and core.hooksPath once each during bootstrap. Serving both
-// from a single `git config --list --local -z` collapses two cold git spawns
-// into one per invocation. git treats config keys case-insensitively and
-// lowercases the variable name in --list output, so every key is normalized to
-// lowercase for storage and lookup here.
+// remote.origin.url and core.hooksPath once each during bootstrap. Prefer the
+// on-disk `.git/config` (no spawn). Fall back to `git config --list --local -z`
+// when the file is missing or unreadable (MemoryPal, exotic layouts). git treats
+// config keys case-insensitively and lowercases the variable name in --list
+// output, so every key is normalized to lowercase for storage and lookup here.
 const snapshots = new Map<string, Map<string, string>>();
 
-function loadSnapshot(repoRoot: string): Map<string, string> {
-  const existing = snapshots.get(repoRoot);
-  if (existing) {
-    return existing;
+/**
+ * Parse a git-config INI body into last-wins key ‒ value. Handles section and
+ * subsection headers, `#`/`;` comments, and simple `key = value` lines. Does not
+ * expand `include.*` — callers that need include semantics keep the git spawn
+ * fallback.
+ */
+export function parseGitConfigIni(text: string): Map<string, string> {
+  const snap = new Map<string, string>();
+  let section = "";
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.length === 0 || line.startsWith("#") || line.startsWith(";")) {
+      continue;
+    }
+    if (line.startsWith("[") && line.endsWith("]")) {
+      const inner = line.slice(1, -1).trim();
+      const q = inner.indexOf('"');
+      if (q === -1) {
+        section = inner.toLowerCase();
+      } else {
+        const base = inner.slice(0, q).trim().toLowerCase();
+        const end = inner.lastIndexOf('"');
+        const sub = end > q ? inner.slice(q + 1, end) : "";
+        section = `${base}.${sub.toLowerCase()}`;
+      }
+      continue;
+    }
+    if (!section) {
+      continue;
+    }
+    const eq = line.indexOf("=");
+    if (eq === -1) {
+      continue;
+    }
+    const key = line.slice(0, eq).trim().toLowerCase();
+    let value = line.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    snap.set(`${section}.${key}`, value);
   }
+  return snap;
+}
+
+function localConfigFilePath(repoRoot: string): string | null {
+  try {
+    const gitDir = resolveGitDir(repoRoot);
+    const commonDirFile = path.join(gitDir, "commondir");
+    if (fs.existsSync(commonDirFile)) {
+      const commonDir = fs.readFileSync(commonDirFile, "utf8").trim();
+      const commonGitDir = path.isAbsolute(commonDir) ? commonDir : path.resolve(gitDir, commonDir);
+      return path.join(commonGitDir, "config");
+    }
+    return path.join(gitDir, "config");
+  } catch {
+    return null;
+  }
+}
+
+function loadLocalFromFs(repoRoot: string): Map<string, string> | null {
+  const configPath = localConfigFilePath(repoRoot);
+  if (!configPath || !fs.existsSync(configPath)) {
+    return null;
+  }
+  try {
+    return parseGitConfigIni(fs.readFileSync(configPath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function loadLocalFromGit(repoRoot: string): Map<string, string> {
   const snap = new Map<string, string>();
   const r = runGitRaw(["config", "--list", "--local", "-z"], { cwd: repoRoot });
   if (r.status === 0) {
@@ -26,6 +99,19 @@ function loadSnapshot(repoRoot: string): Map<string, string> {
       snap.set(key, value);
     }
   }
+  return snap;
+}
+
+function loadSnapshot(repoRoot: string): Map<string, string> {
+  const existing = snapshots.get(repoRoot);
+  if (existing) {
+    return existing;
+  }
+  // MemoryPal owns config in-process; host `.git/config` is empty/stale and
+  // would hide remote.origin.url so pull/sync short-circuit to up-to-date.
+  const fromFs =
+    requireGitBackend().hasRepo?.(repoRoot) === true ? null : loadLocalFromFs(repoRoot);
+  const snap = fromFs ?? loadLocalFromGit(repoRoot);
   snapshots.set(repoRoot, snap);
   return snap;
 }
@@ -57,27 +143,86 @@ export function noteLocalConfigUnset(repoRoot: string, key: string): void {
 // local) with origins. soda bootstraps several keys per invocation via
 // `git config --show-origin --get <key>`, one cold spawn each, including
 // soda-internal keys that are never in git and always miss. Serving them from a
-// single `git config --list --show-origin -z` collapses those per-key spawns
-// into one per process. In --list output git emits scopes system, then global,
-// then local, so a last-wins map matches `git config --get` precedence. Keys are
-// lowercased to match git's --list normalization.
+// single config --list --show-origin -z collapses those per-key spawns
+// into one per process. In --list output scopes are system, then global,
+// then local, so a last-wins map matches config --get precedence. Keys are
+// lowercased to match --list normalization.
 const bootstrapSnapshots = new Map<string, Map<string, { value: string; origin: string }>>();
+
+function isNullConfigPath(p: string | undefined): boolean {
+  if (p === undefined || p === "") {
+    return false;
+  }
+  const norm = p.replace(/\\/g, "/").toLowerCase();
+  return norm === "nul" || norm === "/dev/null" || norm === "null";
+}
+
+function fileIsEmptyOrMissing(p: string | undefined): boolean {
+  if (p === undefined || p === "" || isNullConfigPath(p)) {
+    return true;
+  }
+  try {
+    if (!fs.existsSync(p)) {
+      return true;
+    }
+    return fs.statSync(p).size === 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * True when the process env nullifies system and global gitconfig the same way
+ * contract fixtures do (GIT_CONFIG_SYSTEM → NUL, GIT_CONFIG_GLOBAL → empty).
+ * Production leaves both unset, so this stays false and we still spawn
+ * show-origin. When true, local config alone matches `git config --get`.
+ *
+ * Measured: contracts pay ~12 show-origin list spawns per lane when higher
+ * scopes are already empty under the fixture pin.
+ */
+function higherGitConfigScopesNullified(): boolean {
+  const sys = process.env.GIT_CONFIG_SYSTEM;
+  const glob = process.env.GIT_CONFIG_GLOBAL;
+  // Both must be explicitly pinned. Unset means "use real system/global".
+  if (sys === undefined || glob === undefined) {
+    return false;
+  }
+  if (!isNullConfigPath(sys) && !fileIsEmptyOrMissing(sys)) {
+    return false;
+  }
+  return fileIsEmptyOrMissing(glob);
+}
+
+function loadBootstrapFromLocalFs(repoRoot: string): Map<string, { value: string; origin: string }> | null {
+  const configPath = localConfigFilePath(repoRoot);
+  const local = loadLocalFromFs(repoRoot);
+  if (!configPath || !local) {
+    return null;
+  }
+  const snap = new Map<string, { value: string; origin: string }>();
+  for (const [key, value] of local) {
+    snap.set(key, { value, origin: `file:${configPath}` });
+  }
+  return snap;
+}
 
 function loadBootstrapSnapshot(repoRoot: string): Map<string, { value: string; origin: string }> {
   const existing = bootstrapSnapshots.get(repoRoot);
   if (existing) {
     return existing;
   }
+  // Host-local FS only when higher scopes are null and the backend does not own
+  // config (MemoryPal writes soda.client / user.* in-process, not on disk).
+  if (higherGitConfigScopesNullified() && requireGitBackend().hasRepo?.(repoRoot) !== true) {
+    const fromLocal = loadBootstrapFromLocalFs(repoRoot);
+    if (fromLocal) {
+      bootstrapSnapshots.set(repoRoot, fromLocal);
+      return fromLocal;
+    }
+  }
   const snap = new Map<string, { value: string; origin: string }>();
   const r = runGitRaw(["config", "--list", "--show-origin", "-z"], { cwd: repoRoot });
   if (r.status === 0) {
-    // Real git with -z --show-origin emits, per variable, the origin as its own
-    // NUL-terminated field followed by a `key\nvalue` NUL-terminated field:
-    //   <origin>\0<key>\n<value>\0 ...
-    // The in-memory test backend ignores --show-origin and emits only the
-    // `key\nvalue` field. Both are handled: a NUL field with no newline is an
-    // origin that applies to the next field, and a field with a newline is a
-    // key/value whose origin is whatever origin field preceded it, if any.
     let pendingOrigin = "";
     for (const token of r.stdout.toString("utf8").split("\0")) {
       if (token.length === 0) {

@@ -37,7 +37,7 @@ describe("local config snapshot (per-process spawn economy)", () => {
     resetLocalConfigCache();
   });
 
-  it("serves remote.origin.url and core.hooksPath from a single --list spawn", () => {
+  it("serves remote.origin.url and core.hooksPath from on-disk .git/config without --list", () => {
     const repo = tmpRepo({
       "remote.origin.url": "https://example.com/repo.git",
       "core.hooksPath": "C:/repo/.sd/git-hooks",
@@ -50,7 +50,7 @@ describe("local config snapshot (per-process spawn economy)", () => {
       assert.equal(localConfigValue(repo, "core.hooksPath"), "C:/repo/.sd/git-hooks");
       assert.equal(localConfigValue(repo, "remote.origin.url"), "https://example.com/repo.git");
 
-      assert.equal(listCalls(testGitBackend.drainCalls()).length, 1);
+      assert.equal(listCalls(testGitBackend.drainCalls()).length, 0);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
@@ -61,7 +61,7 @@ describe("local config snapshot (per-process spawn economy)", () => {
     try {
       testGitBackend.drainCalls();
       assert.equal(localConfigValue(repo, "core.hooksPath"), null);
-      assert.equal(listCalls(testGitBackend.drainCalls()).length, 1);
+      assert.equal(listCalls(testGitBackend.drainCalls()).length, 0);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
@@ -79,7 +79,7 @@ describe("local config snapshot (per-process spawn economy)", () => {
       noteLocalConfigUnset(repo, "core.hooksPath");
       assert.equal(localConfigValue(repo, "core.hooksPath"), null);
 
-      assert.equal(listCalls(testGitBackend.drainCalls()).length, 1);
+      assert.equal(listCalls(testGitBackend.drainCalls()).length, 0);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

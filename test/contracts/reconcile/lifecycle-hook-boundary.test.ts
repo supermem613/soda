@@ -10,6 +10,11 @@ import { journalDir } from "../../../src/journal/paths.js";
 import type { JournalEndRecord } from "../../../src/journal/types.js";
 import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
+import {
+  materializePlainBare,
+  materializePlainUpstream,
+  writeOriginRemote,
+} from "../git/plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
 interface HookBoundaryFixture {
@@ -103,27 +108,14 @@ async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
   const scratchRoot = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hook-boundary-")));
   const remoteDir = path.join(scratchRoot, "remote.git");
   const upstreamDir = path.join(scratchRoot, "upstream");
-  const repo = new RealSdRepo();
+  // Zero-git seed: plain tip locally, bare remote, and upstream clone twin.
+  // Only advanceUpstream still needs git (new commits + push).
+  const repo = new RealSdRepo({ seed: "plain" });
 
   try {
-    repo.commit("README.md", "base\n", "seed");
-    repo.git(["branch", "-M", "main"]);
-
-    const remoteInit = repo.gitIn(scratchRoot, ["init", "--bare", "-b", "main", remoteDir]);
-    assert.equal(remoteInit.status, 0, `setup: bare remote init must succeed: ${remoteInit.stderr || remoteInit.stdout}`);
-
-    repo.git(["remote", "add", "origin", remoteDir]);
-    // Setup-only seed: push with real git. The debt ledger counts runSd, not
-    // fixture git, and the two boundary pulls below are the only product arms.
-    const seedPush = repo.git(["push", "-u", "origin", "HEAD:main"]);
-    assert.equal(seedPush.status, 0, `setup: seed push to origin/main must succeed: ${seedPush.stderr || seedPush.stdout}`);
-
-    const upstreamClone = repo.gitIn(scratchRoot, ["clone", "-q", remoteDir, upstreamDir]);
-    assert.equal(upstreamClone.status, 0, `setup: clone must seed an upstream repo: ${upstreamClone.stderr || upstreamClone.stdout}`);
-    const upstreamConfigName = repo.gitIn(upstreamDir, ["config", "user.name", "upstream"]);
-    assert.equal(upstreamConfigName.status, 0, `setup: configure upstream git user.name: ${upstreamConfigName.stderr || upstreamConfigName.stdout}`);
-    const upstreamConfigEmail = repo.gitIn(upstreamDir, ["config", "user.email", "upstream@soda.test"]);
-    assert.equal(upstreamConfigEmail.status, 0, `setup: configure upstream git user.email: ${upstreamConfigEmail.stderr || upstreamConfigEmail.stdout}`);
+    materializePlainBare(remoteDir);
+    writeOriginRemote(repo.cwd, remoteDir);
+    materializePlainUpstream(upstreamDir, remoteDir);
     advanceUpstream(repo, upstreamDir, "base\nupstream\n", "advance origin");
 
     // Adopt without runSd so setup does not spend the residual runSd budget.
@@ -166,8 +158,8 @@ describe("lifecycle hook boundary", () => {
   it("runs the repo's own post-merge hook exactly once, reports it in JSON, and treats a nonzero exit as a warning", async () => {
     const fixture = await createHookBoundaryFixture();
     try {
-      const localHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
-      const remoteHead = fixture.repo.gitIn(fixture.remoteDir, ["rev-parse", "HEAD"]).stdout.trim();
+      const localHead = fixture.repo.headSha();
+      const remoteHead = fixture.repo.headShaIn(fixture.remoteDir);
       assert.notEqual(localHead, remoteHead, "setup: the pull must start from a repo that is behind the remote before the fast-forward");
 
       const pull = await fixture.repo.runSd(["pull"]);
@@ -229,8 +221,8 @@ describe("lifecycle hook boundary", () => {
       assert.equal(failingHook!.ran, true, "AssertionError: expected the post-merge lifecycle hook entry to carry ran true when the hook exits nonzero");
       assert.equal(failingHook!.exitCode, 3, "AssertionError: expected the post-merge lifecycle hook entry to carry exitCode 3 when the hook exits nonzero");
       assert.ok(hasWarning(failingEnvelope), "AssertionError: expected the sd pull envelope to include a warning when the post-merge hook exits nonzero");
-      const head = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
-      const advancedRemoteHead = fixture.repo.gitIn(fixture.remoteDir, ["rev-parse", "HEAD"]).stdout.trim();
+      const head = fixture.repo.headSha();
+      const advancedRemoteHead = fixture.repo.headShaIn(fixture.remoteDir);
       assert.equal(head, advancedRemoteHead, "AssertionError: expected HEAD to equal the new fast-forwarded tip after a nonzero-exit hook");
     } finally {
       fixture.repo.destroy();

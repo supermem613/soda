@@ -7,6 +7,11 @@ import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import type { GitBackend } from "../../src/platform/proc.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
+import {
+  materializeAutocrlfPhantomSeed,
+  materializeCaseCollisionSeed,
+  materializePlainSeed,
+} from "../contracts/git/plain-seed.js";
 import { buildFixture, rootNameForGitConfig } from "./fixtureBuilders.js";
 import { removeTempDir } from "./temp.js";
 import { recordDirectGitSpawn, recordWorktreeMutation } from "./testBackend.js";
@@ -20,6 +25,15 @@ export interface RealSdResult {
 
 export interface RealSdRepoOptions {
   gitConfig?: Record<string, string>;
+  /**
+   * `empty` (default): canonical real-root builder (one cached `git init`).
+   * `plain`: zero-git copy of `test/fixtures/interlock-plain-seed` (README.md +
+   * hello.txt on main). Use when the test only needs a committed worktree and
+   * does not need a custom root gitConfig.
+   * `autocrlf-phantom`: zero-git tip with core.autocrlf=true and conf.txt CRLF
+   * (`a\\r\\nb\\r\\n`) for phantom-dirty contracts. Rejects gitConfig.
+   */
+  seed?: "empty" | "plain" | "autocrlf-phantom" | "case-collision";
 }
 
 /**
@@ -63,6 +77,25 @@ export class RealSdRepo {
       GIT_CONFIG_KEY_0: "safe.bareRepository",
       GIT_CONFIG_VALUE_0: "all",
     };
+    const seed = opts.seed ?? "empty";
+    if (seed === "plain" || seed === "autocrlf-phantom" || seed === "case-collision") {
+      if (opts.gitConfig && Object.keys(opts.gitConfig).length > 0) {
+        throw new Error(`RealSdRepo seed:"${seed}" does not accept gitConfig; use seed:"empty"`);
+      }
+      // Checked-in seeds already carry identity + gc/maintenance pins.
+      // Zero git spawns: no init/add/commit tax for the common committed root.
+      if (seed === "plain") {
+        materializePlainSeed(this.cwd);
+        recordWorktreeMutation(this.cwd, "root:plain-seed");
+      } else if (seed === "autocrlf-phantom") {
+        materializeAutocrlfPhantomSeed(this.cwd);
+        recordWorktreeMutation(this.cwd, "root:autocrlf-phantom-seed");
+      } else {
+        materializeCaseCollisionSeed(this.cwd);
+        recordWorktreeMutation(this.cwd, "root:case-collision-seed");
+      }
+      return;
+    }
     const rootName = rootNameForGitConfig(opts.gitConfig);
     const backend = {
       run: (args: string[], { cwd }: { cwd?: string }) =>
@@ -133,19 +166,57 @@ export class RealSdRepo {
    * loose and readable. The spawn fallback keeps the contract correct if a
    * caller ever packs refs or points `.git` at a worktree file.
    */
-  private headSha(): string {
+  headSha(): string {
+    return this.headShaIn(this.cwd);
+  }
+
+  /** Same as headSha for an arbitrary worktree or bare remote under this fixture. */
+  headShaIn(dir: string): string {
     try {
-      const head = nodeFs.readFileSync(path.join(this.cwd, ".git", "HEAD"), "utf8").trim();
+      const dotGit = path.join(dir, ".git");
+      let gitDir = path.join(dir, ".git");
+      if (nodeFs.existsSync(dotGit) && nodeFs.statSync(dotGit).isFile()) {
+        const content = nodeFs.readFileSync(dotGit, "utf8").trim();
+        const line = content.split(/\r?\n/).find((l) => l.startsWith("gitdir: "));
+        if (!line) {
+          return this.gitIn(dir, ["rev-parse", "HEAD"]).stdout.trim();
+        }
+        const gd = line.slice("gitdir: ".length).trim();
+        gitDir = path.isAbsolute(gd) ? gd : path.resolve(dir, gd);
+      } else if (!nodeFs.existsSync(path.join(dir, "HEAD")) && !nodeFs.existsSync(dotGit)) {
+        // bare remote: HEAD lives at dir/HEAD
+        gitDir = dir;
+      } else if (nodeFs.existsSync(path.join(dir, "HEAD")) && !nodeFs.existsSync(dotGit)) {
+        gitDir = dir;
+      }
+      const head = nodeFs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
       if (!head.startsWith("ref:")) {
         return head;
       }
-      const sha = nodeFs.readFileSync(path.join(this.cwd, ".git", head.slice(4).trim()), "utf8").trim();
-      if (!/^[0-9a-f]{40}$/.test(sha)) {
-        return this.git(["rev-parse", "HEAD"]).stdout.trim();
+      const ref = head.slice(4).trim();
+      const loose = path.join(gitDir, ...ref.split("/"));
+      if (nodeFs.existsSync(loose)) {
+        const sha = nodeFs.readFileSync(loose, "utf8").trim();
+        if (/^[0-9a-f]{40,64}$/.test(sha)) {
+          return sha;
+        }
       }
-      return sha;
+      // Linked worktree: ref may live in common git dir.
+      const commonFile = path.join(gitDir, "commondir");
+      if (nodeFs.existsSync(commonFile)) {
+        const commonRel = nodeFs.readFileSync(commonFile, "utf8").trim();
+        const common = path.isAbsolute(commonRel) ? commonRel : path.resolve(gitDir, commonRel);
+        const commonLoose = path.join(common, ...ref.split("/"));
+        if (nodeFs.existsSync(commonLoose)) {
+          const sha = nodeFs.readFileSync(commonLoose, "utf8").trim();
+          if (/^[0-9a-f]{40,64}$/.test(sha)) {
+            return sha;
+          }
+        }
+      }
+      return this.gitIn(dir, ["rev-parse", "HEAD"]).stdout.trim();
     } catch {
-      return this.git(["rev-parse", "HEAD"]).stdout.trim();
+      return this.gitIn(dir, ["rev-parse", "HEAD"]).stdout.trim();
     }
   }
 
@@ -162,10 +233,6 @@ export class RealSdRepo {
   /** Run the sd CLI in-process with a chosen working directory (for example a
    *  linked sidequest worktree), still under the isolated fixture env. */
   async runSdIn(workingDir: string, args: string[]): Promise<RealSdResult> {
-    if (!this.adopted) {
-      await initializeOrAdopt(this.cwd);
-      this.adopted = true;
-    }
     const out: string[] = [];
     const err: string[] = [];
     let code = 0;
@@ -181,8 +248,10 @@ export class RealSdRepo {
       homeDir: () => this.home,
       exitCode: () => code,
     };
-    // soda's git subprocesses inherit process.env, so pin the isolated fixture
-    // env for the duration of the in-process call, then restore it.
+    // Pin fixture env BEFORE adopt and CLI work. initializeOrAdopt reads local
+    // git config and installs hooks; without the pin it can cache host
+    // system/global keys (core.autocrlf) into the process-lifetime config
+    // snapshot and inflate later PRODUCT spawns (filterAffectedPaths).
     const saved = new Map<string, string | undefined>();
     for (const [k, v] of Object.entries(this.env)) {
       saved.set(k, process.env[k]);
@@ -194,6 +263,10 @@ export class RealSdRepo {
     }
     let status: number;
     try {
+      if (!this.adopted) {
+        await initializeOrAdopt(this.cwd);
+        this.adopted = true;
+      }
       status = await runCli(args, host, { workingDir });
     } catch (e) {
       if (e instanceof ExitSignal) {

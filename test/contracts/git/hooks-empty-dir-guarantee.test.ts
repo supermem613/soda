@@ -24,9 +24,9 @@ describe("soda's internal git hooks directory stays empty", () => {
     const strayHook = path.join(hooksDir, "post-checkout");
     nodeFs.writeFileSync(strayHook, "#!/bin/sh\nexit 3\n");
 
-    const r = new RealSdRepo();
+    // Plain seed avoids empty-root init SETUP; BOUNDARY is empty hooks dir.
+    const r = new RealSdRepo({ seed: "plain" });
     try {
-      // No seed commit: BOUNDARY is empty hooks dir on trusted git.
       // Any sd command that spawns git through the trusted route exercises the
       // empty-hooks guarantee.
       const status = await r.runSd(["status"]);

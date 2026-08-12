@@ -2,16 +2,153 @@ import fs from "node:fs";
 import path from "node:path";
 
 const PLAIN_SEED_FIXTURE = path.resolve(process.cwd(), "test/fixtures/interlock-plain-seed");
+const PLAIN_SEED_DOT_GIT = path.join(PLAIN_SEED_FIXTURE, "dot-git");
+const AUTOCRLF_PHANTOM_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/autocrlf-phantom-seed",
+);
+const CASE_COLLISION_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/case-collision-seed",
+);
 
-/** Zero-git SETUP: copy checked-in plain seed (dot-git contents -> .git). */
-export function materializePlainSeed(repoRoot: string): void {
+function materializeCheckedInSeed(repoRoot: string, fixtureRoot: string): void {
   for (const name of fs.readdirSync(repoRoot)) {
     fs.rmSync(path.join(repoRoot, name), { recursive: true, force: true });
   }
   // Copy into .git directly. Windows often EPERM on rename(dot-git -> .git).
-  for (const name of fs.readdirSync(PLAIN_SEED_FIXTURE)) {
-    const from = path.join(PLAIN_SEED_FIXTURE, name);
+  for (const name of fs.readdirSync(fixtureRoot)) {
+    const from = path.join(fixtureRoot, name);
     const to = path.join(repoRoot, name === "dot-git" ? ".git" : name);
     fs.cpSync(from, to, { recursive: true });
   }
+}
+
+/** Zero-git SETUP: copy checked-in plain seed (dot-git contents -> .git). */
+export function materializePlainSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, PLAIN_SEED_FIXTURE);
+}
+
+/** Append core.autocrlf without a git config spawn (plain seed has no autocrlf). */
+export function writeLocalAutocrlf(repoRoot: string, value: "true" | "false" = "true"): void {
+  fs.appendFileSync(path.join(repoRoot, ".git", "config"), `\n[core]\n\tautocrlf = ${value}\n`);
+}
+
+/**
+ * Zero-git SETUP: autocrlf=true tip with conf.txt CRLF worktree (`a\\r\\nb\\r\\n`).
+ * Blob is LF-normalized. Use for phantom-dirty doctor/pull contracts.
+ */
+export function materializeAutocrlfPhantomSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, AUTOCRLF_PHANTOM_SEED_FIXTURE);
+}
+
+/**
+ * Zero-git SETUP: tip with case-only pair dir/README.md + dir/readme.md in the
+ * tree. Worktree is git-dirty on case-insensitive FS (same as post seedCollision).
+ */
+export function materializeCaseCollisionSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, CASE_COLLISION_SEED_FIXTURE);
+}
+
+/**
+ * Zero-git bare remote at the plain-seed tip (main = plain HEAD).
+ * Callers still need git only for later advances that create new commits.
+ */
+export function materializePlainBare(remoteDir: string): void {
+  fs.mkdirSync(remoteDir, { recursive: true });
+  for (const name of fs.readdirSync(remoteDir)) {
+    fs.rmSync(path.join(remoteDir, name), { recursive: true, force: true });
+  }
+  fs.cpSync(path.join(PLAIN_SEED_DOT_GIT, "objects"), path.join(remoteDir, "objects"), {
+    recursive: true,
+  });
+  fs.mkdirSync(path.join(remoteDir, "refs", "heads"), { recursive: true });
+  fs.mkdirSync(path.join(remoteDir, "info"), { recursive: true });
+  const headSha = fs.readFileSync(path.join(PLAIN_SEED_DOT_GIT, "refs", "heads", "main"), "utf8");
+  fs.writeFileSync(path.join(remoteDir, "refs", "heads", "main"), headSha);
+  fs.writeFileSync(path.join(remoteDir, "HEAD"), "ref: refs/heads/main\n");
+  fs.writeFileSync(
+    path.join(remoteDir, "config"),
+    `[core]
+	repositoryformatversion = 0
+	filemode = false
+	bare = true
+	ignorecase = true
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+`,
+  );
+}
+
+/** Point a non-bare plain seed at a bare origin without spawning git. */
+export function writeOriginRemote(repoRoot: string, remoteUrl: string): void {
+  const configPath = path.join(repoRoot, ".git", "config");
+  let config = fs.readFileSync(configPath, "utf8");
+  if (!config.endsWith("\n")) {
+    config += "\n";
+  }
+  // git-config rejects unescaped backslashes. Prefer forward slashes so a
+  // Windows path is still a valid local remote URL (same as `git remote add`).
+  const url = remoteUrl.replace(/\\/g, "/");
+  config += `[remote "origin"]
+	url = ${url}
+	fetch = +refs/heads/*:refs/remotes/origin/*
+[branch "main"]
+	remote = origin
+	merge = refs/heads/main
+`;
+  fs.writeFileSync(configPath, config);
+  const headSha = fs.readFileSync(path.join(repoRoot, ".git", "refs", "heads", "main"), "utf8");
+  fs.mkdirSync(path.join(repoRoot, ".git", "refs", "remotes", "origin"), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, ".git", "refs", "remotes", "origin", "main"), headSha);
+}
+
+/**
+ * Working tree at the plain tip with origin set, ready for commit+push advances.
+ * Identity comes from the plain seed config (no git config spawns).
+ */
+export function materializePlainUpstream(upstreamDir: string, remoteUrl: string): void {
+  fs.mkdirSync(upstreamDir, { recursive: true });
+  materializePlainSeed(upstreamDir);
+  writeOriginRemote(upstreamDir, remoteUrl);
+}
+
+/**
+ * Zero-git bare remote whose main tip matches an existing non-bare repo.
+ * Use after a scenario-specific seed commit when the plain tip is not enough.
+ */
+export function materializeBareFromRepo(repoRoot: string, remoteDir: string): void {
+  const gitDir = path.join(repoRoot, ".git");
+  const headRef = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+  const match = /^ref:\s*(refs\/heads\/.+)$/.exec(headRef);
+  if (!match) {
+    throw new Error(`materializeBareFromRepo expects symbolic HEAD, got: ${headRef}`);
+  }
+  const branchRef = match[1];
+  const headSha = fs.readFileSync(path.join(gitDir, branchRef), "utf8");
+
+  fs.mkdirSync(remoteDir, { recursive: true });
+  for (const name of fs.readdirSync(remoteDir)) {
+    fs.rmSync(path.join(remoteDir, name), { recursive: true, force: true });
+  }
+  fs.cpSync(path.join(gitDir, "objects"), path.join(remoteDir, "objects"), { recursive: true });
+  fs.mkdirSync(path.join(remoteDir, path.dirname(branchRef)), { recursive: true });
+  fs.mkdirSync(path.join(remoteDir, "info"), { recursive: true });
+  fs.writeFileSync(path.join(remoteDir, branchRef), headSha);
+  fs.writeFileSync(path.join(remoteDir, "HEAD"), `ref: ${branchRef}\n`);
+  fs.writeFileSync(
+    path.join(remoteDir, "config"),
+    `[core]
+	repositoryformatversion = 0
+	filemode = false
+	bare = true
+	ignorecase = true
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+`,
+  );
 }

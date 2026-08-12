@@ -418,6 +418,15 @@ function trustedGitEnvFor(configuredHooksPath: string | null, env?: NodeJS.Proce
 const capturedPriorHooksWorkspaces = new Set<string>();
 const TRUSTED_DELEGATED_HOOKS = ["pre-commit", "pre-push"] as const;
 
+/**
+ * Capture prior repo hooks into the managed `.old` / trusted dirs.
+ * Real git spawns do this automatically. PRODUCT FS paths that skip a spawn
+ * must call this so interlock capture still runs on the first repo touch.
+ */
+export function ensureCapturedPriorHooks(cwd: string): void {
+  capturePriorHooks(cwd);
+}
+
 function capturePriorHooks(cwd: string): void {
   if (!fs.existsSync(path.join(cwd, ".git"))) {
     return;

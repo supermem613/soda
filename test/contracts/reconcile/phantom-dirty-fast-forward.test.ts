@@ -4,6 +4,7 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { materializeAutocrlfPhantomSeed, materializeBareFromRepo, writeOriginRemote } from "../git/plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
 // Real-git contract: a fast-forward must not be blocked by a phantom-dirty
@@ -28,7 +29,8 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
     const scratchRoot = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-phantom-ff-")));
     const remoteDir = path.join(scratchRoot, "remote.git");
     const advanceDir = path.join(scratchRoot, "advance");
-    const r = new RealSdRepo({ gitConfig: { "core.autocrlf": "true" } });
+    // Zero-git tip on main with conf.txt CRLF under autocrlf=true.
+    const r = new RealSdRepo({ seed: "autocrlf-phantom" });
     // Run raw git in a scratch directory through the harness so this test never
     // spawns a subprocess itself, and fail loudly if any setup step errors.
     const mustGit = (cwd: string, args: string[]): void => {
@@ -36,29 +38,32 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
       assert.equal(res.status, 0, `git ${args.join(" ")} failed in ${cwd}: ${res.stderr || res.stdout}`);
     };
     try {
-      // Seed the tracked file with CRLF content. autocrlf=true stores an
-      // LF-normalized blob; the native checkout form is CRLF.
-      r.commit("conf.txt", "a\r\nb\r\n", "seed");
-      // Normalize the fixture's branch name; `git init` honours the developer's
-      // init.defaultBranch, which is not guaranteed to be main.
-      r.git(["branch", "-M", "main"]);
-
-      // Bind a bare remote. Add the git remote before the first sd command so
-      // soda's adopt backfills meta.originUrl from the live remote; raw remote
-      // add is allowed, only raw push is blocked in an sd-powered repo.
-      mustGit(scratchRoot, ["init", "--bare", "-b", "main", remoteDir]);
-      r.git(["remote", "add", "origin", remoteDir]);
+      // Bare+origin from the seed tip without bare-init/remote-add SETUP.
+      // Adopt while the tree is still clean so stream/origin bind before the
+      // phantom is planted (prior dead-end: first sd after phantom only).
+      // FS bare+origin drops bare-init and remote-add SETUP. Keep one sd push
+      // so adopt binds stream/origin the same way as production (status-only
+      // adopt left pull FF failing at worktree update).
+      materializeBareFromRepo(r.cwd, remoteDir);
+      writeOriginRemote(r.cwd, remoteDir);
       const seedPush = await r.runSd(["push"]);
-      assert.equal(seedPush.status, 0, `seed push to origin/main must succeed: ${seedPush.stderr || seedPush.stdout}`);
+      assert.equal(
+        seedPush.status,
+        0,
+        `setup: seed push must bind origin on the clean tip: ${seedPush.stderr || seedPush.stdout}`,
+      );
 
       // Advance origin by one commit that also touches conf.txt, so the local
       // branch is strictly behind and the incoming update rewrites the phantom
       // path. Drive this through a separate clone with autocrlf off so the
       // incoming blob is a clean LF add.
-      mustGit(scratchRoot, ["clone", "-q", remoteDir, advanceDir]);
-      mustGit(advanceDir, ["config", "core.autocrlf", "false"]);
-      mustGit(advanceDir, ["config", "user.email", "advance@soda.test"]);
-      mustGit(advanceDir, ["config", "user.name", "advance"]);
+      nodeFs.mkdirSync(advanceDir, { recursive: true });
+      materializeAutocrlfPhantomSeed(advanceDir);
+      writeOriginRemote(advanceDir, remoteDir);
+      nodeFs.appendFileSync(
+        path.join(advanceDir, ".git", "config"),
+        `\n[core]\n\tautocrlf = false\n[user]\n\tname = advance\n\temail = advance@soda.test\n`,
+      );
       nodeFs.writeFileSync(path.join(advanceDir, "conf.txt"), "a\nb\nc\n");
       mustGit(advanceDir, ["commit", "-qam", "advance origin"]);
       mustGit(advanceDir, ["push", "-q", "origin", "main"]);
@@ -84,7 +89,7 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
       assert.equal(pull.status, 0, `sd pull must fast-forward past the phantom: ${pull.stderr || pull.stdout}`);
 
       assert.equal(
-        r.git(["rev-parse", "HEAD"]).stdout.trim(),
+        r.headSha(),
         r.git(["rev-parse", "origin/main"]).stdout.trim(),
         "HEAD must advance to origin/main after the fast-forward",
       );

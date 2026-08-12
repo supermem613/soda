@@ -82,7 +82,7 @@ async function createStreamCommit(
   content: string,
   message: string,
 ): Promise<string> {
-  const before = repo.git(["rev-parse", "HEAD"]).stdout.trim();
+  const before = repo.headSha();
   repo.writeFile(rel, content);
   const emptyHooks = nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-empty-hooks-"));
   try {
@@ -90,7 +90,7 @@ async function createStreamCommit(
     assert.equal(add.status, 0, `setup: git add must stage the stream tip file: ${combineOutput(add)}`);
     const commit = repo.git(["-c", `core.hooksPath=${emptyHooks}`, "commit", "-qm", message]);
     assert.equal(commit.status, 0, `setup: empty-hooks git commit must succeed on the stream: ${combineOutput(commit)}`);
-    const after = repo.git(["rev-parse", "HEAD"]).stdout.trim();
+    const after = repo.headSha();
     assert.notEqual(
       after,
       before,
@@ -121,12 +121,10 @@ async function createStreamCommit(
 
 async function createHookBoundaryFixture(options: { hookBody?: string | ((markerPath: string) => string) } = {}): Promise<HookBoundaryFixture> {
   const scratchRoot = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hook-checkout-boundary-")));
-  const repo = new RealSdRepo();
+  // Plain seed already has README.md "base\n" on main — skip commit + branch -M SETUP.
+  const repo = new RealSdRepo({ seed: "plain" });
 
   try {
-    repo.commit("README.md", "base\n", "seed");
-    repo.git(["branch", "-M", "main"]);
-
     const init = await repo.runSd(["init"]);
     assert.equal(init.status, 0, `setup: sd init must succeed: ${combineOutput(init)}`);
 
@@ -170,13 +168,13 @@ describe("lifecycle hook checkout boundary", () => {
       hookBody: (markerPath) => buildHookErrorBody(markerPath),
     });
     try {
-      const initialHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
+      const initialHead = fixture.repo.headSha();
       assert.ok(initialHead, "setup: the fixture repo must have a current HEAD before creating the stream");
 
       const createStream = await fixture.repo.runSd(["stream", "alpha"]);
       assert.equal(createStream.status, 0, `setup: creating a new stream must succeed: ${combineOutput(createStream)}`);
 
-      const streamHeadAfterCreate = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
+      const streamHeadAfterCreate = fixture.repo.headSha();
       assert.equal(streamHeadAfterCreate, initialHead, "setup: creating a new stream should fork from the current commit");
 
       await createStreamCommit(fixture.repo, "alpha", "stream.txt", "stream\n", "stream commit");
@@ -199,7 +197,7 @@ describe("lifecycle hook checkout boundary", () => {
       // contract without a second repository.
       writeHook(fixture.ownHooksDir, "post-checkout", buildHookBody(fixture.markerPath));
       nodeFs.rmSync(fixture.markerPath, { force: true });
-      const previousHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
+      const previousHead = fixture.repo.headSha();
       const movingSwitch = await fixture.repo.runSd(["stream", "alpha"]);
 
       const envelope = parseEnvelope(movingSwitch.stdout);
@@ -210,7 +208,7 @@ describe("lifecycle hook checkout boundary", () => {
       assert.equal(typeof postCheckout!.durationMs, "number", "AssertionError: expected the post-checkout lifecycle hook entry to carry a numeric durationMs");
       assert.equal(countMarkerLines(fixture.markerPath), 1, "AssertionError: expected the post-checkout hook marker file to contain exactly one line");
 
-      const newHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
+      const newHead = fixture.repo.headSha();
       const markerLine = readMarkerLine(fixture.markerPath).trim();
       // git's post-checkout contract is exactly three arguments: the previous
       // HEAD, the new HEAD, and a flag that is "1" for a branch checkout. A hook

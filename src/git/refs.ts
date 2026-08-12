@@ -1,4 +1,4 @@
-import { git } from "./plumbing.js";
+import { git, revParse } from "./plumbing.js";
 
 /**
  * Compare-and-swap update of a ref. Fails (throws) if current value does not
@@ -29,9 +29,10 @@ export function fastForwardCheckout(branch: string, newSha: string, cwd: string)
   // the branch ref via CAS. The caller is responsible for refreshing the
   // working tree if needed (we typically only do this at submit time where
   // the working tree already matches newSha by construction).
-  const cur = git(["rev-parse", branch], { cwd });
-  if (cur.status !== 0) {
-    throw new Error(`rev-parse ${branch} failed: ${cur.stderr.trim()}`);
+  const cur = revParse(branch.startsWith("refs/") ? branch : `refs/heads/${branch}`, cwd)
+    ?? revParse(branch, cwd);
+  if (!cur) {
+    throw new Error(`rev-parse ${branch} failed`);
   }
-  updateRefCas(`refs/heads/${branch}`, newSha, cur.stdout.trim(), cwd);
+  updateRefCas(`refs/heads/${branch}`, newSha, cur, cwd);
 }

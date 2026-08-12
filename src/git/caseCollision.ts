@@ -1,6 +1,8 @@
 export interface CaseVariant {
   path: string;
   blob: string;
+  /** Six-digit git mode when known (index/tree). Collision grouping ignores it. */
+  mode?: string;
 }
 
 export interface CaseCollision {

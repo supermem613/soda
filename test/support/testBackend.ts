@@ -98,8 +98,13 @@ class RecordingGitBackend implements GitBackend {
     return this.inner.readHead(repoRoot);
   }
 
+  /**
+   * Forward ownership only when the inner backend truly owns the repo.
+   * Default false: RealGit has no hasRepo, and a true default blocked the
+   * production fs fast path for rev-parse/HEAD (see git/plumbing revParse).
+   */
   hasRepo(repoRoot: string): boolean {
-    return this.inner.hasRepo?.(repoRoot) ?? true;
+    return this.inner.hasRepo?.(repoRoot) ?? false;
   }
 
   init(repoRoot: string, opts: ProcRunOpts): CommandResult {
