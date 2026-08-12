@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const PLAIN_SEED_FIXTURE = path.resolve(process.cwd(), "test/fixtures/interlock-plain-seed");
+const PLAIN_SEED_DOT_GIT = path.join(PLAIN_SEED_FIXTURE, "dot-git");
 
 /** Zero-git SETUP: copy checked-in plain seed (dot-git contents -> .git). */
 export function materializePlainSeed(repoRoot: string): void {
@@ -14,4 +15,69 @@ export function materializePlainSeed(repoRoot: string): void {
     const to = path.join(repoRoot, name === "dot-git" ? ".git" : name);
     fs.cpSync(from, to, { recursive: true });
   }
+}
+
+/**
+ * Zero-git bare remote at the plain-seed tip (main = plain HEAD).
+ * Callers still need git only for later advances that create new commits.
+ */
+export function materializePlainBare(remoteDir: string): void {
+  fs.mkdirSync(remoteDir, { recursive: true });
+  for (const name of fs.readdirSync(remoteDir)) {
+    fs.rmSync(path.join(remoteDir, name), { recursive: true, force: true });
+  }
+  fs.cpSync(path.join(PLAIN_SEED_DOT_GIT, "objects"), path.join(remoteDir, "objects"), {
+    recursive: true,
+  });
+  fs.mkdirSync(path.join(remoteDir, "refs", "heads"), { recursive: true });
+  fs.mkdirSync(path.join(remoteDir, "info"), { recursive: true });
+  const headSha = fs.readFileSync(path.join(PLAIN_SEED_DOT_GIT, "refs", "heads", "main"), "utf8");
+  fs.writeFileSync(path.join(remoteDir, "refs", "heads", "main"), headSha);
+  fs.writeFileSync(path.join(remoteDir, "HEAD"), "ref: refs/heads/main\n");
+  fs.writeFileSync(
+    path.join(remoteDir, "config"),
+    `[core]
+	repositoryformatversion = 0
+	filemode = false
+	bare = true
+	ignorecase = true
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+`,
+  );
+}
+
+/** Point a non-bare plain seed at a bare origin without spawning git. */
+export function writeOriginRemote(repoRoot: string, remoteUrl: string): void {
+  const configPath = path.join(repoRoot, ".git", "config");
+  let config = fs.readFileSync(configPath, "utf8");
+  if (!config.endsWith("\n")) {
+    config += "\n";
+  }
+  // git-config rejects unescaped backslashes. Prefer forward slashes so a
+  // Windows path is still a valid local remote URL (same as `git remote add`).
+  const url = remoteUrl.replace(/\\/g, "/");
+  config += `[remote "origin"]
+	url = ${url}
+	fetch = +refs/heads/*:refs/remotes/origin/*
+[branch "main"]
+	remote = origin
+	merge = refs/heads/main
+`;
+  fs.writeFileSync(configPath, config);
+  const headSha = fs.readFileSync(path.join(repoRoot, ".git", "refs", "heads", "main"), "utf8");
+  fs.mkdirSync(path.join(repoRoot, ".git", "refs", "remotes", "origin"), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, ".git", "refs", "remotes", "origin", "main"), headSha);
+}
+
+/**
+ * Working tree at the plain tip with origin set, ready for commit+push advances.
+ * Identity comes from the plain seed config (no git config spawns).
+ */
+export function materializePlainUpstream(upstreamDir: string, remoteUrl: string): void {
+  fs.mkdirSync(upstreamDir, { recursive: true });
+  materializePlainSeed(upstreamDir);
+  writeOriginRemote(upstreamDir, remoteUrl);
 }
