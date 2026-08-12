@@ -10,8 +10,11 @@ import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import {
   materializeAutocrlfPhantomSeed,
   materializeCaseCollisionSeed,
+  materializeFinishBlobSeed,
   materializeFtxtAutocrlfSeed,
+  materializeGitattributesDriversSeed,
   materializePlainSeed,
+  type FinishBlobSeedMeta,
 } from "../contracts/git/plain-seed.js";
 import { buildFixture, rootNameForGitConfig } from "./fixtureBuilders.js";
 import { removeTempDir } from "./temp.js";
@@ -34,8 +37,17 @@ export interface RealSdRepoOptions {
    * `autocrlf-phantom`: zero-git tip with core.autocrlf=true and conf.txt CRLF
    * (`a\\r\\nb\\r\\n`) for phantom-dirty contracts. Rejects gitConfig.
    * `ftxt-autocrlf`: zero-git tip with f.txt under autocrlf (LF blob, CRLF worktree).
+   * `finish-blob`: autocrlf-phantom main + dangling sidequest tip objects for finish.
+   * `gitattributes-drivers`: plain tip + attribute-matched committed paths.
    */
-  seed?: "empty" | "plain" | "autocrlf-phantom" | "case-collision" | "ftxt-autocrlf";
+  seed?:
+    | "empty"
+    | "plain"
+    | "autocrlf-phantom"
+    | "case-collision"
+    | "ftxt-autocrlf"
+    | "finish-blob"
+    | "gitattributes-drivers";
 }
 
 /**
@@ -48,6 +60,8 @@ export interface RealSdRepoOptions {
 export class RealSdRepo {
   readonly cwd: string;
   readonly home: string;
+  /** Populated when seed is `finish-blob` (dangling tip OIDs for stream fold). */
+  readonly finishBlobMeta: FinishBlobSeedMeta | null = null;
   private readonly env: NodeJS.ProcessEnv;
   private adopted = false;
 
@@ -84,7 +98,9 @@ export class RealSdRepo {
       seed === "plain" ||
       seed === "autocrlf-phantom" ||
       seed === "case-collision" ||
-      seed === "ftxt-autocrlf"
+      seed === "ftxt-autocrlf" ||
+      seed === "finish-blob" ||
+      seed === "gitattributes-drivers"
     ) {
       if (opts.gitConfig && Object.keys(opts.gitConfig).length > 0) {
         throw new Error(`RealSdRepo seed:"${seed}" does not accept gitConfig; use seed:"empty"`);
@@ -100,9 +116,15 @@ export class RealSdRepo {
       } else if (seed === "case-collision") {
         materializeCaseCollisionSeed(this.cwd);
         recordWorktreeMutation(this.cwd, "root:case-collision-seed");
-      } else {
+      } else if (seed === "ftxt-autocrlf") {
         materializeFtxtAutocrlfSeed(this.cwd);
         recordWorktreeMutation(this.cwd, "root:ftxt-autocrlf-seed");
+      } else if (seed === "finish-blob") {
+        this.finishBlobMeta = materializeFinishBlobSeed(this.cwd);
+        recordWorktreeMutation(this.cwd, "root:finish-blob-seed");
+      } else {
+        materializeGitattributesDriversSeed(this.cwd);
+        recordWorktreeMutation(this.cwd, "root:gitattributes-drivers-seed");
       }
       return;
     }

@@ -19,6 +19,20 @@ const SPARSE_CONE_SEED_FIXTURE = path.resolve(
   process.cwd(),
   "test/fixtures/sparse-cone-seed",
 );
+const FINISH_BLOB_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/finish-blob-seed",
+);
+const GITATTRIBUTES_DRIVERS_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/gitattributes-drivers-seed",
+);
+
+export interface FinishBlobSeedMeta {
+  parent: string;
+  tipCommit: string;
+  tipBlob: string;
+}
 
 function materializeCheckedInSeed(repoRoot: string, fixtureRoot: string): void {
   for (const name of fs.readdirSync(repoRoot)) {
@@ -75,6 +89,25 @@ export function materializeFtxtAutocrlfSeed(repoRoot: string): void {
 /** Zero-git SETUP: tip with only src/keep.txt + docs/skip.txt for sparse cone pins. */
 export function materializeSparseConeSeed(repoRoot: string): void {
   materializeCheckedInSeed(repoRoot, SPARSE_CONE_SEED_FIXTURE);
+}
+
+/**
+ * Zero-git SETUP: autocrlf-phantom main tip plus dangling sidequest tip objects
+ * (conf.txt = sidequest/keep LF blob). meta.json names tipCommit + tipBlob.
+ */
+export function materializeFinishBlobSeed(repoRoot: string): FinishBlobSeedMeta {
+  materializeCheckedInSeed(repoRoot, FINISH_BLOB_SEED_FIXTURE);
+  fs.writeFileSync(path.join(repoRoot, "conf.txt"), Buffer.from("a\r\nb\r\n", "utf8"));
+  const metaPath = path.join(repoRoot, "meta.json");
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as FinishBlobSeedMeta;
+  // meta.json is fixture-only; keep the worktree free of untracked noise.
+  fs.rmSync(metaPath, { force: true });
+  return meta;
+}
+
+/** Zero-git SETUP: plain tip + .gitattributes + committed src/thing.py + deps.lock. */
+export function materializeGitattributesDriversSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, GITATTRIBUTES_DRIVERS_SEED_FIXTURE);
 }
 
 /**

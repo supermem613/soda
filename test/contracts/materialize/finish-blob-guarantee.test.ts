@@ -6,61 +6,41 @@ import path from "node:path";
 
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
-// `sd sidequest finish` folds the committed stream tip, and its cleanliness
-// gate compares each dirty path's clean-filtered hash to HEAD's blob OID
-// (pathEqualsHead), so a worktree that differs from HEAD only in raw bytes but
-// hashes back to the committed blob is treated as clean. That is what keeps an
-// EOL-form difference in the working tree from blocking finish: finish
-// propagates the committed blob, never the raw worktree bytes. Runs under the
-// production PAL (real git) so autocrlf filters are live.
+// sd sidequest finish folds the committed stream tip. Cleanliness compares each
+// dirty path's clean-filtered hash to HEAD's blob OID (pathEqualsHead), so a
+// worktree that differs from HEAD only in raw bytes but hashes back to the
+// committed blob is clean. Finish propagates the committed blob, never raw
+// worktree bytes. Production PAL so autocrlf filters are live.
 
 describe("sd sidequest finish propagates committed blobs, tolerating worktree drift", () => {
   it("folds the committed tip blob even when the sidequest worktree has spurious EOL drift", async () => {
-    const r = new RealSdRepo({ seed: "autocrlf-phantom" });
+    const r = new RealSdRepo({ seed: "finish-blob" });
+    const meta = r.finishBlobMeta;
+    assert.ok(meta, "finish-blob seed exposes tip OIDs");
     const root = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-finish-guarantee-")));
     try {
-      // Autocrlf-phantom tip already has conf.txt under autocrlf=true.
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
-      // Seed the sidequest tip with a real commit, but point core.hooksPath at an
-      // empty dir for the fixture commit + stream tip move. The managed interlock
-      // hooks are not under test here; baseline paid ~8s+ on pre-commit /
-      // reference-transaction shell startup for this setup alone.
+      // Point stream tip + worktree at the prebuilt sidequest commit (objects in seed).
+      // FS for the stream ref; one reset places the worktree on that tip (cheaper
+      // than add+commit+update-ref SETUP).
+      const streamRef = path.join(r.cwd, ".git", "refs", "sd", "streams", "feat");
+      nodeFs.mkdirSync(path.dirname(streamRef), { recursive: true });
+      nodeFs.writeFileSync(streamRef, `${meta.tipCommit}\n`);
       const emptyHooks = nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-empty-hooks-"));
-      nodeFs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\r\nkeep\r\n");
-      const add = r.gitIn(sqPath, ["add", "conf.txt"]);
-      assert.equal(add.status, 0, add.stderr || add.stdout);
-      const commit = r.gitIn(sqPath, [
+      const reset = r.gitIn(sqPath, [
         "-c",
         `core.hooksPath=${emptyHooks}`,
-        "commit",
-        "-qm",
-        "sidequest work",
+        "reset",
+        "--hard",
+        meta.tipCommit,
       ]);
-      assert.equal(commit.status, 0, commit.stderr || commit.stdout);
-      const tipCommit = r.headShaIn(sqPath);
-      assert.match(tipCommit, /^[0-9a-f]{40}$/, "resolved the sidequest commit");
-      // Detached worktree commit does not advance refs/sd/streams/<name>.
-      const force = r.git([
-        "-c",
-        `core.hooksPath=${emptyHooks}`,
-        "update-ref",
-        "refs/sd/streams/feat",
-        tipCommit,
-      ]);
-      assert.equal(force.status, 0, force.stderr || force.stdout);
+      assert.equal(reset.status, 0, reset.stderr || reset.stdout);
       nodeFs.rmSync(emptyHooks, { recursive: true, force: true });
 
-      // The committed tip blob for the path: this is the content finish must fold.
-      const tipOid = r.git(["rev-parse", "refs/sd/streams/feat:conf.txt"]).stdout.trim();
-      assert.match(tipOid, /^[0-9a-f]{40}$/, "resolved the committed sidequest tip blob");
-
-      // Write the blob's LF bytes straight into the worktree, bypassing the
-      // CRLF smudge, so the path differs from HEAD only in EOL form. git now
-      // reports the path modified, but its clean-filtered hash still equals the
-      // committed blob OID.
+      // LF worktree bytes for the tip path: status sees dirty; clean hash == tip blob.
       nodeFs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\nkeep\n");
 
       const finish = await r.runSd(["sidequest", "finish", "feat"]);
@@ -70,10 +50,8 @@ describe("sd sidequest finish propagates committed blobs, tolerating worktree dr
         `finish must tolerate a byte-drifted path that hashes back to HEAD: ${finish.stderr || finish.stdout}`,
       );
 
-      // The merge folded into the origin carries the committed blob OID, proving
-      // the raw worktree bytes were never the source of the propagated content.
       const mergedOid = r.git(["rev-parse", "HEAD:conf.txt"]).stdout.trim();
-      assert.equal(mergedOid, tipOid, "finish propagates the committed tip blob, not worktree bytes");
+      assert.equal(mergedOid, meta.tipBlob, "finish propagates the committed tip blob, not worktree bytes");
     } finally {
       r.destroy();
       nodeFs.rmSync(root, { recursive: true, force: true });

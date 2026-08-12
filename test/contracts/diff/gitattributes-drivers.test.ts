@@ -41,10 +41,9 @@ function mustDiffer(result: RealSdResult, label: string): string {
 describe("gitattributes diff drivers on real git and through sd diff", () => {
   // One RealSdRepo for both BOUNDARY arms: raw git path-match and sd render path.
   it("applies path-matched drivers in git and preserves them through sd diff", async () => {
-    // Committed tip only; no empty-root requirement. Plain seed drops init SETUP.
-    const r = new RealSdRepo({ seed: "plain" });
+    // Zero-git tip already has .gitattributes + committed OLD src/thing.py + deps.lock.
+    const r = new RealSdRepo({ seed: "gitattributes-drivers" });
     try {
-      r.writeFile(".gitattributes", "*.py diff=python\n*.lock -diff\n");
       r.writeFile("left/src/thing.py", PYTHON_SOURCE);
       r.writeFile("right/src/thing.py", PYTHON_SOURCE.replace("return OLD", "return NEW"));
       r.writeFile("left/deps.lock", "alpha\nbeta\n");
@@ -92,12 +91,7 @@ describe("gitattributes diff drivers on real git and through sd diff", () => {
       assert.match(lockUnmatched, /^-beta$/m, "unmatched lock content renders as text");
       assert.match(lockUnmatched, /^\+gamma$/m, "unmatched lock content renders as text");
 
-      // PRODUCT arm: soda materializes with repo-relative names.
-      r.writeFile("src/thing.py", PYTHON_SOURCE);
-      r.writeFile("deps.lock", "alpha\nbeta\n");
-      r.git(["add", "-A"]);
-      r.git(["commit", "-qm", "seed attribute-driven paths"]);
-
+      // PRODUCT arm: dirtied committed attribute-matched paths (no add/commit SETUP).
       r.writeFile("src/thing.py", PYTHON_SOURCE.replace("return OLD", "return NEW"));
       r.writeFile("deps.lock", "alpha\ngamma\n");
 

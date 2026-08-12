@@ -4,12 +4,13 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { runGitRaw } from "../../../src/platform/proc.js";
-import { createPerfSink, runWithPerf } from "../../../src/platform/perf.js";
+import { writeLocalConfigValue } from "../../../src/git/configCache.js";
 import { buildGitInterlockProvenanceRecord, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
+import { createPerfSink, runWithPerf } from "../../../src/platform/perf.js";
+import { runGitRaw } from "../../../src/platform/proc.js";
 import { removeTempDir } from "../../support/temp.js";
-import { materializePlainSeed } from "./plain-seed.js";
 import { gitInterlockHooksDir, gitInterlockTrustedHooksDir, repoWorkspaceDir } from "../../../src/workspace/paths.js";
+import { materializePlainSeed } from "./plain-seed.js";
 
 // A trusted git operation must resolve the trusted hooks path exactly once.
 // The "git-hooks-path" span is recorded once per resolution, so counting spans
@@ -61,7 +62,12 @@ describe("trusted git resolves the hooks path once per operation", () => {
 
       const workspaceDir = repoWorkspaceDir(repo);
       const managedHooksDir = gitInterlockHooksDir(workspaceDir);
-      runGitRaw(["config", "core.hooksPath", managedHooksDir], { cwd: repo });
+      // FS write — pin still asserts zero git:config on the trusted path below.
+      assert.equal(
+        writeLocalConfigValue(repo, "core.hooksPath", managedHooksDir),
+        true,
+        "fixture must FS-write core.hooksPath without a git config spawn",
+      );
       const record = buildGitInterlockProvenanceRecord({
         repoRoot: repo,
         priorHooksPath: ".git/hooks",
