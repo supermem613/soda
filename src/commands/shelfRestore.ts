@@ -9,6 +9,7 @@ import { readShelf, deleteShelf, type ShelfFile } from "../workspace/shelves.js"
 import { lookupBlobAt } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
+import { worktreeForm } from "../git/materialize.js";
 import { mergeTips, type MergeOutcome } from "../merge/mergeTips.js";
 import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
 import { removeManifestEntry } from "../workspace/shelfManifest.js";
@@ -99,17 +100,29 @@ export function registerShelfRestore(globals: SdGlobalOpts) {
           });
         }
 
+        // DPK orig is git blob form; theirs is checkout/smudge form. Merge only after
+        // both sides share worktree form so autocrlf/LFS do not false-conflict.
+        const base =
+          f.orig === null ? null : worktreeForm(ctx.repoRoot, rel, { bytes: f.orig });
         // -f takes shelved WIP whole-file (or delete). Default path 3-way merges
         // shelved WIP onto current HEAD so a moved base does not resurrect lines.
-        const outcome: MergeOutcome = force
-          ? ours === null
-            ? { kind: "clean-delete" }
-            : { kind: "clean-write", bytes: ours }
-          : mergeTips(ctx.repoRoot, {
-            base: f.orig,
+        // When HEAD dropped the path, restore shelved WIP as a clean add rather
+        // than a modify/delete conflict — shelf is the WIP-across-sync vehicle.
+        let outcome: MergeOutcome;
+        if (force) {
+          outcome =
+            ours === null
+              ? { kind: "clean-delete" }
+              : { kind: "clean-write", bytes: ours };
+        } else if (theirs === null && ours !== null && f.action === "edit") {
+          outcome = { kind: "clean-write", bytes: ours };
+        } else {
+          outcome = mergeTips(ctx.repoRoot, {
+            base,
             ours,
             theirs,
           });
+        }
         const headBlob = head.sha ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
         const action = f.action === "edit" && headBlob === null ? "add" : f.action;
         const haveRev = action === "add" ? "0" : headBlob ?? "0";
@@ -119,7 +132,7 @@ export function registerShelfRestore(globals: SdGlobalOpts) {
           conflicts.push({
             path: rel,
             cls: [dst],
-            base: encodeSide(f.orig),
+            base: encodeSide(base),
             ours: encodeSide(ours),
             theirs: encodeSide(theirs),
             materialized: outcome.markerBytes.toString("base64"),
