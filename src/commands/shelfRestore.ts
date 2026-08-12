@@ -4,14 +4,16 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, runMutatingCommand } from "../runtime.js";
 import { ensureChangelist, mutatePending } from "../workspace/pending.js";
 import { readShelf, deleteShelf, type ShelfFile } from "../workspace/shelves.js";
-import { worktreeForm, writeWorktreeFiltered } from "../git/materialize.js";
 import { lookupBlobAt } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
+import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
+import { mergeTips, type MergeOutcome } from "../merge/mergeTips.js";
+import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
 import { removeManifestEntry } from "../workspace/shelfManifest.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import { depotToWorkspace } from "../domain/depotPath.js";
-import type { PendingChangelist, PendingChangelistBlock, SdGlobalOpts } from "../domain/types.js";
+import type { CarryConflict, PendingChangelist, PendingChangelistBlock, SdGlobalOpts } from "../domain/types.js";
 
 /**
  * sd shelf restore <id> [-c <target-cl>] [-k] — restore a shelf by id.
@@ -52,11 +54,21 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
       throw new SodaError({ sdMessage: `soda: no shelf ${src}.` });
     }
     const head = readHeadDirect(ctx.repoRoot);
+    const existingConflicts = readConflicts(ctx.workspaceDir, ctx.wtName);
 
     // Pass 1 rejects incomplete payloads and unsafe overwrites before touching
     // disk or pending state. A late refusal must not leave earlier files
     // half-applied or consume the only remaining shelf archive.
-    const steps: { f: ShelfFile; abs: string }[] = [];
+    const steps: {
+      f: ShelfFile;
+      abs: string;
+      rel: string;
+      outcome: MergeOutcome;
+      action: ShelfFile["action"];
+      haveRev: string;
+    }[] = [];
+    const conflicts: CarryConflict[] = [];
+    const plannedAt = new Date().toISOString();
     for (const f of shelf.files) {
       if (f.action !== "delete" && f.content === null) {
         throw new SodaError({
@@ -65,48 +77,86 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
         });
       }
       const abs = depotToWorkspace(f.depotPath, ctx.repoRoot);
-      if (fs.existsSync(abs) && f.action !== "delete") {
-        const current = fs.readFileSync(abs);
-        const shelved = f.content;
-        if (shelved && !current.equals(shelved)) {
-          // Workspace differs from shelf. Only refuse when the workspace
-          // also differs from have-rev, i.e., there's real WIP that would
-          // be lost.
-          const rel = path.relative(ctx.repoRoot, abs).split(path.sep).join("/");
-          const haveBlob = head.sha ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
-          const haveContent = haveBlob ? worktreeForm(ctx.repoRoot, rel, { blobSha: haveBlob }) : null;
-          const isPristine = haveContent !== null && current.equals(haveContent);
-          if (!isPristine) {
-            throw new SodaError({
-              sdMessage: `soda: workspace file ${f.depotPath} differs from shelf and has local edits; refusing to overwrite.`,
-              hint: "Move the local file aside or revert it, then re-run shelf restore.",
-            });
-          }
-        }
+      const rel = path.relative(ctx.repoRoot, abs).split(path.sep).join("/");
+      const current = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
+      const theirs = readHeadWorktreeForm(ctx.repoRoot, rel);
+      const ours = f.action === "delete" ? null : f.content;
+      const isPristine = current === null ? theirs === null : theirs !== null && current.equals(theirs);
+      const isShelved = current !== null && ours !== null && current.equals(ours);
+      if (current !== null && !isPristine && !isShelved) {
+        throw new SodaError({
+          sdMessage: `soda: workspace file ${f.depotPath} differs from shelf and has local edits; refusing to overwrite.`,
+          hint: "Move the local file aside or revert it, then re-run shelf restore.",
+        });
       }
-      steps.push({ f, abs });
+
+      const outcome = mergeTips(ctx.repoRoot, {
+        base: f.orig,
+        ours,
+        theirs,
+      });
+      const headBlob = head.sha ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
+      const action = f.action === "edit" && headBlob === null ? "add" : f.action;
+      const haveRev = action === "add" ? "0" : headBlob ?? "0";
+      steps.push({ f, abs, rel, outcome, action, haveRev });
+
+      if (outcome.kind === "conflict") {
+        conflicts.push({
+          path: rel,
+          cls: [dst],
+          base: encodeSide(f.orig),
+          ours: encodeSide(ours),
+          theirs: encodeSide(theirs),
+          materialized: outcome.markerBytes.toString("base64"),
+          viewFlushed: false,
+          createdAt: plannedAt,
+          origin: "carry",
+        });
+      }
     }
 
-    // Pass 2: every file passed the guard. Restore content and record the
-    // workspace entries under the target CL.
+    // Pass 2: every file passed the guard and every merge was classified. Apply
+    // the worktree only after the complete shelf has been preflighted.
+    for (const { abs, rel, outcome } of steps) {
+      if (outcome.kind === "clean-write") {
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, outcome.bytes);
+      } else if (outcome.kind === "clean-delete") {
+        fs.rmSync(abs, { force: true });
+      }
+    }
+
+    const carriedConflicts = [...existingConflicts.conflicts, ...conflicts];
+    if (conflicts.length > 0) {
+      // Persist the structured conflict before its marker bytes reach the
+      // worktree. A false viewFlushed value is durable crash evidence.
+      writeConflictsDirect(ctx.workspaceDir, ctx.wtName, {
+        version: existingConflicts.version,
+        conflicts: carriedConflicts,
+      });
+      for (const { abs, outcome } of steps) {
+        if (outcome.kind === "conflict") {
+          fs.mkdirSync(path.dirname(abs), { recursive: true });
+          fs.writeFileSync(abs, outcome.markerBytes);
+        }
+      }
+      writeConflictsDirect(ctx.workspaceDir, ctx.wtName, {
+        version: existingConflicts.version,
+        conflicts: [
+          ...existingConflicts.conflicts,
+          ...conflicts.map((conflict) => ({ ...conflict, viewFlushed: true })),
+        ],
+      });
+    }
+
+    // Pass 3: the worktree and any carried-conflict record are durable. Record
+    // every restored path with the blob at the current HEAD as its pending have.
     const rs = new ResultSet("shelf restore");
     await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
       ensureChangelist(state, dst);
       applyShelfBlockMetadata(state.changelists[dst], shelf.provenance);
       const now = new Date().toISOString();
-      for (const { f, abs } of steps) {
-        const rel = path.relative(ctx.repoRoot, abs).split(path.sep).join("/");
-        if (f.action !== "delete" && f.content) {
-          fs.mkdirSync(path.dirname(abs), { recursive: true });
-          writeWorktreeFiltered(ctx.repoRoot, rel, { bytes: f.content });
-        }
-        // Classify against current HEAD so the restored pending action has a
-        // valid baseline. A historical edit becomes an add when the path was
-        // removed after shelving.
-        const headBlob =
-          head.sha && f.action !== "add" ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
-        const action = f.action === "edit" && headBlob === null ? "add" : f.action;
-        const haveRev = action === "add" ? "0" : headBlob ?? "0";
+      for (const { f, abs, action, haveRev } of steps) {
         state.changelists[dst].files.push({
           workspacePath: abs,
           depotPath: f.depotPath,
@@ -141,6 +191,10 @@ function restoreShelf(globals: SdGlobalOpts, id: string | undefined, targetCl: s
 
     return rs;
   });
+}
+
+function encodeSide(bytes: Buffer | null): string | null {
+  return bytes === null ? null : bytes.toString("base64");
 }
 
 function applyShelfBlockMetadata(changelist: PendingChangelist, provenance: Record<string, string> | undefined): void {
