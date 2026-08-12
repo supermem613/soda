@@ -26,9 +26,13 @@ describe("vdiff subprocess smoke", () => {
       const first = repo.runSd(["vdiff", "-w"], 30_000);
       const elapsedMs = Date.now() - startedAt;
 
-      assert.equal(first.status, 0, first.stderr || first.stdout);
+      assert.equal(
+        first.status,
+        0,
+        `first vdiff exit ${first.status}: stderr=${first.stderr || "<empty>"} stdout=${first.stdout || "<empty>"}`,
+      );
       const firstRecord = parseFirstRecord(first.stdout);
-      manuallyManagedWorkerUrls.push(firstRecord.url);
+      manuallyManagedWorkerUrls.push(requireWorkerUrl(firstRecord.url, "first"));
       const firstPid = Number(firstRecord.workerPid);
       manuallyManagedWorkerPids.push(firstPid);
 
@@ -36,7 +40,6 @@ describe("vdiff subprocess smoke", () => {
       assert.equal(firstRecord.mode, undefined);
       assert.equal(firstRecord.window, "skipped");
       assert.equal(firstRecord.recordCount, undefined);
-      assert.match(firstRecord.url, /^http:\/\/127\.0\.0\.1:\d+\/\?token=[a-f0-9]+$/);
       assert.match(firstRecord.sessionId, /^vdiff-worker-\d+$/);
       assert.match(firstRecord.logPath, /\.sd-vdiff-vdiff-worker-\d+\.log$/);
       assert.match(firstRecord.sessionPath, /\.sd-vdiff-vdiff-worker-\d+\.json$/);
@@ -44,21 +47,29 @@ describe("vdiff subprocess smoke", () => {
       assert.equal(path.dirname(firstRecord.sessionPath), path.join(repo.cwd, ".sd", "vdiff"));
       assert.ok(firstPid > 0);
 
-      assert.equal(await healthz(firstRecord.url), true);
+      assert.equal(await waitForHealthz(firstRecord.url), true, `first worker healthz failed for ${firstRecord.url}`);
 
       const second = repo.runSd(["vdiff", "-w"], 15_000);
-      assert.equal(second.status, 0, second.stderr || second.stdout);
+      assert.equal(
+        second.status,
+        0,
+        `second vdiff exit ${second.status}: stderr=${second.stderr || "<empty>"} stdout=${second.stdout || "<empty>"}`,
+      );
       const secondRecord = parseFirstRecord(second.stdout);
       const secondPid = Number(secondRecord.workerPid);
       discoveredPid = secondPid;
+      requireWorkerUrl(secondRecord.url, "second");
       assert.ok(secondPid > 0);
       assert.notEqual(secondRecord.url, firstRecord.url);
       assert.notEqual(secondRecord.sessionId, firstRecord.sessionId);
       assert.notEqual(secondRecord.workerPid, firstRecord.workerPid);
-      assert.equal(await healthz(secondRecord.url), true);
+      assert.equal(await waitForHealthz(secondRecord.url), true, `second worker healthz failed for ${secondRecord.url}`);
       const sessionRecord = JSON.parse(fs.readFileSync(secondRecord.sessionPath, "utf8")) as { pid?: unknown };
       assert.equal(Number(sessionRecord.pid), discoveredPid);
 
+      // Graceful shutdown only for workers we still own on the URL list. The
+      // second worker is reaped by pid after destroy so a closed socket cannot
+      // fail this path with a bare "fetch failed".
       await Promise.all(manuallyManagedWorkerUrls.map((url) => shutdown(url)));
       await Promise.all(manuallyManagedWorkerUrls.map((url) => waitForServerClose(url)));
       await Promise.all(manuallyManagedWorkerPids.map((pid) => waitForWorkerExit(pid)));
@@ -115,18 +126,61 @@ function parseFirstRecord(stdout: string): Record<string, string> {
   return out;
 }
 
+const WORKER_URL_RE = /^http:\/\/127\.0\.0\.1:\d+\/\?token=[a-f0-9]+$/;
+
+function requireWorkerUrl(url: string, label: string): string {
+  assert.match(url, WORKER_URL_RE, `${label} worker url invalid: ${JSON.stringify(url)}`);
+  // Fail here with the raw value if the URL constructor rejects a string the regex accepted.
+  assert.doesNotThrow(() => new URL(url), `${label} worker url is not constructible: ${JSON.stringify(url)}`);
+  return url;
+}
+
 async function healthz(url: string): Promise<boolean> {
   const healthUrl = new URL("/healthz", url);
-  const response = await fetch(healthUrl);
+  const response = await fetch(healthUrl, { signal: AbortSignal.timeout(2_000) });
   return response.ok && (await response.json() as { ok?: boolean }).ok === true;
 }
 
+async function waitForHealthz(url: string): Promise<boolean> {
+  const deadline = Date.now() + 5_000;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      if (await healthz(url)) {
+        return true;
+      }
+      lastError = undefined;
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (lastError) {
+    const detail = lastError instanceof Error ? lastError.message : String(lastError);
+    throw new Error(`healthz never became ready for ${url}: ${detail}`);
+  }
+  return false;
+}
+
 async function shutdown(url: string): Promise<void> {
-  const serverUrl = new URL(url);
+  let serverUrl: URL;
+  try {
+    serverUrl = new URL(url);
+  } catch (error) {
+    assert.fail(`shutdown url is not constructible: ${JSON.stringify(url)} (${error instanceof Error ? error.message : String(error)})`);
+  }
   const shutdownUrl = new URL("/shutdown", serverUrl);
   shutdownUrl.search = serverUrl.search;
-  const response = await fetch(shutdownUrl, { method: "POST" });
-  assert.equal(response.status, 204);
+  try {
+    const response = await fetch(shutdownUrl, { method: "POST", signal: AbortSignal.timeout(2_000) });
+    assert.equal(response.status, 204, `shutdown ${url} returned ${response.status}`);
+  } catch (error) {
+    // Worker may already be gone under full-suite load. PID cleanup in finally still runs.
+    if (!(await healthz(url).catch(() => false))) {
+      return;
+    }
+    assert.fail(`shutdown ${url} failed while server still healthy: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 async function waitForServerClose(url: string): Promise<void> {

@@ -131,7 +131,8 @@ export async function startVdiffServer(
 
   const server = http.createServer(async (req, res) => {
     try {
-      const requestUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`);
+      const authority = (typeof req.headers.host === "string" && req.headers.host.length > 0) ? req.headers.host : host;
+      const requestUrl = new URL(req.url ?? "/", `http://${authority}`);
       if (requestUrl.pathname === "/healthz") {
         writeJson(res, 200, { ok: true });
         return;
