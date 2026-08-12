@@ -28,10 +28,9 @@ async function createIntegratedRepoWithHooks(): Promise<{
   postMergeBody: string;
   postCheckoutBody: string;
 }> {
-  const r = new RealSdRepo();
+  // Plain seed already has README.md "base\n" on main — skip init/add/commit SETUP.
+  const r = new RealSdRepo({ seed: "plain" });
   try {
-    r.commit("README.md", "base\n", "initial");
-
     const init = await r.runSd(["init"]);
     assert.equal(init.status, 0, combineOutput(init));
 

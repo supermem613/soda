@@ -121,12 +121,10 @@ async function createStreamCommit(
 
 async function createHookBoundaryFixture(options: { hookBody?: string | ((markerPath: string) => string) } = {}): Promise<HookBoundaryFixture> {
   const scratchRoot = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hook-checkout-boundary-")));
-  const repo = new RealSdRepo();
+  // Plain seed already has README.md "base\n" on main — skip commit + branch -M SETUP.
+  const repo = new RealSdRepo({ seed: "plain" });
 
   try {
-    repo.commit("README.md", "base\n", "seed");
-    repo.git(["branch", "-M", "main"]);
-
     const init = await repo.runSd(["init"]);
     assert.equal(init.status, 0, `setup: sd init must succeed: ${combineOutput(init)}`);
 

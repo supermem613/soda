@@ -7,6 +7,7 @@ import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import type { GitBackend } from "../../src/platform/proc.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
+import { materializePlainSeed } from "../contracts/git/plain-seed.js";
 import { buildFixture, rootNameForGitConfig } from "./fixtureBuilders.js";
 import { removeTempDir } from "./temp.js";
 import { recordDirectGitSpawn, recordWorktreeMutation } from "./testBackend.js";
@@ -20,6 +21,13 @@ export interface RealSdResult {
 
 export interface RealSdRepoOptions {
   gitConfig?: Record<string, string>;
+  /**
+   * `empty` (default): canonical real-root builder (one cached `git init`).
+   * `plain`: zero-git copy of `test/fixtures/interlock-plain-seed` (README.md +
+   * hello.txt on main). Use when the test only needs a committed worktree and
+   * does not need a custom root gitConfig.
+   */
+  seed?: "empty" | "plain";
 }
 
 /**
@@ -63,6 +71,17 @@ export class RealSdRepo {
       GIT_CONFIG_KEY_0: "safe.bareRepository",
       GIT_CONFIG_VALUE_0: "all",
     };
+    const seed = opts.seed ?? "empty";
+    if (seed === "plain") {
+      if (opts.gitConfig && Object.keys(opts.gitConfig).length > 0) {
+        throw new Error("RealSdRepo seed:\"plain\" does not accept gitConfig; use seed:\"empty\"");
+      }
+      // Checked-in plain seed already carries identity + gc/maintenance pins.
+      // Zero git spawns: no init/add/commit tax for the common committed root.
+      materializePlainSeed(this.cwd);
+      recordWorktreeMutation(this.cwd, "root:plain-seed");
+      return;
+    }
     const rootName = rootNameForGitConfig(opts.gitConfig);
     const backend = {
       run: (args: string[], { cwd }: { cwd?: string }) =>
