@@ -130,7 +130,18 @@ export async function prepareCompiledTests(root = process.cwd(), { log } = {}) {
       throw new Error("compiled test tree is missing test/run.mjs");
     }
 
-    const result = { ok: true, outDir: repoRelative(outDir), preparedFiles, skipped: [...skipped].sort() };
+    // Warm the opened-streaming-flatcost tiered fixture once so the test can
+    // junction it in milliseconds instead of writing 10k files per run.
+    const childCliPath = path.join(outDir, "test", "component", "childCli.js");
+    const { ensureTieredUntrackedTemplate } = await import(pathToFileURL(childCliPath).href);
+    const fixtureRoot = ensureTieredUntrackedTemplate(root);
+    const result = {
+      ok: true,
+      outDir: repoRelative(outDir),
+      preparedFiles,
+      skipped: [...skipped].sort(),
+      openedFlatcostFixture: repoRelative(fixtureRoot),
+    };
     log?.(JSON.stringify(result));
     return result;
   });
