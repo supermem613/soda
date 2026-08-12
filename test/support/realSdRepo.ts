@@ -166,7 +166,7 @@ export class RealSdRepo {
    * loose and readable. The spawn fallback keeps the contract correct if a
    * caller ever packs refs or points `.git` at a worktree file.
    */
-  private headSha(): string {
+  headSha(): string {
     try {
       const head = nodeFs.readFileSync(path.join(this.cwd, ".git", "HEAD"), "utf8").trim();
       if (!head.startsWith("ref:")) {

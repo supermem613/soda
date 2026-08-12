@@ -1,23 +1,23 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-08-11",
-  "laneSpawns": 419,
+  "laneSpawns": 403,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-      "spawns": 29,
-      "pin": "real sh.exe post-checkout process run-once and nonzero-as-warning; plain seed drops commit+branch -M SETUP; switchStream reads moved HEAD via fs"
+      "spawns": 28,
+      "pin": "real sh.exe post-checkout process run-once and nonzero-as-warning; plain seed; revParse HEAD/refs via fs"
     },
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-      "spawns": 31,
-      "pin": "real sh.exe post-merge process arms on pull/merge; plain bare+upstream seed drops init/clone/push SETUP"
+      "spawns": 29,
+      "pin": "real sh.exe post-merge process arms on pull/merge; plain bare+upstream seed; revParse HEAD/refs via fs"
     },
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
-      "spawns": 37,
-      "pin": "status vs diff disagree under autocrlf; FS bare+autocrlf-phantom seed; seed push binds origin"
+      "spawns": 34,
+      "pin": "status vs diff disagree under autocrlf; FS bare+autocrlf-phantom seed; revParse HEAD/refs via fs"
     },
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
-      "spawns": 51,
-      "pin": "finish cleanliness vs real clean/smudge and real blob OID; MemoryPal would self-certify"
+      "spawns": 47,
+      "pin": "finish cleanliness vs real clean/smudge and real blob OID; revParse HEAD/refs via fs"
     },
     "test/contracts/doctor/phantom-dirty-repair.test.ts": {
       "spawns": 19,
@@ -112,8 +112,8 @@
       "pin": "real hash-object batch must not block event loop; process boundary"
     },
     "test/contracts/case-fold/case-collision.test.ts": {
-      "spawns": 53,
-      "pin": "case-fold FS collision: status+doctor+revert on one fixture; only -f rewrites HEAD"
+      "spawns": 47,
+      "pin": "case-fold FS collision: status+doctor+revert; case-collision seed; headSha+revParse via fs"
     },
     "test/contracts/git/lifecycle-hook-capture-managed.test.ts": {
       "spawns": 7,

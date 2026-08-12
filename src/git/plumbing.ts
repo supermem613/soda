@@ -2,9 +2,10 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { fs } from "../platform/hostFs.js";
-import { runGitRaw, runGitRawAsync, runGitStreamAsync } from "../platform/proc.js";
+import { requireGitBackend, runGitRaw, runGitRawAsync, runGitStreamAsync } from "../platform/proc.js";
 import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
+import { readHeadDirect, resolveRefViaFs } from "./head.js";
 
 /**
  * Thin wrapper around `git` plumbing. We avoid simple-git for these hot calls
@@ -625,8 +626,37 @@ export async function catFileFilteredAsync(sha: string, repoRelPath: string, cwd
 
 /**
  * Resolve a ref (any rev-parse expression) to a SHA. Returns null on failure.
+ *
+ * Fast path: plain `HEAD` and fully-qualified `refs/...` names on real-disk
+ * repos resolve via fs (see git/head.ts) so status/reconcile/push do not pay a
+ * git spawn per tip read. MemoryPal-owned repos skip the fs path and keep the
+ * backend spawn. Complex expressions (peels, upstreams, short names) still
+ * shell `git rev-parse`.
  */
 export function revParse(rev: string, cwd: string): string | null {
+  const backend = requireGitBackend();
+  // MemoryPal owns in-memory refs; do not read the host .git tree for those.
+  if (backend.hasRepo?.(cwd) !== true) {
+    if (rev === "HEAD") {
+      try {
+        const { sha } = readHeadDirect(cwd);
+        if (sha) {
+          return sha;
+        }
+      } catch {
+        // Missing/unborn .git: fall through to git for identical null/error.
+      }
+    } else if (rev.startsWith("refs/")) {
+      try {
+        const sha = resolveRefViaFs(cwd, rev);
+        if (sha) {
+          return sha;
+        }
+      } catch {
+        // Fall through when the gitdir layout is unreadable.
+      }
+    }
+  }
   const r = git(["rev-parse", rev], { cwd });
   if (r.status !== 0) {
     return null;

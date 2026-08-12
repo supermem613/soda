@@ -22,10 +22,6 @@ interface DoctorRecord {
   path?: string;
 }
 
-function headSha(r: RealSdRepo): string {
-  return r.git(["rev-parse", "HEAD"]).stdout.trim();
-}
-
 function caseCollisionRecord(stdout: string): DoctorRecord | undefined {
   const data = (JSON.parse(stdout) as { data: DoctorRecord[] }).data;
   return data.find((rec) => rec.issueKind === "case-collision" && rec.path === "dir/readme.md");
@@ -36,7 +32,7 @@ describe("case-fold collision: status + doctor + revert on one fixture", () => {
     // Checked-in case-collision seed: zero SETUP commits for the pair.
     const r = new RealSdRepo({ seed: "case-collision" });
     try {
-      const before = headSha(r);
+      const before = r.headSha();
       const dirtyBefore = r.git(["status", "--porcelain"]).stdout.trim();
       assert.notEqual(dirtyBefore, "", "precondition: collision must be git-dirty");
       assert.notEqual(r.porcelain("dir/readme.md"), "", "precondition: sibling path dirty");
@@ -66,21 +62,21 @@ describe("case-fold collision: status + doctor + revert on one fixture", () => {
       const fixed = caseCollisionRecord(fix.stdout);
       assert.ok(fixed, `doctor fix must still flag: ${fix.stdout}`);
       assert.equal(fixed?.ok, false);
-      assert.equal(headSha(r), before, "doctor fix must not rewrite HEAD");
+      assert.equal(r.headSha(), before, "doctor fix must not rewrite HEAD");
 
       // BOUNDARY: bare and bulk revert refuse; only -f rewrites HEAD.
       const bare = await r.runSd(["revert", "dir/readme.md"]);
       assert.notEqual(bare.status, 0, `bare revert must fail: ${bare.stdout}${bare.stderr}`);
-      assert.equal(headSha(r), before);
+      assert.equal(r.headSha(), before);
       assert.equal(r.git(["status", "--porcelain"]).stdout.trim(), dirtyBefore);
 
       await r.runSd(["revert", "-a"]);
-      assert.equal(headSha(r), before, "bulk -a must not touch committed collision");
+      assert.equal(r.headSha(), before, "bulk -a must not touch committed collision");
 
       const res = await r.runSd(["revert", "dir/readme.md", "-f"]);
       assert.equal(res.status, 0, `revert -f must succeed: ${res.stdout}${res.stderr}`);
       assert.equal(r.git(["status", "--porcelain"]).stdout.trim(), "");
-      assert.notEqual(headSha(r), before);
+      assert.notEqual(r.headSha(), before);
       const tracked = r.git(["ls-tree", "-r", "--name-only", "HEAD"]).stdout;
       assert.ok(!tracked.split(/\r?\n/).includes("dir/readme.md"), `HEAD dropped sibling: ${tracked}`);
       assert.ok(tracked.split(/\r?\n/).includes("dir/README.md"), `HEAD kept survivor: ${tracked}`);
