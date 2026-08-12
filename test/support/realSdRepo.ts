@@ -195,10 +195,6 @@ export class RealSdRepo {
   /** Run the sd CLI in-process with a chosen working directory (for example a
    *  linked sidequest worktree), still under the isolated fixture env. */
   async runSdIn(workingDir: string, args: string[]): Promise<RealSdResult> {
-    if (!this.adopted) {
-      await initializeOrAdopt(this.cwd);
-      this.adopted = true;
-    }
     const out: string[] = [];
     const err: string[] = [];
     let code = 0;
@@ -214,8 +210,10 @@ export class RealSdRepo {
       homeDir: () => this.home,
       exitCode: () => code,
     };
-    // soda's git subprocesses inherit process.env, so pin the isolated fixture
-    // env for the duration of the in-process call, then restore it.
+    // Pin fixture env BEFORE adopt and CLI work. initializeOrAdopt reads local
+    // git config and installs hooks; without the pin it can cache host
+    // system/global keys (core.autocrlf) into the process-lifetime config
+    // snapshot and inflate later PRODUCT spawns (filterAffectedPaths).
     const saved = new Map<string, string | undefined>();
     for (const [k, v] of Object.entries(this.env)) {
       saved.set(k, process.env[k]);
@@ -227,6 +225,10 @@ export class RealSdRepo {
     }
     let status: number;
     try {
+      if (!this.adopted) {
+        await initializeOrAdopt(this.cwd);
+        this.adopted = true;
+      }
       status = await runCli(args, host, { workingDir });
     } catch (e) {
       if (e instanceof ExitSignal) {
