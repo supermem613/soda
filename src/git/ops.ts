@@ -15,6 +15,7 @@ import {
   lsTreeRecursiveZCached,
   type GitResult,
 } from "./plumbing.js";
+import { mainGitDir } from "./head.js";
 
 import { fs } from "../platform/hostFs.js";
 
@@ -339,8 +340,25 @@ export function configShowOrigin(key: string, cwd: string): GitResult {
   return git(["config", "--show-origin", "--get", key], { cwd });
 }
 
+// Full commit SHAs are immutable, so repeated merge-base asks for the same
+// pair inside one process (divergence + push + reconcile) can share one spawn.
+const mergeBaseMemo = new Map<string, GitResult>();
+
 export function mergeBase(a: string, b: string, cwd: string): GitResult {
-  return git(["merge-base", a, b], { cwd });
+  let gd: string;
+  try {
+    gd = mainGitDir(cwd);
+  } catch {
+    gd = cwd;
+  }
+  const key = `${gd}\0${a}\0${b}`;
+  const hit = mergeBaseMemo.get(key);
+  if (hit) {
+    return hit;
+  }
+  const result = git(["merge-base", a, b], { cwd });
+  mergeBaseMemo.set(key, result);
+  return result;
 }
 
 export function statusPorcelainV1Z(cwd: string): GitResult {

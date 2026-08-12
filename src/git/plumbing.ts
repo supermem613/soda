@@ -6,6 +6,7 @@ import { requireGitBackend, runGitRaw, runGitRawAsync, runGitStreamAsync } from 
 import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
+import { readIndexPathBlobs } from "./indexRead.js";
 
 /**
  * Thin wrapper around `git` plumbing. We avoid simple-git for these hot calls
@@ -299,10 +300,23 @@ export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPa
 
 /**
  * Read the git index and return case-only path collisions among tracked
- * entries. Reads `git ls-files -s`. Returns an empty array when git cannot be
- * read so callers never act on a partial view. Detection only, no mutation.
+ * entries. Real-disk repos parse `.git/index` via fs (no spawn). MemoryPal
+ * repos and unreadable indexes fall back to `git ls-files -s`. Returns an
+ * empty array when neither path can be read so callers never act on a partial
+ * view. Detection only, no mutation.
  */
 export function caseCollidingEntries(repoRoot: string): CaseCollision[] {
+  const backend = requireGitBackend();
+  if (backend.hasRepo?.(repoRoot) !== true) {
+    try {
+      const fromIndex = readIndexPathBlobs(repoRoot);
+      if (fromIndex) {
+        return parseCaseCollisions(fromIndex);
+      }
+    } catch {
+      // Fall through to git for identical empty/partial behavior.
+    }
+  }
   const result = git(["ls-files", "-s"], { cwd: repoRoot });
   if (result.status !== 0) {
     return [];
@@ -1105,15 +1119,43 @@ export function countCommits(ref: string, cwd: string): number {
 
 /**
  * Determine if `ancestor` is an ancestor of `descendant`.
+ *
+ * Full SHAs are immutable identities, so a process-local memo keyed by
+ * main-gitdir + pair collapses repeated divergence/reconcile checks that
+ * re-ask the same ancestry during one command.
  */
+const isAncestorMemo = new Map<string, boolean>();
+
+function ancestryMemoKey(cwd: string, a: string, b: string): string {
+  let gd: string;
+  try {
+    gd = mainGitDir(cwd);
+  } catch {
+    gd = cwd;
+  }
+  return `${gd}\0${a}\0${b}`;
+}
+
 export function isAncestor(ancestor: string, descendant: string, cwd: string): boolean {
+  const key = ancestryMemoKey(cwd, ancestor, descendant);
+  if (isAncestorMemo.has(key)) {
+    return isAncestorMemo.get(key)!;
+  }
   const r = git(["merge-base", "--is-ancestor", ancestor, descendant], { cwd });
-  return r.status === 0;
+  const ok = r.status === 0;
+  isAncestorMemo.set(key, ok);
+  return ok;
 }
 
 export async function isAncestorAsync(ancestor: string, descendant: string, cwd: string): Promise<boolean> {
+  const key = ancestryMemoKey(cwd, ancestor, descendant);
+  if (isAncestorMemo.has(key)) {
+    return isAncestorMemo.get(key)!;
+  }
   const r = await gitAsync(["merge-base", "--is-ancestor", ancestor, descendant], { cwd });
-  return r.status === 0;
+  const ok = r.status === 0;
+  isAncestorMemo.set(key, ok);
+  return ok;
 }
 
 /**

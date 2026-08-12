@@ -1,63 +1,59 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-08-11",
-  "laneSpawns": 396,
+  "measuredOn": "2026-08-12",
+  "laneSpawns": 365,
   "files": {
-    "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-      "spawns": 27,
-      "pin": "real sh.exe post-checkout process run-once and nonzero-as-warning; plain seed; revParse+firstCommit memo"
-    },
-    "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-      "spawns": 28,
-      "pin": "real sh.exe post-merge process arms on pull/merge; plain bare+upstream seed; revParse+firstCommit memo"
-    },
-    "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
-      "spawns": 34,
-      "pin": "status vs diff disagree under autocrlf; FS bare+autocrlf-phantom seed; revParse HEAD/refs via fs"
-    },
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
-      "spawns": 47,
+      "spawns": 44,
       "pin": "finish cleanliness vs real clean/smudge and real blob OID; revParse HEAD/refs via fs"
     },
-    "test/contracts/doctor/phantom-dirty-repair.test.ts": {
-      "spawns": 17,
-      "pin": "doctor report then fix real autocrlf phantom; firstCommit memo across report+fix"
+    "test/contracts/case-fold/case-collision.test.ts": {
+      "spawns": 37,
+      "pin": "case-fold FS collision: status+doctor+revert; case-collision seed; headSha+revParse+firstCommit memo"
+    },
+    "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
+      "spawns": 31,
+      "pin": "status vs diff disagree under autocrlf; FS bare+autocrlf-phantom seed; revParse HEAD/refs via fs"
+    },
+    "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
+      "spawns": 26,
+      "pin": "real sh.exe post-merge process arms on pull/merge; plain bare+upstream seed; revParse+firstCommit memo"
+    },
+    "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
+      "spawns": 24,
+      "pin": "real sh.exe post-checkout process run-once and nonzero-as-warning; plain seed; revParse+firstCommit memo"
     },
     "test/contracts/materialize/pack-facet-form.test.ts": {
-      "spawns": 23,
+      "spawns": 21,
       "pin": "pack facet bytes under real autocrlf clean/smudge round trip"
     },
     "test/contracts/diff/gitattributes-drivers.test.ts": {
-      "spawns": 22,
+      "spawns": 21,
       "pin": "real git attribute-driven diff drivers on path-matched filespecs"
     },
-    "test/contracts/revert/large-blob-restore-contract.test.ts": {
-      "spawns": 14,
-      "pin": "real Git stream beyond sync maxBuffer on restore; plain seed drops tip SETUP"
-    },
-    "test/contracts/git/interlock-coexistence-contract.test.ts": {
-      "spawns": 5,
-      "pin": "real guard hooks block raw commit, allow trusted, delegate prior hook | plain-seed fixture SETUP"
-    },
-    "test/contracts/git/diff-noindex-parity.test.ts": {
-      "spawns": 12,
-      "pin": "unique real-git BOUNDARY arms only; golden unit owns bulk"
-    },
-    "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
-      "spawns": 5,
-      "pin": "real detached vdiff workers + healthz"
-    },
     "test/contracts/materialize/shelf-restore-eol.test.ts": {
-      "spawns": 19,
+      "spawns": 18,
       "pin": "shelf restore onto real checkout form under autocrlf"
     },
-    "test/contracts/materialize/materialize-eol.test.ts": {
-      "spawns": 16,
-      "pin": "worktree form after revert must match real autocrlf checkout"
+    "test/contracts/doctor/phantom-dirty-repair.test.ts": {
+      "spawns": 15,
+      "pin": "doctor report then fix real autocrlf phantom; firstCommit memo across report+fix"
     },
     "test/contracts/git/sparse-contract.test.ts": {
       "spawns": 15,
       "pin": "real sparse-cone skip-worktree; MemGit cannot reproduce"
+    },
+    "test/contracts/materialize/materialize-eol.test.ts": {
+      "spawns": 14,
+      "pin": "worktree form after revert must match real autocrlf checkout"
+    },
+    "test/contracts/revert/large-blob-restore-contract.test.ts": {
+      "spawns": 12,
+      "pin": "real Git stream beyond sync maxBuffer on restore; plain seed drops tip SETUP"
+    },
+    "test/contracts/git/diff-noindex-parity.test.ts": {
+      "spawns": 12,
+      "pin": "unique real-git BOUNDARY arms only; golden unit owns bulk"
     },
     "test/contracts/git/merge-commits-large-blob-contract.test.ts": {
       "spawns": 12,
@@ -67,21 +63,45 @@
       "spawns": 7,
       "pin": "after uninit, real git must no longer carry soda guards | plain-seed fixture SETUP"
     },
+    "test/contracts/git/hooks-path-resolution.test.ts": {
+      "spawns": 7,
+      "pin": "trusted hooks dir from interlock meta; zero git config for path resolve"
+    },
     "test/contracts/git/interlock-push-contract.test.ts": {
       "spawns": 6,
       "pin": "real pre-push interlock on production git | plain-seed fixture SETUP"
     },
-    "test/contracts/git/hooks-path-resolution.test.ts": {
-      "spawns": 7,
-      "pin": "trusted hooks dir from interlock meta; zero git config for path resolve"
+    "test/contracts/git/catfile-batch-large-blob-contract.test.ts": {
+      "spawns": 6,
+      "pin": "real cat-file --batch stream beyond sync maxBuffer"
+    },
+    "test/contracts/git/interlock-coexistence-contract.test.ts": {
+      "spawns": 5,
+      "pin": "real guard hooks block raw commit, allow trusted, delegate prior hook | plain-seed fixture SETUP"
+    },
+    "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
+      "spawns": 5,
+      "pin": "real detached vdiff workers + healthz"
+    },
+    "test/contracts/memorypal/eol-filter-parity.test.ts": {
+      "spawns": 5,
+      "pin": "MemoryPal clean/smudge/attr calibration against real git; keep the real side"
+    },
+    "test/contracts/git/lifecycle-hook-capture-managed.test.ts": {
+      "spawns": 5,
+      "pin": "real hook file capture of guard+lifecycle bodies; plain-seed; firstCommit memo"
     },
     "test/contracts/git/basic-phantom-contract.test.ts": {
       "spawns": 4,
       "pin": "PAL phantom-status card against real autocrlf status split"
     },
     "test/contracts/git/hooks-empty-dir-guarantee.test.ts": {
-      "spawns": 5,
+      "spawns": 4,
       "pin": "real hooks dir must clear stray scripts before install"
+    },
+    "test/contracts/git/interlock-hook-path-contract.test.ts": {
+      "spawns": 3,
+      "pin": "real core.hooksPath interlock resolution | plain-seed fixture SETUP"
     },
     "test/contracts/git/interlock-pre-commit-contract.test.ts": {
       "spawns": 2,
@@ -91,33 +111,13 @@
       "spawns": 2,
       "pin": "custom clean/smudge filter drivers run only under real git; FS filter config + plain seed"
     },
-    "test/contracts/git/interlock-hook-path-contract.test.ts": {
-      "spawns": 3,
-      "pin": "real core.hooksPath interlock resolution | plain-seed fixture SETUP"
-    },
-    "test/contracts/memorypal/eol-filter-parity.test.ts": {
-      "spawns": 5,
-      "pin": "MemoryPal clean/smudge/attr calibration against real git; keep the real side"
-    },
-    "test/contracts/git/catfile-batch-large-blob-contract.test.ts": {
-      "spawns": 6,
-      "pin": "real cat-file --batch stream beyond sync maxBuffer"
-    },
-    "test/contracts/git/init-non-empty-dir-contract.test.ts": {
-      "spawns": 0,
-      "pin": "0 parent spawns; cannot form pal-relocation (delta must be <0); proves sd init layout + descendant git accounting"
-    },
     "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts": {
       "spawns": 2,
       "pin": "real hash-object batch must not block event loop; process boundary"
     },
-    "test/contracts/case-fold/case-collision.test.ts": {
-      "spawns": 45,
-      "pin": "case-fold FS collision: status+doctor+revert; case-collision seed; headSha+revParse+firstCommit memo"
-    },
-    "test/contracts/git/lifecycle-hook-capture-managed.test.ts": {
-      "spawns": 6,
-      "pin": "real hook file capture of guard+lifecycle bodies; plain-seed; firstCommit memo"
+    "test/contracts/git/init-non-empty-dir-contract.test.ts": {
+      "spawns": 0,
+      "pin": "0 parent spawns; cannot form pal-relocation (delta must be <0); proves sd init layout + descendant git accounting"
     },
     "test/contracts/git/real-sd-repo-plain-seed.test.ts": {
       "spawns": 0,
