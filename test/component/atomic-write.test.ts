@@ -5,6 +5,9 @@ import { test } from "node:test";
 
 import { atomicWriteFileSync, sweepStaleAtomicTemps } from "../../src/platform/atomicWrite.js";
 import { fs, getHostFs } from "../../src/platform/hostFs.js";
+import { installMemFs } from "../support/memfs.js";
+
+installMemFs();
 
 test("atomicWriteFileSync retries transient renames and cleans temp", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "atomic-write-"));

@@ -3,10 +3,8 @@ import { strict as assert } from "node:assert";
 import os from "node:os";
 import path from "node:path";
 
-import { fs, setHostFs } from "../../src/platform/hostFs.js";
+import { fs } from "../../src/platform/hostFs.js";
 import { TestRepo } from "./harness.js";
-
-setHostFs(null);
 
 function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sidequest-precheck-")));
