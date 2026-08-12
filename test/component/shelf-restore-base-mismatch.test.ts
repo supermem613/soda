@@ -190,76 +190,76 @@ describe("sd shelf restore merges against the current HEAD", () => {
     }
   });
 
-    it("dry-runs a merge plan without writing or consuming the shelf", async () => {
-      const r = new TestRepo({ seed: [["f.txt", "alpha\nbeta\ngamma\n", "seed f"]] });
-      try {
-        const src = await r.newCl("dry-src");
-        await r.open("edit", ["f.txt"], { cl: src, content: "ALPHA\nbeta\ngamma\n" });
-        assert.equal((await r.runSd(["shelf", "save", src])).status, 0);
-        const shelfId = await idForSource(r, src);
+  it("dry-runs a merge plan without writing or consuming the shelf", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "alpha\nbeta\ngamma\n", "seed f"]] });
+    try {
+      const src = await r.newCl("dry-src");
+      await r.open("edit", ["f.txt"], { cl: src, content: "ALPHA\nbeta\ngamma\n" });
+      assert.equal((await r.runSd(["shelf", "save", src])).status, 0);
+      const shelfId = await idForSource(r, src);
 
-        await r.runSd(["revert", "-c", src, "f.txt"]);
-        r.runGit(["checkout", "--", "f.txt"]);
-        r.writeFile("f.txt", "alpha\nbeta\n");
-        r.runGit(["add", "f.txt"]);
-        r.runGit(["commit", "-qm", "remove gamma before dry-run"]);
+      await r.runSd(["revert", "-c", src, "f.txt"]);
+      r.runGit(["checkout", "--", "f.txt"]);
+      r.writeFile("f.txt", "alpha\nbeta\n");
+      r.runGit(["add", "f.txt"]);
+      r.runGit(["commit", "-qm", "remove gamma before dry-run"]);
 
-        const preview = await r.runSd(["shelf", "restore", shelfId, "-n", "-d", "show plan"]);
-        assert.equal(preview.status, 0, preview.stderr);
-        const body = JSON.parse(preview.stdout);
-        const row = Array.isArray(body.data) ? body.data[0] : body.data;
-        assert.equal(row.dryRun, true);
-        assert.equal(row.explain, true);
-        assert.ok(Array.isArray(row.plan) && row.plan.length === 1);
-        assert.equal(row.plan[0].outcome, "clean-write");
-        assert.match(String(row.plan[0].reason ?? ""), /planned clean-write/);
-        assert.equal(r.readFile("f.txt"), "alpha\nbeta\n", "dry-run must not write the worktree");
-        assert.equal(await idForSource(r, src), shelfId, "dry-run must keep the shelf");
-      } finally {
-        r.destroy();
-      }
-    });
-
-    it("requires -n when -d is passed", async () => {
-      const r = new TestRepo({ seed: [["f.txt", "base\n", "seed f"]] });
-      try {
-        const src = await r.newCl("explain-src");
-        await r.open("edit", ["f.txt"], { cl: src, content: "WIP\n" });
-        assert.equal((await r.runSd(["shelf", "save", src])).status, 0);
-        const shelfId = await idForSource(r, src);
-        const refused = await r.runSd(["shelf", "restore", shelfId, "-d", "no dry-run"]);
-        assert.notEqual(refused.status, 0);
-        assert.match(json(refused).error ?? refused.stderr, /-d.*requires -n|requires -n/i);
-        assert.equal(await idForSource(r, src), shelfId);
-      } finally {
-        r.destroy();
-      }
-    });
-
-    it("force-restores whole-file shelved WIP instead of merging", async () => {
-      const r = new TestRepo({ seed: [["f.txt", "alpha\nbeta\ngamma\n", "seed f"]] });
-      try {
-        const src = await r.newCl("force-src");
-        await r.open("edit", ["f.txt"], { cl: src, content: "ALPHA\nbeta\ngamma\n" });
-        assert.equal((await r.runSd(["shelf", "save", src])).status, 0);
-        const shelfId = await idForSource(r, src);
-
-        await r.runSd(["revert", "-c", src, "f.txt"]);
-        r.runGit(["checkout", "--", "f.txt"]);
-        r.writeFile("f.txt", "alpha\nbeta\n");
-        r.runGit(["add", "f.txt"]);
-        r.runGit(["commit", "-qm", "remove gamma before force restore"]);
-
-        const dst = await r.newCl("force-dst");
-        const restored = await r.runSd(["shelf", "restore", shelfId, "-c", dst, "-f"]);
-        assert.equal(restored.status, 0, restored.stderr);
-        assert.equal(
-          r.readFile("f.txt"),
-          "ALPHA\nbeta\ngamma\n",
-          "-f must take the shelved whole-file body, including lines removed on the new base",
-        );
-      } finally {
-        r.destroy();
-      }
-    });
+      const preview = await r.runSd(["shelf", "restore", shelfId, "-n", "-d", "show plan"]);
+      assert.equal(preview.status, 0, preview.stderr);
+      const body = JSON.parse(preview.stdout);
+      const row = Array.isArray(body.data) ? body.data[0] : body.data;
+      assert.equal(row.dryRun, true);
+      assert.equal(row.explain, true);
+      assert.ok(Array.isArray(row.plan) && row.plan.length === 1);
+      assert.equal(row.plan[0].outcome, "clean-write");
+      assert.match(String(row.plan[0].reason ?? ""), /planned clean-write/);
+      assert.equal(r.readFile("f.txt"), "alpha\nbeta\n", "dry-run must not write the worktree");
+      assert.equal(await idForSource(r, src), shelfId, "dry-run must keep the shelf");
+    } finally {
+      r.destroy();
+    }
   });
+
+  it("requires -n when -d is passed", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed f"]] });
+    try {
+      const src = await r.newCl("explain-src");
+      await r.open("edit", ["f.txt"], { cl: src, content: "WIP\n" });
+      assert.equal((await r.runSd(["shelf", "save", src])).status, 0);
+      const shelfId = await idForSource(r, src);
+      const refused = await r.runSd(["shelf", "restore", shelfId, "-d", "no dry-run"]);
+      assert.notEqual(refused.status, 0);
+      assert.match(json(refused).error ?? refused.stderr, /-d.*requires -n|requires -n/i);
+      assert.equal(await idForSource(r, src), shelfId);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("force-restores whole-file shelved WIP instead of merging", async () => {
+    const r = new TestRepo({ seed: [["f.txt", "alpha\nbeta\ngamma\n", "seed f"]] });
+    try {
+      const src = await r.newCl("force-src");
+      await r.open("edit", ["f.txt"], { cl: src, content: "ALPHA\nbeta\ngamma\n" });
+      assert.equal((await r.runSd(["shelf", "save", src])).status, 0);
+      const shelfId = await idForSource(r, src);
+
+      await r.runSd(["revert", "-c", src, "f.txt"]);
+      r.runGit(["checkout", "--", "f.txt"]);
+      r.writeFile("f.txt", "alpha\nbeta\n");
+      r.runGit(["add", "f.txt"]);
+      r.runGit(["commit", "-qm", "remove gamma before force restore"]);
+
+      const dst = await r.newCl("force-dst");
+      const restored = await r.runSd(["shelf", "restore", shelfId, "-c", dst, "-f"]);
+      assert.equal(restored.status, 0, restored.stderr);
+      assert.equal(
+        r.readFile("f.txt"),
+        "ALPHA\nbeta\ngamma\n",
+        "-f must take the shelved whole-file body, including lines removed on the new base",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+});

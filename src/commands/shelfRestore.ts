@@ -106,10 +106,10 @@ export function registerShelfRestore(globals: SdGlobalOpts) {
             ? { kind: "clean-delete" }
             : { kind: "clean-write", bytes: ours }
           : mergeTips(ctx.repoRoot, {
-              base: f.orig,
-              ours,
-              theirs,
-            });
+            base: f.orig,
+            ours,
+            theirs,
+          });
         const headBlob = head.sha ? lookupBlobAt(head.sha, rel, ctx.repoRoot) : null;
         const action = f.action === "edit" && headBlob === null ? "add" : f.action;
         const haveRev = action === "add" ? "0" : headBlob ?? "0";
