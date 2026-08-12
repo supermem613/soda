@@ -404,7 +404,7 @@ two entries.
 `sd status` and `sd doctor` surface this structurally. Status lists the group
 under `caseCollisions` instead of falsely opening the dirty sibling for edit,
 and `sd doctor` reports a read-only `case-collision` record naming the dirty
-variant. Doctor never resolves it, even under `--fix`, because resolving rewrites
+variant. Doctor never resolves it, even under `sd doctor fix`, because resolving rewrites
 HEAD and only an explicit command may do that.
 
 `sd revert <path> -f` resolves the collision. It commits the removal of the

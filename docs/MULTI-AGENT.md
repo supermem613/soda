@@ -100,7 +100,7 @@ The default shape is **workers in sidequests, one integrator on the origin**:
 | **Worker** | one sidequest (its own stream + worktree) | inspect; edit; `chunk`/`assign`/`revert`; `pack`; `shelf`; `submit` onto its own stream; `sidequest refresh` + resolve **inside its own** sidequest; in a PR-backed sidequest, bound-source `sync`, exact recorded PR-target pull, `resolve`/`continue`, argumentless `push`, and explicit target-metadata `push` | touch an unrelated branch or remote; use remote commands from a local-only sidequest; finish/abandon **any** sidequest; mutate the base stream or another worker's stream; `stream -c` without an explicit grant |
 | **Integrator** | the origin worktree + the base stream | everything a worker may do, plus `sidequest finish`/`abandon`; `merge`; the remote (`pull`/`push`/`sync`); `stream -c` only with an explicit grant | run destructive history rewrites (`stream -c`, raw filter-repo) without an explicit grant (see below) |
 | **Observer / reviewer** | nothing (read-only) | inspect only: `status`, `diff`/`vdiff`, `opened`, `chunks`, `conflicts`, `history`, `describe`, `journal`, `sidequest list` | any mutation |
-| **Operator** (human/bootstrap) | the repo itself | `init`/`connect`/`clone`, `config`, `doctor --fix`, `update`, destructive `rewind`/recovery | — |
+| **Operator** (human/bootstrap) | the repo itself | `init`/`connect`/`clone`, `config`, `doctor fix`, `update`, destructive `rewind`/recovery | — |
 
 Roles are **capability sets**, not identities. One process can hold the
 integrator role; another can hold a worker role; a swarm is many workers + one

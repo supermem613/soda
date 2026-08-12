@@ -122,8 +122,7 @@ pointing at a deleted snapshot.
 unreachable snapshot directories or stale undo history temp files to reclaim; the
 record also carries the counts of pending in-grace objects. A clean scan with
 nothing to reclaim emits no record at all. The scan reports counts only and never
-walks snapshot trees to produce an upfront reclaimable-byte total. `sd doctor
---fix` revalidates under the shared undo writer and reclamation lease, then
+walks snapshot trees to produce an upfront reclaimable-byte total. `sd doctor fix` revalidates under the shared undo writer and reclamation lease, then
 removes every grace-expired unreachable object in a single uncapped pass,
 tallying freed bytes as `reclaimedBytes` while it deletes. It emits a record only
 when it reclaims something or the writer lease is busy. Reachable snapshots and

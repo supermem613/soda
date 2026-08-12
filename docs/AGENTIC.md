@@ -342,7 +342,7 @@ Each successful compact writes a recovery ref under
 `~/.sd/stream-compact-recovery/`. Workers need an explicit grant; integrators
 still treat compact as destructive. Prefer `sd doctor` first — the
 `oversized-publish-range` check is advisory and never auto-compacts under
-`--fix`. Full object-history scrubbing (filter-repo class) stays out of scope.
+`sd doctor fix`. Full object-history scrubbing (filter-repo class) stays out of scope.
 
 ## Full green gate (agents)
 

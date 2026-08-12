@@ -692,8 +692,7 @@ acts on entries that are still registered and orphaned; it reports each target a
 command exits non-zero so you can inspect them and retry after the pin is gone.
 
 If the directory is pinned, leave the pinned sidequest directory alone first; once
-the pin is gone, rerun `sd sidequest reclaim <name>` for that entry. `sd doctor
---fix` remains the repo-scoped audit for unregistered stray directories under the
+the pin is gone, rerun `sd sidequest reclaim <name>` for that entry. `sd doctor fix` remains the repo-scoped audit for unregistered stray directories under the
 configured sidequest root: it does not take the place of reclaim for registered
 orphaned sidequests, and it does not promise exhaustive filesystem cleanup.
 

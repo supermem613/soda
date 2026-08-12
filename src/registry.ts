@@ -345,6 +345,11 @@ const rawCommandSpecs: RawCommandSpec[] = [
       schema: "HealthCheckResult[]",
     },
     examples: ["doctor", "doctor fix"],
+    usage: "doctor [fix]",
+    arguments: [{
+      name: "fix",
+      summary: "Apply conservative repairs for doctor findings, including stream migrations, stale metadata, and stray sidequest worktree dirs.",
+    }],
   },
   {
     path: ["repair"],
