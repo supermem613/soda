@@ -13,6 +13,7 @@ import {
   gitStreamAsync,
   lsTreeInfoZBatched,
   lsTreeRecursiveZCached,
+  statusPorcelainV1ZViaFs,
   type GitResult,
 } from "./plumbing.js";
 import { mainGitDir } from "./head.js";
@@ -533,6 +534,10 @@ function commitParentsFromBody(body: Buffer): string[] {
 }
 
 export function statusPorcelainV1Z(cwd: string): GitResult {
+  const viaFs = statusPorcelainV1ZViaFs(cwd);
+  if (viaFs) {
+    return viaFs;
+  }
   return git(
     ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
     { cwd },
@@ -550,6 +555,30 @@ export function statusPorcelainV1Z(cwd: string): GitResult {
  * repo-relative form is expected.
  */
 export function statusPorcelainV1ZScoped(cwd: string, pathspecs: readonly string[]): GitResult {
+  if (pathspecs.length === 0) {
+    return statusPorcelainV1Z(cwd);
+  }
+  const viaFs = statusPorcelainV1ZViaFs(cwd);
+  if (viaFs && viaFs.status === 0) {
+    // Filter full status to pathspec prefixes (literal paths and dirs).
+    const keep = (rel: string): boolean =>
+      pathspecs.some((spec) => rel === spec || rel.startsWith(`${spec.replace(/\/$/, "")}/`));
+    const filtered = viaFs.stdout
+      .split("\0")
+      .filter((entry) => {
+        if (!entry) {
+          return false;
+        }
+        // "XY path" or "?? path"
+        const pathPart = entry.startsWith("?? ") ? entry.slice(3) : entry.slice(3);
+        return keep(pathPart);
+      });
+    return {
+      status: 0,
+      stdout: filtered.length > 0 ? `${filtered.join("\0")}\0` : "",
+      stderr: "",
+    };
+  }
   const base = ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"];
   const literal = pathspecs.map((p) => `:(literal)${p}`);
   const args = literal.length > 0 ? [...base, "--", ...literal] : base;
