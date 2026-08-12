@@ -231,6 +231,16 @@ export async function gitBufAsync(args: string[], opts: GitRunOptions): Promise<
  * worktree bytes destined for a real repo path, use hashObjectForPath instead.
  */
 export function hashObjectStdin(content: Buffer, cwd: string): string {
+  // No path/clean filters: store blob bytes as-is (same contract as hashObjectWrite).
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const oid = hashBlob(content);
+      writeLoose(mainGitDir(cwd), oid, "blob", content);
+      return oid;
+    } catch {
+      // Fall through to git.
+    }
+  }
   const r = gitBuf(["hash-object", "-w", "--stdin"], { cwd, stdin: content });
   if (r.status !== 0) {
     throw new Error(`git hash-object failed: ${r.stderr}`);
