@@ -1,15 +1,15 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-08-12T20:50:42.726Z",
-  "laneSpawns": 153,
+  "measuredOn": "2026-08-12T21:15:10.727Z",
+  "laneSpawns": 142,
   "files": {
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
-      "spawns": 21,
-      "pin": "finish blob; in-process autocrlf clean hash + lsTreePath FS"
+      "spawns": 16,
+      "pin": "finish blob; FS status smudge+diff clean under autocrlf"
     },
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
-      "spawns": 13,
-      "pin": "status vs diff autocrlf pin; in-process autocrlf hash batch"
+      "spawns": 9,
+      "pin": "status smudge vs diff clean FS; phantom pin kept"
     },
     "test/contracts/git/sparse-contract.test.ts": {
       "spawns": 9,
@@ -40,8 +40,8 @@
       "pin": "checkout hooks; FS stream tip seed + HEAD attach"
     },
     "test/contracts/doctor/phantom-dirty-repair.test.ts": {
-      "spawns": 7,
-      "pin": "phantom dirty repair; byte asserts after doctor; keep status/diff pin"
+      "spawns": 5,
+      "pin": "phantom dirty repair; FS status smudge keeps pin"
     },
     "test/contracts/diff/gitattributes-drivers.test.ts": {
       "spawns": 6,
