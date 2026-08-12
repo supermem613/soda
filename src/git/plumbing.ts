@@ -7,6 +7,8 @@ import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
 import { readIndexPathBlobs } from "./indexRead.js";
+import { readLoose } from "./objectdb.js";
+import { hashBlob } from "./objects.js";
 
 /**
  * Thin wrapper around `git` plumbing. We avoid simple-git for these hot calls
@@ -348,13 +350,41 @@ export function caseCollidingEntries(repoRoot: string): CaseCollision[] {
  * when the physical file cannot be hashed.
  */
 export function dirtyCollisionVariant(repoRoot: string, collision: CaseCollision): string {
-  const probe = git(["hash-object", "--", collision.variants[0].path], { cwd: repoRoot });
-  if (probe.status !== 0) {
-    return collision.variants[0].path;
+  // When higher-scope config is nullified and local autocrlf/eol do not enable
+  // conversion, the worktree bytes are the blob bytes. Hash in-process and skip
+  // `hash-object -- <path>` (case-collision status path pays this once per
+  // invocation). Any filter risk falls back to the git spawn.
+  let physicalHash: string | null = null;
+  if (worktreeBlobHashIsRaw(repoRoot)) {
+    try {
+      const rel = collision.variants[0].path;
+      const abs = path.join(repoRoot, ...rel.split("/"));
+      physicalHash = hashBlob(fs.readFileSync(abs));
+    } catch {
+      physicalHash = null;
+    }
   }
-  const physicalHash = probe.stdout.trim();
+  if (physicalHash === null) {
+    const probe = git(["hash-object", "--", collision.variants[0].path], { cwd: repoRoot });
+    if (probe.status !== 0) {
+      return collision.variants[0].path;
+    }
+    physicalHash = probe.stdout.trim();
+  }
   const dirty = collision.variants.find((v) => v.blob !== physicalHash);
   return (dirty ?? collision.variants[0]).path;
+}
+
+function worktreeBlobHashIsRaw(repoRoot: string): boolean {
+  const autocrlf = (bootstrapConfigEntry(repoRoot, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+  if (autocrlf === "true" || autocrlf === "input") {
+    return false;
+  }
+  const eol = (bootstrapConfigEntry(repoRoot, "core.eol")?.value ?? "").trim().toLowerCase();
+  if (eol === "crlf") {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -1189,6 +1219,14 @@ export function firstCommit(cwd: string): string | null {
   if (firstCommitMemo.has(key)) {
     return firstCommitMemo.get(key) ?? null;
   }
+  // Fast path: walk loose commit objects from HEAD. Contract seeds and fresh
+  // repos keep objects loose, so adopt/status skip `rev-list --max-parents=0`.
+  // Multi-root or packed-only histories fall through so order matches git.
+  const viaFs = firstCommitViaLooseObjects(cwd);
+  if (viaFs !== undefined) {
+    firstCommitMemo.set(key, viaFs);
+    return viaFs;
+  }
   const r = git(["rev-list", "--max-parents=0", "HEAD"], { cwd });
   if (r.status !== 0) {
     firstCommitMemo.set(key, null);
@@ -1198,6 +1236,74 @@ export function firstCommit(cwd: string): string | null {
   const sha = lines[lines.length - 1] ?? null;
   firstCommitMemo.set(key, sha);
   return sha;
+}
+
+/**
+ * Single-root first commit via loose objects, or `undefined` to mean "use git"
+ * (packed object, unreadable HEAD, multi-root). `null` means unborn/empty.
+ */
+function firstCommitViaLooseObjects(cwd: string): string | null | undefined {
+  const backend = requireGitBackend();
+  if (backend.hasRepo?.(cwd) === true) {
+    return undefined;
+  }
+  let headSha: string | null;
+  try {
+    headSha = readHeadDirect(cwd).sha;
+  } catch {
+    return undefined;
+  }
+  if (!headSha) {
+    return null;
+  }
+  let gitDir: string;
+  try {
+    gitDir = mainGitDir(cwd);
+  } catch {
+    return undefined;
+  }
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const stack = [headSha];
+  while (stack.length > 0) {
+    const sha = stack.pop()!;
+    if (seen.has(sha)) {
+      continue;
+    }
+    seen.add(sha);
+    const obj = readLoose(gitDir, sha);
+    if (!obj || obj.type !== "commit") {
+      return undefined;
+    }
+    const parents = commitParentOids(obj.body);
+    if (parents.length === 0) {
+      roots.push(sha);
+    } else {
+      for (const p of parents) {
+        stack.push(p);
+      }
+    }
+  }
+  if (roots.length === 1) {
+    return roots[0]!;
+  }
+  // Multi-root: preserve git rev-list last-line ordering via spawn fallback.
+  return undefined;
+}
+
+function commitParentOids(body: Buffer): string[] {
+  const text = body.toString("utf8");
+  const parents: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith("parent ")) {
+      parents.push(line.slice(7).trim());
+      continue;
+    }
+    if (line.startsWith("author ")) {
+      break;
+    }
+  }
+  return parents;
 }
 
 export function originUrl(cwd: string): string | null {
