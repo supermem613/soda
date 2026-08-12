@@ -1180,6 +1180,22 @@ export function lookupBlobsAtBatch(
   if (unique.length === 0) {
     return out;
   }
+  // Loose commit tree: resolve path→blob without cat-file --batch-check.
+  if (CONCRETE_OBJECT_ID.test(ref) && requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const blobs = listCommitBlobPaths(mainGitDir(cwd), ref);
+      if (blobs) {
+        for (const p of unique) {
+          const oid = blobs.has(p) ? blobs.get(p)! : null;
+          out.set(p, oid);
+          memo?.set(p, oid);
+        }
+        return out;
+      }
+    } catch {
+      // Fall through to git.
+    }
+  }
   const stdin = unique.map((p) => `${ref}:${p}`).join("\n") + "\n";
   const r = git(["cat-file", "--batch-check"], { cwd, stdin });
   if (r.status !== 0) {
@@ -1369,6 +1385,30 @@ async function blobSizesForOids(oids: string[], cwd: string): Promise<Map<string
   const sizes = new Map<string, number>();
   if (oids.length === 0) {
     return sizes;
+  }
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const gitDir = mainGitDir(cwd);
+      let allLoose = true;
+      for (const oid of oids) {
+        if (!CONCRETE_OBJECT_ID.test(oid)) {
+          allLoose = false;
+          break;
+        }
+        const obj = readLoose(gitDir, oid.toLowerCase());
+        if (!obj || obj.type !== "blob") {
+          allLoose = false;
+          break;
+        }
+        sizes.set(oid, obj.body.length);
+      }
+      if (allLoose) {
+        return sizes;
+      }
+      sizes.clear();
+    } catch {
+      sizes.clear();
+    }
   }
   const r = await gitAsync(["cat-file", "--batch-check"], { cwd, stdin: `${oids.join("\n")}\n` });
   if (r.status !== 0) {
