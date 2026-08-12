@@ -94,13 +94,13 @@ Use `-c` to force commit-ish or pending-changelist interpretation. Examples:
 `sd vdiff feature-x` (bare stream
 candidate), `sd vdiff abc1234` (commit-ish target), `sd vdiff -s
 feature-x` (explicit stream), and `sd vdiff -c fix-auth` (explicit changelist). A
-positional target cannot be combined with `--stream`, `-c`, `--stdin`, or
-`--from-diff`, and `--stream` cannot be combined with `-c`.
+positional target cannot be combined with `-s`, `-c`, `-i`, or
+`-p`, and `-s` cannot be combined with `-c`.
 
 A positional path ending in `.dpk` (`sd vdiff <file.dpk>`) opens a portable pack
 read-only. It reconstructs the pack's change into the same two-pane surface used
 for captured bundles, with no live worker, no repository binding, and no History
-pane. It also honors `--html <file>` to write the pack's diff as a static
+pane. It also honors `-o <file>` to write the pack's diff as a static
 artifact. End-of-line-only differences (CRLF versus LF) are ignored, matching
 git's `--ignore-cr-at-eol`, so a pack differing only in line endings renders as
 no change. Closing the viewer window returns the terminal promptly via the
@@ -115,8 +115,8 @@ commit swaps the diff pane to that commit's changes, equivalent to
 Both side panes collapse and resize independently, and that layout persists
 across launches through a small state file under `.sd/`. Plain `sd vdiff` and
 path targets stay two-pane with no History pane. The History pane is live-serve
-only: it never appears in a static `--html` snapshot, and combining `...` with
-`--html` fails with a clear error. Export a single commit instead with
+only: it never appears in a static `-o` snapshot, and combining `...` with
+`-o` fails with a clear error. Export a single commit instead with
 `sd vdiff -c <sha> -o <file>`.
 
 By default live `sd vdiff` starts a detached worker and returns after that worker
@@ -187,22 +187,22 @@ sd diff src/...    # opened files under src recursively
 sd diff src        # rejected: a bare directory is not a selector, use sd diff src/...
 sd diff -i <a> -t <b>          # committed delta between two revisions (read-only)
 sd diff -i <a> -t <b> src/...  # narrow the range diff to a pathspec
-sd diff -i-dpk <file.dpk>        # diff the reconstructed contents of a portable pack (read-only)
+sd diff -p <file.dpk>          # diff the reconstructed contents of a portable pack (read-only)
 ```
 
-`--from <rev>` switches `sd diff` into a read-only two-revision mode: it reports
-the committed delta from `<rev>` to `--to <rev>`, defaulting `--to` to `HEAD`.
+`-i <rev>` switches `sd diff` into a read-only two-revision mode: it reports
+the committed delta from `<rev>` to `-t <rev>`, defaulting `-t` to `HEAD`.
 This is the structured substitute for `git diff <a> <b>` and `git diff <a>..<b>`.
 Each revision resolves through the same rev parser the rest of soda uses, so
 branch names, tags, and `HEAD~n` all work. A trailing pathspec narrows the
-range to the named files. `--from` cannot be combined with `-c`, `--stream`, or
-a DPK source, and `--to` requires `--from`. Because it never inspects the
+range to the named files. `-i` cannot be combined with `-c`, `-s`, or
+a DPK source, and `-t` requires `-i`. Because it never inspects the
 working tree, the current-vs-worktree comparison stays on `sd diff -- <path>`.
 
-`--from-dpk <file.dpk>` reads a portable pack directly and reports the change it
+`-p <file.dpk>` reads a portable pack directly and reports the change it
 carries, reconstructing each file's unified diff from the pack's original and
 changed content facets. It is read-only and never touches the working tree or a
-pending changelist, so it cannot be combined with `-c` or `--stream`.
+pending changelist, so it cannot be combined with `-c` or `-s`.
 
 soda is JSON-only, so **structured `sd diff` carries the complete machine
 bundle** in one read: a `kind:"meta"` base anchor, one `kind:"file"` tile per

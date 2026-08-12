@@ -28,9 +28,9 @@ owns the setting.
 ## Commands
 
 ```bash
-sd config list --show-origin
+sd config list -g
 sd config get user.name
-sd config set user.email me@example.com --profile
+sd config set user.email me@example.com -p
 sd config set pack.client MY-CLIENT
 sd config get sidequest.enabled
 sd config set sidequest.enabled false
@@ -39,12 +39,12 @@ sd config set sidequest.sparse src,docs
 sd config set journal.undo.maxEntries 100
 sd config unset pack.client
 sd config path
-sd config migrate --profile
-sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.root C:\s
-sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.setup off
-sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.sparse .scopes,.yarn,plugins/.augloop,workflows/odsp-copilot,workflows/copilot-licensing,workflows/sharepoint-knowledge-agent,workflows/odsp-agent-runtime
-sd config repo-defaults list --profile
-sd config repo-defaults apply --dry-run
+sd config migrate -p
+sd config repo-defaults set -p https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.root C:\s
+sd config repo-defaults set -p https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.setup off
+sd config repo-defaults set -p https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.sparse .scopes,.yarn,plugins/.augloop,workflows/odsp-copilot,workflows/copilot-licensing,workflows/sharepoint-knowledge-agent,workflows/odsp-agent-runtime
+sd config repo-defaults list -p
+sd config repo-defaults apply -n
 ```
 
 Known keys:
@@ -56,15 +56,15 @@ Known keys:
 | `pack.client` | Client name written to the DPK manifest `Client` header. |
 | `sidequest.enabled` | Whether sidequest capabilities are available in the repository. Default: `true`. Set to `false` to block creation and state-advancing commands. Read and cleanup commands remain available and report `enabled: false`, so existing sidequests are not stranded. |
 | `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Unset defaults to the global `~/.sd/sidequests` dir; on Windows, an over-budget configured or default root auto-uses `<drive>:\s` when it fits legacy `MAX_PATH`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
-| `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `-pup`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
+| `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `-s`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.sparse` | Comma-separated repo-relative paths used by `sd sidequest start` when `-z` is omitted, for example `src,docs`. Empty segments are rejected before a sidequest is registered. Explicit `-z <paths...>` wins over this config value. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.finishCheck` | Gate `sd sidequest finish` on a check that must pass before the fold touches the origin: unset/`off` (default; no gate), `auto` (run the detected package-manager test script; skip loudly if none), or an explicit command split on whitespace (for example `npm run ci`). The repository also provides `npm run perf-gate` as an opt-in performance-gate example; it compares the sidequest candidate with its origin tip at the default 1.05 ratio. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `journal.undo.maxEntries` | Maximum retained undo operations before oldest-first eviction. Default: `50`. |
 | `journal.undo.maxBytes` | Maximum measured bytes across retained undo snapshots before oldest-first eviction. Default: `1073741824` (1 GiB). |
 | `journal.undo.minEntries` | Minimum newest undo operations preserved even when count or byte limits are exceeded. Default: `10`. |
-| `lifecycleHooks.enabled` | Whether `sd` runs the repo's own lifecycle hooks at a verb boundary: `post-merge` after `sd pull`/`sd sync` fast-forwards and `post-checkout` after `sd stream <name>` moves the worktree. Default: `true`. Set to `false` to disable them for the repo; `--no-hooks` skips them for a single command. See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md). |
+| `lifecycleHooks.enabled` | Whether `sd` runs the repo's own lifecycle hooks at a verb boundary: `post-merge` after `sd pull`/`sd sync` fast-forwards and `post-checkout` after `sd stream <name>` moves the worktree. Default: `true`. Set to `false` to disable them for the repo; `-k` skips them for a single command. See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md). |
 
-Every `sd config` command emits the standard JSON envelope. Use `--show-origin`
+Every `sd config` command emits the standard JSON envelope. Use `-g`
 to see whether a value came from built-in defaults, profile config, workspace
 config, or Git bootstrap.
 
@@ -81,17 +81,17 @@ Use `sd config repo-defaults` to manage these templates without editing
 `~/.sd/config.json` directly:
 
 ```bash
-sd config repo-defaults set --profile <match> <key> <value>
-sd config repo-defaults list --profile
-sd config repo-defaults unset --profile <match> <key>
-sd config repo-defaults remove --profile <match>
-sd config repo-defaults apply --dry-run
+sd config repo-defaults set -p <match> <key> <value>
+sd config repo-defaults list -p
+sd config repo-defaults unset -p <match> <key>
+sd config repo-defaults remove -p <match>
+sd config repo-defaults apply -n
 sd config repo-defaults apply
 ```
 
 `apply` uses the current repo's remote URI, merges every matching profile
 template, and writes only missing workspace values. Existing workspace values are
-reported as `skip-existing` and are never overwritten. `--dry-run` reports
+reported as `skip-existing` and are never overwritten. `-n` reports
 `would-apply` and `skip-existing` records without writing workspace config.
 
 ```json
@@ -128,9 +128,9 @@ inherited.
 For Augloop, seed profile defaults with the canonical Azure DevOps HTTPS URL:
 
 ```bash
-sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.root C:\s
-sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.setup off
-sd config repo-defaults set --profile https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.sparse .scopes,.yarn,plugins/.augloop,workflows/odsp-copilot,workflows/copilot-licensing,workflows/sharepoint-knowledge-agent,workflows/odsp-agent-runtime
-sd config repo-defaults apply --dry-run
+sd config repo-defaults set -p https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.root C:\s
+sd config repo-defaults set -p https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.setup off
+sd config repo-defaults set -p https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.sparse .scopes,.yarn,plugins/.augloop,workflows/odsp-copilot,workflows/copilot-licensing,workflows/sharepoint-knowledge-agent,workflows/odsp-agent-runtime
+sd config repo-defaults apply -n
 sd config repo-defaults apply
 ```

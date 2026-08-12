@@ -16,7 +16,7 @@ PR, or throw it away."
 checks it out in a **separate directory**. You (or an agent) work there with the
 normal `sd` loop — edit, `sd submit` — building commits on the sidequest stream.
 When the work is done, finish is **refresh-first**. `sd sidequest finish
-feature-x --dry-run` tells you whether the sidequest is stale. If the origin
+feature-x -n` tells you whether the sidequest is stale. If the origin
 moved, `sd sidequest refresh feature-x` brings those origin changes into the
 sidequest worktree first. Once the sidequest is refreshed and conflicts, if any,
 are resolved there, `sd sidequest finish feature-x`, run from the origin
@@ -84,7 +84,7 @@ two-parent merge and leaves no opened transaction files. A conflicted pull keeps
 the transaction for `sd resolve` and `sd continue`.
 
 Use the executable command `sd push <branch> -t <target>` when publishing
-with explicit target metadata. Supplying `--target` records explicit target
+with explicit target metadata. Supplying `-t` records explicit target
 provenance; without it, the repository default target is used and recorded as
 repo-default provenance. A successful push transitions an active sidequest to
 `published`. Published sidequests cannot finish locally; use `sd sidequest close
@@ -186,7 +186,7 @@ sd sidequest start feature-x
 ```
 
 `sidequest.sparse` is a comma-separated list of repo-relative paths. It applies
-only when `--sparse` is omitted; explicit `--sparse <paths...>` overrides the
+only when `-z` is omitted; explicit `-z <paths...>` overrides the
 configured value for that start.
 
 ### Large monorepo sparse presets
@@ -197,15 +197,15 @@ heavyweight bootstrap, and configure a coarse sparse preset that covers the
 target workstream plus shared build/config folders:
 
 ```bash
-sd config repo-defaults set --profile <repo-url> sidequest.root C:\s
-sd config repo-defaults set --profile <repo-url> sidequest.setup off
-sd config repo-defaults set --profile <repo-url> sidequest.sparse <shared-config>,<target-source>,<shared-libraries>,<repo-tools>
+sd config repo-defaults set -p <repo-url> sidequest.root C:\s
+sd config repo-defaults set -p <repo-url> sidequest.setup off
+sd config repo-defaults set -p <repo-url> sidequest.sparse <shared-config>,<target-source>,<shared-libraries>,<repo-tools>
 ```
 
 Then apply the defaults from that repo:
 
 ```bash
-sd config repo-defaults apply --dry-run
+sd config repo-defaults apply -n
 sd config repo-defaults apply
 sd sidequest start sparse-trial
 ```
@@ -318,7 +318,7 @@ sd sidequest start feature-x -z src/cli docs
 # -> creates cone-mode sparse-checkout, materializes only src/cli and docs,
 #    and rejects invalid sparse paths before the sidequest is registered.
 
-# Or configure sparse defaults for this repo and omit --sparse.
+# Or configure sparse defaults for this repo and omit -z.
 sd config set sidequest.sparse src/cli,docs
 sd sidequest start feature-y
 
@@ -378,7 +378,7 @@ sidequests gather in one well-known place.
 
 On Windows, if the resolved root would make the longest tracked repo path exceed
 legacy `MAX_PATH`, `sd sidequest start` automatically uses the short root
-`<drive>:\s` when that path fits. An explicit `--root` is treated as an exact
+`<drive>:\s` when that path fits. An explicit `-r` is treated as an exact
 placement request; if it is too long, start fails with the measured path length
 and a shorter-root hint.
 
@@ -422,7 +422,7 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
   read from the sidequest stream tip's committer time (optionally enriched by the
   latest journal event timestamp), with no heartbeat and no stored liveness state.
   Use `sd sidequest list -o <id>` to scope the view or `sd sidequest abandon
-  <name> --owner <id>` for coordinator-driven reclamation. Run inside a repo it
+  <name> -o <id>` for coordinator-driven reclamation. Run inside a repo it
   scopes to that repo; run outside any repo it lists every sidequest. Bare `sd
   sidequest` with no subcommand prints the subcommand help instead of listing; use
   `sd sidequest list` for the JSON list.
@@ -440,7 +440,7 @@ skills and agency (session refs, host ids). Product code never interprets keys.
 | Total key+value UTF-8 bytes | 16384 | Provisional until measured |
 
 - **Create:** `sd sidequest start <name> -m key=value` (repeatable).
-- **Update:** `sd sidequest metadata <name> -p key=value` / `--unset key` / `--clear`, with optional `--if-match key=value` CAS. A CAS miss refuses the whole write.
+- **Update:** `sd sidequest metadata <name> -p key=value` / `-u key` / `-x`, with optional `-i key=value` CAS. A CAS miss refuses the whole write.
 - **Read:** missing `metadata` is an empty bag. Empty bags are not persisted.
 - **Clear:** finish/abandon that orphan a husk delete the bag; full prune/reclaim delete the entry (and the bag with it).
 - **Registry version:** stays at **2**. Additive field only (migrate-on-read / normalize-on-write). Do not bump the global registry version for this bag.
@@ -523,7 +523,7 @@ refused, so a sidequest never folds into the wrong line of work.
   the fold in the same process. It still blocks on any origin dirt to avoid
   resetting over uncommitted work, so rerun from the origin worktree if you want
   to preserve unrelated changes.
-- `--dry-run` reports the plan without mutating. A stale plan says to refresh
+- `-n` reports the plan without mutating. A stale plan says to refresh
   before finishing. The plan also reports the resolved `finishCheck` gate
   (`configured`, `mode`, `command`, `cwd`).
 - Bare finish refuses stale sidequests before writing to the origin. This is the
@@ -534,9 +534,9 @@ refused, so a sidequest never folds into the wrong line of work.
   main" case). Either way it finalizes a **2-parent merge commit**, so the
   sidequest boundary is preserved in history.
 - A **clean** merge finalizes immediately and prunes the sidequest.
-- `-d, --description <text>` sets the merge commit subject and body, and the
+- `-d <text>` sets the merge commit subject and body, and the
   `Sidequest-*` trailers stay below a blank line as the durable machine receipt.
-  It is refused together with a batch finish (`--owner` or `--all`) because one
+  It is refused together with a batch finish (`-o` or `-a`) because one
   authored description cannot describe several independent folds.
 - A finish leaves no empty directories behind: the origin worktree keeps only the
   directories the fold's tree still contains. If a fold removes the last file in a
@@ -551,7 +551,7 @@ refused, so a sidequest never folds into the wrong line of work.
   during finish, so retry). Finishing from inside always reports `orphaned`,
   because a process cannot delete the directory it is standing in.
 
-### Finishing many at once: `--owner` and `--all`
+### Finishing many at once: `-o` and `-a`
 
 For unattended multi-agent operation, `finish` folds a whole batch in one call:
 
@@ -628,9 +628,9 @@ Where and when the check runs:
 
 Bypassing the gate:
 
-- `--force` skips the check for the rare case an operator must fold despite a
+- `-f` skips the check for the rare case an operator must fold despite a
   red or unrunnable check. The bypass is **audited**: it records
-  `Sidequest-Finish-Check: bypassed via --force` on the merge commit and sets
+  `Sidequest-Finish-Check: bypassed via -f` on the merge commit and sets
   `finishCheck.bypassed: true` in the finish result. On unset/`off` there is
   nothing to skip, so no bypass is recorded.
 
@@ -734,7 +734,7 @@ reports `orphaned`, and the directory can be reclaimed later with
 | --- | --- |
 | `sd sidequest start <name> [-r <dir>] [-e <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `-e`, and check it out as a linked worktree. Returns the worktree `path`. |
 | `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot, scope). Runs from anywhere; outside a repo it lists all. |
-| `sd sidequest finish [<name>] [-n] [-f] [-o <id>] [-a] [-d <text> | --description <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `-f` skips the gate and records the bypass on the merge commit. `-d, --description <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `-o <id>` / `-a` finish a whole batch, auto-refreshing co-based sidequests. |
+| `sd sidequest finish [<name>] [-n] [-f] [-o <id>] [-a] [-d <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `-f` skips the gate and records the bypass on the merge commit. `-d <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `-o <id>` / `-a` finish a whole batch, auto-refreshing co-based sidequests. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
 | `sd sidequest status <name>` | Show whether the sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
 | `sd sync` (inside a bound PR-backed sidequest) | Pull only the bound source branch and then publish the bound review branch; explicit recorded-target pulls remain separate. |

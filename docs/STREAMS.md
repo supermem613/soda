@@ -197,10 +197,10 @@ When a stream switch actually moves the worktree, soda runs the repo's own
 - A non-zero exit is a warning, not a failure. The switch already happened, so
   the command still exits 0 and reports the hook's exit code.
 
-Skip it for a single command with `sd stream <name> --no-hooks`.
+Skip it for a single command with `sd stream <name> -k`.
 
 ```bash
-sd stream feature-x --no-hooks   # switch without running post-checkout
+sd stream feature-x -k   # switch without running post-checkout
 ```
 
 ---
@@ -264,7 +264,7 @@ Stored per stream in `.sd/streams.json` (workspace, git-excluded):
 | `remote` | the git remote, default `origin` |
 | `remoteBranch` | the branch name on the remote (user-chosen, never auto-generated) |
 | `targetRef` | the recorded PR target branch used for target pulls |
-| `targetProvenance` | `explicit` when supplied with `--target`; `repo-default` when resolved from the repository default |
+| `targetProvenance` | `explicit` when supplied with `-t`; `repo-default` when resolved from the repository default |
 | `lastPushedTip` | the stream tip soda last published — the compare-and-swap / lease anchor |
 
 A stream with no `remoteBranch` is **unbound**.

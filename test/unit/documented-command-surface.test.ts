@@ -28,6 +28,12 @@ function walk(entryPath: string): string[] {
   return readdirSync(entryPath).flatMap((entry) => walk(join(entryPath, entry)));
 }
 
+function stripShellComment(text: string): string {
+  // Keep `sd diff -- <path>` end-of-options; only drop `# comment` tails.
+  const hash = text.search(/(^|\s)#(\s|$)/);
+  return hash >= 0 ? text.slice(0, hash).trimEnd() : text;
+}
+
 function commandFragments(line: string): string[] {
   const fragments: string[] = [];
   for (const match of line.matchAll(/`([^`]*\bsd\s+[^`]*)`/g)) {
@@ -36,11 +42,16 @@ function commandFragments(line: string): string[] {
   for (const match of line.matchAll(/'(\bsd\s+[^']*)'/g)) {
     fragments.push(...sdSubcommands(match[1]));
   }
+  // Fenced bash examples often omit backticks: `sd config list -g`.
+  const trimmed = line.trim();
+  if (/^sd\s+\S/.test(trimmed)) {
+    fragments.push(...sdSubcommands(trimmed));
+  }
   return fragments;
 }
 
 function isNegativeReference(line: string): boolean {
-  return /\b(no|not|without|never|removed|now-removed|future|deferred)\b/i.test(line)
+  return /\b(no|not|without|never|removed|now-removed|future|deferred|deprecated)\b/i.test(line)
     || /does not expose|there are no|no current/i.test(line)
     || line.includes("⛔")
     || line.includes("🔮");
@@ -50,7 +61,8 @@ function sdSubcommands(text: string): string[] {
   if (text.includes("${")) {
     return [];
   }
-  return [...text.matchAll(/\bsd\s+[^`'",.;:)|&]+/g)].map((match) => match[0].trim());
+  const cleaned = stripShellComment(text);
+  return [...cleaned.matchAll(/\bsd\s+[^`'",.;:)|&]+/g)].map((match) => match[0].trim());
 }
 
 function cleanToken(token: string): string {
@@ -94,8 +106,15 @@ describe("documented sd command surface", () => {
 
           const spec = pathSpecFor(parts.slice(sdIndex + 1));
           assert.ok(spec, `registered command path missing for ${command}`);
+          // Matrix v5: public argv is single-letter only. Long --name tokens are
+          // never legal on the sd surface, even when a doc is otherwise well formed.
+          const publicLongFlags = [...fragment.matchAll(/(?<!\w)--(?!__)[A-Za-z][\w-]*/g)].map((match) => match[0]);
+          if (publicLongFlags.length > 0) {
+            failures.push(`${rel}:${lineIndex + 1}: matrix v5 forbids public long flag(s) ${publicLongFlags.join(", ")} in \`${fragment}\``);
+            continue;
+          }
           const flags = new Set([...spec.input.flags.map((flag) => flag.name), ...globalFlags]);
-          const unknownFlags = [...fragment.matchAll(/(?<!\w)--[a-z][a-z0-9-]*|(?<!\w)-[A-Za-z](?![A-Za-z])/g)]
+          const unknownFlags = [...fragment.matchAll(/(?<!\w)-[A-Za-z](?![A-Za-z0-9])/g)]
             .map((match) => match[0])
             .filter((flag) => !flags.has(flag));
           if (unknownFlags.length > 0) {

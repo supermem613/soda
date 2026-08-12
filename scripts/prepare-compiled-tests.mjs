@@ -130,7 +130,26 @@ export async function prepareCompiledTests(root = process.cwd(), { log } = {}) {
       throw new Error("compiled test tree is missing test/run.mjs");
     }
 
-    const result = { ok: true, outDir: repoRelative(outDir), preparedFiles, skipped: [...skipped].sort() };
+    // Warm opened-streaming-flatcost fixtures when this tree has the component
+    // harness. Unit fixtures for prepare-compiled-tests itself do not ship
+    // childCli.js, so skip warming there instead of failing the import.
+    const childCliPath = path.join(outDir, "test", "component", "childCli.js");
+    /** @type {Record<string, string>} */
+    const warmed = {};
+    if (existsSync(childCliPath)) {
+      const { ensureTieredUntrackedTemplate, ensureSeededChildCliTemplates } = await import(
+        pathToFileURL(childCliPath).href,
+      );
+      warmed.openedFlatcostFixture = repoRelative(ensureTieredUntrackedTemplate(root));
+      warmed.seededChildCliWorktree = repoRelative(ensureSeededChildCliTemplates(root).worktree);
+    }
+    const result = {
+      ok: true,
+      outDir: repoRelative(outDir),
+      preparedFiles,
+      skipped: [...skipped].sort(),
+      ...warmed,
+    };
     log?.(JSON.stringify(result));
     return result;
   });

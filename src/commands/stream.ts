@@ -20,7 +20,7 @@ import { registerStreamCompact, type StreamCompactOpts } from "./streamCompact.j
  *
  * Bare `sd stream` lists the repo's streams, marking the one this worktree is
  * on. `sd stream <name>` switches this worktree onto a stream (creating it if
- * needed). `sd stream -c` / `--compact` collapses unpushed commits onto a
+ * needed). `sd stream -c` collapses unpushed commits onto a
  * verified base while keeping the tip tree. Compact is flag-only so the name
  * slot stays free for real stream names (including "compact"). A named stream
  * lives as `refs/sd/streams/<name>` and is checked out with a detached HEAD, so
@@ -33,7 +33,6 @@ export function registerStream(globals: SdGlobalOpts) {
     cmdOpts: {
       delete?: boolean;
       c?: boolean;
-      compact?: boolean;
       noHooks?: boolean;
       n?: boolean;
       reason?: string;
@@ -41,7 +40,7 @@ export function registerStream(globals: SdGlobalOpts) {
       threshold?: string;
     },
   ) => {
-    const compact = !!(cmdOpts.c || cmdOpts.compact);
+    const compact = !!cmdOpts.c;
     if (compact) {
       if (name !== undefined) {
         throw new SodaError({

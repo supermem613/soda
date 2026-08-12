@@ -53,7 +53,7 @@ export function registerReword(globals: SdGlobalOpts) {
         return rewordCommit(ctx, commitish, description);
       }
       throw new SodaError({
-        sdMessage: "soda: 'sd reword' requires either -c/--change <cl> or a commit-ish positional.",
+        sdMessage: "soda: 'sd reword' requires either -c <cl> or a commit-ish positional.",
         hint: "Use 'sd reword -c <cl> -d <description>' to rename a pending changelist description, or 'sd reword <commit-ish> -d <description>' to rewrite the current HEAD commit.",
       });
     });

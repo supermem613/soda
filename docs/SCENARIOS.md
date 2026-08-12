@@ -29,7 +29,7 @@ These never bend. A change that violates one is a bug.
    branches behind streams, the bytes git sees remain consistent so the remote
    (commits, branches, PRs) is plain git.
 6. **JSON-only.** Every command emits a structured JSON envelope. There is no
-   human or tagged output format; only `sd help` / `--help` is plain text.
+   human or tagged output format; only `sd help` / `-h` is plain text.
 7. **One creator of `.sd`.** The soda workspace (`.sd/`) is created by exactly one
    mechanism: the `initializeOrAdopt` primitive, reached only through an
    establishing verb (`sd init`, `sd clone`, `sd connect`) or `sd doctor fix`.

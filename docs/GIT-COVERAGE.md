@@ -38,7 +38,7 @@ Where the semantics differ from the git command, the row is marked 🟡 and the
 gap is spelled out.
 
 Output is JSON only — there is no human or tagged format. The single exception
-is `sd help` / `--help` usage text.
+is `sd help` / `-h` usage text.
 
 ---
 

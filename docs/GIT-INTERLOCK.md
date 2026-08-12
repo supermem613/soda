@@ -23,7 +23,7 @@ The argument vector contract is parity with Git: `sd` invokes each hook with the
 
 Installing a managed dispatcher for these two would double-fire them. `sd` routes its own Git calls with `soda.gitInterlock.allow=true`, and that flag is exactly the condition the dispatcher delegates to the prior hooks path on. A managed `post-merge` would therefore run during `sd`'s own reconcile Git call, and then again at the verb boundary. Capturing the body without installing a dispatcher is what makes exactly-once possible.
 
-Hook output is captured into the command's JSON envelope as `data.hooks[]` rather than inherited, so stdout stays a single JSON document. A non-zero hook exit is a warning, not a failure: the reconcile or switch already succeeded, so the command still exits 0 and reports the exit code. Pass `--no-hooks` to skip the invocation for a single command, or set `lifecycleHooks.enabled` to `false` to disable it for the repo (see [`CONFIG.md`](./CONFIG.md)). `sd journal` records what ran on each event's `lifecycleHooks` field.
+Hook output is captured into the command's JSON envelope as `data.hooks[]` rather than inherited, so stdout stays a single JSON document. A non-zero hook exit is a warning, not a failure: the reconcile or switch already succeeded, so the command still exits 0 and reports the exit code. Pass `-k` to skip the invocation for a single command, or set `lifecycleHooks.enabled` to `false` to disable it for the repo (see [`CONFIG.md`](./CONFIG.md)). `sd journal` records what ran on each event's `lifecycleHooks` field.
 
 ## Explicit `sd hooks integrate` workflow
 

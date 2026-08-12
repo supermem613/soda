@@ -49,7 +49,7 @@ type StateContext = {
 
 export async function exportState(ctx: StateContext, output: string | undefined, command: string): Promise<StructuredResult> {
   if (!output) {
-    throw new SodaError({ sdMessage: `soda: ${command} requires --output <file>.` });
+    throw new SodaError({ sdMessage: `soda: ${command} requires -o <file>.` });
   }
   const out = resolveFilesystemArtifactPath(invocationWorkingDir(ctx.globals ?? {}), output);
   const head = readHeadDirect(ctx.repoRoot);
@@ -83,7 +83,7 @@ export async function exportState(ctx: StateContext, output: string | undefined,
 
 export async function importState(ctx: StateContext, from: string | undefined, command: string): Promise<StructuredResult> {
   if (!from) {
-    throw new SodaError({ sdMessage: `soda: ${command} requires --from <file>.` });
+    throw new SodaError({ sdMessage: `soda: ${command} requires -i <file>.` });
   }
   const archive = await readArchive(resolveFilesystemArtifactPath(invocationWorkingDir(ctx.globals ?? {}), from));
   if (!archive.has(MANIFEST)) {

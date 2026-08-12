@@ -99,7 +99,7 @@ before that following push. For a conflicted ordinary bound
 publishes the bound review branch, so do not run `sd sync` again.
 
 Use the executable command `sd push <branch> -t <target>` when explicit
-target metadata is needed. Supplying `--target` records explicit target
+target metadata is needed. Supplying `-t` records explicit target
 provenance; when it is omitted, the repository default target is used and
 recorded as repo-default provenance. A successful push transitions an active
 sidequest to `published`, so it cannot finish locally; use `sd sidequest close
@@ -275,8 +275,8 @@ Resolve every reported path or chunk, then retry `sd continue`.
 
 ### `sd resolve` says a role is not a side
 
-Use `sd conflicts -c` and inspect the role data. `--current`,
-`--incoming`, and `--base` are the role flags. `candidate` and `union` are
+Use `sd conflicts -c` and inspect the role data. `-u`,
+`-i`, and `-b` are the role flags. `candidate` and `union` are
 inspection fields, not accepted resolve flags.
 
 ### A file still shows markers after resolving one chunk
