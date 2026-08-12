@@ -81,3 +81,41 @@ export function materializePlainUpstream(upstreamDir: string, remoteUrl: string)
   materializePlainSeed(upstreamDir);
   writeOriginRemote(upstreamDir, remoteUrl);
 }
+
+/**
+ * Zero-git bare remote whose main tip matches an existing non-bare repo.
+ * Use after a scenario-specific seed commit when the plain tip is not enough.
+ */
+export function materializeBareFromRepo(repoRoot: string, remoteDir: string): void {
+  const gitDir = path.join(repoRoot, ".git");
+  const headRef = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+  const match = /^ref:\s*(refs\/heads\/.+)$/.exec(headRef);
+  if (!match) {
+    throw new Error(`materializeBareFromRepo expects symbolic HEAD, got: ${headRef}`);
+  }
+  const branchRef = match[1];
+  const headSha = fs.readFileSync(path.join(gitDir, branchRef), "utf8");
+
+  fs.mkdirSync(remoteDir, { recursive: true });
+  for (const name of fs.readdirSync(remoteDir)) {
+    fs.rmSync(path.join(remoteDir, name), { recursive: true, force: true });
+  }
+  fs.cpSync(path.join(gitDir, "objects"), path.join(remoteDir, "objects"), { recursive: true });
+  fs.mkdirSync(path.join(remoteDir, path.dirname(branchRef)), { recursive: true });
+  fs.mkdirSync(path.join(remoteDir, "info"), { recursive: true });
+  fs.writeFileSync(path.join(remoteDir, branchRef), headSha);
+  fs.writeFileSync(path.join(remoteDir, "HEAD"), `ref: ${branchRef}\n`);
+  fs.writeFileSync(
+    path.join(remoteDir, "config"),
+    `[core]
+	repositoryformatversion = 0
+	filemode = false
+	bare = true
+	ignorecase = true
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+`,
+  );
+}

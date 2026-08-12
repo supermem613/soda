@@ -11,10 +11,9 @@ const TAIL_SENTINEL = 0x5a;
 
 describe("sd revert large blob contract", () => {
   it("restores a committed file larger than the sync git buffer cap", async () => {
-    const r = new RealSdRepo();
+    // Plain seed supplies a committed tip; the large blob is the only SETUP commit.
+    const r = new RealSdRepo({ seed: "plain" });
     try {
-      r.commit("seed.txt", "seed\n", "init");
-
       const buf = Buffer.alloc(OVER_SYNC_BUFFER_BYTES, 0x61);
       buf[0] = LEAD_SENTINEL;
       buf[buf.length - 1] = TAIL_SENTINEL;

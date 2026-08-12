@@ -41,7 +41,8 @@ function mustDiffer(result: RealSdResult, label: string): string {
 describe("gitattributes diff drivers on real git and through sd diff", () => {
   // One RealSdRepo for both BOUNDARY arms: raw git path-match and sd render path.
   it("applies path-matched drivers in git and preserves them through sd diff", async () => {
-    const r = new RealSdRepo();
+    // Committed tip only; no empty-root requirement. Plain seed drops init SETUP.
+    const r = new RealSdRepo({ seed: "plain" });
     try {
       r.writeFile(".gitattributes", "*.py diff=python\n*.lock -diff\n");
       r.writeFile("left/src/thing.py", PYTHON_SOURCE);

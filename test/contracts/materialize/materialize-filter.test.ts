@@ -21,19 +21,18 @@ const rot13 = (s: string): string =>
 
 describe("worktreeForm smudges byte sources without re-cleaning them", () => {
   it("matches a native checkout under a self-inverse (non-idempotent-clean) filter", () => {
-    const r = new RealSdRepo();
+    // Plain tip + FS filter config: drop init and four `git config` SETUP spawns.
+    const r = new RealSdRepo({ seed: "plain" });
     try {
       // A rot13 clean/smudge driver via `tr`, which git runs through its bundled
       // sh on every platform. rot13(rot13(x)) === x, so a second clean pass is
       // the identity and would cancel the smudge. tr avoids spawning node, whose
       // inherited NODE_OPTIONS loader would crash inside the filter subprocess.
       const rot13Cmd = "tr 'A-Za-z' 'N-ZA-Mn-za-m'";
-      r.git(["config", "filter.rot13.clean", rot13Cmd]);
-      r.git(["config", "filter.rot13.smudge", rot13Cmd]);
-      r.git(["config", "filter.rot13.required", "true"]);
-      // Pin EOL off locally so the assertion isolates the custom filter and does
-      // not depend on the ambient global autocrlf of the machine running tests.
-      r.git(["config", "core.autocrlf", "false"]);
+      nodeFs.appendFileSync(
+        path.join(r.cwd, ".git", "config"),
+        `\n[core]\n\tautocrlf = false\n[filter "rot13"]\n\tclean = ${rot13Cmd}\n\tsmudge = ${rot13Cmd}\n\trequired = true\n`,
+      );
       nodeFs.writeFileSync(path.join(r.cwd, ".gitattributes"), "data.txt filter=rot13\n");
 
       // Blob/clean form: the bytes a caller hands the helper.
