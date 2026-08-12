@@ -6,6 +6,8 @@ import { findSodaRoot, moduleDir } from "../platform/installRoot.js";
 import { createProgressRenderer, type ProgressEvent } from "../cli/progress.js";
 
 type CommandResult = {
+  // Production always sets status. DI tests may omit it; missing means 0.
+  status?: number;
   stdout: string;
   stderr: string;
 };
@@ -35,20 +37,30 @@ function repoRootFromModule(): string {
   return findSodaRoot(moduleDir(import.meta.url));
 }
 
+function requireCommandOk(result: CommandResult, label: string): void {
+  const status = result.status ?? 0;
+  if (status === 0) {
+    return;
+  }
+  const detail = (result.stderr || result.stdout || `exit ${status}`).trim();
+  throw new Error(`${label} failed: ${detail}`);
+}
+
 async function defaultExecCommand(command: string, args: string[], cwd: string): Promise<CommandResult> {
   if (command === "git") {
     const r = runGitRaw(args, { cwd });
-    return { stdout: r.stdout.toString("utf8"), stderr: r.stderr };
+    return { status: r.status, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
   }
   if (command === "npm") {
     const r = runNpm(args, cwd);
-    return { stdout: r.stdout, stderr: r.stderr };
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
   }
   throw new Error(`Unsupported command: ${command}`);
 }
 
 async function currentRevision(execCommand: NonNullable<UpdateDeps["execCommand"]>, repoRoot: string): Promise<string | null> {
   const result = await execCommand("git", ["rev-parse", "HEAD"], repoRoot);
+  requireCommandOk(result, "git rev-parse HEAD");
   return result.stdout.trim() || null;
 }
 
@@ -73,7 +85,9 @@ export async function runSelfUpdate(deps: UpdateDeps = {}): Promise<UpdateResult
   const beforeRevision = await currentRevision(execCommand, repoRoot);
   // Self-update can sit on git pull / npm for seconds; announce each phase on stderr.
   emitUpdateProgress(onProgress, "fetch", "pulling latest soda");
-  await execCommand("git", ["pull", "--ff-only"], repoRoot);
+  // Unchanged HEAD is not success by itself. Only a zero-exit pull may claim alreadyUpToDate.
+  const pull = await execCommand("git", ["pull", "--ff-only"], repoRoot);
+  requireCommandOk(pull, "git pull");
   const afterRevision = await currentRevision(execCommand, repoRoot);
   const alreadyUpToDate = beforeRevision === afterRevision;
 
@@ -90,9 +104,11 @@ export async function runSelfUpdate(deps: UpdateDeps = {}): Promise<UpdateResult
   }
 
   emitUpdateProgress(onProgress, "install", "installing dependencies");
-  await execCommand("npm", ["install", "--no-audit", "--no-fund"], repoRoot);
+  const install = await execCommand("npm", ["install", "--no-audit", "--no-fund"], repoRoot);
+  requireCommandOk(install, "npm install");
   emitUpdateProgress(onProgress, "build", "building soda");
-  await execCommand("npm", ["run", "build"], repoRoot);
+  const build = await execCommand("npm", ["run", "build"], repoRoot);
+  requireCommandOk(build, "npm run build");
   return {
     repoRoot,
     beforeRevision,
