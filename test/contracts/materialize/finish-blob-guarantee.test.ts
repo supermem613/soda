@@ -4,6 +4,7 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { writeLocalAutocrlf } from "../git/plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
 // `sd sidequest finish` folds the committed stream tip, and its cleanliness
@@ -16,7 +17,8 @@ import { RealSdRepo } from "../../support/realSdRepo.js";
 
 describe("sd sidequest finish propagates committed blobs, tolerating worktree drift", () => {
   it("folds the committed tip blob even when the sidequest worktree has spurious EOL drift", async () => {
-    const r = new RealSdRepo({ gitConfig: { "core.autocrlf": "true" } });
+    const r = new RealSdRepo({ seed: "plain" });
+    writeLocalAutocrlf(r.cwd, "true");
     const root = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-finish-guarantee-")));
     try {
       // Base commit on the origin's default stream. autocrlf stores an LF blob;

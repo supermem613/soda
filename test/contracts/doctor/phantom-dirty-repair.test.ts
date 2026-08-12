@@ -23,12 +23,9 @@ describe("sd doctor repairs a phantom-dirty working tree", () => {
   // Report-then-fix is one progression on one phantom. A second RealSdRepo
   // only rebuilt the same seed.
   it("reports a phantom without fix, then restores it under fix", async () => {
-    const r = new RealSdRepo({ gitConfig: { "core.autocrlf": "true" } });
+    // Zero-git tip: conf.txt CRLF under autocrlf=true (LF blob in object DB).
+    const r = new RealSdRepo({ seed: "autocrlf-phantom" });
     try {
-      // Seed the tracked file with CRLF content. autocrlf=true stores an
-      // LF-normalized blob; the native checkout form is CRLF.
-      r.commit("conf.txt", "a\r\nb\r\n", "seed");
-
       // Make conf.txt phantom-dirty: write the raw LF blob form so git flags it
       // modified even though it is byte-identical to HEAD after filters.
       r.writeFile("conf.txt", "a\nb\n");

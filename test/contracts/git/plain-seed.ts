@@ -3,18 +3,39 @@ import path from "node:path";
 
 const PLAIN_SEED_FIXTURE = path.resolve(process.cwd(), "test/fixtures/interlock-plain-seed");
 const PLAIN_SEED_DOT_GIT = path.join(PLAIN_SEED_FIXTURE, "dot-git");
+const AUTOCRLF_PHANTOM_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/autocrlf-phantom-seed",
+);
 
-/** Zero-git SETUP: copy checked-in plain seed (dot-git contents -> .git). */
-export function materializePlainSeed(repoRoot: string): void {
+function materializeCheckedInSeed(repoRoot: string, fixtureRoot: string): void {
   for (const name of fs.readdirSync(repoRoot)) {
     fs.rmSync(path.join(repoRoot, name), { recursive: true, force: true });
   }
   // Copy into .git directly. Windows often EPERM on rename(dot-git -> .git).
-  for (const name of fs.readdirSync(PLAIN_SEED_FIXTURE)) {
-    const from = path.join(PLAIN_SEED_FIXTURE, name);
+  for (const name of fs.readdirSync(fixtureRoot)) {
+    const from = path.join(fixtureRoot, name);
     const to = path.join(repoRoot, name === "dot-git" ? ".git" : name);
     fs.cpSync(from, to, { recursive: true });
   }
+}
+
+/** Zero-git SETUP: copy checked-in plain seed (dot-git contents -> .git). */
+export function materializePlainSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, PLAIN_SEED_FIXTURE);
+}
+
+/** Append core.autocrlf without a git config spawn (plain seed has no autocrlf). */
+export function writeLocalAutocrlf(repoRoot: string, value: "true" | "false" = "true"): void {
+  fs.appendFileSync(path.join(repoRoot, ".git", "config"), `\n[core]\n\tautocrlf = ${value}\n`);
+}
+
+/**
+ * Zero-git SETUP: autocrlf=true tip with conf.txt CRLF worktree (`a\\r\\nb\\r\\n`).
+ * Blob is LF-normalized. Use for phantom-dirty doctor/pull contracts.
+ */
+export function materializeAutocrlfPhantomSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, AUTOCRLF_PHANTOM_SEED_FIXTURE);
 }
 
 /**

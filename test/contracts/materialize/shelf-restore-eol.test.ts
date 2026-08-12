@@ -2,6 +2,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
+import { writeLocalAutocrlf } from "../git/plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 import { workspaceToDepot } from "../../../src/domain/depotPath.js";
 import { mutatePending, ensureChangelist } from "../../../src/workspace/pending.js";
@@ -14,7 +15,8 @@ import { worktreeName } from "../../../src/git/head.js";
 
 describe("sd shelf restore under autocrlf", () => {
   it("restores onto a pristine worktree file whose checkout form differs from the committed blob", async () => {
-    const r = new RealSdRepo({ gitConfig: { "core.autocrlf": "true" } });
+    const r = new RealSdRepo({ seed: "plain" });
+    writeLocalAutocrlf(r.cwd, "true");
     try {
       // autocrlf=true stores an LF blob while the correct working-tree form is
       // CRLF. The restore guard must compare the workspace against the checkout

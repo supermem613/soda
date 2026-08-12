@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
+import { writeLocalAutocrlf } from "../git/plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
 // These tests run only under the production PAL (real git). They live under
@@ -10,7 +11,8 @@ import { RealSdRepo } from "../../support/realSdRepo.js";
 
 describe("worktree materialization matches a native git checkout under autocrlf", () => {
   it("sd revert restores the committed content in the worktree's filter form", async () => {
-    const r = new RealSdRepo({ gitConfig: { "core.autocrlf": "true" } });
+    const r = new RealSdRepo({ seed: "plain" });
+    writeLocalAutocrlf(r.cwd, "true");
     try {
       // With autocrlf=true and no eol gitattribute, the committed blob is
       // LF-normalized while the correct working-tree form is CRLF. A native

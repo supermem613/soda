@@ -13,6 +13,8 @@ import {
 import { RealSdRepo } from "../../support/realSdRepo.js";
 import { runnerGitSpawnCount } from "../../support/testBackend.js";
 
+const AUTOCRLF_PHANTOM_CONF = Buffer.from("a\r\nb\r\n", "utf8");
+
 // Plain seed must materialize a usable committed repo with zero git spawns so
 // lifecycle and interlock contracts can drop init/add/commit SETUP tax.
 describe("RealSdRepo plain seed", () => {
@@ -29,6 +31,25 @@ describe("RealSdRepo plain seed", () => {
       const config = nodeFs.readFileSync(path.join(r.cwd, ".git", "config"), "utf8");
       assert.match(config, /maintenance[\s\S]*auto\s*=\s*false/);
       assert.match(config, /gc[\s\S]*auto\s*=\s*0/);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("materializes autocrlf phantom tip without spawning git", () => {
+    const before = runnerGitSpawnCount();
+    const r = new RealSdRepo({ seed: "autocrlf-phantom" });
+    try {
+      const after = runnerGitSpawnCount();
+      assert.equal(after, before, "autocrlf-phantom seed must not spawn git during construct");
+      const conf = nodeFs.readFileSync(path.join(r.cwd, "conf.txt"));
+      assert.ok(conf.equals(AUTOCRLF_PHANTOM_CONF), "conf.txt must keep CRLF worktree bytes");
+      const config = nodeFs.readFileSync(path.join(r.cwd, ".git", "config"), "utf8");
+      assert.match(config, /autocrlf\s*=\s*true/);
+      assert.equal(
+        nodeFs.readFileSync(path.join(r.cwd, ".git", "HEAD"), "utf8").trim(),
+        "ref: refs/heads/main",
+      );
     } finally {
       r.destroy();
     }

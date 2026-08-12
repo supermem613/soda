@@ -7,7 +7,10 @@ import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import type { GitBackend } from "../../src/platform/proc.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
-import { materializePlainSeed } from "../contracts/git/plain-seed.js";
+import {
+  materializeAutocrlfPhantomSeed,
+  materializePlainSeed,
+} from "../contracts/git/plain-seed.js";
 import { buildFixture, rootNameForGitConfig } from "./fixtureBuilders.js";
 import { removeTempDir } from "./temp.js";
 import { recordDirectGitSpawn, recordWorktreeMutation } from "./testBackend.js";
@@ -26,8 +29,10 @@ export interface RealSdRepoOptions {
    * `plain`: zero-git copy of `test/fixtures/interlock-plain-seed` (README.md +
    * hello.txt on main). Use when the test only needs a committed worktree and
    * does not need a custom root gitConfig.
+   * `autocrlf-phantom`: zero-git tip with core.autocrlf=true and conf.txt CRLF
+   * (`a\\r\\nb\\r\\n`) for phantom-dirty contracts. Rejects gitConfig.
    */
-  seed?: "empty" | "plain";
+  seed?: "empty" | "plain" | "autocrlf-phantom";
 }
 
 /**
@@ -72,14 +77,19 @@ export class RealSdRepo {
       GIT_CONFIG_VALUE_0: "all",
     };
     const seed = opts.seed ?? "empty";
-    if (seed === "plain") {
+    if (seed === "plain" || seed === "autocrlf-phantom") {
       if (opts.gitConfig && Object.keys(opts.gitConfig).length > 0) {
-        throw new Error("RealSdRepo seed:\"plain\" does not accept gitConfig; use seed:\"empty\"");
+        throw new Error(`RealSdRepo seed:"${seed}" does not accept gitConfig; use seed:"empty"`);
       }
-      // Checked-in plain seed already carries identity + gc/maintenance pins.
+      // Checked-in seeds already carry identity + gc/maintenance pins.
       // Zero git spawns: no init/add/commit tax for the common committed root.
-      materializePlainSeed(this.cwd);
-      recordWorktreeMutation(this.cwd, "root:plain-seed");
+      if (seed === "plain") {
+        materializePlainSeed(this.cwd);
+        recordWorktreeMutation(this.cwd, "root:plain-seed");
+      } else {
+        materializeAutocrlfPhantomSeed(this.cwd);
+        recordWorktreeMutation(this.cwd, "root:autocrlf-phantom-seed");
+      }
       return;
     }
     const rootName = rootNameForGitConfig(opts.gitConfig);

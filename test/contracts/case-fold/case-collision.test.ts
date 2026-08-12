@@ -40,7 +40,8 @@ function caseCollisionRecord(stdout: string): DoctorRecord | undefined {
 
 describe("case-fold collision: status + doctor + revert on one fixture", () => {
   it("surfaces read-only pins, refuses unsafe reverts, and resolves only with -f", async () => {
-    const r= new RealSdRepo();
+    // Plain tip drops empty-root init SETUP; collision seed still needs real git.
+    const r = new RealSdRepo({ seed: "plain" });
     try {
       seedCollision(r);
       const before = headSha(r);
