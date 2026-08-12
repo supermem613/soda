@@ -25,7 +25,8 @@ describe("sd sidequest finish propagates committed blobs, tolerating worktree dr
 
       // Point stream tip + worktree at the prebuilt sidequest commit (objects in seed).
       // FS for the stream ref; one reset places the worktree on that tip (cheaper
-      // than add+commit+update-ref SETUP).
+      // than add+commit SETUP). FS HEAD+index placement was tried and raised
+      // finish PRODUCT spawns (24→29); keep the single reset --hard.
       const streamRef = path.join(r.cwd, ".git", "refs", "sd", "streams", "feat");
       nodeFs.mkdirSync(path.dirname(streamRef), { recursive: true });
       nodeFs.writeFileSync(streamRef, `${meta.tipCommit}\n`);

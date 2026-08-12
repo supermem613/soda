@@ -50,6 +50,8 @@ git(["commit", "-qm", "sidequest work"]);
 const tipCommit = git(["rev-parse", "HEAD"]).trim();
 const tipBlob = git(["rev-parse", "HEAD:conf.txt"]).trim();
 const tipBlobBytes = Buffer.from(git(["cat-file", "-p", "HEAD:conf.txt"]), "binary");
+// Keep tip index so finish-blob can FS-place a worktree on the tip without reset --hard.
+fs.copyFileSync(path.join(tmp, ".git", "index"), path.join(tmp, ".git", "soda-tip-index"));
 
 // Leave main at the phantom parent so RealSdRepo origin matches prior tests.
 // reset --hard restores index + worktree; tip commit objects stay reachable.

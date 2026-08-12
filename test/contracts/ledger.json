@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-08-12",
-  "laneSpawns": 169,
+  "laneSpawns": 167,
   "files": {
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
       "spawns": 24,
@@ -16,8 +16,8 @@
       "pin": "real sparse-cone skip-worktree; zero-git sparse-cone seed SETUP"
     },
     "test/contracts/case-fold/case-collision.test.ts": {
-      "spawns": 13,
-      "pin": "case-fold FS collision; FS hooksPath write + worktreeList residual"
+      "spawns": 11,
+      "pin": "case-fold FS collision; fewer test-side porcelain/ls-tree BOUNDARY spawns"
     },
     "test/contracts/materialize/pack-facet-form.test.ts": {
       "spawns": 6,
