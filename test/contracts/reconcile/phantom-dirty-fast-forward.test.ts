@@ -89,7 +89,7 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
       assert.equal(pull.status, 0, `sd pull must fast-forward past the phantom: ${pull.stderr || pull.stdout}`);
 
       assert.equal(
-        r.git(["rev-parse", "HEAD"]).stdout.trim(),
+        r.headSha(),
         r.git(["rev-parse", "origin/main"]).stdout.trim(),
         "HEAD must advance to origin/main after the fast-forward",
       );

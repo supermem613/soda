@@ -158,8 +158,8 @@ describe("lifecycle hook boundary", () => {
   it("runs the repo's own post-merge hook exactly once, reports it in JSON, and treats a nonzero exit as a warning", async () => {
     const fixture = await createHookBoundaryFixture();
     try {
-      const localHead = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
-      const remoteHead = fixture.repo.gitIn(fixture.remoteDir, ["rev-parse", "HEAD"]).stdout.trim();
+      const localHead = fixture.repo.headSha();
+      const remoteHead = fixture.repo.headShaIn(fixture.remoteDir);
       assert.notEqual(localHead, remoteHead, "setup: the pull must start from a repo that is behind the remote before the fast-forward");
 
       const pull = await fixture.repo.runSd(["pull"]);
@@ -221,8 +221,8 @@ describe("lifecycle hook boundary", () => {
       assert.equal(failingHook!.ran, true, "AssertionError: expected the post-merge lifecycle hook entry to carry ran true when the hook exits nonzero");
       assert.equal(failingHook!.exitCode, 3, "AssertionError: expected the post-merge lifecycle hook entry to carry exitCode 3 when the hook exits nonzero");
       assert.ok(hasWarning(failingEnvelope), "AssertionError: expected the sd pull envelope to include a warning when the post-merge hook exits nonzero");
-      const head = fixture.repo.git(["rev-parse", "HEAD"]).stdout.trim();
-      const advancedRemoteHead = fixture.repo.gitIn(fixture.remoteDir, ["rev-parse", "HEAD"]).stdout.trim();
+      const head = fixture.repo.headSha();
+      const advancedRemoteHead = fixture.repo.headShaIn(fixture.remoteDir);
       assert.equal(head, advancedRemoteHead, "AssertionError: expected HEAD to equal the new fast-forwarded tip after a nonzero-exit hook");
     } finally {
       fixture.repo.destroy();

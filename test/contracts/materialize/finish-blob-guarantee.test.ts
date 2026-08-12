@@ -40,7 +40,7 @@ describe("sd sidequest finish propagates committed blobs, tolerating worktree dr
         "sidequest work",
       ]);
       assert.equal(commit.status, 0, commit.stderr || commit.stdout);
-      const tipCommit = r.gitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
+      const tipCommit = r.headShaIn(sqPath);
       assert.match(tipCommit, /^[0-9a-f]{40}$/, "resolved the sidequest commit");
       // Detached worktree commit does not advance refs/sd/streams/<name>.
       const force = r.git([
