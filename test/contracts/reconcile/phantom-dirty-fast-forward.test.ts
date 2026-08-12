@@ -4,7 +4,7 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { materializeBareFromRepo, writeOriginRemote } from "../git/plain-seed.js";
+import { materializeAutocrlfPhantomSeed, materializeBareFromRepo, writeOriginRemote } from "../git/plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
 // Real-git contract: a fast-forward must not be blocked by a phantom-dirty
@@ -57,7 +57,9 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
       // branch is strictly behind and the incoming update rewrites the phantom
       // path. Drive this through a separate clone with autocrlf off so the
       // incoming blob is a clean LF add.
-      mustGit(scratchRoot, ["clone", "-q", remoteDir, advanceDir]);
+      nodeFs.mkdirSync(advanceDir, { recursive: true });
+      materializeAutocrlfPhantomSeed(advanceDir);
+      writeOriginRemote(advanceDir, remoteDir);
       nodeFs.appendFileSync(
         path.join(advanceDir, ".git", "config"),
         `\n[core]\n\tautocrlf = false\n[user]\n\tname = advance\n\temail = advance@soda.test\n`,

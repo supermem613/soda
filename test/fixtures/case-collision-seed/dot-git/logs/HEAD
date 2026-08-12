@@ -1,0 +1,3 @@
+0000000000000000000000000000000000000000 5423b5b1f21f1ecc13be48cb19e819d09efbc899 Contract Card <contract@example.com> 1786457286 -0400	commit (initial): initial
+5423b5b1f21f1ecc13be48cb19e819d09efbc899 d246ea64b34e88963882f3f74817bf5067431e17 Soda Fixture <fixture@soda.test> 1786547390 -0400	commit: seed readme
+d246ea64b34e88963882f3f74817bf5067431e17 59df380be7c68041ea904075395aea9e4d8274ed Soda Fixture <fixture@soda.test> 1786547390 -0400	commit: add case-only sibling

@@ -55,6 +55,23 @@ describe("RealSdRepo plain seed", () => {
     }
   });
 
+  
+  it("materializes case-collision tip without spawning git", () => {
+    const before = runnerGitSpawnCount();
+    const r = new RealSdRepo({ seed: "case-collision" });
+    try {
+      const after = runnerGitSpawnCount();
+      assert.equal(after, before, "case-collision seed must not spawn git during construct");
+      assert.ok(nodeFs.existsSync(path.join(r.cwd, "dir", "README.md")));
+      assert.equal(
+        nodeFs.readFileSync(path.join(r.cwd, ".git", "HEAD"), "utf8").trim(),
+        "ref: refs/heads/main",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("materializes bare remote and upstream origin without spawning git", () => {
     const scratch = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-plain-remote-")));
     const before = runnerGitSpawnCount();

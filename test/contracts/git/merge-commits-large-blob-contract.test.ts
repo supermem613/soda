@@ -67,17 +67,13 @@ const largeBlobMergeHandlers: GitManifestHandlersFactory = (ctx, commands) => {
       // seed
     },
     "largeblob-seed-file": () => {
-      ctx.writeFile("seed.txt", "seed\n");
+      // plain seed tip is the base; no extra seed.txt commit
     },
     "largeblob-git-add-seed": () => {
-      const add = ctx.runCommand(["add", "seed.txt"]);
-      commands.push(add);
-      assert.equal(add.status, 0);
+      // plain seed
     },
     "largeblob-git-commit-seed": () => {
-      const commit = ctx.runCommand(["commit", "-m", "seed"]);
-      commands.push(commit);
-      assert.equal(commit.status, 0);
+      // plain seed
     },
     "largeblob-base-head": () => {
       base = ctx.runCommand(["rev-parse", "HEAD"]).stdout.trim();

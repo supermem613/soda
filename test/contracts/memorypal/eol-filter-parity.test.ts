@@ -4,6 +4,7 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { writeLocalAutocrlf } from "../git/plain-seed.js";
 
 import { RealSdRepo } from "../../support/realSdRepo.js";
 import { MemGitBackend, type BackendResult } from "../../support/memorypal/backend.js";
@@ -163,7 +164,8 @@ function expectOid(pathName: string, actual: string, expected: string, actualByt
 }
 
 function readRealTriple(): Map<string, Triple> {
-  const r = new RealSdRepo({ gitConfig: { "core.autocrlf": "true" } });
+  const r = new RealSdRepo({ seed: "plain" });
+  writeLocalAutocrlf(r.cwd, "true");
   try {
     r.writeFile(".gitattributes", attrFile);
     for (const payload of payloads) {

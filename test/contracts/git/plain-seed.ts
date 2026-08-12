@@ -7,6 +7,10 @@ const AUTOCRLF_PHANTOM_SEED_FIXTURE = path.resolve(
   process.cwd(),
   "test/fixtures/autocrlf-phantom-seed",
 );
+const CASE_COLLISION_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/case-collision-seed",
+);
 
 function materializeCheckedInSeed(repoRoot: string, fixtureRoot: string): void {
   for (const name of fs.readdirSync(repoRoot)) {
@@ -36,6 +40,14 @@ export function writeLocalAutocrlf(repoRoot: string, value: "true" | "false" = "
  */
 export function materializeAutocrlfPhantomSeed(repoRoot: string): void {
   materializeCheckedInSeed(repoRoot, AUTOCRLF_PHANTOM_SEED_FIXTURE);
+}
+
+/**
+ * Zero-git SETUP: tip with case-only pair dir/README.md + dir/readme.md in the
+ * tree. Worktree is git-dirty on case-insensitive FS (same as post seedCollision).
+ */
+export function materializeCaseCollisionSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, CASE_COLLISION_SEED_FIXTURE);
 }
 
 /**

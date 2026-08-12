@@ -22,13 +22,6 @@ interface DoctorRecord {
   path?: string;
 }
 
-function seedCollision(r: RealSdRepo): void {
-  r.commit("dir/README.md", "AAA\n", "seed readme");
-  const blob = r.git(["hash-object", "-w", "--stdin"], { input: Buffer.from("BBB\n") }).stdout.trim();
-  r.git(["update-index", "--add", "--cacheinfo", `100644,${blob},dir/readme.md`]);
-  r.git(["commit", "-qm", "add case-only sibling"]);
-}
-
 function headSha(r: RealSdRepo): string {
   return r.git(["rev-parse", "HEAD"]).stdout.trim();
 }
@@ -40,10 +33,9 @@ function caseCollisionRecord(stdout: string): DoctorRecord | undefined {
 
 describe("case-fold collision: status + doctor + revert on one fixture", () => {
   it("surfaces read-only pins, refuses unsafe reverts, and resolves only with -f", async () => {
-    // Plain tip drops empty-root init SETUP; collision seed still needs real git.
-    const r = new RealSdRepo({ seed: "plain" });
+    // Checked-in case-collision seed: zero SETUP commits for the pair.
+    const r = new RealSdRepo({ seed: "case-collision" });
     try {
-      seedCollision(r);
       const before = headSha(r);
       const dirtyBefore = r.git(["status", "--porcelain"]).stdout.trim();
       assert.notEqual(dirtyBefore, "", "precondition: collision must be git-dirty");

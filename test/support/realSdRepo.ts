@@ -9,6 +9,7 @@ import type { GitBackend } from "../../src/platform/proc.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import {
   materializeAutocrlfPhantomSeed,
+  materializeCaseCollisionSeed,
   materializePlainSeed,
 } from "../contracts/git/plain-seed.js";
 import { buildFixture, rootNameForGitConfig } from "./fixtureBuilders.js";
@@ -32,7 +33,7 @@ export interface RealSdRepoOptions {
    * `autocrlf-phantom`: zero-git tip with core.autocrlf=true and conf.txt CRLF
    * (`a\\r\\nb\\r\\n`) for phantom-dirty contracts. Rejects gitConfig.
    */
-  seed?: "empty" | "plain" | "autocrlf-phantom";
+  seed?: "empty" | "plain" | "autocrlf-phantom" | "case-collision";
 }
 
 /**
@@ -77,7 +78,7 @@ export class RealSdRepo {
       GIT_CONFIG_VALUE_0: "all",
     };
     const seed = opts.seed ?? "empty";
-    if (seed === "plain" || seed === "autocrlf-phantom") {
+    if (seed === "plain" || seed === "autocrlf-phantom" || seed === "case-collision") {
       if (opts.gitConfig && Object.keys(opts.gitConfig).length > 0) {
         throw new Error(`RealSdRepo seed:"${seed}" does not accept gitConfig; use seed:"empty"`);
       }
@@ -86,9 +87,12 @@ export class RealSdRepo {
       if (seed === "plain") {
         materializePlainSeed(this.cwd);
         recordWorktreeMutation(this.cwd, "root:plain-seed");
-      } else {
+      } else if (seed === "autocrlf-phantom") {
         materializeAutocrlfPhantomSeed(this.cwd);
         recordWorktreeMutation(this.cwd, "root:autocrlf-phantom-seed");
+      } else {
+        materializeCaseCollisionSeed(this.cwd);
+        recordWorktreeMutation(this.cwd, "root:case-collision-seed");
       }
       return;
     }

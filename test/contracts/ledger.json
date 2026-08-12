@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-08-11",
-  "laneSpawns": 431,
+  "laneSpawns": 419,
   "files": {
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "spawns": 29,
@@ -12,11 +12,11 @@
       "pin": "real sh.exe post-merge process arms on pull/merge; plain bare+upstream seed drops init/clone/push SETUP"
     },
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
-      "spawns": 38,
+      "spawns": 37,
       "pin": "status vs diff disagree under autocrlf; FS bare+autocrlf-phantom seed; seed push binds origin"
     },
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
-      "spawns": 53,
+      "spawns": 51,
       "pin": "finish cleanliness vs real clean/smudge and real blob OID; MemoryPal would self-certify"
     },
     "test/contracts/doctor/phantom-dirty-repair.test.ts": {
@@ -60,7 +60,7 @@
       "pin": "real sparse-cone skip-worktree; MemGit cannot reproduce"
     },
     "test/contracts/git/merge-commits-large-blob-contract.test.ts": {
-      "spawns": 14,
+      "spawns": 12,
       "pin": "real merge blob reads beyond sync maxBuffer"
     },
     "test/contracts/git/interlock-uninit-contract.test.ts": {
@@ -80,7 +80,7 @@
       "pin": "PAL phantom-status card against real autocrlf status split"
     },
     "test/contracts/git/hooks-empty-dir-guarantee.test.ts": {
-      "spawns": 6,
+      "spawns": 5,
       "pin": "real hooks dir must clear stray scripts before install"
     },
     "test/contracts/git/interlock-pre-commit-contract.test.ts": {
@@ -96,7 +96,7 @@
       "pin": "real core.hooksPath interlock resolution | plain-seed fixture SETUP"
     },
     "test/contracts/memorypal/eol-filter-parity.test.ts": {
-      "spawns": 6,
+      "spawns": 5,
       "pin": "MemoryPal clean/smudge/attr calibration against real git; keep the real side"
     },
     "test/contracts/git/catfile-batch-large-blob-contract.test.ts": {
@@ -112,7 +112,7 @@
       "pin": "real hash-object batch must not block event loop; process boundary"
     },
     "test/contracts/case-fold/case-collision.test.ts": {
-      "spawns": 58,
+      "spawns": 53,
       "pin": "case-fold FS collision: status+doctor+revert on one fixture; only -f rewrites HEAD"
     },
     "test/contracts/git/lifecycle-hook-capture-managed.test.ts": {
