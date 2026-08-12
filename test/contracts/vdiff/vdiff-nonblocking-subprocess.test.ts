@@ -12,11 +12,11 @@ describe("vdiff subprocess smoke", () => {
     let discoveredPid: number | undefined;
     let repoDestroyed = false;
     try {
-      repo.commit("alpha.txt", "base\n", "seed");
+      // Plain seed already has README.md on main. Dirty it instead of a git seed commit.
+      repo.writeFile("README.md", "changed\n");
       const init = repo.runSd(["init"]);
       assert.equal(init.status, 0, init.stderr || init.stdout);
-      repo.writeFile("alpha.txt", "changed\n");
-      const assigned = repo.runSd(["assign", "-c", "default", "alpha.txt"]);
+      const assigned = repo.runSd(["assign", "-c", "default", "README.md"]);
       assert.equal(assigned.status, 0, assigned.stderr || assigned.stdout);
 
       // Measured under full-suite tsx on Windows: exclusive drain still saw

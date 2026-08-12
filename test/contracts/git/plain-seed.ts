@@ -11,6 +11,14 @@ const CASE_COLLISION_SEED_FIXTURE = path.resolve(
   process.cwd(),
   "test/fixtures/case-collision-seed",
 );
+const FTXT_AUTOCRLF_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/ftxt-autocrlf-seed",
+);
+const SPARSE_CONE_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/sparse-cone-seed",
+);
 
 function materializeCheckedInSeed(repoRoot: string, fixtureRoot: string): void {
   for (const name of fs.readdirSync(repoRoot)) {
@@ -53,6 +61,20 @@ export function materializeAutocrlfPhantomSeed(repoRoot: string): void {
  */
 export function materializeCaseCollisionSeed(repoRoot: string): void {
   materializeCheckedInSeed(repoRoot, CASE_COLLISION_SEED_FIXTURE);
+}
+
+/**
+ * Zero-git SETUP: tip with f.txt under core.autocrlf=true.
+ * Blob is LF (`1\\n2\\n3\\n`); worktree is forced CRLF after copy.
+ */
+export function materializeFtxtAutocrlfSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, FTXT_AUTOCRLF_SEED_FIXTURE);
+  fs.writeFileSync(path.join(repoRoot, "f.txt"), Buffer.from("1\r\n2\r\n3\r\n", "utf8"));
+}
+
+/** Zero-git SETUP: tip with only src/keep.txt + docs/skip.txt for sparse cone pins. */
+export function materializeSparseConeSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, SPARSE_CONE_SEED_FIXTURE);
 }
 
 /**

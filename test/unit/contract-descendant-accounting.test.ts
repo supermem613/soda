@@ -68,19 +68,19 @@ describe("descendant Git accounting", () => {
         endsWithContract(entry.file, vdiffRel),
       );
       assert.ok(vdiffContract, "nested contract report should include the vdiff contract");
+      const parentSpawns = Number(vdiffContract.gitSpawns);
+      const descendantSpawns = Number(vdiffContract.descendantGitSpawns);
+      // Plain-seed vdiff owns zero in-process git; child sd still spawns git.
+      assert.equal(parentSpawns, 0, "vdiff plain-seed fixture owns zero parent git spawns");
       assert.ok(
-        Number(vdiffContract.descendantGitSpawns) > 0,
+        descendantSpawns > 0,
         "vdiff should report descendant git spawns from child sd",
-      );
-      assert.ok(
-        Number(vdiffContract.gitSpawns) > 0,
-        "fixture-owned parent accounting remains intact",
       );
       // Parent counter is in-process instrumentation; descendant is the child
       // git trace. They must stay separate ledgers (not double-count).
       assert.notEqual(
-        Number(vdiffContract.gitSpawns),
-        Number(vdiffContract.gitSpawns) + Number(vdiffContract.descendantGitSpawns),
+        parentSpawns,
+        descendantSpawns,
         "descendant spawns must not be folded into the parent counter",
       );
     } finally {

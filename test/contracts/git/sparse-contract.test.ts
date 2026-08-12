@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { pal } from "../../../src/git/pal.js";
+import { materializeSparseConeSeed } from "./plain-seed.js";
 import { makeEnv, mkTempDir, runGitTrusted, type InteropResult } from "./real-interop.js";
 
 function assertOk(result: InteropResult, label: string): void {
@@ -24,18 +25,9 @@ describe("sparse git contracts", () => {
     fs.mkdirSync(repoDir, { recursive: true });
 
     try {
-      await runTrustedGitText(["init"], repoDir, env);
-      await runTrustedGitText(["config", "user.name", "Test User"], repoDir, env);
-      await runTrustedGitText(["config", "user.email", "test@example.com"], repoDir, env);
-
-      fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
-      fs.mkdirSync(path.join(repoDir, "docs"), { recursive: true });
-      fs.writeFileSync(path.join(repoDir, "src", "keep.txt"), "keep\n", "utf8");
-      fs.writeFileSync(path.join(repoDir, "docs", "skip.txt"), "skip\n", "utf8");
-      await runTrustedGitText(["add", "."], repoDir, env);
-      await runTrustedGitText(["commit", "-m", "add files"], repoDir, env);
-
-      const head = await runTrustedGitText(["rev-parse", "HEAD"], repoDir, env);
+      // Zero-git SETUP: tip already has src/keep.txt + docs/skip.txt only.
+      materializeSparseConeSeed(repoDir);
+      const head = fs.readFileSync(path.join(repoDir, ".git", "refs", "heads", "main"), "utf8").trim();
       const addResult = pal.worktree.addNoCheckout(worktreeDir, head, repoDir);
       assert.equal(addResult.status, 0, addResult.stderr);
 
