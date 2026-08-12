@@ -2,7 +2,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { fs } from "../platform/hostFs.js";
-import { requireGitBackend, runGitRaw, runGitRawAsync, runGitStreamAsync } from "../platform/proc.js";
+import { ensureCapturedPriorHooks, requireGitBackend, runGitRaw, runGitRawAsync, runGitStreamAsync } from "../platform/proc.js";
 import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
@@ -504,6 +504,8 @@ export function statusPorcelainV1ZViaFs(cwd: string): GitResult | null {
   if (backend.hasRepo?.(cwd) === true) {
     return null;
   }
+  // FS path skips realGitRun; still capture prior hooks for interlock.
+  ensureCapturedPriorHooks(cwd);
   let headSha: string | null;
   try {
     headSha = readHeadDirect(cwd).sha;
@@ -600,6 +602,138 @@ export function statusPorcelainV1ZViaFs(cwd: string): GitResult | null {
   untracked.sort();
   for (const rel of untracked) {
     parts.push(`?? ${rel}`);
+  }
+  return { status: 0, stdout: parts.length > 0 ? `${parts.join("\0")}\0` : "", stderr: "" };
+}
+
+/**
+ * `git status --porcelain=v2 --branch -z ...` when clean filters are off and the
+ * object graph is loose. Emits branch headers plus ordinary/untracked entries
+ * with enough mode/oid fields for phantomEditPathsFromStatus. null → keep git.
+ */
+export function statusBranchV2ZViaFs(cwd: string): GitResult | null {
+  if (!worktreeBlobHashIsRaw(cwd)) {
+    return null;
+  }
+  const backend = requireGitBackend();
+  if (backend.hasRepo?.(cwd) === true) {
+    return null;
+  }
+  ensureCapturedPriorHooks(cwd);
+  let head: { sha: string | null; ref: string | null };
+  try {
+    head = readHeadDirect(cwd);
+  } catch {
+    return null;
+  }
+  let gitDir: string;
+  try {
+    gitDir = mainGitDir(cwd);
+  } catch {
+    return null;
+  }
+  const headMeta =
+    head.sha && CONCRETE_OBJECT_ID.test(head.sha)
+      ? listCommitBlobMeta(gitDir, head.sha)
+      : new Map<string, { oid: string; mode: string }>();
+  if (headMeta === null) {
+    return null;
+  }
+  const indexEntries = readIndexPathBlobs(cwd);
+  if (!indexEntries) {
+    return null;
+  }
+  const indexMap = new Map(indexEntries.map((e) => [e.path, e]));
+  const parts: string[] = [];
+  const oid = head.sha && CONCRETE_OBJECT_ID.test(head.sha) ? head.sha : "(unknown)";
+  parts.push(`# branch.oid ${oid}`);
+  if (head.ref) {
+    const short = head.ref.startsWith("refs/heads/") ? head.ref.slice("refs/heads/".length) : head.ref;
+    parts.push(`# branch.head ${short}`);
+  } else {
+    parts.push("# branch.head (detached)");
+  }
+  const tracked = new Set<string>([...indexMap.keys(), ...headMeta.keys()]);
+  for (const rel of [...tracked].sort()) {
+    const indexEnt = indexMap.get(rel);
+    const headEnt = headMeta.get(rel);
+    const abs = path.join(cwd, ...rel.split("/"));
+    let workOid: string | undefined;
+    let workMode = "100644";
+    let workExists = false;
+    try {
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        workExists = true;
+        const st = fs.statSync(abs);
+        workMode = (st.mode & 0o111) !== 0 ? "100755" : "100644";
+        workOid = hashBlob(fs.readFileSync(abs));
+      }
+    } catch {
+      return null;
+    }
+    let x = ".";
+    let y = ".";
+    if (indexEnt === undefined) {
+      if (headEnt !== undefined) {
+        x = "D";
+      } else {
+        continue;
+      }
+    } else if (headEnt === undefined) {
+      x = "A";
+    } else if (indexEnt.blob !== headEnt.oid) {
+      x = "M";
+    }
+    if (indexEnt !== undefined) {
+      if (!workExists) {
+        y = "D";
+      } else if (workOid !== indexEnt.blob) {
+        y = "M";
+      }
+    }
+    if (x === "." && y === ".") {
+      continue;
+    }
+    const mH = headEnt?.mode ?? indexEnt?.mode ?? "100644";
+    const mI = indexEnt?.mode ?? headEnt?.mode ?? "100644";
+    const mW = workExists ? workMode : "000000";
+    const hH = headEnt?.oid ?? "0".repeat((indexEnt?.blob ?? headEnt?.oid ?? "0".repeat(40)).length);
+    const hI = indexEnt?.blob ?? "0".repeat(hH.length);
+    // sub = N... (not a submodule); path is last field after eight tokens.
+    parts.push(`1 ${x}${y} N... ${mH} ${mI} ${mW} ${hH} ${hI} ${rel}`);
+  }
+  const untracked: string[] = [];
+  const walk = (dirAbs: string, relPrefix: string): boolean => {
+    let ents: import("node:fs").Dirent[];
+    try {
+      ents = fs.readdirSync(dirAbs, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const ent of ents) {
+      if (ent.name === ".git" || ent.name === ".sd") {
+        continue;
+      }
+      const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      const child = path.join(dirAbs, ent.name);
+      if (ent.isDirectory()) {
+        if (!walk(child, rel)) {
+          return false;
+        }
+      } else if (ent.isFile()) {
+        if (!indexMap.has(rel)) {
+          untracked.push(rel);
+        }
+      }
+    }
+    return true;
+  };
+  if (!walk(cwd, "")) {
+    return null;
+  }
+  untracked.sort();
+  for (const rel of untracked) {
+    parts.push(`? ${rel}`);
   }
   return { status: 0, stdout: parts.length > 0 ? `${parts.join("\0")}\0` : "", stderr: "" };
 }
@@ -734,6 +868,22 @@ function modifiedAgainstHeadViaFs(cwd: string): Set<string> | null {
 
 /** path → blob oid for every blob in a commit's tree. null if packed/missing. */
 function listCommitBlobPaths(gitDir: string, commitSha: string): Map<string, string> | null {
+  const meta = listCommitBlobMeta(gitDir, commitSha);
+  if (!meta) {
+    return null;
+  }
+  const out = new Map<string, string>();
+  for (const [p, v] of meta) {
+    out.set(p, v.oid);
+  }
+  return out;
+}
+
+/** path → {oid, mode} for every blob-like entry in a commit tree. */
+function listCommitBlobMeta(
+  gitDir: string,
+  commitSha: string,
+): Map<string, { oid: string; mode: string }> | null {
   const commit = readLoose(gitDir, commitSha.toLowerCase());
   if (!commit || commit.type !== "commit") {
     return null;
@@ -742,14 +892,19 @@ function listCommitBlobPaths(gitDir: string, commitSha: string): Map<string, str
   if (!treeMatch) {
     return null;
   }
-  const out = new Map<string, string>();
+  const out = new Map<string, { oid: string; mode: string }>();
   if (!walkTreeBlobs(gitDir, treeMatch[1], "", out)) {
     return null;
   }
   return out;
 }
 
-function walkTreeBlobs(gitDir: string, treeOid: string, prefix: string, out: Map<string, string>): boolean {
+function walkTreeBlobs(
+  gitDir: string,
+  treeOid: string,
+  prefix: string,
+  out: Map<string, { oid: string; mode: string }>,
+): boolean {
   const tree = readLoose(gitDir, treeOid.toLowerCase());
   if (!tree || tree.type !== "tree") {
     return false;
@@ -765,7 +920,8 @@ function walkTreeBlobs(gitDir: string, treeOid: string, prefix: string, out: Map
     if (sp < 0) {
       return false;
     }
-    const mode = body.toString("utf8", offset, sp);
+    const modeRaw = body.toString("utf8", offset, sp);
+    const mode = modeRaw.length >= 6 ? modeRaw.slice(-6) : modeRaw.padStart(6, "0");
     const nul = body.indexOf(0, sp + 1);
     if (nul < 0 || nul + 1 + oidByteLen > body.length) {
       return false;
@@ -774,17 +930,57 @@ function walkTreeBlobs(gitDir: string, treeOid: string, prefix: string, out: Map
     const hash = body.subarray(nul + 1, nul + 1 + oidByteLen).toString("hex");
     offset = nul + 1 + oidByteLen;
     const rel = prefix ? `${prefix}/${name}` : name;
-    if (mode === "40000" || mode === "040000") {
+    if (modeRaw === "40000" || modeRaw === "040000" || mode === "040000") {
       if (!walkTreeBlobs(gitDir, hash, rel, out)) {
         return false;
       }
-    } else if (mode.startsWith("100")) {
-      out.set(rel, hash);
-    } else if (mode === "120000" || mode === "160000") {
-      out.set(rel, hash);
+    } else if (modeRaw.startsWith("100") || mode.startsWith("100")) {
+      out.set(rel, { oid: hash, mode: mode.startsWith("100") ? mode : modeRaw.padStart(6, "0") });
+    } else if (modeRaw === "120000" || modeRaw === "160000" || mode === "120000" || mode === "160000") {
+      out.set(rel, { oid: hash, mode: modeRaw.length >= 6 ? modeRaw.slice(-6) : modeRaw.padStart(6, "0") });
     }
   }
   return true;
+}
+
+/**
+ * Tree-to-tree `diff -z --name-status --no-renames left right` when both commits
+ * are fully loose. null → keep git.
+ */
+export function diffNameStatusZBetweenViaFs(left: string, right: string, cwd: string): GitResult | null {
+  if (!CONCRETE_OBJECT_ID.test(left) || !CONCRETE_OBJECT_ID.test(right)) {
+    return null;
+  }
+  if (requireGitBackend().hasRepo?.(cwd) === true) {
+    return null;
+  }
+  try {
+    const gitDir = mainGitDir(cwd);
+    const a = listCommitBlobPaths(gitDir, left);
+    const b = listCommitBlobPaths(gitDir, right);
+    if (!a || !b) {
+      return null;
+    }
+    const paths = new Set<string>([...a.keys(), ...b.keys()]);
+    const parts: string[] = [];
+    for (const p of [...paths].sort()) {
+      const leftOid = a.get(p);
+      const rightOid = b.get(p);
+      if (leftOid === rightOid) {
+        continue;
+      }
+      if (leftOid === undefined) {
+        parts.push("A", p);
+      } else if (rightOid === undefined) {
+        parts.push("D", p);
+      } else {
+        parts.push("M", p);
+      }
+    }
+    return { status: 0, stdout: parts.length > 0 ? `${parts.join("\0")}\0` : "", stderr: "" };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1113,6 +1309,22 @@ export function resolveCommit(rev: string, cwd: string): string | null {
  * `git ls-tree -r <ref> -- <path>` which is one cheap spawn.
  */
 export function lookupBlobAt(ref: string, repoRelPath: string, cwd: string): string | null {
+  // Loose commit tree: one path lookup without ls-tree. Resolve HEAD/refs via the
+  // existing revParse fs path first so materialize/shelf/print skip the spawn.
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const sha =
+        CONCRETE_OBJECT_ID.test(ref) ? ref.toLowerCase() : revParse(ref, cwd);
+      if (sha && CONCRETE_OBJECT_ID.test(sha)) {
+        const blobs = listCommitBlobPaths(mainGitDir(cwd), sha);
+        if (blobs) {
+          return blobs.get(repoRelPath) ?? null;
+        }
+      }
+    } catch {
+      // Fall through to git for packed objects and exotic layouts.
+    }
+  }
   const r = git(["ls-tree", "-r", ref, "--", repoRelPath], { cwd });
   if (r.status !== 0) {
     return null;
@@ -1271,6 +1483,28 @@ export function lsTreeInfoZBatched(
   cwd: string,
   budgetBytes: number = LS_TREE_ARGV_BUDGET_BYTES,
 ): GitResult {
+  if (paths.length > 0 && requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const sha = CONCRETE_OBJECT_ID.test(ref) ? ref.toLowerCase() : revParse(ref, cwd);
+      if (sha && CONCRETE_OBJECT_ID.test(sha)) {
+        const meta = listCommitBlobMeta(mainGitDir(cwd), sha);
+        if (meta) {
+          const parts: string[] = [];
+          for (const p of paths) {
+            const ent = meta.get(p);
+            if (!ent) {
+              continue;
+            }
+            // git ls-tree -z: `<mode> blob <oid>\\t<path>\\0`
+            parts.push(`${ent.mode} blob ${ent.oid}\t${p}`);
+          }
+          return { status: 0, stdout: parts.length > 0 ? `${parts.join("\0")}\0` : "", stderr: "" };
+        }
+      }
+    } catch {
+      // Fall through to git.
+    }
+  }
   let combined = "";
   for (const chunk of chunkPathspecsByArgvBudget(paths, budgetBytes)) {
     const r = git(["ls-tree", "-r", "-z", ref, "--", ...chunk], { cwd });
@@ -1520,6 +1754,34 @@ export async function catBlobsBatch(shas: string[], cwd: string): Promise<Map<st
     seen.add(sha);
     unique.push(sha);
     out.set(sha, null);
+  }
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const gitDir = mainGitDir(cwd);
+      let allLoose = true;
+      for (const sha of unique) {
+        if (!CONCRETE_OBJECT_ID.test(sha)) {
+          allLoose = false;
+          break;
+        }
+        const obj = readLoose(gitDir, sha.toLowerCase());
+        if (!obj || obj.type !== "blob") {
+          allLoose = false;
+          break;
+        }
+        out.set(sha, obj.body);
+      }
+      if (allLoose) {
+        return out;
+      }
+      for (const sha of unique) {
+        out.set(sha, null);
+      }
+    } catch {
+      for (const sha of unique) {
+        out.set(sha, null);
+      }
+    }
   }
   // Preserve the null-for-missing contract while keeping each batch under the size budget.
   const entries = unique.map((sha) => ({ oid: sha, path: sha }));

@@ -7,12 +7,14 @@ import {
   CHECKOUT_WORKERS_DEFAULT,
 } from "../config/schema.js";
 import {
+  diffNameStatusZBetweenViaFs,
   git,
   gitBuf,
   gitBufAsync,
   gitStreamAsync,
   lsTreeInfoZBatched,
   lsTreeRecursiveZCached,
+  statusBranchV2ZViaFs,
   statusPorcelainV1ZViaFs,
   type GitResult,
 } from "./plumbing.js";
@@ -314,6 +316,12 @@ export function tagDelete(name: string, cwd: string): GitResult {
 }
 
 export function statusPorcelain(cwd: string): GitResult {
+  const viaFs = statusPorcelainV1ZViaFs(cwd);
+  if (viaFs && viaFs.status === 0) {
+    // v1 -z uses NUL records; plain --porcelain is newline-terminated, same XY path body.
+    const lines = viaFs.stdout.split("\0").filter((e) => e.length > 0);
+    return { status: 0, stdout: lines.length > 0 ? `${lines.join("\n")}\n` : "", stderr: "" };
+  }
   return git(["status", "--porcelain"], { cwd });
 }
 
@@ -376,6 +384,28 @@ export function objectSizes(oids: readonly string[], cwd: string): Map<string, n
     seen.add(oid);
     unique.push(oid);
   }
+  try {
+    const gitDir = mainGitDir(cwd);
+    let allLoose = true;
+    for (const oid of unique) {
+      if (!/^[0-9a-f]{40,64}$/i.test(oid)) {
+        allLoose = false;
+        break;
+      }
+      const obj = readLoose(gitDir, oid.toLowerCase());
+      if (!obj) {
+        allLoose = false;
+        break;
+      }
+      out.set(oid, obj.body.length);
+    }
+    if (allLoose) {
+      return out;
+    }
+    out.clear();
+  } catch {
+    out.clear();
+  }
   const stdin = `${unique.join("\n")}\n`;
   const r = git(["cat-file", "--batch-check"], { cwd, stdin });
   if (r.status !== 0) {
@@ -399,6 +429,10 @@ export function diffNameStatusZ(range: string, cwd: string): GitResult {
 }
 
 export function diffNameStatusZBetween(left: string, right: string, cwd: string): GitResult {
+  const viaFs = diffNameStatusZBetweenViaFs(left, right, cwd);
+  if (viaFs) {
+    return viaFs;
+  }
   return git(["diff", "-z", "--name-status", "--no-renames", left, right], { cwd });
 }
 
@@ -593,6 +627,10 @@ export function statusPorcelainIgnoredV1Z(cwd: string): GitResult {
 }
 
 export function statusBranchV2Z(cwd: string): GitResult {
+  const viaFs = statusBranchV2ZViaFs(cwd);
+  if (viaFs) {
+    return viaFs;
+  }
   return git(
     ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
     { cwd },
@@ -603,10 +641,17 @@ export function statusBranchV2Z(cwd: string): GitResult {
  * Streaming twin of statusBranchV2Z. Same argv, so the bytes are identical; the
  * caller consumes them incrementally instead of receiving one giant string.
  */
-export function statusBranchV2ZStream(
+export async function statusBranchV2ZStream(
   cwd: string,
   onText: (text: string) => void,
 ): Promise<{ status: number; stderr: string }> {
+  const viaFs = statusBranchV2ZViaFs(cwd);
+  if (viaFs) {
+    if (viaFs.stdout) {
+      onText(viaFs.stdout);
+    }
+    return { status: viaFs.status, stderr: viaFs.stderr };
+  }
   return gitStreamAsync(
     ["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
     { cwd },
@@ -614,10 +659,17 @@ export function statusBranchV2ZStream(
   );
 }
 
-export function statusPorcelainV1ZStream(
+export async function statusPorcelainV1ZStream(
   cwd: string,
   onText: (text: string) => void,
 ): Promise<{ status: number; stderr: string }> {
+  const viaFs = statusPorcelainV1ZViaFs(cwd);
+  if (viaFs) {
+    if (viaFs.stdout) {
+      onText(viaFs.stdout);
+    }
+    return { status: viaFs.status, stderr: viaFs.stderr };
+  }
   return gitStreamAsync(
     ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
     { cwd },
@@ -625,11 +677,25 @@ export function statusPorcelainV1ZStream(
   );
 }
 
-export function statusPorcelainV1ZScopedStream(
+export async function statusPorcelainV1ZScopedStream(
   cwd: string,
   pathspecs: readonly string[],
   onText: (text: string) => void,
 ): Promise<{ status: number; stderr: string }> {
+  if (pathspecs.length === 0) {
+    return statusPorcelainV1ZStream(cwd, onText);
+  }
+  const scoped = statusPorcelainV1ZScoped(cwd, pathspecs);
+  // statusPorcelainV1ZScoped already prefers FS when available.
+  if (scoped.status === 0 && !scoped.stderr) {
+    // When FS path ran, there is no git stderr; still safe to stream the body.
+    // If git ran, stdout is complete here too (non-streaming fallback is fine for
+    // scoped contracts: pathspecs keep the payload small).
+    if (scoped.stdout) {
+      onText(scoped.stdout);
+    }
+    return { status: scoped.status, stderr: scoped.stderr };
+  }
   const base = ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"];
   const literal = pathspecs.map((p) => `:(literal)${p}`);
   const args = literal.length > 0 ? [...base, "--", ...literal] : base;
@@ -756,5 +822,9 @@ function lookupPathInTree(gitDir: string, treeOid: string, parts: string[]): Buf
 
 /** Uncapped async twin of showBlobBuf for blobs that may exceed the synchronous git buffer cap. */
 export async function showBlobBufAsync(spec: string, cwd: string): Promise<{ status: number; stdout: Buffer; stderr: string }> {
+  const viaFs = showBlobBufViaLoose(spec, cwd);
+  if (viaFs) {
+    return viaFs;
+  }
   return gitBufAsync(["show", spec], { cwd });
 }

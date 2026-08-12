@@ -94,7 +94,9 @@ export function readIndexPathBlobs(repoRoot: string): CaseVariant[] | null {
     if (!relPath || relPath.includes("\0")) {
       return null;
     }
-    entries.push({ path: relPath, blob: oid });
+    // Index stores mode as a native uint32 (e.g. 0o100644); emit git's 6-digit form.
+    const modeOct = (mode & 0o777777).toString(8).padStart(6, "0");
+    entries.push({ path: relPath, blob: oid, mode: modeOct });
   }
   return entries;
 }
