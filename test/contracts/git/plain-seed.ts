@@ -37,9 +37,14 @@ export function writeLocalAutocrlf(repoRoot: string, value: "true" | "false" = "
 /**
  * Zero-git SETUP: autocrlf=true tip with conf.txt CRLF worktree (`a\\r\\nb\\r\\n`).
  * Blob is LF-normalized. Use for phantom-dirty doctor/pull contracts.
+ *
+ * Force conf.txt after copy: the soda repo uses `* text=auto eol=lf`, so a
+ * clean checkout of the fixture can land as LF even when the seed builder
+ * wrote CRLF. Materialize must not depend on host checkout form.
  */
 export function materializeAutocrlfPhantomSeed(repoRoot: string): void {
   materializeCheckedInSeed(repoRoot, AUTOCRLF_PHANTOM_SEED_FIXTURE);
+  fs.writeFileSync(path.join(repoRoot, "conf.txt"), Buffer.from("a\r\nb\r\n", "utf8"));
 }
 
 /**

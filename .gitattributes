@@ -1,1 +1,4 @@
 * text=auto eol=lf
+
+# Worktree bytes are the fixture (CRLF). Do not normalize via text=auto.
+test/fixtures/autocrlf-phantom-seed/conf.txt -text
