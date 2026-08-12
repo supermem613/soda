@@ -25,7 +25,9 @@ describe("descendant Git accounting", () => {
     const reportDir = await mkdtemp(path.join(tmpdir(), "soda-descendant-accounting-"));
     const reportPath = path.join(reportDir, "runner-report.json");
     const root = repositoryRoot();
-    const vdiffRel = "test/contracts/vdiff/vdiff-nonblocking-subprocess.test";
+    // Cheap exclusive probe: parent fixture git + one child sd status. Avoid the
+    // vdiff server contract; it only proved the same runner counters.
+    const probeRel = "test/contracts/runner/descendant-git-probe.test";
     // Nest the same runner mode as the outer suite. A leftover compiled tree must
     // not force precompiled when the public path is source+tsx.
     const compiledRunner = path.join(root, "test-results", "compiled", "test", "run.mjs");
@@ -40,7 +42,7 @@ describe("descendant Git accounting", () => {
         "1",
         "--report",
         reportPath,
-        `${vdiffRel}.js`,
+        `${probeRel}.js`,
       ]
       : [
         path.join(root, "test", "run.mjs"),
@@ -50,7 +52,7 @@ describe("descendant Git accounting", () => {
         "1",
         "--report",
         reportPath,
-        `${vdiffRel}.ts`,
+        `${probeRel}.ts`,
       ];
 
     try {
@@ -64,23 +66,23 @@ describe("descendant Git accounting", () => {
           descendantGitSpawns?: number;
         }>;
       };
-      const vdiffContract = report.files?.find((entry) =>
-        endsWithContract(entry.file, vdiffRel),
+      const probeContract = report.files?.find((entry) =>
+        endsWithContract(entry.file, probeRel),
       );
-      assert.ok(vdiffContract, "nested contract report should include the vdiff contract");
+      assert.ok(probeContract, "nested contract report should include the descendant-git probe");
       assert.ok(
-        Number(vdiffContract.descendantGitSpawns) > 0,
-        "vdiff should report descendant git spawns from child sd",
+        Number(probeContract.descendantGitSpawns) > 0,
+        "probe should report descendant git spawns from child sd",
       );
       assert.ok(
-        Number(vdiffContract.gitSpawns) > 0,
+        Number(probeContract.gitSpawns) > 0,
         "fixture-owned parent accounting remains intact",
       );
       // Parent counter is in-process instrumentation; descendant is the child
       // git trace. They must stay separate ledgers (not double-count).
       assert.notEqual(
-        Number(vdiffContract.gitSpawns),
-        Number(vdiffContract.gitSpawns) + Number(vdiffContract.descendantGitSpawns),
+        Number(probeContract.gitSpawns),
+        Number(probeContract.gitSpawns) + Number(probeContract.descendantGitSpawns),
         "descendant spawns must not be folded into the parent counter",
       );
     } finally {
