@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { mutateStreams } from "../../../src/workspace/streams.js";
+import { applyHookCheckoutStreamTip } from "./plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
 interface HookBoundaryFixture {
@@ -67,56 +68,27 @@ function buildHookErrorBody(markerPath: string): string {
 }
 
 /**
- * Advance the current stream by one commit without `sd submit`.
+ * Advance the current stream by one prebuilt commit without `sd submit` or git.
  *
- * Managed interlock hooks block raw commit and ref moves in an adopted repo.
- * That guard is not under test here. An empty core.hooksPath lets the fixture
- * move HEAD and the stream tip cheaply so the later moving switches still see
- * a real tip delta. Stream metadata tip must move with the git ref or soda
- * treats the return switch as a no-op and skips post-checkout.
+ * Objects/index/stream.txt come from hook-checkout-stream-seed. Stream metadata
+ * tip must move with the git ref or soda treats the return switch as a no-op
+ * and skips post-checkout.
  */
-async function createStreamCommit(
-  repo: RealSdRepo,
-  streamName: string,
-  rel: string,
-  content: string,
-  message: string,
-): Promise<string> {
+async function createStreamCommit(repo: RealSdRepo, streamName: string): Promise<string> {
   const before = repo.headSha();
-  repo.writeFile(rel, content);
-  const emptyHooks = nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-empty-hooks-"));
-  try {
-    const add = repo.git(["add", rel]);
-    assert.equal(add.status, 0, `setup: git add must stage the stream tip file: ${combineOutput(add)}`);
-    const commit = repo.git(["-c", `core.hooksPath=${emptyHooks}`, "commit", "-qm", message]);
-    assert.equal(commit.status, 0, `setup: empty-hooks git commit must succeed on the stream: ${combineOutput(commit)}`);
-    const after = repo.headSha();
-    assert.notEqual(
-      after,
-      before,
-      "setup: the stream commit must move HEAD, otherwise the later switch cannot move it back",
-    );
-    const force = repo.git([
-      "-c",
-      `core.hooksPath=${emptyHooks}`,
-      "update-ref",
-      `refs/sd/streams/${streamName}`,
-      after,
-    ]);
-    assert.equal(
-      force.status,
-      0,
-      `setup: stream tip update-ref must succeed: ${combineOutput(force)}`,
-    );
-    await mutateStreams(path.join(repo.cwd, ".sd"), (state) => {
-      const stream = state.streams[streamName];
-      assert.ok(stream, `setup: stream ${streamName} must exist before tip advance`);
-      stream.tip = after;
-    });
-    return after;
-  } finally {
-    nodeFs.rmSync(emptyHooks, { recursive: true, force: true });
-  }
+  const meta = applyHookCheckoutStreamTip(repo.cwd, streamName);
+  assert.notEqual(
+    meta.streamTip,
+    before,
+    "setup: the stream commit must move HEAD, otherwise the later switch cannot move it back",
+  );
+  assert.equal(repo.headSha(), meta.streamTip, "setup: HEAD must land on the prebuilt stream tip");
+  await mutateStreams(path.join(repo.cwd, ".sd"), (state) => {
+    const stream = state.streams[streamName];
+    assert.ok(stream, `setup: stream ${streamName} must exist before tip advance`);
+    stream.tip = meta.streamTip;
+  });
+  return meta.streamTip;
 }
 
 async function createHookBoundaryFixture(options: { hookBody?: string | ((markerPath: string) => string) } = {}): Promise<HookBoundaryFixture> {
@@ -177,7 +149,7 @@ describe("lifecycle hook checkout boundary", () => {
       const streamHeadAfterCreate = fixture.repo.headSha();
       assert.equal(streamHeadAfterCreate, initialHead, "setup: creating a new stream should fork from the current commit");
 
-      await createStreamCommit(fixture.repo, "alpha", "stream.txt", "stream\n", "stream commit");
+      await createStreamCommit(fixture.repo, "alpha");
 
       nodeFs.rmSync(fixture.markerPath, { force: true });
       const stream = await fixture.repo.runSd(["stream", "default"]);

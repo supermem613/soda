@@ -32,6 +32,10 @@ const HOOK_ADVANCE_SEED_FIXTURE = path.resolve(
   "test/fixtures/hook-advance-seed",
 );
 const HOOK_ADVANCE_SEED_DOT_GIT = path.join(HOOK_ADVANCE_SEED_FIXTURE, "dot-git");
+const HOOK_CHECKOUT_STREAM_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/hook-checkout-stream-seed",
+);
 const PHANTOM_FF_SEED_FIXTURE = path.resolve(process.cwd(), "test/fixtures/phantom-ff-seed");
 const PHANTOM_FF_SEED_DOT_GIT = path.join(PHANTOM_FF_SEED_FIXTURE, "dot-git");
 
@@ -45,6 +49,12 @@ export interface HookAdvanceSeedMeta {
   plainHead: string;
   advance1: string;
   advance2: string;
+}
+
+export interface HookCheckoutStreamSeedMeta {
+  plainHead: string;
+  streamTip: string;
+  streamBlob: string;
 }
 
 export interface PhantomFfSeedMeta {
@@ -183,6 +193,58 @@ export function writeBareMainRef(remoteDir: string, sha: string): void {
   const normalized = sha.trim();
   fs.mkdirSync(path.join(remoteDir, "refs", "heads"), { recursive: true });
   fs.writeFileSync(path.join(remoteDir, "refs", "heads", "main"), `${normalized}\n`);
+}
+
+/**
+ * Inject prebuilt stream tip objects into a plain-seeded repo and return meta.
+ * Does not move HEAD or the worktree — call applyHookCheckoutStreamTip after
+ * `sd stream` creates the stream so refs/index/worktree land together.
+ */
+export function loadHookCheckoutStreamMeta(): HookCheckoutStreamSeedMeta {
+  return JSON.parse(
+    fs.readFileSync(path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "meta.json"), "utf8"),
+  ) as HookCheckoutStreamSeedMeta;
+}
+
+/**
+ * Zero-git SETUP: place the prebuilt stream tip as HEAD + stream ref + index +
+ * worktree file. Objects are copied from the checked-in seed. Call after stream
+ * create so soda already owns the stream entry. After `sd stream <name>`, HEAD
+ * is usually `refs/sd/streams/<name>` (not main) — update that symbolic target.
+ */
+export function applyHookCheckoutStreamTip(repoRoot: string, streamName: string): HookCheckoutStreamSeedMeta {
+  const meta = loadHookCheckoutStreamMeta();
+  const gitDir = path.join(repoRoot, ".git");
+  const seedObjects = path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "dot-git", "objects");
+  fs.cpSync(seedObjects, path.join(gitDir, "objects"), { recursive: true });
+
+  // After `sd stream <name>`, HEAD is often a detached concrete OID at the fork
+  // tip. Move that OID to the prebuilt stream tip. When HEAD is symbolic, move
+  // the named ref instead.
+  const headPath = path.join(gitDir, "HEAD");
+  const headText = fs.readFileSync(headPath, "utf8").trim();
+  const headMatch = /^ref:\s*(.+)$/.exec(headText);
+  if (headMatch) {
+    const headRef = headMatch[1];
+    fs.mkdirSync(path.join(gitDir, path.dirname(headRef)), { recursive: true });
+    fs.writeFileSync(path.join(gitDir, ...headRef.split("/")), `${meta.streamTip}\n`);
+  } else {
+    fs.writeFileSync(headPath, `${meta.streamTip}\n`);
+  }
+
+  const streamRef = `refs/sd/streams/${streamName}`;
+  fs.mkdirSync(path.join(gitDir, "refs", "sd", "streams"), { recursive: true });
+  fs.writeFileSync(path.join(gitDir, ...streamRef.split("/")), `${meta.streamTip}\n`);
+
+  fs.writeFileSync(
+    path.join(gitDir, "index"),
+    fs.readFileSync(path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "tip-index")),
+  );
+  fs.writeFileSync(
+    path.join(repoRoot, "stream.txt"),
+    fs.readFileSync(path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "stream.txt")),
+  );
+  return meta;
 }
 
 /**
