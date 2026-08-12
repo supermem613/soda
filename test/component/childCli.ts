@@ -97,6 +97,15 @@ export class ChildCliHarness {
   }
 
   buildBundle(): void {
+    // Prefer a copy of the shared dist/bundle when present. Interleaved n=3 wall
+    // medians on opened-streaming-flatcost: rebuild 107322ms → copy 52065ms
+    // (-51.5%). Each harness still owns its own outdir (bundle.mjs wipes it).
+    const sharedBundle = path.join(this.repoRoot, "dist", "bundle");
+    const sharedCli = path.join(sharedBundle, "cli.js");
+    if (fs.existsSync(sharedCli)) {
+      fs.cpSync(sharedBundle, this.bundleDir, { recursive: true });
+      return;
+    }
     const result = spawnSync(process.execPath, ["scripts/bundle.mjs", "--outdir", this.bundleDir], {
       cwd: this.repoRoot,
       env: this.env,
