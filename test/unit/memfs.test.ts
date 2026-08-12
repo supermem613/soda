@@ -123,6 +123,18 @@ describe("MemFs overlay", () => {
     assert.equal(fs.existsSync(path.join(root, "nope.txt")), false);
   });
 
+  it("recursive mkdir fails with ENOTDIR when an intermediate path is a file", () => {
+    const fs = createMemFs();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "memfs-enotdir-"));
+    const blocked = path.join(root, "snapshots");
+    fs.writeFileSync(blocked, "occupied\n");
+    assert.throws(
+      () => fs.mkdirSync(path.join(blocked, "evt"), { recursive: true }),
+      (e: NodeJS.ErrnoException) => e.code === "ENOTDIR",
+    );
+    assert.equal(fs.existsSync(path.join(blocked, "evt")), false);
+  });
+
   it("passes non-sandbox paths through to real node:fs", () => {
     const fs = createMemFs();
     // The repo package.json is a real file outside any memory root.

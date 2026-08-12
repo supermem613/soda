@@ -13,6 +13,7 @@
 import nodeFs from "node:fs";
 import { Writable } from "node:stream";
 import path from "node:path";
+import { getHostFs, setHostFs } from "../../src/platform/hostFs.js";
 
 type Kind = "file" | "dir" | "symlink";
 
@@ -255,6 +256,13 @@ class MemFsCore {
       }
       curKey = parentKey;
       curPath = path.dirname(curPath);
+    }
+    // Match node: recursive mkdir must not create children under a file.
+    if (this.isMemory(curKey)) {
+      const ancestor = this.nodes.get(curKey);
+      if (ancestor && ancestor.kind !== "dir") {
+        throw fsError("ENOTDIR", "mkdir", String(p));
+      }
     }
     let firstCreated: string | undefined;
     for (let i = chain.length - 1; i >= 0; i -= 1) {
@@ -727,4 +735,20 @@ export function createMemFs(): typeof nodeFs {
       return typeof fallback === "function" ? fallback.bind(nodeFs) : fallback;
     },
   });
+}
+
+/**
+ * Install MemFs on the hostFs seam for unit/component files that do not import
+ * TestRepo. Returns a restore function that puts the prior backend back.
+ *
+ * Call once at module scope for a whole file, or around a single case when the
+ * file must also exercise real disk. Prefer hostFs `fs` for all sandbox IO after
+ * install so product code and fixtures share one view.
+ */
+export function installMemFs(): () => void {
+  const previous = getHostFs();
+  setHostFs(createMemFs());
+  return () => {
+    setHostFs(previous === nodeFs ? null : previous);
+  };
 }
