@@ -671,8 +671,19 @@ export function revParse(rev: string, cwd: string): string | null {
  * identity. Accepts a full sha, any unambiguous short sha, a branch, a tag,
  * or expressions like HEAD~3. Callers must never persist or print a short
  * sha; resolve to the full sha returned here and use that.
+ *
+ * Fast path: HEAD and refs/{heads,remotes,sd}/... already name commits, so
+ * peels are identity after revParse's fs path.
  */
 export function resolveCommit(rev: string, cwd: string): string | null {
+  if (
+    rev === "HEAD" ||
+    rev.startsWith("refs/heads/") ||
+    rev.startsWith("refs/remotes/") ||
+    rev.startsWith("refs/sd/")
+  ) {
+    return revParse(rev, cwd);
+  }
   const r = git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], { cwd });
   if (r.status !== 0) {
     return null;
