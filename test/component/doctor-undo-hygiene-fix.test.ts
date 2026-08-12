@@ -79,7 +79,10 @@ test("undo hygiene cleanup removes every grace-expired orphan in a single pass",
   try {
     assert.equal((await repo.runSd(["doctor", "fix"])).status, 0);
     const fixture = seedUndoHygieneFixFixture(repo);
-    const bulkOrphanPaths = seedManyOrphans(fixture.snapshotRoot, 1500);
+    // 256 is past common silent batch sizes (16/32/64/100) while staying cheap
+    // on MemFs. Measured: 1500 bulk dirs made this case ~3.8-6.5s with no extra
+    // product coverage beyond "remove every candidate in one uncapped pass".
+    const bulkOrphanPaths = seedManyOrphans(fixture.snapshotRoot, 256);
 
     // Cleanup has no time, file, or byte budget, so one pass must remove the
     // whole grace-expired backlog no matter how large it is.
