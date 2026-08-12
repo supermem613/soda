@@ -367,7 +367,14 @@ export function lsTreeRecursiveZ(ref: string, cwd: string): GitResult {
 }
 
 export function lsTreePath(commit: string, repoRel: string, cwd: string): GitResult {
-  return git(["ls-tree", commit, "--", repoRel], { cwd });
+  // Same loose-object FS path as the batched form (MemoryPal still falls through).
+  // Callers parse one `mode type oid\\tpath` line; normalize -z output to that shape.
+  const z = lsTreeInfoZBatched(commit, [repoRel], cwd);
+  if (z.status !== 0) {
+    return z;
+  }
+  const entry = z.stdout.split("\0").find((e) => e.length > 0) ?? "";
+  return { status: 0, stdout: entry.length > 0 ? `${entry}\n` : "", stderr: z.stderr };
 }
 
 export function lsTreeInfoZ(commit: string, paths: string[], cwd: string): GitResult {

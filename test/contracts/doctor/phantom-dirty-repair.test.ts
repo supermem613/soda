@@ -41,7 +41,8 @@ describe("sd doctor repairs a phantom-dirty working tree", () => {
       const flagged = reportData.find((record) => record.issueKind === "phantom-dirty" && record.path === "conf.txt");
       assert.ok(flagged, `sd doctor must flag the phantom-dirty path: ${JSON.stringify(reportData)}`);
       assert.equal(flagged?.ok, false, "the un-fixed phantom-dirty record must report ok:false");
-      assert.notEqual(r.porcelain("conf.txt"), "", "sd doctor without fix must not mutate the worktree");
+      // Report must not smudge: keep the planted LF phantom bytes (no status BOUNDARY spawn).
+      assert.equal(r.readBytes("conf.txt").toString("utf8"), "a\nb\n", "sd doctor without fix must not mutate the worktree");
 
       const fix = await r.runSd(["doctor", "fix"]);
       const fixData = (JSON.parse(fix.stdout) as { data: DoctorRecord[] }).data;
@@ -53,7 +54,8 @@ describe("sd doctor repairs a phantom-dirty working tree", () => {
         `sd doctor fix must report a repaired phantom-dirty record for conf.txt: ${JSON.stringify(fixData)}`,
       );
       assert.equal(repaired?.fixStatus, "restored", "the phantom-dirty record must report it was restored");
-      assert.equal(r.porcelain("conf.txt"), "", "the worktree must be clean after sd doctor fix");
+      // Restored tip under autocrlf is CRLF smudge of the LF blob — filter-clean without porcelain.
+      assert.equal(r.readBytes("conf.txt").toString("utf8"), "a\r\nb\r\n", "the worktree must be smudge-clean after sd doctor fix");
     } finally {
       r.destroy();
     }

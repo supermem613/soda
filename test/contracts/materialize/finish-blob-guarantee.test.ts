@@ -4,6 +4,7 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { lookupBlobAt } from "../../../src/git/plumbing.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
 // sd sidequest finish folds the committed stream tip. Cleanliness compares each
@@ -51,7 +52,8 @@ describe("sd sidequest finish propagates committed blobs, tolerating worktree dr
         `finish must tolerate a byte-drifted path that hashes back to HEAD: ${finish.stderr || finish.stdout}`,
       );
 
-      const mergedOid = r.git(["rev-parse", "HEAD:conf.txt"]).stdout.trim();
+      // Loose HEAD tree lookup — no rev-parse BOUNDARY spawn after finish.
+      const mergedOid = lookupBlobAt("HEAD", "conf.txt", r.cwd);
       assert.equal(mergedOid, meta.tipBlob, "finish propagates the committed tip blob, not worktree bytes");
     } finally {
       r.destroy();

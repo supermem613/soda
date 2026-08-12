@@ -189,8 +189,13 @@ describe("lifecycle hook checkout boundary", () => {
       assert.ok(failingHook, "AssertionError: expected the sd stream envelope data to carry a post-checkout lifecycle hook entry with exitCode 3, but no hooks entry was present");
       assert.equal(failingHook!.ran, true, "AssertionError: expected the post-checkout lifecycle hook entry to carry ran true when the hook exits nonzero");
       assert.equal(failingHook!.exitCode, 3, "AssertionError: expected the post-checkout lifecycle hook entry to carry exitCode 3 when the hook exits nonzero");
-      const branchHead = fixture.repo.git(["symbolic-ref", "--short", "HEAD"]).stdout.trim();
-      assert.equal(branchHead, "main", "AssertionError: expected HEAD to remain attached to the default branch after a nonzero-exit post-checkout hook");
+      // FS HEAD file: "ref: refs/heads/main" — no symbolic-ref BOUNDARY spawn.
+      const headText = nodeFs.readFileSync(path.join(fixture.repo.cwd, ".git", "HEAD"), "utf8").trim();
+      assert.equal(
+        headText,
+        "ref: refs/heads/main",
+        "AssertionError: expected HEAD to remain attached to the default branch after a nonzero-exit post-checkout hook",
+      );
 
       // Swap in the succeeding hook and switch back. The return leg is the same
       // kind of moving checkout, so it exercises the run-once and argument

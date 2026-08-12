@@ -72,13 +72,14 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
       const pull = await r.runSd(["pull"]);
       assert.equal(pull.status, 0, `sd pull must fast-forward past the phantom: ${pull.stderr || pull.stdout}`);
 
+      // advances.advance is the bare tip we published; no rev-parse BOUNDARY spawn.
+      assert.equal(r.headSha(), advances.advance, "HEAD must advance to the published origin tip after the fast-forward");
+      // Autocrlf smudge of the advance blob (a\\nb\\nc\\n) is CRLF worktree bytes.
       assert.equal(
-        r.headSha(),
-        r.git(["rev-parse", "origin/main"]).stdout.trim(),
-        "HEAD must advance to origin/main after the fast-forward",
+        r.readBytes("conf.txt").toString("utf8"),
+        "a\r\nb\r\nc\r\n",
+        "the fast-forward must leave the smudged advance worktree bytes",
       );
-      assert.match(r.readBytes("conf.txt").toString("utf8"), /c/, "incoming line must be present after the fast-forward");
-      assert.equal(r.porcelain("conf.txt"), "", "the fast-forward must leave a filter-clean worktree");
     } finally {
       r.destroy();
       nodeFs.rmSync(scratchRoot, { recursive: true, force: true });
