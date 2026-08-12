@@ -49,7 +49,7 @@ if (!largeBlobMergeContractCandidate) {
 }
 const largeBlobMergeContract: ContractManifestContract = largeBlobMergeContractCandidate;
 
-const largeBlobMergeHandlers: GitManifestHandlersFactory = (ctx, commands) => {
+const largeBlobMergeHandlers: GitManifestHandlersFactory = (ctx, _commands) => {
   let base: string;
   let buf: Buffer;
   let ours: string;

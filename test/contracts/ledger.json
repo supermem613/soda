@@ -1,47 +1,43 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-08-12",
-  "laneSpawns": 303,
+  "laneSpawns": 277,
   "files": {
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
-      "spawns": 40,
-      "pin": "finish cleanliness vs real clean/smudge and real blob OID; revParse HEAD/refs via fs"
+      "spawns": 37,
+      "pin": "finish blob cleanliness; FS catFileType residual"
     },
     "test/contracts/case-fold/case-collision.test.ts": {
-      "spawns": 29,
-      "pin": "case-fold FS collision: status+doctor+revert; case-collision seed; headSha+revParse+firstCommit memo"
+      "spawns": 27,
+      "pin": "case-fold FS collision; FS worktreeList+status residual"
     },
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
-      "spawns": 27,
-      "pin": "status vs diff disagree under autocrlf; FS bare+autocrlf-phantom seed; revParse HEAD/refs via fs"
-    },
-    "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-      "spawns": 19,
-      "pin": "real sh.exe post-merge process arms on pull/merge; plain bare+upstream seed; revParse+firstCommit memo"
+      "spawns": 20,
+      "pin": "status vs diff autocrlf; FS revListCount+isAncestor+FETCH_HEAD"
     },
     "test/contracts/diff/gitattributes-drivers.test.ts": {
       "spawns": 18,
       "pin": "real git attribute-driven diff drivers on path-matched filespecs"
     },
-    "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-      "spawns": 15,
-      "pin": "real sh.exe post-checkout process run-once and nonzero-as-warning; plain seed; revParse+firstCommit memo"
-    },
     "test/contracts/materialize/pack-facet-form.test.ts": {
       "spawns": 15,
       "pin": "pack facet bytes under real autocrlf clean/smudge round trip"
-    },
-    "test/contracts/materialize/shelf-restore-eol.test.ts": {
-      "spawns": 15,
-      "pin": "shelf restore onto real checkout form under autocrlf"
     },
     "test/contracts/git/sparse-contract.test.ts": {
       "spawns": 15,
       "pin": "real sparse-cone skip-worktree; MemGit cannot reproduce"
     },
-    "test/contracts/doctor/phantom-dirty-repair.test.ts": {
-      "spawns": 12,
-      "pin": "doctor report then fix real autocrlf phantom; firstCommit memo across report+fix"
+    "test/contracts/materialize/shelf-restore-eol.test.ts": {
+      "spawns": 13,
+      "pin": "shelf restore onto real checkout form under autocrlf"
+    },
+    "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
+      "spawns": 13,
+      "pin": "checkout hooks; FS isAncestor residual"
+    },
+    "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
+      "spawns": 13,
+      "pin": "lifecycle hooks + FS isAncestor/revListCount/worktree"
     },
     "test/contracts/git/diff-noindex-parity.test.ts": {
       "spawns": 12,
@@ -52,11 +48,15 @@
       "pin": "real merge blob reads beyond sync maxBuffer"
     },
     "test/contracts/materialize/materialize-eol.test.ts": {
-      "spawns": 11,
+      "spawns": 10,
       "pin": "worktree form after revert must match real autocrlf checkout"
     },
+    "test/contracts/doctor/phantom-dirty-repair.test.ts": {
+      "spawns": 10,
+      "pin": "phantom dirty repair; FS ancestry residual"
+    },
     "test/contracts/revert/large-blob-restore-contract.test.ts": {
-      "spawns": 9,
+      "spawns": 8,
       "pin": "real Git stream beyond sync maxBuffer on restore; plain seed drops tip SETUP"
     },
     "test/contracts/git/hooks-path-resolution.test.ts": {

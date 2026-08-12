@@ -618,6 +618,16 @@ export function filterAffectedPaths(repoRoot: string, repoRelPaths: string[]): S
  * Read blob content by sha from the user's git store.
  */
 export function catBlob(sha: string, cwd: string): Buffer {
+  if (CONCRETE_OBJECT_ID.test(sha)) {
+    try {
+      const obj = readLoose(mainGitDir(cwd), sha.toLowerCase());
+      if (obj?.type === "blob") {
+        return obj.body;
+      }
+    } catch {
+      // Fall through to git for packed objects.
+    }
+  }
   const r = gitBuf(["cat-file", "blob", sha], { cwd });
   if (r.status !== 0) {
     throw new Error(`git cat-file failed for ${sha}: ${r.stderr}`);
@@ -627,6 +637,16 @@ export function catBlob(sha: string, cwd: string): Buffer {
 
 /** Blob size in bytes via `cat-file -s`. Never loads content. */
 export function blobSize(sha: string, cwd: string): number {
+  if (CONCRETE_OBJECT_ID.test(sha)) {
+    try {
+      const obj = readLoose(mainGitDir(cwd), sha.toLowerCase());
+      if (obj?.type === "blob") {
+        return obj.body.length;
+      }
+    } catch {
+      // Fall through to git for packed objects.
+    }
+  }
   const r = git(["cat-file", "-s", sha], { cwd });
   if (r.status !== 0) {
     throw new Error(`git cat-file -s failed for ${sha}: ${r.stderr}`);
@@ -690,6 +710,15 @@ export function revParse(rev: string, cwd: string): string | null {
       } catch {
         // Missing/unborn .git: fall through to git for identical null/error.
       }
+    } else if (rev === "FETCH_HEAD") {
+      try {
+        const sha = readFetchHeadSha(cwd);
+        if (sha) {
+          return sha;
+        }
+      } catch {
+        // Fall through when FETCH_HEAD is missing or malformed.
+      }
     } else if (rev.startsWith("refs/")) {
       try {
         const sha = resolveRefViaFs(cwd, rev);
@@ -708,6 +737,17 @@ export function revParse(rev: string, cwd: string): string | null {
   return r.stdout.trim();
 }
 
+/** First line of FETCH_HEAD is `<sha>\\t...` after a successful fetch. */
+function readFetchHeadSha(cwd: string): string | null {
+  const file = path.join(mainGitDir(cwd), "FETCH_HEAD");
+  if (!fs.existsSync(file)) {
+    return null;
+  }
+  const first = fs.readFileSync(file, "utf8").split(/\r?\n/, 1)[0] ?? "";
+  const sha = first.split(/\s/, 1)[0] ?? "";
+  return CONCRETE_OBJECT_ID.test(sha) ? sha : null;
+}
+
 /**
  * Resolve any git rev expression to a full commit sha, or null when it does
  * not name an existing commit. Unlike revParse, this peels to a commit and
@@ -722,6 +762,7 @@ export function revParse(rev: string, cwd: string): string | null {
 export function resolveCommit(rev: string, cwd: string): string | null {
   if (
     rev === "HEAD" ||
+    rev === "FETCH_HEAD" ||
     rev.startsWith("refs/heads/") ||
     rev.startsWith("refs/remotes/") ||
     rev.startsWith("refs/sd/")
@@ -1127,11 +1168,75 @@ export async function catBlobsBatch(shas: string[], cwd: string): Promise<Map<st
  * git rev-list <a>..<b> --count → number of commits b ahead of a.
  */
 export function revListCount(from: string, to: string, cwd: string): number {
+  const viaFs = revListCountViaLoose(from, to, cwd);
+  if (viaFs !== undefined) {
+    return viaFs;
+  }
   const r = git(["rev-list", `${from}..${to}`, "--count"], { cwd });
   if (r.status !== 0) {
     return 0;
   }
   return parseInt(r.stdout.trim(), 10) || 0;
+}
+
+/**
+ * Count commits reachable from `to` but not from `from` using loose objects.
+ * Returns undefined when any needed object is packed/missing so callers fall
+ * back to git. Fixture repos keep short loose histories, so this removes the
+ * rev-list --count spawns on reconcile/status divergence paths.
+ */
+function revListCountViaLoose(from: string, to: string, cwd: string): number | undefined {
+  if (!CONCRETE_OBJECT_ID.test(from) || !CONCRETE_OBJECT_ID.test(to)) {
+    return undefined;
+  }
+  if (from === to) {
+    return 0;
+  }
+  const backend = requireGitBackend();
+  if (backend.hasRepo?.(cwd) === true) {
+    return undefined;
+  }
+  let gitDir: string;
+  try {
+    gitDir = mainGitDir(cwd);
+  } catch {
+    return undefined;
+  }
+  const fromReachable = new Set<string>();
+  const stack = [from];
+  while (stack.length > 0) {
+    const sha = stack.pop()!;
+    if (fromReachable.has(sha)) {
+      continue;
+    }
+    fromReachable.add(sha);
+    const obj = readLoose(gitDir, sha);
+    if (!obj || obj.type !== "commit") {
+      return undefined;
+    }
+    for (const p of commitParentOids(obj.body)) {
+      stack.push(p);
+    }
+  }
+  let count = 0;
+  const seen = new Set<string>();
+  const q = [to];
+  while (q.length > 0) {
+    const sha = q.pop()!;
+    if (seen.has(sha) || fromReachable.has(sha)) {
+      continue;
+    }
+    seen.add(sha);
+    count += 1;
+    const obj = readLoose(gitDir, sha);
+    if (!obj || obj.type !== "commit") {
+      return undefined;
+    }
+    for (const p of commitParentOids(obj.body)) {
+      q.push(p);
+    }
+  }
+  return count;
 }
 
 /**
@@ -1171,6 +1276,11 @@ export function isAncestor(ancestor: string, descendant: string, cwd: string): b
   if (isAncestorMemo.has(key)) {
     return isAncestorMemo.get(key)!;
   }
+  const viaFs = isAncestorViaLoose(ancestor, descendant, cwd);
+  if (viaFs !== undefined) {
+    isAncestorMemo.set(key, viaFs);
+    return viaFs;
+  }
   const r = git(["merge-base", "--is-ancestor", ancestor, descendant], { cwd });
   const ok = r.status === 0;
   isAncestorMemo.set(key, ok);
@@ -1182,10 +1292,58 @@ export async function isAncestorAsync(ancestor: string, descendant: string, cwd:
   if (isAncestorMemo.has(key)) {
     return isAncestorMemo.get(key)!;
   }
+  const viaFs = isAncestorViaLoose(ancestor, descendant, cwd);
+  if (viaFs !== undefined) {
+    isAncestorMemo.set(key, viaFs);
+    return viaFs;
+  }
   const r = await gitAsync(["merge-base", "--is-ancestor", ancestor, descendant], { cwd });
   const ok = r.status === 0;
   isAncestorMemo.set(key, ok);
   return ok;
+}
+
+/**
+ * True/false when both commits and the connecting parent graph are loose.
+ * undefined means packed/missing objects — use git.
+ */
+function isAncestorViaLoose(ancestor: string, descendant: string, cwd: string): boolean | undefined {
+  if (!CONCRETE_OBJECT_ID.test(ancestor) || !CONCRETE_OBJECT_ID.test(descendant)) {
+    return undefined;
+  }
+  if (ancestor === descendant) {
+    return true;
+  }
+  const backend = requireGitBackend();
+  if (backend.hasRepo?.(cwd) === true) {
+    return undefined;
+  }
+  let gitDir: string;
+  try {
+    gitDir = mainGitDir(cwd);
+  } catch {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const stack = [descendant];
+  while (stack.length > 0) {
+    const sha = stack.pop()!;
+    if (sha === ancestor) {
+      return true;
+    }
+    if (seen.has(sha)) {
+      continue;
+    }
+    seen.add(sha);
+    const obj = readLoose(gitDir, sha);
+    if (!obj || obj.type !== "commit") {
+      return undefined;
+    }
+    for (const p of commitParentOids(obj.body)) {
+      stack.push(p);
+    }
+  }
+  return false;
 }
 
 /**

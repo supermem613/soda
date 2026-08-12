@@ -1,5 +1,5 @@
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   CHECKOUT_THRESHOLD_FOR_PARALLELISM_CONFIG_KEY,
   CHECKOUT_THRESHOLD_FOR_PARALLELISM_DEFAULT,
@@ -16,6 +16,7 @@ import {
   type GitResult,
 } from "./plumbing.js";
 import { mainGitDir } from "./head.js";
+import { readLoose } from "./objectdb.js";
 
 import { fs } from "../platform/hostFs.js";
 
@@ -200,7 +201,99 @@ export function worktreePrune(cwd: string): GitResult {
 }
 
 export function worktreeListPorcelain(cwd: string): GitResult {
+  const viaFs = worktreeListPorcelainViaFs(cwd);
+  if (viaFs) {
+    return viaFs;
+  }
   return git(["worktree", "list", "--porcelain"], { cwd });
+}
+
+/**
+ * Build `git worktree list --porcelain` bytes from `.git` + `.git/worktrees`
+ * without a spawn. Returns null when the layout is unreadable so callers keep
+ * the git path. Doctor only needs the `worktree <abs>` lines.
+ */
+function worktreeListPorcelainViaFs(cwd: string): GitResult | null {
+  try {
+    const gitDir = mainGitDir(cwd);
+    // Main worktree path is parent of the common git dir (not cwd when linked).
+    // Do not realpath: lint forbids path-identity realpath; doctor compares
+    // path.basename / membership, not resolved spelling.
+    const main = dirname(gitDir);
+    const blocks: string[] = [];
+    const emit = (worktreePath: string, headSha: string | null, branchRef: string | null): void => {
+      const lines = [`worktree ${worktreePath}`];
+      if (headSha) {
+        lines.push(`HEAD ${headSha}`);
+      }
+      if (branchRef) {
+        lines.push(`branch ${branchRef}`);
+      } else {
+        lines.push("detached");
+      }
+      blocks.push(lines.join("\n"));
+    };
+    const mainHeadPath = join(gitDir, "HEAD");
+    if (fs.existsSync(mainHeadPath)) {
+      const { sha, ref } = readHeadFromGitDir(gitDir);
+      emit(main, sha, ref);
+    }
+    const worktreesDir = join(gitDir, "worktrees");
+    if (fs.existsSync(worktreesDir)) {
+      for (const ent of fs.readdirSync(worktreesDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) {
+          continue;
+        }
+        const wtGit = join(worktreesDir, ent.name);
+        const gitdirFile = join(wtGit, "gitdir");
+        if (!fs.existsSync(gitdirFile)) {
+          continue;
+        }
+        const gitdirRaw = fs.readFileSync(gitdirFile, "utf8").trim();
+        // gitdir points at <worktree>/.git (a file). Worktree root is its parent.
+        const wtPath = dirname(gitdirRaw);
+        if (wtPath === main) {
+          continue;
+        }
+        const { sha, ref } = readHeadFromGitDir(wtGit);
+        emit(wtPath, sha, ref);
+      }
+    }
+    return { status: 0, stdout: blocks.length > 0 ? `${blocks.join("\n\n")}\n` : "", stderr: "" };
+  } catch {
+    return null;
+  }
+}
+
+function readHeadFromGitDir(gitDir: string): { sha: string | null; ref: string | null } {
+  const head = fs.readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+  if (head.startsWith("ref: ")) {
+    const ref = head.slice(5).trim();
+    const loose = join(gitDir, ...ref.split("/"));
+    if (fs.existsSync(loose)) {
+      const sha = fs.readFileSync(loose, "utf8").trim();
+      return { sha: /^[0-9a-f]{40,64}$/i.test(sha) ? sha : null, ref };
+    }
+    // Linked worktree HEAD often stores the branch; tip lives in common dir.
+    try {
+      const commonFile = join(gitDir, "commondir");
+      if (fs.existsSync(commonFile)) {
+        const commonRel = fs.readFileSync(commonFile, "utf8").trim();
+        const common = commonRel.startsWith("/") || /^[A-Za-z]:[\\/]/.test(commonRel)
+          ? commonRel
+          : join(gitDir, commonRel);
+        const commonLoose = join(common, ...ref.split("/"));
+        if (fs.existsSync(commonLoose)) {
+          const sha = fs.readFileSync(commonLoose, "utf8").trim();
+          return { sha: /^[0-9a-f]{40,64}$/i.test(sha) ? sha : null, ref };
+        }
+      }
+    } catch {
+      // fall through
+    }
+    return { sha: null, ref };
+  }
+  return { sha: /^[0-9a-f]{40,64}$/i.test(head) ? head : null, ref: null };
 }
 
 export function tagCreate(name: string, cwd: string): GitResult {
@@ -333,6 +426,16 @@ export function diffCachedNamesZ(cwd: string): GitResult {
 }
 
 export function catFileType(sha: string, cwd: string): GitResult {
+  if (/^[0-9a-f]{40,64}$/i.test(sha)) {
+    try {
+      const obj = readLoose(mainGitDir(cwd), sha.toLowerCase());
+      if (obj) {
+        return { status: 0, stdout: `${obj.type}\n`, stderr: "" };
+      }
+    } catch {
+      // Fall through to git for packed objects and exotic layouts.
+    }
+  }
   return git(["cat-file", "-t", sha], { cwd });
 }
 
@@ -356,9 +459,77 @@ export function mergeBase(a: string, b: string, cwd: string): GitResult {
   if (hit) {
     return hit;
   }
+  const viaFs = mergeBaseViaLoose(a, b, gd);
+  if (viaFs) {
+    mergeBaseMemo.set(key, viaFs);
+    return viaFs;
+  }
   const result = git(["merge-base", a, b], { cwd });
   mergeBaseMemo.set(key, result);
   return result;
+}
+
+/**
+ * Best common ancestor when both tips and the connecting graph are loose.
+ * BFS from `b` until a commit reachable from `a` is found (git's default
+ * single merge-base on simple histories). Returns null when any object is
+ * packed/missing so callers keep the git path.
+ */
+function mergeBaseViaLoose(a: string, b: string, gitDir: string): GitResult | null {
+  if (!/^[0-9a-f]{40,64}$/i.test(a) || !/^[0-9a-f]{40,64}$/i.test(b)) {
+    return null;
+  }
+  const left = a.toLowerCase();
+  const right = b.toLowerCase();
+  if (left === right) {
+    return { status: 0, stdout: `${left}\n`, stderr: "" };
+  }
+  const fromA = new Set<string>();
+  const stack = [left];
+  while (stack.length > 0) {
+    const sha = stack.pop()!;
+    if (fromA.has(sha)) {
+      continue;
+    }
+    fromA.add(sha);
+    const obj = readLoose(gitDir, sha);
+    if (!obj || obj.type !== "commit") {
+      return null;
+    }
+    for (const p of commitParentsFromBody(obj.body)) {
+      stack.push(p);
+    }
+  }
+  const seen = new Set<string>();
+  const q = [right];
+  while (q.length > 0) {
+    const sha = q.shift()!;
+    if (seen.has(sha)) {
+      continue;
+    }
+    seen.add(sha);
+    if (fromA.has(sha)) {
+      return { status: 0, stdout: `${sha}\n`, stderr: "" };
+    }
+    const obj = readLoose(gitDir, sha);
+    if (!obj || obj.type !== "commit") {
+      return null;
+    }
+    for (const p of commitParentsFromBody(obj.body)) {
+      q.push(p);
+    }
+  }
+  return { status: 1, stdout: "", stderr: "" };
+}
+
+function commitParentsFromBody(body: Buffer): string[] {
+  const parents: string[] = [];
+  for (const line of body.toString("utf8").split(/\r?\n/)) {
+    if (line.startsWith("parent ")) {
+      parents.push(line.slice(7).trim().toLowerCase());
+    }
+  }
+  return parents;
 }
 
 export function statusPorcelainV1Z(cwd: string): GitResult {
@@ -437,7 +608,121 @@ export function statusPorcelainV1ZScopedStream(
 }
 
 export function showBlobBuf(spec: string, cwd: string): { status: number; stdout: Buffer; stderr: string } {
+  const viaFs = showBlobBufViaLoose(spec, cwd);
+  if (viaFs) {
+    return viaFs;
+  }
   return gitBuf(["show", spec], { cwd });
+}
+
+/** Resolve `oid` or `commit:path` from loose objects when the graph is unpacked. */
+function showBlobBufViaLoose(
+  spec: string,
+  cwd: string,
+): { status: number; stdout: Buffer; stderr: string } | null {
+  try {
+    const gitDir = mainGitDir(cwd);
+    if (/^[0-9a-f]{40,64}$/i.test(spec)) {
+      const obj = readLoose(gitDir, spec.toLowerCase());
+      if (!obj) {
+        return null;
+      }
+      if (obj.type !== "blob") {
+        return { status: 128, stdout: Buffer.alloc(0), stderr: "not a blob\n" };
+      }
+      return { status: 0, stdout: obj.body, stderr: "" };
+    }
+    const colon = spec.indexOf(":");
+    if (colon <= 0) {
+      return null;
+    }
+    const rev = spec.slice(0, colon);
+    const repoPath = spec.slice(colon + 1);
+    if (!/^[0-9a-f]{40,64}$/i.test(rev) || repoPath.includes("\\0")) {
+      return null;
+    }
+    const commit = readLoose(gitDir, rev.toLowerCase());
+    if (!commit || commit.type !== "commit") {
+      return null;
+    }
+    const treeMatch = commit.body.toString("utf8").match(/^tree ([0-9a-f]{40,64})/m);
+    if (!treeMatch) {
+      return null;
+    }
+    const blob = lookupPathInTree(gitDir, treeMatch[1], repoPath.split("/").filter(Boolean));
+    if (blob === undefined) {
+      return null;
+    }
+    if (blob === null) {
+      return { status: 128, stdout: Buffer.alloc(0), stderr: "path not in tree\n" };
+    }
+    return { status: 0, stdout: blob, stderr: "" };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Walk a loose tree for a path. undefined = packed/missing; null = path absent.
+ * Tree entry hashes are 20 bytes (SHA-1) or 32 bytes (SHA-256); length is taken
+ * from the root tree oid hex width.
+ */
+function lookupPathInTree(gitDir: string, treeOid: string, parts: string[]): Buffer | null | undefined {
+  if (parts.length === 0) {
+    return undefined;
+  }
+  const oidHexLen = treeOid.length;
+  const oidByteLen = oidHexLen / 2;
+  if (oidByteLen !== 20 && oidByteLen !== 32) {
+    return undefined;
+  }
+  let oid = treeOid.toLowerCase();
+  for (let i = 0; i < parts.length; i += 1) {
+    const tree = readLoose(gitDir, oid);
+    if (!tree || tree.type !== "tree") {
+      return undefined;
+    }
+    const want = parts[i];
+    let next: { mode: string; hash: string } | null = null;
+    let offset = 0;
+    const body = tree.body;
+    while (offset < body.length) {
+      const sp = body.indexOf(0x20, offset);
+      if (sp < 0) {
+        return undefined;
+      }
+      const mode = body.toString("utf8", offset, sp);
+      const nul = body.indexOf(0, sp + 1);
+      if (nul < 0 || nul + 1 + oidByteLen > body.length) {
+        return undefined;
+      }
+      const name = body.toString("utf8", sp + 1, nul);
+      const hash = body.subarray(nul + 1, nul + 1 + oidByteLen).toString("hex");
+      offset = nul + 1 + oidByteLen;
+      if (name === want) {
+        next = { mode, hash };
+        break;
+      }
+    }
+    if (!next) {
+      return null;
+    }
+    if (i === parts.length - 1) {
+      if (!next.mode.startsWith("100")) {
+        return null;
+      }
+      const blob = readLoose(gitDir, next.hash);
+      if (!blob || blob.type !== "blob") {
+        return undefined;
+      }
+      return blob.body;
+    }
+    if (next.mode !== "40000" && next.mode !== "040000") {
+      return null;
+    }
+    oid = next.hash;
+  }
+  return null;
 }
 
 /** Uncapped async twin of showBlobBuf for blobs that may exceed the synchronous git buffer cap. */

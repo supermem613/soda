@@ -62,7 +62,7 @@ function localConfigFilePath(repoRoot: string): string | null {
   try {
     const gitDir = resolveGitDir(repoRoot);
     const commonDirFile = path.join(gitDir, "commondir");
-   if (fs.existsSync(commonDirFile)) {
+    if (fs.existsSync(commonDirFile)) {
       const commonDir = fs.readFileSync(commonDirFile, "utf8").trim();
       const commonGitDir = path.isAbsolute(commonDir) ? commonDir : path.resolve(gitDir, commonDir);
       return path.join(commonGitDir, "config");
@@ -224,7 +224,7 @@ function loadBootstrapSnapshot(repoRoot: string): Map<string, { value: string; o
         continue;
       }
       const nl = token.indexOf("\n");
-            if (nl === -1) {
+      if (nl === -1) {
         pendingOrigin = token;
         continue;
       }
