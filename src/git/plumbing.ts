@@ -348,15 +348,21 @@ export function hashObjectNoWriteBatch(repoRelPaths: string[], cwd: string): str
   for (const repoRelPath of repoRelPaths) {
     assertHashObjectBatchPath(repoRelPath);
   }
-  // Fixture / raw worktree: hash bytes in-process (status phantom path).
-  if (worktreeBlobHashIsRaw(cwd) && requireGitBackend().hasRepo?.(cwd) !== true) {
-    try {
-      return repoRelPaths.map((rel) => {
-        const abs = path.join(cwd, ...rel.split("/"));
-        return hashBlob(fs.readFileSync(abs));
-      });
-    } catch {
-      // Fall through to git.
+  // Real disk: hash worktree bytes in-process when clean is identity or when only
+  // global autocrlf clean applies (same gate as hashObjectForPathNoWrite).
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    const raw = worktreeBlobHashIsRaw(cwd);
+    const autocrlfOnly = !raw && canInProcessAutocrlfClean(cwd);
+    if (raw || autocrlfOnly) {
+      try {
+        return repoRelPaths.map((rel) => {
+          const abs = path.join(cwd, ...rel.split("/"));
+          const bytes = fs.readFileSync(abs);
+          return hashBlob(raw ? bytes : autocrlfCleanBytes(bytes));
+        });
+      } catch {
+        // Fall through to git.
+      }
     }
   }
   const r = gitBuf(["hash-object", "--stdin-paths"], {
@@ -405,11 +411,77 @@ export function hashObjectWrite(content: Buffer, cwd: string): string {
 
 export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPath: string): string {
   assertRepoRelativePath(repoRelPath);
+  // Real disk only. MemoryPal keeps the git path so its filter stack stays one
+  // source of truth with production under hosted backends.
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    if (worktreeBlobHashIsRaw(cwd)) {
+      return hashBlob(content);
+    }
+    // Global autocrlf/input only, no attribute files: clean is CRLF/CR → LF for
+    // non-binary buffers. Matches finish pathEqualsHead under fixture autocrlf
+    // without a hash-object --path spawn. Any .gitattributes falls through.
+    if (canInProcessAutocrlfClean(cwd)) {
+      return hashBlob(autocrlfCleanBytes(content));
+    }
+  }
   const r = gitBuf(["hash-object", `--path=${repoRelPath}`, "--stdin"], { cwd, stdin: content });
   if (r.status !== 0) {
     throw new Error(`git hash-object failed for ${repoRelPath}: ${r.stderr}`);
   }
   return r.stdout.toString("utf8").trim();
+}
+
+/** True when only core.autocrlf true|input can rewrite worktree bytes on clean. */
+function canInProcessAutocrlfClean(repoRoot: string): boolean {
+  const autocrlf = (bootstrapConfigEntry(repoRoot, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+  if (autocrlf !== "true" && autocrlf !== "input") {
+    return false;
+  }
+  const eol = (bootstrapConfigEntry(repoRoot, "core.eol")?.value ?? "").trim().toLowerCase();
+  if (eol !== "" && eol !== "native" && eol !== "lf") {
+    return false;
+  }
+  let gitDir: string;
+  try {
+    gitDir = mainGitDir(repoRoot);
+  } catch {
+    return false;
+  }
+  if (fs.existsSync(path.join(repoRoot, ".gitattributes"))) {
+    return false;
+  }
+  if (fs.existsSync(path.join(gitDir, "info", "attributes"))) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Git's default text clean under autocrlf: CRLF and lone CR become LF. A NUL in
+ * the first 8KiB marks the buffer binary (git's heuristic) and skips conversion.
+ */
+function autocrlfCleanBytes(content: Buffer): Buffer {
+  const probe = content.subarray(0, Math.min(content.length, 8000));
+  if (probe.includes(0)) {
+    return content;
+  }
+  const out = Buffer.allocUnsafe(content.length);
+  let w = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    const b = content[i];
+    if (b === 0x0d) {
+      const next = i + 1 < content.length ? content[i + 1] : -1;
+      if (next === 0x0a) {
+        out[w++] = 0x0a;
+        i += 1;
+      } else {
+        out[w++] = 0x0a;
+      }
+      continue;
+    }
+    out[w++] = b;
+  }
+  return out.subarray(0, w);
 }
 
 /**
