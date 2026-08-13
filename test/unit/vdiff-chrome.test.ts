@@ -249,6 +249,42 @@ describe("vdiff / sidebar header", () => {
     );
   });
 
+  it("mirrors the sidebar active blue highlight onto the selected document section", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
+      {
+        kind: "file",
+        path: "src/app.ts",
+        action: "edit",
+        cl: "default",
+        oldPath: "src/app.ts",
+        newPath: "src/app.ts",
+        format: "unified",
+        additions: 1,
+        deletions: 0,
+        oldContent: "a\n",
+        newContent: "b\n",
+      },
+    ] as unknown as VdiffRecord[]);
+
+    // Client already toggles .active-file on the selected section; paint must match sidebar.
+    assert.match(
+      html,
+      /function updateActiveReviewStreamSelection\([\s\S]*?classList\.add\('active-file'\)/,
+      "selection sync marks the document section active-file",
+    );
+    assert.match(
+      html,
+      /\.review-stream-file-section\.active-file\{[^}]*(?:box-shadow:inset 0 0 0 1px rgba\(88,166,255|\bborder-color:[^;]*#58a6ff|\bborder-color:[^;]*rgba\(88,166,255)/,
+      "active document section has the blue active border",
+    );
+    assert.match(
+      html,
+      /\.review-stream-file-section\.active-file\{[^}]*(?:background:var\(--sel\)|background:rgba\(56,139,253)/,
+      "active document section uses the selection tint",
+    );
+  });
+
   it("hides synthetic stream CL badges and groups real CLs into named boxes", () => {
     const streamHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "extract-file-index", previewKind: "stream", previewStream: "extract-file-index" },
