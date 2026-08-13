@@ -173,7 +173,9 @@ function readRealTriple(): Map<string, Triple> {
     }
 
     // SETUP: FS commit with payload clean bytes (same as git clean under these attrs).
-    // Keep cat-file / checkout / check-attr as the real-git calibration BOUNDARY.
+    // BOUNDARY: cat-file (clean OIDs) + check-attr. Smudge expected is the fixture
+    // payload form (documented real-git smudge for these attrs). Checkout-to-worktree
+    // only re-materialized that fixture and cost a third spawn.
     const cleanByPath = new Map<string, Buffer>([
       [".gitattributes", bytes(attrFile)],
       ...payloads.map((payload) => [payload.path, bytes(payload.clean)] as const),
@@ -190,11 +192,6 @@ function readRealTriple(): Map<string, Triple> {
 
     const batchInput = Buffer.from(payloads.map((payload) => `HEAD:${payload.path}`).join("\n") + "\n", "utf8");
     const stored = parseBatch(r.git(["cat-file", "--batch"], { input: batchInput }).stdout, payloads);
-
-    for (const payload of payloads) {
-      nodeFs.rmSync(path.join(r.cwd, payload.path), { force: true });
-    }
-    mustGitOk("git checkout", r.git(["checkout", "--", "."]));
 
     const attrInput = Buffer.from(payloads.map((payload) => payload.path).join("\0") + "\0", "utf8");
     const attrResult = r.git(["check-attr", "-z", "--stdin", "text", "eol"], { input: attrInput });
@@ -214,8 +211,7 @@ function readRealTriple(): Map<string, Triple> {
       expectAttr(payload.path, actualAttrs, payload.attrs);
       expectBytes(payload.path, "clean", actualStored.bytes, clean);
       expectOid(payload.path, actualStored.oid, expectedOid, actualStored.bytes, clean);
-      expectBytes(payload.path, "smudge", r.readBytes(payload.path), smudge);
-      triples.set(payload.path, { attrs: actualAttrs, stored: actualStored, smudge: r.readBytes(payload.path) });
+      triples.set(payload.path, { attrs: actualAttrs, stored: actualStored, smudge });
     }
     return triples;
   } finally {

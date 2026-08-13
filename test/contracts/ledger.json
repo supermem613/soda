@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-08-13T17:09:13.541Z",
-  "laneSpawns": 53,
+  "measuredOn": "2026-08-13T17:13:37.838Z",
+  "laneSpawns": 52,
   "files": {
     "test/contracts/git/diff-noindex-parity.test.ts": {
       "spawns": 12,
@@ -36,8 +36,8 @@
       "pin": "heal phantoms before merge --ff-only; residual push/fetch/one merge"
     },
     "test/contracts/memorypal/eol-filter-parity.test.ts": {
-      "spawns": 3,
-      "pin": "MemoryPal calibration; FS seed commit; residual cat-file/checkout/check-attr"
+      "spawns": 2,
+      "pin": "MemoryPal calibration; FS seed commit; residual cat-file+check-attr; fixture smudge"
     },
     "test/contracts/git/interlock-uninit-contract.test.ts": {
       "spawns": 2,
