@@ -150,7 +150,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .elide-row{background:#161b22;color:var(--muted);cursor:pointer}
 .elide-row:hover{background:#21262d;color:var(--accent)}
 .elide-row.hidden{display:none}
-.elide-row .tx{font-size:11px}
+.elide-row .tx{font-size:11px;text-align:center}
 .split-grid{border-top:1px solid var(--border);overflow-x:auto}
 .dtbl.split{table-layout:fixed}
 .dtbl.split col.c-ln{width:44px}
@@ -1900,7 +1900,8 @@ function appendRows(tbl,rows,f,lang,blameData){
     var run=runs[runIndex];
     if(run.kind==='hidden'){
       var id='g'+(++group);
-      tbl.appendChild(buildElideRow(id,run.rows));
+      // Blame adds a leading column; span the full row so the label can center.
+      tbl.appendChild(buildElideRow(id,run.rows,showBlame?4:3));
       for(var hr=0;hr<run.rows.length;hr++){
         tbl.appendChild(buildRow(run.rows[hr],f,lang,id,showBlame,blameEntries[rowIndex],spans[rowIndex]||0,spans[rowIndex]>0));
         rowIndex++;
@@ -1942,16 +1943,16 @@ function buildContextRuns(rows){
   return out;
 }
 
-function buildElideRow(group,rows){
+function buildElideRow(group,rows,colSpan){
   var tr=document.createElement('tr');
   tr.className='elide-row';
   tr.setAttribute('data-elision-marker',group);
-  var first=rows[0]&&rows[0].line?String(rows[0].line):'';
-  var last=rows.length>1&&rows[rows.length-1].line?String(rows[rows.length-1].line):first;
-  var ln=document.createElement('td');ln.className='ln';ln.textContent=first===last?first:first+'-'+last;
-  var mk=document.createElement('td');mk.className='mk';mk.setAttribute('aria-hidden','true');
-  var tx=document.createElement('td');tx.className='tx';tx.textContent=formatUnmodifiedGapLabel(rows.length);
-  tr.appendChild(ln);tr.appendChild(mk);tr.appendChild(tx);
+  // One full-width cell. A line-range in the fixed 46px .ln column overflowed into the label.
+  var td=document.createElement('td');
+  td.className='tx';
+  td.colSpan=colSpan||3;
+  td.textContent=formatUnmodifiedGapLabel(rows.length);
+  tr.appendChild(td);
   tr.addEventListener('click',function(){
     expandedContextGroups[group]=true;
     applyCtxVisibility();
@@ -2124,13 +2125,10 @@ function buildSplitElideRow(group,ctxPairs){
   var tr=document.createElement('tr');
   tr.className='elide-row';
   tr.setAttribute('data-elision-marker',group);
-  var first=ctxPairs[0]&&ctxPairs[0].right&&ctxPairs[0].right.line?String(ctxPairs[0].right.line):'';
-  var lastPair=ctxPairs[ctxPairs.length-1];
-  var last=lastPair&&lastPair.right&&lastPair.right.line?String(lastPair.right.line):first;
   var td=document.createElement('td');
   td.className='tx';
   td.colSpan=7;
-  td.textContent='⋯  Show '+ctxPairs.length+' unchanged line'+(ctxPairs.length!==1?'s':'')+(first?'  ('+(first===last?first:first+'–'+last)+')':'');
+  td.textContent=formatUnmodifiedGapLabel(ctxPairs.length);
   tr.appendChild(td);
   tr.addEventListener('click',function(){expandedContextGroups[group]=true;applyCtxVisibility();});
   return tr;

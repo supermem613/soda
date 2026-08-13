@@ -175,6 +175,47 @@ describe("vdiff / sidebar header", () => {
     assert.doesNotMatch(html, /\.dtbl tr\{[^}]*border-bottom:/, "diff rows have no per-line borders");
   });
 
+  it("centers the unmodified-gap label in one full-width elide cell", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
+      {
+        kind: "file",
+        path: "src/app.ts",
+        action: "edit",
+        cl: "default",
+        oldPath: "src/app.ts",
+        newPath: "src/app.ts",
+        format: "unified",
+        additions: 1,
+        deletions: 0,
+        oldContent: "a\n",
+        newContent: "b\n",
+      },
+    ] as unknown as VdiffRecord[]);
+
+    // Line-range in the 46px .ln column overflows into the label ("417-948s32…").
+    // One centered tx cell spans the row; no first-last range in a .ln cell.
+    const elideStart = html.indexOf("function buildElideRow");
+    const elideEnd = html.indexOf("function buildRow", elideStart);
+    assert.ok(elideStart >= 0 && elideEnd > elideStart, "buildElideRow is present before buildRow");
+    const elideFn = html.slice(elideStart, elideEnd);
+    assert.equal(elideFn.includes("ln.textContent"), false, "elide row does not put a line range in .ln");
+    assert.match(elideFn, /td\.colSpan\s*=\s*colSpan\|\|3/, "unified elide cell spans the row");
+    assert.match(elideFn, /td\.textContent\s*=\s*formatUnmodifiedGapLabel/, "elide label is unmodified-gap wording");
+    assert.match(
+      html,
+      /\.elide-row \.tx\{[^}]*text-align:\s*center/,
+      "unmodified gap label is center-aligned",
+    );
+    // Split elide uses the same centered label helper, not a separate "Show N unchanged" string.
+    const splitElideStart = html.indexOf("function buildSplitElideRow");
+    const splitElideEnd = html.indexOf("function buildSplitRow", splitElideStart);
+    assert.ok(splitElideStart >= 0 && splitElideEnd > splitElideStart, "buildSplitElideRow is present");
+    const splitElideFn = html.slice(splitElideStart, splitElideEnd);
+    assert.match(splitElideFn, /td\.textContent\s*=\s*formatUnmodifiedGapLabel/, "split elide reuses formatUnmodifiedGapLabel");
+    assert.equal(splitElideFn.includes("unchanged line"), false, "split elide drops the old Show-unchanged wording");
+  });
+
   it("uses Hunk-style file status chrome in the list and file header", () => {
     const html = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
