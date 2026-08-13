@@ -128,7 +128,7 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 #live-status[data-live-phase="stale"]{color:#d29922}
 #live-status[data-live-phase="error"]{color:#f85149}
 #live-status[data-live-phase="refreshing"]{color:var(--accent)}
-#pane-content{flex:1;overflow-y:auto;background:var(--bg)}
+#pane-content{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
 #empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted);font-size:13px}
 button{font:inherit;color:var(--fg);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;transition:background .1s}
 button:hover{background:var(--sel)}
@@ -203,14 +203,14 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .merge-whole{border:1px solid var(--border);border-radius:8px}
 .merge-result{border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .merge-result-head{padding:5px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;font-weight:600}
-.continuous-review-stream{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--bg)}
+.continuous-review-stream{display:flex;flex-direction:column;flex:1;height:100%;min-height:0;background:var(--bg)}
 .review-stream-progressive-controls{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap;flex-shrink:0;margin-left:auto;color:var(--muted);font-size:11px}
 .review-stream-nav-pair{display:inline-flex;flex-shrink:0;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
 .review-stream-progress-btn{width:28px;height:24px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;box-sizing:border-box}
 .review-stream-progress-btn+.review-stream-progress-btn{border-left:1px solid var(--border)}
 .review-stream-progress-btn:hover{background:var(--sel);color:var(--fg)}
 .review-stream-progress-btn:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
-.review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 40px 24px 16px;overflow:auto;min-height:0;background:var(--bg)}
+.review-stream-main{flex:1;display:flex;flex-direction:column;gap:12px;padding:12px 40px 24px 16px;overflow:auto;min-height:0;background:var(--bg)}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg)}
 .review-stream-file-section.active-file{border-color:rgba(88,166,255,.55)}
 .review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;padding:6px 8px;background:#161b22;border:1px solid rgba(48,54,61,.55);border-radius:8px}
@@ -1154,6 +1154,9 @@ function syncActiveReviewStreamFile(){
   activeEl=findFileLink(f);
   activeEditUnlocked=isRecordEditUnlocked(f);
   updateActiveReviewStreamSelection();
+  if(activeEl&&typeof activeEl.scrollIntoView==='function'){
+    activeEl.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
 }
 
 function showFile(f,link){

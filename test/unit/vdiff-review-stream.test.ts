@@ -148,6 +148,13 @@ describe("vdiff review stream planning", () => {
     assert.match(html, /function syncActiveReviewStreamFile\(\)/, "the review stream resolves the file at its viewport focus line");
     assert.match(html, /reviewScrollSyncPending/, "scroll events coalesce into one active-file update per frame");
     assert.match(html, /main\.addEventListener\('scroll',function\(\)\{[\s\S]*syncActiveReviewStreamFile\(\)/, "scrolling synchronizes the active file");
+    assert.match(html, /#pane-content\{[^}]*overflow:\s*hidden/, "pane-content does not steal scroll from the review stream");
+    assert.match(html, /\.review-stream-main\{[^}]*flex:\s*1/, "review-stream-main is the flex child that owns vertical scroll");
+    assert.match(
+      html,
+      /function syncActiveReviewStreamFile\(\)\{[\s\S]*scrollIntoView\(/,
+      "scroll-driven selection keeps the sidebar active row in view",
+    );
     assert.match(html, /data-file-edit-lock/, "each file header owns its lock control");
     assert.match(html, /function renderFileEditLock\(f\)/, "file lock controls derive their state from the file record");
     assert.match(html, /btn\.addEventListener\('click'/, "file lock controls toggle their own file state");
