@@ -337,6 +337,20 @@ function disabledGitHooksPath(): string {
   // soda-owned and must hold no files, so clear anything present. Clearing on
   // each call, not once per process, keeps the guarantee even when pollution is
   // reintroduced between calls; an empty-dir scan is trivial next to a spawn.
+  clearDisabledGitHooksDir(dir);
+  return dir;
+}
+
+/**
+ * PRODUCT FS paths that skip a real git spawn still own the empty-hooks
+ * invariant: clear the shared soda-no-git-hooks dir on every command entry so a
+ * zero-spawn status cannot leave LFS pollution for the next trusted spawn.
+ */
+export function ensureDisabledGitHooksEmpty(): void {
+  disabledGitHooksPath();
+}
+
+function clearDisabledGitHooksDir(dir: string): void {
   try {
     for (const entry of fs.readdirSync(dir)) {
       try {
@@ -348,7 +362,6 @@ function disabledGitHooksPath(): string {
   } catch {
     /* directory not readable; the mkdir above is already best-effort */
   }
-  return dir;
 }
 
 // Raw user git keeps the managed guards; trusted git uses the prior-only trusted

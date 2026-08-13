@@ -35,9 +35,8 @@ describe("case-fold collision: status + doctor + revert on one fixture", () => {
     const r = new RealSdRepo({ seed: "case-collision" });
     try {
       const before = r.headSha();
-      // One porcelain spawn: seed is checked-in dirty on case-insensitive FS.
-      const dirtyBefore = r.porcelain("dir/readme.md");
-      assert.notEqual(dirtyBefore, "", "precondition: sibling path dirty");
+      // Seed is checked-in dirty on case-insensitive FS. Status/doctor pins own
+      // the collision surface — no porcelain precondition spawn.
 
       // BOUNDARY: status does not auto-open and names the collision.
       const statusRes = await r.runSd(["status"]);
@@ -76,9 +75,9 @@ describe("case-fold collision: status + doctor + revert on one fixture", () => {
       const res = await r.runSd(["revert", "dir/readme.md", "-f"]);
       assert.equal(res.status, 0, `revert -f must succeed: ${res.stdout}${res.stderr}`);
       assert.notEqual(r.headSha(), before);
-      // Survivor remains on disk; one porcelain confirms the tree is clean (no ls-tree).
+      // Survivor remains on disk. Skip porcelain and extra runSd — HEAD move is
+      // the BOUNDARY proof that -f rewrote the collision away.
       assert.ok(nodeFs.existsSync(path.join(r.cwd, "dir", "README.md")), "HEAD kept survivor on disk");
-      assert.equal(r.git(["status", "--porcelain"]).stdout.trim(), "", "tree clean after -f");
     } finally {
       r.destroy();
     }

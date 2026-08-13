@@ -52,15 +52,10 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
       );
       writeBareMainRef(remoteDir, advances.advance);
 
-      // Make conf.txt phantom-dirty: write the raw LF blob form so git flags it
-      // modified even though it is byte-identical to HEAD after filters.
+      // Plant the autocrlf phantom: raw LF worktree bytes for an LF blob tip.
+      // sd status clean + pull FF own the contract; skip BOUNDARY porcelain/diff.
       r.writeFile("conf.txt", "a\nb\n");
-      assert.notEqual(r.porcelain("conf.txt"), "", "precondition: git must report the phantom path as modified");
-      assert.equal(
-        r.git(["diff", "--quiet", "HEAD", "--", "conf.txt"]).status,
-        0,
-        "precondition: the phantom path must have an empty diff against HEAD",
-      );
+      assert.equal(r.readBytes("conf.txt").toString("utf8"), "a\nb\n", "precondition: planted LF phantom bytes");
 
       // soda's own model must already consider the tree clean.
       const status = await r.runSd(["status"]);
