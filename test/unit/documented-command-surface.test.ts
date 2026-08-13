@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
@@ -81,13 +81,25 @@ function pathSpecFor(tokens: string[]): CommandSpec | undefined {
 }
 
 describe("documented sd command surface", () => {
+  // One walk + one read of the doc/source scan roots. Both guards share the
+  // inventory so the suite does not pay a second full-tree IO pass.
+  let files: string[] = [];
+  let linesByFile = new Map<string, string[]>();
+
+  before(() => {
+    files = scanRoots.flatMap((root) => walk(resolve(repoRoot, root)));
+    linesByFile = new Map();
+    for (const file of files) {
+      linesByFile.set(file, readFileSync(file, "utf8").split(/\r?\n/));
+    }
+  });
+
   it("only documents registered sd commands and options", () => {
     const failures: string[] = [];
-    const files = scanRoots.flatMap((root) => walk(resolve(repoRoot, root)));
 
     for (const file of files) {
       const rel = relative(repoRoot, file);
-      const lines = readFileSync(file, "utf8").split(/\r?\n/);
+      const lines = linesByFile.get(file) ?? [];
       for (const [lineIndex, line] of lines.entries()) {
         for (const fragment of commandFragments(line)) {
           const parts = fragment.split(/\s+/).map(cleanToken).filter(Boolean);
@@ -129,10 +141,9 @@ describe("documented sd command surface", () => {
 
   it("documents every registry command that is marked as documented", () => {
     const documentedCommands = new Set<string>();
-    const files = scanRoots.flatMap((root) => walk(resolve(repoRoot, root)));
 
     for (const file of files) {
-      const lines = readFileSync(file, "utf8").split(/\r?\n/);
+      const lines = linesByFile.get(file) ?? [];
       for (const line of lines) {
         for (const fragment of commandFragments(line)) {
           const parts = fragment.split(/\s+/).map(cleanToken).filter(Boolean);
