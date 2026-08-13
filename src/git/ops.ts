@@ -19,8 +19,10 @@ import {
   statusPorcelainV1ZViaFs,
   type GitResult,
 } from "./plumbing.js";
+import { bootstrapConfigEntry } from "./configCache.js";
 import { mainGitDir } from "./head.js";
-import { readLoose } from "./objectdb.js";
+import { readLoose, writeLoose } from "./objectdb.js";
+import { buildCommit, type CommitIdentity } from "./objects.js";
 import { requireGitBackend } from "../platform/proc.js";
 
 import { fs } from "../platform/hostFs.js";
@@ -100,11 +102,139 @@ export function writeTree(opts: IndexOpts): GitResult {
 }
 
 export function commitTree(extraArgs: string[], tree: string, message: string, parents: string[], opts: IndexOpts): GitResult {
+  const viaFs = commitTreeViaFs(extraArgs, tree, message, parents, opts);
+  if (viaFs) {
+    return viaFs;
+  }
   const args = [...extraArgs, "commit-tree", tree, "-m", message];
   for (const p of parents) {
     args.push("-p", p);
   }
   return git(args, opts);
+}
+
+/**
+ * Write a commit object loose when identity is fully known from -c overrides,
+ * env, or local config. Matches git commit-tree -m (complete trailing newline).
+ * MemoryPal and incomplete identity fall through.
+ */
+function commitTreeViaFs(
+  extraArgs: string[],
+  tree: string,
+  message: string,
+  parents: string[],
+  opts: IndexOpts,
+): GitResult | null {
+  if (requireGitBackend().hasRepo?.(opts.cwd) === true) {
+    return null;
+  }
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(tree)) {
+    return null;
+  }
+  for (const p of parents) {
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(p)) {
+      return null;
+    }
+  }
+  try {
+    const overrides = parseGitConfigOverrides(extraArgs);
+    const env = opts.env ?? process.env;
+    const author = resolveCommitIdentity("AUTHOR", overrides, env, opts.cwd);
+    const committer = resolveCommitIdentity("COMMITTER", overrides, env, opts.cwd);
+    if (!author || !committer) {
+      return null;
+    }
+    let msg = message;
+    if (!msg.endsWith("\n")) {
+      msg += "\n";
+    }
+    const { oid, body } = buildCommit({
+      tree: tree.toLowerCase(),
+      parents: parents.map((p) => p.toLowerCase()),
+      author,
+      committer,
+      message: msg,
+    });
+    writeLoose(mainGitDir(opts.cwd), oid, "commit", body);
+    return { status: 0, stdout: `${oid}\n`, stderr: "" };
+  } catch {
+    return null;
+  }
+}
+
+function parseGitConfigOverrides(extraArgs: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (let i = 0; i < extraArgs.length; i += 1) {
+    if (extraArgs[i] !== "-c" || i + 1 >= extraArgs.length) {
+      continue;
+    }
+    i += 1;
+    const spec = extraArgs[i]!;
+    const eq = spec.indexOf("=");
+    if (eq <= 0) {
+      continue;
+    }
+    out.set(spec.slice(0, eq).trim().toLowerCase(), spec.slice(eq + 1));
+  }
+  return out;
+}
+
+function resolveCommitIdentity(
+  role: "AUTHOR" | "COMMITTER",
+  overrides: Map<string, string>,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): CommitIdentity | null {
+  const nameEnv = role === "AUTHOR" ? "GIT_AUTHOR_NAME" : "GIT_COMMITTER_NAME";
+  const emailEnv = role === "AUTHOR" ? "GIT_AUTHOR_EMAIL" : "GIT_COMMITTER_EMAIL";
+  const dateEnv = role === "AUTHOR" ? "GIT_AUTHOR_DATE" : "GIT_COMMITTER_DATE";
+  const name =
+    (env[nameEnv] && env[nameEnv]!.trim()) ||
+    overrides.get("user.name") ||
+    bootstrapConfigEntry(cwd, "user.name")?.value?.trim() ||
+    "";
+  const email =
+    (env[emailEnv] && env[emailEnv]!.trim()) ||
+    overrides.get("user.email") ||
+    bootstrapConfigEntry(cwd, "user.email")?.value?.trim() ||
+    "";
+  if (!name || !email) {
+    return null;
+  }
+  const stamped = parseGitDateEnv(env[dateEnv]);
+  return { name, email, when: stamped.when, tz: stamped.tz };
+}
+
+function parseGitDateEnv(raw: string | undefined): { when: number; tz: string } {
+  const now = new Date();
+  const localTz = formatGitTz(now);
+  if (!raw || raw.trim() === "") {
+    return { when: Math.floor(now.getTime() / 1000), tz: localTz };
+  }
+  const trimmed = raw.trim();
+  // "<unix> <±HHMM>" — git's internal format
+  const internal = trimmed.match(/^(\d+)\s+([+-]\d{4})$/);
+  if (internal) {
+    return { when: Number(internal[1]), tz: internal[2]! };
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return { when: Number(trimmed), tz: localTz };
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isNaN(parsed)) {
+    const d = new Date(parsed);
+    return { when: Math.floor(d.getTime() / 1000), tz: formatGitTz(d) };
+  }
+  return { when: Math.floor(now.getTime() / 1000), tz: localTz };
+}
+
+function formatGitTz(d: Date): string {
+  const offsetMin = -d.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? "+" : "-";
+  const abs = Math.abs(offsetMin);
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  const mm = String(abs % 60).padStart(2, "0");
+  return `${sign}${hh}${mm}`;
 }
 
 export function updateRef(ref: string, sha: string, cwd: string): GitResult {

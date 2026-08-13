@@ -1,3 +1,6 @@
+import { mainGitDir } from "./head.js";
+import { readRef, writeRef } from "./objectdb.js";
+import { requireGitBackend } from "../platform/proc.js";
 import { git, revParse } from "./plumbing.js";
 
 /**
@@ -11,6 +14,28 @@ export function updateRefCas(
   expectedOld: string | null,
   cwd: string,
 ): void {
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const gitDir = mainGitDir(cwd);
+      const cur = readRef(gitDir, ref);
+      const expect = expectedOld && expectedOld.length > 0 ? expectedOld.toLowerCase() : null;
+      const have = cur ? cur.toLowerCase() : null;
+      if (expect === null) {
+        if (have !== null) {
+          throw new Error(`update-ref CAS failed for ${ref}: ref exists`);
+        }
+      } else if (have !== expect) {
+        throw new Error(`update-ref CAS failed for ${ref}: expected ${expect}, have ${have ?? "(absent)"}`);
+      }
+      writeRef(gitDir, ref, newSha.toLowerCase());
+      return;
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("update-ref CAS failed")) {
+        throw err;
+      }
+      // Fall through to git for packed-only / exotic layouts.
+    }
+  }
   const args = ["update-ref", ref, newSha];
   if (expectedOld) {
     args.push(expectedOld);
