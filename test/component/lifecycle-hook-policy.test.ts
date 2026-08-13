@@ -71,7 +71,7 @@ function markerLines(markerPath: string): number {
 
 /** Put a commit on a new stream, so switching back moves HEAD and is a checkout. */
 async function seedMovingStream(r: TestRepo): Promise<void> {
-  const created = await r.runSd(["stream", "alpha"]);
+  const created = await r.runSd(["stream", "create", "alpha"]);
   assert.equal(created.status, 0, created.stderr);
   const opened = await r.open("add", ["stream.txt"], { content: "stream\n" });
   assert.equal(opened.status, 0, opened.stderr);
@@ -93,7 +93,7 @@ describe("lifecycle hook policy", () => {
       const markerPath = installOwnHook(r);
       await seedMovingStream(r);
 
-      const switched = await r.runSd(["stream", "default", "-k"]);
+      const switched = await r.runSd(["stream", "switch", "default", "-k"]);
       assert.equal(switched.status, 0, switched.stderr);
 
       const entry = postCheckout(switched);
@@ -115,7 +115,7 @@ describe("lifecycle hook policy", () => {
 
       await seedMovingStream(r);
 
-      const switched = await r.runSd(["stream", "default"]);
+      const switched = await r.runSd(["stream", "switch", "default"]);
       assert.equal(switched.status, 0, switched.stderr);
 
       const entry = postCheckout(switched);
@@ -134,7 +134,7 @@ describe("lifecycle hook policy", () => {
       const markerPath = installOwnHook(r);
       // Starting a stream forks at the current commit and leaves the worktree
       // alone, so there is no checkout for a post-checkout hook to belong to.
-      const created = await r.runSd(["stream", "alpha"]);
+      const created = await r.runSd(["stream", "create", "alpha"]);
       assert.equal(created.status, 0, created.stderr);
 
       assert.deepEqual(

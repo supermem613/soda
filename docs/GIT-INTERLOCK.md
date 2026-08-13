@@ -17,7 +17,7 @@ The managed dispatcher is a small bridge between the repo's Git hooks and the `s
 
 - The managed hook set stays exactly `pre-commit`, `reference-transaction`, and `pre-push`. No managed dispatcher is installed for `post-merge` or `post-checkout`.
 - The repo's own `post-merge` and `post-checkout` bodies **are** captured into the workspace alongside the guard hooks, so `sd` knows what the repo wants to run.
-- `sd` then invokes them itself, once, at the user-facing verb boundary: `post-merge` after `sd pull` or `sd sync` fast-forwards, and `post-checkout` after `sd stream <name>` moves the worktree.
+- `sd` then invokes them itself, once, at the user-facing verb boundary: `post-merge` after `sd pull` or `sd sync` fast-forwards, and `post-checkout` after `sd stream create <name>` or `sd stream switch <name>` moves the worktree.
 
 The argument vector contract is parity with Git: `sd` invokes each hook with the same argument vector Git uses, so a hook body that forwards `"$@"` behaves the same either way. `post-merge` receives one argument, the squash flag `"0"`, because `sd` runs it only after a non-squash fast-forward; `post-checkout` receives three, the previous HEAD sha, the new HEAD sha, and `"1"` for a branch checkout.
 

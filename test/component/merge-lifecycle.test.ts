@@ -12,12 +12,12 @@ import { TestRepo } from "./harness.js";
 /** Two local streams diverging on conf.txt (feature-a=AAA, feature-b=BBB),
  *  worktree left on feature-b. Returns the two tips. */
 async function divergentStreams(r: TestRepo): Promise<{ tipA: string; tipB: string }> {
-  await r.runSd(["stream", "feature-a"]);
+  await r.runSd(["stream", "create", "feature-a"]);
   await r.open("edit", ["conf.txt"], { content: "AAA\n" });
   assert.equal((await r.runSd(["submit", "-d", "a edit"])).status, 0);
   const tipA = r.runGit(["rev-parse", "refs/sd/streams/feature-a"]).stdout.trim();
-  await r.runSd(["stream", "default"]);
-  await r.runSd(["stream", "feature-b"]);
+  await r.runSd(["stream", "switch", "default"]);
+  await r.runSd(["stream", "create", "feature-b"]);
   await r.open("edit", ["conf.txt"], { content: "BBB\n" });
   assert.equal((await r.runSd(["submit", "-d", "b edit"])).status, 0);
   const tipB = r.runGit(["rev-parse", "refs/sd/streams/feature-b"]).stdout.trim();
@@ -52,7 +52,7 @@ describe("sd merge lifecycle — abort / continue", () => {
       assert.equal(r.runGit(["rev-parse", "refs/sd/streams/feature-a"]).stdout.trim(), tipA, "source stream unmoved");
 
       // The merge gate is released: switching streams works again.
-      assert.equal((await r.runSdRaw(["stream", "default"])).status, 0, "the merge gate is released after abort");
+      assert.equal((await r.runSdRaw(["stream", "switch", "default"])).status, 0, "the merge gate is released after abort");
     } finally {
       r.destroy();
     }
@@ -61,7 +61,7 @@ describe("sd merge lifecycle — abort / continue", () => {
   it("abort with no merge in progress is a clear error", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "orig\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       const abort = await r.runSdRaw(["merge", "abort"]);
       assert.notEqual(abort.status, 0, "abort without a merge must fail");
       assert.match(JSON.parse(abort.stdout).error, /no merge|not in progress|in progress/i, "explains there is nothing to abort");
@@ -112,7 +112,7 @@ describe("sd merge lifecycle — abort / continue", () => {
   it("rejects conflicting modes (a stream plus abort/continue)", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "orig\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       const both = await r.runSdRaw(["merge", "feature-y", "abort"]);
       assert.notEqual(both.status, 0, "a stream arg with abort is rejected");
       assert.match(JSON.parse(both.stdout).error, /exactly one|argument|mode|abort|continue/i, "explains the mutual exclusion");

@@ -32,11 +32,11 @@ async function chunks(r: TestRepo): Promise<ChunkRecord[]> {
 // delete/modify conflict in place.
 async function deleteModifyRepo(): Promise<TestRepo> {
   const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "L1\nMID\nL2\n", "c2"]] });
-  await r.runSd(["stream", "feature-a"]);
+  await r.runSd(["stream", "create", "feature-a"]);
   await r.open("delete", ["conf.txt"]);
   assert.equal((await r.runSd(["submit", "-d", "a deletes conf"])).status, 0);
-  await r.runSd(["stream", "default"]);
-  await r.runSd(["stream", "feature-b"]);
+  await r.runSd(["stream", "switch", "default"]);
+  await r.runSd(["stream", "create", "feature-b"]);
   await r.open("edit", ["conf.txt"], { content: "L1\nMID-b\nL2\n" });
   assert.equal((await r.runSd(["submit", "-d", "b edits conf"])).status, 0);
   assert.equal((await r.runSdRaw(["merge", "feature-a"])).status, 0, "the merge records the delete/modify");

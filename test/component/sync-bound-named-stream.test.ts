@@ -44,7 +44,7 @@ describe("bound named-stream sync from the main worktree", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       assert.equal(
         (await r.runSdRaw(["push", "review", "-t", "main"])).status,
         0,
@@ -84,7 +84,7 @@ describe("bound named-stream sync from the main worktree", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       assert.equal(
         (await r.runSdRaw(["push", "review", "-t", "main"])).status,
         0,
@@ -125,7 +125,7 @@ describe("bound named-stream sync from the main worktree", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "scratch"])).status, 0, "create scratch stream");
+      assert.equal((await r.runSd(["stream", "create", "scratch"])).status, 0, "create scratch stream");
       await r.open("edit", ["a.txt"], { content: "scratch work\n" });
       assert.equal((await r.runSd(["submit", "-d", "scratch step"])).status, 0, "submit scratch work");
 
@@ -155,7 +155,7 @@ describe("bound named-stream sync from the main worktree", () => {
     const remote = withOrigin(r);
     try {
       assert.equal(r.runGit(["remote", "add", "upstream", remote]).status, 0, "add upstream remote");
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       assert.equal(
         (await r.runSdRaw(["push", "review", "-t", "main"])).status,
         0,

@@ -59,8 +59,8 @@ the generator instead.
 | `git blame` | Attribute each line of a file to the commit that last changed it. | `sd annotate` | ✅ full |
 | `git blame <rev> -- <path>` | Blame a file as of a specific revision. | `sd annotate <path>@<rev>` | ✅ full |
 | `git branch` | List the working lines of development and see which one is current. | `sd stream` | ✅ full |
-| `git branch -d <b>` | Delete a named line of development. | `sd stream -d <name>` | ✅ full |
-| `git checkout <b>` | Switch to a named line of development (legacy spelling). | `sd stream <name>` | ✅ full |
+| `git branch -d <b>` | Delete a named line of development. | `sd stream delete <name>` | ✅ full |
+| `git checkout <b>` | Switch to an existing named line of development (legacy spelling). | `sd stream switch <name>` | ✅ full |
 | `git clean -fd` | Remove untracked files and directories from the working tree. | `sd clean` | ✅ full |
 | `git clean -fdx` | Also remove ignored files and directories. | `sd clean -x` | ✅ full |
 | `git diff` | Inspect working-tree changes as a structured per-file record. | `sd diff` | ✅ full |
@@ -73,8 +73,9 @@ the generator instead.
 | `git rev-parse <ref>` | Resolve any revision (branch, tag, HEAD~n, short sha) to a full commit sha. | `sd describe <rev>` | ✅ full |
 | `git rev-parse HEAD` | Resolve the current commit to a full sha via data.summary.head. | `sd status` | ✅ full |
 | `git status` | See the current branch, upstream divergence, and changed files. | `sd status` | ✅ full |
-| `git switch <b>` | Switch to a named line of development, creating it if needed. | `sd stream <name>` | ✅ full |
-| `unpushed tip-tree collapse` | Collapse unpushed commits onto a verified base while keeping the tip tree and writing a recovery ref. | `sd stream -c` | ✨ soda-native |
+| `git switch -c <b>` | Create a named line of development and switch onto it. | `sd stream create <name>` | ✅ full |
+| `git switch <b>` | Switch to an existing named line of development. | `sd stream switch <name>` | ✅ full |
+| `unpushed tip-tree collapse` | Collapse unpushed commits onto a verified base while keeping the tip tree and writing a recovery ref. | `sd stream compact` | ✨ soda-native |
 <!-- END GENERATED git-coverage -->
 
 ---
@@ -145,9 +146,9 @@ one-changelist-per-step workflow this enables.
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
 | `git branch` | `sd stream` | ✅ Lists soda-owned lines of work and marks the current one. Raw `git branch` stays available for genuine git-branch interop. |
-| `git switch <b>` / `git checkout <b>` | `sd stream <name>` | ✅ Switches to a named line of work, creating it if it does not exist. |
-| `git switch -c <b>` | `sd stream <name>` | ✅ `sd stream <name>` creates the line of work if it is missing, so it covers the create-and-switch case. |
-| `git branch -d <b>` | `sd stream -d <name>` | ✅ Deletes a named line of work. |
+| `git switch <b>` / `git checkout <b>` | `sd stream switch <name>` | ✅ Switches to an existing named line of work. |
+| `git switch -c <b>` | `sd stream create <name>` | ✅ Creates a named line of work and switches onto it; fails if the stream already exists. |
+| `git branch -d <b>` | `sd stream delete <name>` | ✅ Deletes a named line of work. |
 | `git merge <b>` | `git merge <b>` | 🔁 raw git for arbitrary branches. Merging a standalone git branch into HEAD stays git's job; soda's reconciler unions inbound divergence on pull/sync. |
 | `git merge <feature>` (a local line of work) | `sd merge <stream>` | ✅ Merge one local stream into the current one with no remote round-trip: records a union merge + `MergeTransaction`, leaves the source untouched, finalize builds a 2-parent commit. |
 | `git rebase` | `git rebase` | 🔁 raw git. |
@@ -210,7 +211,7 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git revert <commit>` | `sd revert <change>` | ✅ Reverses a submitted change into a new pending CL (no merge commit). |
 | `git restore <f>` / `git checkout -- <f>` | `sd rewind <pathspec>` | ✅ |
 | `git reset --hard` | `git reset --hard` | 🔁 raw git. Destructive ref/worktree rewrites are left to git on purpose. |
-| unpushed history collapse (tip tree kept) | `sd stream -c` | ✨ soda-native. Collapses `base..HEAD` onto one commit with the current tip tree, writes a recovery ref, and reports oversized blobs in the ahead range. Opt-in with required `-d`; not a path-preserving filter-repo. |
+| unpushed history collapse (tip tree kept) | `sd stream compact` | ✨ soda-native. Collapses `base..HEAD` onto one commit with the current tip tree, writes a recovery ref, and reports oversized blobs in the ahead range. Opt-in with required `-d`; not a path-preserving filter-repo. |
 | `git stash` | `sd shelf save [cl]` | ✅ One-way transform: archives the changelist's files into a shelf, then restores the working tree to have-rev and drains the pending CL, so the workspace is left clean like `git stash`. Prints an immutable shelf id (`s-…`) to address the shelf later. Omitted `cl` uses the non-empty default changelist, else the sole non-empty pending changelist; multiple non-empty CLs refuse with candidates. |
 | `git stash pop` | `sd shelf restore [id] [-c <target>] [-n] [-d <text>] [-f]` | ✅ Restores the shelf by id and pops it (the shelf is consumed once the content is safely reopened), matching `git stash pop`. Omitted `id` uses the sole shelf when exactly one exists; zero or multiple shelves refuse with candidates. Shelved WIP is 3-way merged onto current HEAD (base=orig at save) so a moved base does not resurrect removed lines; conflicts land as durable carry conflicts. Pass `--keep` to apply without consuming, matching `git stash apply`. `-n`/`-d` preview the merge plan; `-f` takes shelved WIP whole-file instead of merging. |
 | `git clean -fdx` | `sd clean -x` | ✅ Removes untracked and ignored files; a recovery `.dpk` is written first and `sd clean -n` previews. Plain `sd clean` skips ignored files. |
@@ -282,7 +283,7 @@ workspace metadata is unaffected.
 `git worktree` · `git sparse-checkout` · `git submodule` · `git lfs` ·
 `git filter-repo` · `git gc`
 
-Unpushed tip-tree collapse is not on this list: use `sd stream -c` (see the
+Unpushed tip-tree collapse is not on this list: use `sd stream compact` (see the
 matrix above). Path-preserving history filters stay raw `git filter-repo`.
 
 The rule of thumb: if it rewrites history, manages identity, or is a niche

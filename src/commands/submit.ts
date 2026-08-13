@@ -102,7 +102,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   if (!head.ref && !onStream) {
     throw new SodaError({
       sdMessage: "soda: cannot submit on detached HEAD.",
-      hint: "Check out a branch with 'git switch <branch>' first, or 'sd stream <name>'.",
+      hint: "Check out a branch with 'git switch <branch>' first, or 'sd stream switch <name>'.",
     });
   }
   const targetRef = onStream ? `refs/sd/streams/${stream}` : head.ref!;

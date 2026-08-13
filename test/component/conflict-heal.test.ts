@@ -14,13 +14,13 @@ import { handleVdiffAction } from "../../src/commands/vdiff.js";
 
 /** Produce a real edit/edit carried conflict on conf.txt and stay on the stream. */
 async function makeConflict(r: TestRepo): Promise<void> {
-  await r.runSd(["stream", "feature-x"]);
+  await r.runSd(["stream", "create", "feature-x"]);
   await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
   assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
-  await r.runSd(["stream", "default"]);
+  await r.runSd(["stream", "switch", "default"]);
   await r.open("edit", ["conf.txt"], { content: "BASE-CHANGED\n" });
   assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
-  await r.runSd(["stream", "feature-x"]);
+  await r.runSd(["stream", "switch", "feature-x"]);
   fs.writeFileSync(path.join(r.cwd, "conf.txt"), "PENDING\n");
   assert.equal((await r.runSdRaw(["pull"])).status, 0);
 }
@@ -247,8 +247,8 @@ describe("durable carry journal recovery (case 1)", () => {
       simulateUnrecordedCarry(r, "conf.txt");
 
       const cmds: string[][] = [
-        ["stream", "other"],
-        ["stream", "default"],
+        ["stream", "create", "other"],
+        ["stream", "switch", "default"],
         ["shelf", "restore", "x"],
         ["rewind", "conf.txt@HEAD"],
         ["revert", "conf.txt"],

@@ -10,7 +10,7 @@ describe("status summary mode perf", () => {
         r.writeFile(`u${i}.txt`, "x\n");
       }
 
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
 
       const fullRes = await r.runSdRaw(["status"]);
       const summRes = await r.runSdRaw(["status", "-s"]);

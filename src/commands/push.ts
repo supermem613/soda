@@ -48,7 +48,7 @@ export function registerPush(globals: SdGlobalOpts) {
       if (cmdOpts.target !== undefined) {
         throw new SodaError({
           sdMessage: "soda: -t is only valid for a named stream.",
-          hint: "Start or switch to a named stream with 'sd stream <name>', then run 'sd push -t <branch>'.",
+          hint: "Start or switch to a named stream with 'sd stream create <name>' or 'sd stream switch <name>', then run 'sd push -t <branch>'.",
         });
       }
       // The default stream is the real branch. A branch positional only means a
@@ -57,13 +57,13 @@ export function registerPush(globals: SdGlobalOpts) {
       if (branch !== undefined) {
         throw new SodaError({
           sdMessage: `soda: 'sd push <branch>' publishes a named stream to a remote branch; you are on the default stream.`,
-          hint: "Start a stream with 'sd stream <name>' first, or run 'sd push' to publish the current branch.",
+          hint: "Start a stream with 'sd stream create <name>' first, or run 'sd push' to publish the current branch.",
         });
       }
       if (!head.ref) {
         throw new SodaError({
           sdMessage: "soda: cannot push on detached HEAD.",
-          hint: "Check out a branch with raw git ('git checkout <branch>') or create/switch a named stream with 'sd stream <name>'.",
+          hint: "Check out a branch with raw git ('git checkout <branch>') or create/switch a named stream with 'sd stream create <name>' or 'sd stream switch <name>'.",
         });
       }
       const branchName = head.ref.replace(/^refs\/heads\//, "");

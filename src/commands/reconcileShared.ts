@@ -340,14 +340,14 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   if (opts.streamBranch) {
     throw new SodaError({
       sdMessage: `soda: 'sd ${label} <branch>' adopts a remote branch into a named stream; you are on the default stream.`,
-      hint: `Start a stream with 'sd stream <name>' first, or run 'sd ${label}' to reconcile the current branch.`,
+      hint: `Start a stream with 'sd stream create <name>' first, or run 'sd ${label}' to reconcile the current branch.`,
     });
   }
 
   if (!head.ref) {
     throw new SodaError({
       sdMessage: `soda: cannot ${label} on detached HEAD.`,
-      hint: "Use 'sd stream default' to return to the default stream, or raw git to check out a branch.",
+      hint: "Use 'sd stream switch default' to return to the default stream, or raw git to check out a branch.",
     });
   }
   const branch = head.ref.replace(/^refs\/heads\//, "");

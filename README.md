@@ -55,11 +55,11 @@ backed by a git branch, with HEAD attached, and that branch is an implementation
 detail of the default stream's binding. Named streams remain detached and never
 appear as git branches. `sd status` and `sd history` are stream-first views;
 `sd push` and `sd pull` operate from the current stream context. `sd sync`
-reconciles and publishes the attached `default` stream, and `sd stream default`
+reconciles and publishes the attached `default` stream, and `sd stream switch default`
 returns to the base stream.
 
 ```bash
-sd stream feature-x        # fork a hidden stream and switch to it
+sd stream create feature-x        # fork a hidden stream and switch to it
 # ...work, sd submit...
 sd history                 # smartlog: streams + their stacks
 ```
@@ -71,7 +71,7 @@ See [`docs/STREAMS.md`](./docs/STREAMS.md) for the full model.
 A bound stream can stay remote-facing while the actual work happens in an isolated sidequest worktree. The stream owns the bound remote branch and the recorded PR anchors; the sidequest owns the disposable checkout.
 
 ```bash
-sd stream review
+sd stream create review
 sd pull teammate-review-branch              # adopt + bind the review branch
 sd sidequest start pr-review -e review
 cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
@@ -169,7 +169,7 @@ hooks stay aligned.
 Your repo's own **lifecycle hooks still run**. soda captures the repo's
 `post-merge` and `post-checkout` bodies and invokes them itself, exactly once, at
 the user-facing verb boundary: `post-merge` after `sd pull` or `sd sync`
-fast-forwards, and `post-checkout` after `sd stream <name>` moves the worktree.
+fast-forwards, and `post-checkout` after `sd stream create <name>` or `sd stream switch <name>` moves the worktree.
 The argument vector is parity with Git: `sd` passes the same argument vector to
 those hooks that Git would, so a hook body that forwards `"$@"` behaves the same
 either way. They run only when HEAD actually moved, their output is captured into the JSON
@@ -178,7 +178,7 @@ warning rather than a rollback. Skip them for a single command with `-k`.
 
 ```bash
 sd sync -k             # reconcile without running post-merge
-sd stream feature-x -k # switch without running post-checkout
+sd stream switch feature-x -k # switch without running post-checkout
 ```
 
 See [`docs/GIT-INTERLOCK.md`](./docs/GIT-INTERLOCK.md) for why these two hooks are
@@ -292,7 +292,7 @@ change auto-tracks into the `default` changelist.
 
 | Command | What it does |
 | --- | --- |
-| `sd stream [<name>] [-d <name>]` | List streams, or create/switch/delete the current stream context (the reserved `default` stream is the base stream; branch binding is an implementation detail). |
+| `sd stream` / `sd stream create|switch|delete <name>` / `sd stream compact` | List streams, or manage them with explicit verbs (the `default` stream is the base stream; branch binding is an implementation detail). |
 | `sd history` | Stream-first history view: the current stream and the other streams, with their unpushed stacks. |
 | `sd status` | Unified working-tree view: current stream identity, the default base stream's binding, upstream ahead/behind, opened files grouped by CL, and a `summary.blockedSubmit` list for CLs protected from submit. Carries `summary.initialized`; on an un-adopted repo it degrades to a git-only snapshot with `initialized: false` and creates no `.sd`. `sd status -s` (alias `sd status -s`) returns only the `data.summary` object without the per-file arrays, for cheap prompt/scripting use. |
 | `sd pull [<remote-branch>] [-r <remote>] [-n] [-f]` | Reconcile inbound from the current stream without publishing. An unbound named stream advances its default base then rebases, **carrying your uncommitted CLs across**. A bound stream also reconciles its remote branch and records a union merge on true divergence rather than refusing. `-n` previews without mutating. |

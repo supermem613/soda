@@ -14,7 +14,7 @@ detail of the default stream's binding. Named streams remain detached lines of
 work. `sd status`, `sd history`, `sd pull`, and `sd push` operate from the
 current stream context. `sd sync` reconciles and publishes the current stream:
 the attached `default` stream, or a bound named stream from any
-worktree. `sd stream default` returns to the base stream.
+worktree. `sd stream switch default` returns to the base stream.
 
 ---
 
@@ -29,7 +29,7 @@ worktree. `sd stream default` returns to the base stream.
   its stored source branch and push it back; PR-backed sidequests use the same
   path. An unbound named stream still refuses: bind it with `sd push <branch>`
   first.
-- `sd stream default` switches the workspace back to the base stream and
+- `sd stream switch default` switches the workspace back to the base stream and
   re-attaches HEAD to that stream's backing branch.
 
 ### PR-backed sidequest loop
@@ -144,7 +144,7 @@ soda is a thin layer over git, so a stream is a real git construct — just not 
 # You're on the reserved default stream, attached to your base branch.
 sd stream                 # lists streams; "* default" is current
 
-sd stream feature-x       # create + switch:
+sd stream create feature-x       # create + switch:
                           #   refs/sd/streams/feature-x = <current commit>
                           #   HEAD detached at that commit
                           #   (the base branch is untouched)
@@ -155,10 +155,10 @@ sd submit -d "first step" # advances refs/sd/streams/feature-x to a new commit;
 
 sd submit -d "second step"  # the stream now has a 2-commit stack
 
-sd stream default         # re-attach HEAD to the default stream's backing branch;
+sd stream switch default         # re-attach HEAD to the default stream's backing branch;
                           # your feature-x stack waits
 
-sd stream feature-x       # come back; HEAD detaches at the feature-x tip again
+sd stream switch feature-x       # come back; HEAD detaches at the feature-x tip again
 ```
 
 What you **never** typed: `git branch`, `git checkout -b`, `git switch`. No
@@ -186,7 +186,7 @@ When a stream switch actually moves the worktree, soda runs the repo's own
 
 - It runs only when HEAD actually moved. Starting a new stream forks at the
   current commit, so nothing runs and `data.hooks` is `[]`.
-- It runs once per `sd stream <name>`, not once per internal Git call. soda
+- It runs once per `sd stream create <name>` or `sd stream switch <name>`, not once per internal Git call. soda
   routes its own Git through an empty `core.hooksPath`, so the hook fires at the
   verb boundary rather than from inside soda's plumbing.
 - It receives Git's own argument contract, `<previous-HEAD> <new-HEAD> 1`. The
@@ -197,10 +197,10 @@ When a stream switch actually moves the worktree, soda runs the repo's own
 - A non-zero exit is a warning, not a failure. The switch already happened, so
   the command still exits 0 and reports the hook's exit code.
 
-Skip it for a single command with `sd stream <name> -k`.
+Skip it for a single command with `sd stream switch <name> -k`.
 
 ```bash
-sd stream feature-x -k   # switch without running post-checkout
+sd stream switch feature-x -k   # switch without running post-checkout
 ```
 
 ---
@@ -275,14 +275,14 @@ soda never overloads one name to mean both a local line and a remote branch,
 because different verbs own different name-spaces:
 
 - A **stream** is a *local* line of work (`refs/sd/streams/*`). It is named only
-  by `sd stream <name>` and shown in `sd history`. It never refers to anything remote.
+  by `sd stream create <name>` / `sd stream switch <name>` and shown in `sd history`. It never refers to anything remote.
 - A **remote branch** is `origin/*`. It is named *only* as the argument to
   `sd push <branch>` / `sd pull <branch>`, where the argument is **always** a
   remote branch.
 - The **binding** is the bridge between the two: stream `feature` ⇄
   `origin/teammate-work`. The names may differ; the binding remembers the link.
 
-So `sd stream foo` is the local stream foo; `sd pull foo` is the remote branch
+So `sd stream create foo` / `sd stream switch foo` is the local stream foo; `sd pull foo` is the remote branch
 foo; the current stream is the implicit context for push/pull.
 
 ### Commands (dynamic + symmetric)
@@ -305,7 +305,7 @@ they operate on the real branch through the same reconcile engine.
 - **Adopt** an existing remote branch to work on it (git's `checkout`/`switch` of
   a remote branch): `sd pull <branch>` brings it into the current stream and binds
   it. To start a *fresh independent* line from a branch, first make the line
-  explicit with `sd stream <name>`, then `sd pull <branch>` to populate and bind
+  explicit with `sd stream create <name>`, then `sd pull <branch>` to populate and bind
   it. A new line is always a deliberate `sd stream` act, never a side effect.
 - **Merge** two lines of work: `sd merge <stream>` merges one local stream into
   the current one directly (no branch round-trip) — it records a union merge and
@@ -397,7 +397,7 @@ links it to one remote branch (names may differ).
 **Publish a new line of work, then iterate.**
 
 ```bash
-sd stream feature-x            # new local stream, detached at the fork point
+sd stream create feature-x            # new local stream, detached at the fork point
 # ...edit, group into CLs...
 sd submit -d "first step"      # commit lands on refs/sd/streams/feature-x
 
@@ -430,7 +430,7 @@ sd push                       # auto: not a ff, so --force-with-lease pinned to
 **Adopt an existing remote branch to work on it.**
 
 ```bash
-sd stream review-fix          # make the local line explicit first
+sd stream create review-fix          # make the local line explicit first
 sd pull teammate-work         # adopt: integrate origin/teammate-work into this
                               # stream and bind to it
 # ...iterate...
@@ -453,14 +453,14 @@ sequenceDiagram
   participant rb as origin/b
   participant A as stream A (current)
   B->>rb: sd push b
-  Note over A: sd stream A
+  Note over A: sd stream create A
   rb->>A: sd pull b
   Note over A: B's commits now integrated into A
 ```
 
 ```bash
-sd stream B && sd push b       # publish B to origin/b
-sd stream A                    # switch to the target line
+sd stream create B && sd push b       # publish B to origin/b
+sd stream switch A                    # switch to the target line
 sd pull b                      # integrate B's commits into A via the union engine
 ```
 
@@ -481,7 +481,7 @@ flowchart TD
 A bound stream is the remote-facing review identity. A published sidequest is the disposable worktree over that bound stream:
 
 ```bash
-sd stream review
+sd stream create review
 sd pull teammate-work
 sd sidequest start pr-review -e review
 cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
@@ -519,7 +519,7 @@ Key rules:
 | Opened-files guard on worktree-moving switches | ✅ |
 | `sd history` smartlog — streams + each stream's unpushed commit stack | ✅ |
 | `sd status` shows the current stream instead of raw detached HEAD | ✅ |
-| `sd stream -d <name>` (delete a stream) | ✅ |
+| `sd stream delete <name>` (delete a stream) | ✅ |
 | `sd pull` on a stream rebases onto the advanced default (fetch + ff first) | ✅ |
 | First-class conflicts: `sd pull` reports conflicted paths, never hard-aborts | ✅ |
 | Pull carries uncommitted CLs across the rebase; overlaps become worktree conflict markers | ✅ |
