@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { VdiffContractRepo } from "./harness.js";
 
 describe("vdiff subprocess smoke", () => {
@@ -12,12 +13,9 @@ describe("vdiff subprocess smoke", () => {
     let discoveredPid: number | undefined;
     let repoDestroyed = false;
     try {
-      // Plain seed already has README.md on main. Dirty it instead of a git seed commit.
-      repo.writeFile("README.md", "changed\n");
-      const init = repo.runSd(["init"]);
-      assert.equal(init.status, 0, init.stderr || init.stdout);
-      const assigned = repo.runSd(["assign", "-c", "default", "README.md"]);
-      assert.equal(assigned.status, 0, assigned.stderr || assigned.stdout);
+      // Plain seed is already a git repo. Adopt without runSd init (avoids git init
+      // SETUP). Live -w worker launch does not need an opened changelist.
+      await initializeOrAdopt(repo.cwd);
 
       // Measured under full-suite tsx on Windows: exclusive drain still saw
       // ~15.3s cold starts; keep headroom above that without waiting on server life.
@@ -47,9 +45,11 @@ describe("vdiff subprocess smoke", () => {
       assert.equal(path.dirname(firstRecord.sessionPath), path.join(repo.cwd, ".sd", "vdiff"));
       assert.ok(firstPid > 0);
 
-      assert.equal(await waitForHealthz(firstRecord.url), true, `first worker healthz failed for ${firstRecord.url}`);
-
+      // Overlap first worker readiness with the second launch. Both servers must
+      // still become healthy; serial healthz was pure exclusive wall.
+      const firstHealthy = waitForHealthz(firstRecord.url);
       const second = repo.runSd(["vdiff", "-w"], 15_000);
+      assert.equal(await firstHealthy, true, `first worker healthz failed for ${firstRecord.url}`);
       assert.equal(
         second.status,
         0,

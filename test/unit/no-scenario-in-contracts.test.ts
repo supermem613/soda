@@ -49,11 +49,7 @@ const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
   "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
     count: 3,
     reason: "Real sh.exe post-checkout hook processes run on moving stream switches. MemoryPal cannot execute a real hook process. The three sd calls are the minimum product surface on one fixture and one stream: create stream, nonzero-exit switch back to default, and success-exit switch to the stream. SETUP adopts via initializeOrAdopt (no sd init). Stream tip advance is FS-only.",
-  },
-  "test/contracts/vdiff/vdiff-nonblocking-subprocess.test.ts": {
-    count: 4,
-    reason: "Pins soda vdiff detached worker launch, independent second worker, healthz, and session cleanup against real child processes. MemoryPal cannot host detached workers. The four sd calls are the minimum product surface: init, assign, first vdiff, second vdiff.",
-  },
+  }
 };
 
 // DEBT: scenario execution that has not been migrated yet. This is the burndown
