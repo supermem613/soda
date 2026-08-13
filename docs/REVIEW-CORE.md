@@ -6,13 +6,18 @@ a second account elsewhere.
 
 ## Renderer-neutral modules
 
-The renderer-neutral seam has three modules:
+The renderer-neutral seam has these modules:
 
 - `src/review/records.ts` contains the discriminated record union and classifier.
 - `src/review/normalize.ts` contains `normalizeVdiffRecords`, the single
   normalization pipeline.
 - `src/review/providers.ts` contains `createVdiffProviders`, the provider
   contract.
+- `src/review/fileIndex.ts` contains the dual-consumer file identity/index
+  (stable ids, path+cl ordering, stats, completeness counts) used by both
+  `sd tdiff` and `sd vdiff`.
+- `src/review/controller.ts` owns selection, refresh generation, and prefetch
+  for both renderers.
 
 `src/vdiff/providerOperations.ts` is the single repository-bound adapter that
 constructs the provider operations bag. It is not part of the renderer-neutral

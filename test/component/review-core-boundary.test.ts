@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const sharedModules = ["records", "normalize", "providers"];
+const sharedModules = ["records", "normalize", "providers", "fileIndex", "controller", "source", "capturedInput"];
 const forbiddenImports = [
   "../vdiff/html.js",
   "../vdiff/server.js",

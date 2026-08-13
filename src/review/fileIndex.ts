@@ -1,0 +1,121 @@
+import type { VdiffRecord } from "./records.js";
+
+export interface ReviewFileIndexEntry {
+  id: string;
+  path: string;
+  cl: string;
+  action: string;
+  name: string;
+  pathContext: string;
+  additions: number | null;
+  deletions: number | null;
+}
+
+export interface ReviewFileIndex {
+  files: ReviewFileIndexEntry[];
+  total: number;
+}
+
+export function getReviewFiles(bundle: readonly VdiffRecord[]): VdiffRecord[] {
+  return ((bundle ?? []).filter((record) => String(record.kind ?? "") === "file") as VdiffRecord[])
+    .sort(compareReviewFiles);
+}
+
+function compareReviewFiles(a: VdiffRecord, b: VdiffRecord): number {
+  const pathCompare = normalizePath(getReviewFilePath(a)).localeCompare(normalizePath(getReviewFilePath(b)));
+  if (pathCompare !== 0) {
+    return pathCompare;
+  }
+  return getReviewFileCl(a).localeCompare(getReviewFileCl(b));
+}
+
+function normalizePath(path: string): string {
+  return path.split("\\").join("/");
+}
+
+export function getReviewFilePath(file: VdiffRecord): string {
+  return typeof file.path === "string" ? file.path : "";
+}
+
+export function getReviewFileCl(file: VdiffRecord): string {
+  return typeof file.cl === "string" && file.cl ? file.cl : "default";
+}
+
+export function getReviewFileAction(file: VdiffRecord): string {
+  return typeof file.action === "string" ? file.action : "";
+}
+
+function coerceCount(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+export function getReviewFileName(file: VdiffRecord): string {
+  const path = getReviewFilePath(file);
+  const normalized = normalizePath(path);
+  const lastSlash = normalized.lastIndexOf("/");
+  return lastSlash >= 0 ? normalized.slice(lastSlash + 1) : normalized;
+}
+
+export function getReviewFilePathContext(file: VdiffRecord): string {
+  const path = getReviewFilePath(file);
+  const normalized = normalizePath(path);
+  const lastSlash = normalized.lastIndexOf("/");
+  return lastSlash > 0 ? normalized.slice(0, lastSlash) : "";
+}
+
+export function getReviewFileAdditions(file: VdiffRecord): number | null {
+  const record = file as Record<string, unknown>;
+  const direct = coerceCount(record.additions);
+  if (direct !== null) {
+    return direct;
+  }
+  const stats = record.stats;
+  if (stats && typeof stats === "object") {
+    const nested = coerceCount((stats as Record<string, unknown>).additions);
+    if (nested !== null) {
+      return nested;
+    }
+  }
+  return null;
+}
+
+export function getReviewFileDeletions(file: VdiffRecord): number | null {
+  const record = file as Record<string, unknown>;
+  const direct = coerceCount(record.deletions);
+  if (direct !== null) {
+    return direct;
+  }
+  const stats = record.stats;
+  if (stats && typeof stats === "object") {
+    const nested = coerceCount((stats as Record<string, unknown>).deletions);
+    if (nested !== null) {
+      return nested;
+    }
+  }
+  return null;
+}
+
+export function createReviewFileIdentifier(file: VdiffRecord): string {
+  return getReviewFileCl(file) + String.fromCharCode(10) + getReviewFilePath(file);
+}
+
+export function buildReviewFileIndex(bundle: readonly VdiffRecord[]): ReviewFileIndex {
+  const files = getReviewFiles(bundle).map((file) => ({
+    id: createReviewFileIdentifier(file),
+    path: getReviewFilePath(file),
+    cl: getReviewFileCl(file),
+    action: getReviewFileAction(file),
+    name: getReviewFileName(file),
+    pathContext: getReviewFilePathContext(file),
+    additions: getReviewFileAdditions(file),
+    deletions: getReviewFileDeletions(file),
+  }));
+  return { files, total: files.length };
+}
