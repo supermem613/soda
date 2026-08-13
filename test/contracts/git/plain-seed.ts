@@ -123,6 +123,123 @@ export function materializeSparseConeSeed(repoRoot: string): void {
   materializeCheckedInSeed(repoRoot, SPARSE_CONE_SEED_FIXTURE);
 }
 
+type RecursiveTreePath = { mode: string; path: string; oid: string };
+
+function readTreePathsRecursive(gitDir: string, treeOid: string, prefix = ""): RecursiveTreePath[] {
+  const parentTree = readLoose(gitDir, treeOid);
+  if (!parentTree || parentTree.type !== "tree") {
+    throw new Error(`tree ${treeOid} is not loose`);
+  }
+  const out: RecursiveTreePath[] = [];
+  let offset = 0;
+  const body = parentTree.body;
+  while (offset < body.length) {
+    const sp = body.indexOf(0x20, offset);
+    if (sp < 0) {
+      throw new Error("corrupt tree");
+    }
+    const mode = body.toString("utf8", offset, sp);
+    const nul = body.indexOf(0, sp + 1);
+    if (nul < 0 || nul + 21 > body.length) {
+      throw new Error("corrupt tree entry");
+    }
+    const name = body.toString("utf8", sp + 1, nul);
+    const oid = body.subarray(nul + 1, nul + 21).toString("hex");
+    offset = nul + 21;
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (mode === "40000" || mode === "040000") {
+      out.push(...readTreePathsRecursive(gitDir, oid, rel));
+    } else {
+      out.push({ mode, path: rel, oid });
+    }
+  }
+  return out;
+}
+
+/**
+ * Zero-git SETUP: linked worktree detached at main tip with cone sparse-checkout
+ * already applied for coneDirs (e.g. ["src"]). Drops worktree add + sparse
+ * init/set + reset --hard SETUP spawns. BOUNDARY still owns dirty status/add/commit.
+ */
+export function materializeSparseConeWorktreeViaFs(
+  repoRoot: string,
+  worktreeDir: string,
+  coneDirs: readonly string[],
+): void {
+  if (coneDirs.length === 0) {
+    throw new Error("materializeSparseConeWorktreeViaFs needs at least one cone dir");
+  }
+  for (const d of coneDirs) {
+    if (!d || d.includes("/") || d.includes("\\") || d.includes("\0")) {
+      throw new Error(`cone dir must be a single path segment: ${d}`);
+    }
+  }
+  const gitDir = path.join(repoRoot, ".git");
+  const head = fs.readFileSync(path.join(gitDir, "refs", "heads", "main"), "utf8").trim();
+  const wtName = path.basename(path.resolve(worktreeDir));
+  if (!wtName || wtName === "." || wtName === "..") {
+    throw new Error(`bad worktree basename from ${worktreeDir}`);
+  }
+
+  fs.appendFileSync(
+    path.join(gitDir, "config"),
+    "\n[core]\n\tsparseCheckout = true\n\tsparseCheckoutCone = true\n",
+  );
+  fs.mkdirSync(path.join(gitDir, "info"), { recursive: true });
+  const patterns = ["/*", "!/*/", ...coneDirs.map((d) => `/${d}/`)];
+  fs.writeFileSync(path.join(gitDir, "info", "sparse-checkout"), `${patterns.join("\n")}\n`);
+
+  const absWorktree = path.resolve(worktreeDir);
+  const wtAdmin = path.join(gitDir, "worktrees", wtName);
+  fs.mkdirSync(wtAdmin, { recursive: true });
+  fs.mkdirSync(absWorktree, { recursive: true });
+  // gitdir pointers: absolute paths with forward slashes (git's Windows form).
+  const gitdirPath = path.join(absWorktree, ".git").replace(/\\/g, "/");
+  const adminPath = wtAdmin.replace(/\\/g, "/");
+  fs.writeFileSync(path.join(wtAdmin, "gitdir"), `${gitdirPath}\n`);
+  fs.writeFileSync(path.join(wtAdmin, "commondir"), "../..\n");
+  fs.writeFileSync(path.join(wtAdmin, "HEAD"), `${head}\n`);
+  fs.writeFileSync(path.join(absWorktree, ".git"), `gitdir: ${adminPath}\n`);
+
+  const commit = readLoose(gitDir, head);
+  if (!commit || commit.type !== "commit") {
+    throw new Error(`HEAD commit ${head} is not loose`);
+  }
+  const treeMatch = commit.body.toString("utf8").match(/^tree ([0-9a-f]{40})/m);
+  if (!treeMatch) {
+    throw new Error(`HEAD commit ${head} has no tree`);
+  }
+  const files = readTreePathsRecursive(gitDir, treeMatch[1]!);
+  const coneSet = new Set(coneDirs);
+  const inCone = (relPath: string): boolean => coneSet.has(relPath.split("/")[0]!);
+
+  for (const f of files) {
+    if (!inCone(f.path)) {
+      continue;
+    }
+    const blob = readLoose(gitDir, f.oid);
+    if (!blob || blob.type !== "blob") {
+      throw new Error(`missing blob ${f.oid} for ${f.path}`);
+    }
+    const dest = path.join(absWorktree, f.path);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, blob.body);
+  }
+
+  const written = writeFullIndexViaFs(
+    absWorktree,
+    files.map((f) => ({
+      mode: Number.parseInt(f.mode, 8),
+      oidHex: f.oid,
+      path: f.path,
+      skipWorktree: !inCone(f.path),
+    })),
+  );
+  if (!written || written.status !== 0) {
+    throw new Error("materializeSparseConeWorktreeViaFs: writeFullIndexViaFs failed");
+  }
+}
+
 /**
  * Zero-git SETUP: autocrlf-phantom main tip plus dangling sidequest tip objects
  * (conf.txt = sidequest/keep LF blob). meta.json names tipCommit + tipBlob.

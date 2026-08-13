@@ -27,7 +27,7 @@ import type { GitResult } from "./plumbing.js";
  */
 export function writeFullIndexViaFs(
   repoRoot: string,
-  entriesIn: Array<{ mode: number; oidHex: string; path: string }>,
+  entriesIn: Array<{ mode: number; oidHex: string; path: string; skipWorktree?: boolean }>,
 ): GitResult | null {
   if (requireGitBackend().hasRepo?.(repoRoot) === true) {
     return null;
@@ -48,6 +48,8 @@ export function writeFullIndexViaFs(
   }
 
   const oidLen = 20;
+  // CE_SKIP_WORKTREE lives in the v3 extended flags word (bit 14).
+  const skipWorktreeBit = 0x4000;
   const entries: IndexEntry[] = [];
   for (const e of entriesIn) {
     if (!e.path || e.path.includes("\0") || path.isAbsolute(e.path) || e.path.includes("\\")) {
@@ -72,7 +74,7 @@ export function writeFullIndexViaFs(
       oid,
       stage: 0,
       path: e.path,
-      flagsExtra: 0,
+      flagsExtra: e.skipWorktree ? skipWorktreeBit : 0,
     });
   }
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

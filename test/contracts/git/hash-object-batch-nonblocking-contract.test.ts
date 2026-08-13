@@ -12,7 +12,8 @@ import {
   type ContractManifest,
   type ContractManifestContract,
 } from "../dsl/manifest.js";
-import { hashObjectWriteBatch, hashObjectWriteBatchAsync } from "../../../src/git/plumbing.js";
+import { hashBlob } from "../../../src/git/objects.js";
+import { hashObjectWriteBatchAsync } from "../../../src/git/plumbing.js";
 
 // submit hashes every whole-file blob in one `git hash-object -w --stdin-paths`
 // while holding the submit-atomic lock. On the synchronous git path that single
@@ -87,13 +88,15 @@ const hashObjectHandlers: GitManifestHandlersFactory = (ctx) => {
         "race product must leave async oids for the equality check");
     },
     "hash-object-sync-reference-product": () => {
-      syncOids = hashObjectWriteBatch(rels, ctx.repoRoot);
+      // Pure SHA-1 blob ids from the same worktree bytes — no second hash-object
+      // spawn. Async path still proves the non-blocking child-process contract.
+      syncOids = rels.map((rel) => hashBlob(fs.readFileSync(path.join(ctx.repoRoot, rel))));
     },
     "hash-object-output-assertions": () => {
       assert.deepEqual(
         asyncOids,
         syncOids,
-        "the async batch hash must store the same objects as the sync primitive",
+        "the async batch hash must store the same objects as the pure blob hash",
       );
       assert.equal(asyncOids.length, FILE_COUNT, "one oid per hashed path");
       for (const oid of asyncOids) {

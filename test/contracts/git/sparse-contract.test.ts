@@ -2,8 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { pal } from "../../../src/git/pal.js";
-import { materializeSparseConeSeed } from "./plain-seed.js";
+import { materializeSparseConeSeed, materializeSparseConeWorktreeViaFs } from "./plain-seed.js";
 import { makeEnv, mkTempDir, runGitTrusted, type InteropResult } from "./real-interop.js";
 
 function assertOk(result: InteropResult, label: string): void {
@@ -25,17 +24,9 @@ describe("sparse git contracts", () => {
     fs.mkdirSync(repoDir, { recursive: true });
 
     try {
-      // Zero-git SETUP: tip already has src/keep.txt + docs/skip.txt only.
+      // Zero-git SETUP: tip + linked cone worktree (no worktree add / sparse init/set / reset).
       materializeSparseConeSeed(repoDir);
-      const head = fs.readFileSync(path.join(repoDir, ".git", "refs", "heads", "main"), "utf8").trim();
-      const addResult = pal.worktree.addNoCheckout(worktreeDir, head, repoDir);
-      assert.equal(addResult.status, 0, addResult.stderr);
-
-      const initResult = pal.worktree.sparseCheckoutInitCone(worktreeDir);
-      assert.equal(initResult.status, 0, initResult.stderr);
-
-      const setResult = pal.worktree.sparseCheckoutSet(["src"], worktreeDir);
-      assert.equal(setResult.status, 0, setResult.stderr);
+      materializeSparseConeWorktreeViaFs(repoDir, worktreeDir, ["src"]);
 
       assert.equal(fs.existsSync(path.join(worktreeDir, "src", "keep.txt")), true);
       assert.equal(fs.existsSync(path.join(worktreeDir, "docs", "skip.txt")), false);
