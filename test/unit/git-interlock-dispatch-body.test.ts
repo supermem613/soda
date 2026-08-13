@@ -18,24 +18,24 @@ function createHookScript(tempDir: string): string {
   return hookPath;
 }
 
-function createStubPriorHook(tempDir: string, hookPath: string, options: { recurse: boolean; exitCode: number; logPath: string; stdinPath: string }): string {
-  const priorHookPath = path.join(tempDir, "pre-commit.old");
+function createStubPriorHook(
+  tempDir: string,
+  hookPath: string,
+  options: { recurse: boolean; exitCode: number; logPath: string; stdinPath: string; name: string },
+): string {
+  const priorHookPath = path.join(tempDir, options.name);
+  const nl = String.fromCharCode(10);
   const content = [
     "#!/bin/sh",
     "set -eu",
-    `log_file=${JSON.stringify(options.logPath)}`,
-    `stdin_file=${JSON.stringify(options.stdinPath)}`,
-    `hook_path=${JSON.stringify(hookPath)}`,
-    "printf '%s\\n' \"$0\" \"$@\" >> \"$log_file\"",
-    "cat > \"$stdin_file\"",
-    options.recurse
-      ? [
-        '"$hook_path" "$@"',
-        "exit $?",
-      ].join("\n")
-      : "",
-    `exit ${options.exitCode}`,
-  ].filter(Boolean).join("\n");
+    "log_file=" + JSON.stringify(options.logPath),
+    "stdin_file=" + JSON.stringify(options.stdinPath),
+    "hook_path=" + JSON.stringify(hookPath),
+    'printf \'%s\\n\' "$0" "$@" >> "$log_file"',
+    'cat > "$stdin_file"',
+    options.recurse ? '"$hook_path" "$@"' + nl + "exit $?" : "",
+    "exit " + String(options.exitCode),
+  ].filter(Boolean).join(nl);
   makeExecutable(priorHookPath, content);
   return priorHookPath;
 }
@@ -44,12 +44,8 @@ function shPath(filePath: string): string {
   return filePath.replace(/\\/g, "/");
 }
 
-function shFixturePath(filePath: string): string {
-  return shPath(filePath).replace(/^([A-Za-z]):\//, (_, drive: string) => `/${drive.toLowerCase()}/`);
-}
-
 function shQuote(value: string): string {
-  return `'${shPath(value).replace(/'/g, "'\\''")}'`;
+  return "'" + shPath(value).replace(/'/g, "'\\''") + "'";
 }
 
 function resolveShExecutable(): string {
@@ -62,60 +58,99 @@ function resolveShExecutable(): string {
   return candidates.find((candidate) => existsSync(candidate)) ?? "sh";
 }
 
-function runHookScript(hookPath: string, cwd: string, input: string, args: string[] = []): CommandResult {
-  const inputPath = path.join(path.dirname(hookPath), `stdin-${Math.random().toString(16).slice(2)}.txt`);
-  writeFileSync(inputPath, input, "utf8");
-  const gitFixtureDir = shFixturePath(path.join(path.dirname(hookPath), "git-fixture"));
-  return realRunCheck(resolveShExecutable(), ["-c", `PATH=${gitFixtureDir}:$PATH ${shQuote(hookPath)} "$@" < ${shQuote(inputPath)}`, "hook-runner", ...args], cwd);
+/**
+ * One sh cold-start runs all three arms. Native VCS binary answers the allow
+ * config probe so the fixture does not pay a nested shell stub per arm.
+ */
+function runAllArms(opts: {
+  hookPath: string;
+  cwd: string;
+  priorHookPath: string;
+  recursePriorPath: string;
+  defaultPriorPath: string;
+  priorLogPath: string;
+}): CommandResult {
+  const nl = "\\n";
+  const script = [
+    "set +e",
+    shQuote(opts.hookPath) + " alpha beta < /dev/null",
+    "blocked_status=$?",
+    "printf 'blocked=%s" + nl + "' \"$blocked_status\"",
+    "if [ -f " + shQuote(opts.priorLogPath) + " ]; then printf 'blocked_prior=1" + nl + "'; else printf 'blocked_prior=0" + nl + "'; fi",
+    // Arm 2/3: allow via env so the probe stays a native git binary without repo init.
+    "export GIT_CONFIG_COUNT=1",
+    "export GIT_CONFIG_KEY_0=soda.gitInterlock.allow",
+    "export GIT_CONFIG_VALUE_0=true",
+    "cp " + shQuote(opts.priorHookPath) + " " + shQuote(opts.defaultPriorPath),
+    "printf 'allowed-payload' | " + shQuote(opts.hookPath) + " gamma delta",
+    "delegated_status=$?",
+    "printf 'delegated=%s" + nl + "' \"$delegated_status\"",
+    "cp " + shQuote(opts.recursePriorPath) + " " + shQuote(opts.defaultPriorPath),
+    "printf 'reentry-payload' | " + shQuote(opts.hookPath) + " epsilon",
+    "recurse_status=$?",
+    "printf 'recurse=%s" + nl + "' \"$recurse_status\"",
+  ].join("; ");
+  return realRunCheck(resolveShExecutable(), ["-c", script], opts.cwd);
 }
 
 test("managed hook body delegates only when allowed and guards recursion", () => {
   const tempDir = mkdtempSync(path.join(tmpdir(), "git-interlock-dispatch-"));
   const hookPath = createHookScript(tempDir);
-  const gitFixtureDir = path.join(tempDir, "git-fixture");
-  const gitAllowMarkerPath = path.join(gitFixtureDir, "allow");
+  const defaultPriorPath = path.join(tempDir, "pre-commit.old");
   const repoRoot = path.join(tempDir, "repo");
   const priorLogPath = path.join(tempDir, "prior.log");
   const stdinPath = path.join(tempDir, "stdin.txt");
+  const recurseLogPath = path.join(tempDir, "recurse.log");
+  const recurseStdinPath = path.join(tempDir, "recurse.stdin.txt");
 
   try {
-    mkdirSync(gitFixtureDir, { recursive: true });
-    makeExecutable(path.join(gitFixtureDir, "git"), [
-      "#!/bin/sh",
-      `if [ "$1" = "config" ] && [ "$2" = "--bool" ] && [ "$3" = "--get" ] && [ "$4" = "soda.gitInterlock.allow" ]; then`,
-      `  if [ -f ${shQuote(gitAllowMarkerPath)} ]; then`,
-      "    printf '%s\\n' true",
-      "  fi",
-      "  exit 0",
-      "fi",
-      "printf '%s\\n' \"unexpected git arguments: $*\" >&2",
-      "exit 2",
-    ].join("\n"));
     mkdirSync(repoRoot, { recursive: true });
 
-    const notAllowed = runHookScript(hookPath, repoRoot, "blocked-payload", ["alpha", "beta"]);
-    assert.equal(notAllowed.status, 1, `raw git should be blocked, got ${String(notAllowed.status)}\n${notAllowed.stderr}`);
-    assert.equal(existsSync(priorLogPath), false, "expected no prior hook delegation");
+    const priorHookPath = createStubPriorHook(tempDir, hookPath, {
+      recurse: false,
+      exitCode: 7,
+      logPath: priorLogPath,
+      stdinPath,
+      name: "prior-delegate.sh",
+    });
+    const recursePriorPath = createStubPriorHook(tempDir, hookPath, {
+      recurse: true,
+      exitCode: 7,
+      logPath: recurseLogPath,
+      stdinPath: recurseStdinPath,
+      name: "prior-recurse.sh",
+    });
 
-    writeFileSync(gitAllowMarkerPath, "true", "utf8");
+    const report = runAllArms({
+      hookPath,
+      cwd: repoRoot,
+      priorHookPath,
+      recursePriorPath,
+      defaultPriorPath,
+      priorLogPath,
+    });
+    assert.equal(report.status, 0, "driver sh must exit 0: " + report.stderr + "\n" + report.stdout);
 
-    const priorHookPath = createStubPriorHook(tempDir, hookPath, { recurse: false, exitCode: 7, logPath: priorLogPath, stdinPath });
-    const delegated = runHookScript(hookPath, repoRoot, "allowed-payload", ["gamma", "delta"]);
-    assert.equal(delegated.status, 7, `allowed hook should delegate and preserve exit status, got ${String(delegated.status)}\n${delegated.stderr}`);
+    const lines = report.stdout.trim().split(/\r?\n/).filter(Boolean);
+    const kv = Object.fromEntries(lines.map((line) => {
+      const eq = line.indexOf("=");
+      return [line.slice(0, eq), line.slice(eq + 1)];
+    }));
+
+    assert.equal(kv.blocked, "1", "raw git should be blocked, got " + kv.blocked + "\n" + report.stdout);
+    assert.equal(kv.blocked_prior, "0", "expected no prior hook delegation while blocked");
+
+    assert.equal(kv.delegated, "7", "allowed hook should delegate and preserve exit status, got " + kv.delegated + "\n" + report.stdout);
     const delegatedLog = readFileSync(priorLogPath, "utf8").trim().split("\n");
     assert.equal(delegatedLog.length, 3, delegatedLog.join("\n"));
-    assert.equal(delegatedLog[0], shPath(priorHookPath), delegatedLog.join("\n"));
+    assert.equal(delegatedLog[0], shPath(defaultPriorPath), delegatedLog.join("\n"));
     assert.deepEqual(delegatedLog.slice(1), ["gamma", "delta"], delegatedLog.join("\n"));
     assert.equal(readFileSync(stdinPath, "utf8"), "allowed-payload");
 
-    const recurseLogPath = path.join(tempDir, "recurse.log");
-    const recurseStdinPath = path.join(tempDir, "recurse.stdin.txt");
-    createStubPriorHook(tempDir, hookPath, { recurse: true, exitCode: 7, logPath: recurseLogPath, stdinPath: recurseStdinPath });
-    const recurseResult = runHookScript(hookPath, repoRoot, "reentry-payload", ["epsilon"]);
-    assert.equal(recurseResult.status, 1, `recursion should be blocked, got ${String(recurseResult.status)}\n${recurseResult.stderr}`);
+    assert.equal(kv.recurse, "1", "recursion should be blocked, got " + kv.recurse + "\n" + report.stdout);
     const recurseLog = readFileSync(recurseLogPath, "utf8").trim().split("\n");
     assert.equal(recurseLog.length, 2, recurseLog.join("\n"));
-    assert.equal(recurseLog[0], shPath(path.join(tempDir, "pre-commit.old")), recurseLog.join("\n"));
+    assert.equal(recurseLog[0], shPath(defaultPriorPath), recurseLog.join("\n"));
     assert.deepEqual(recurseLog.slice(1), ["epsilon"], recurseLog.join("\n"));
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
