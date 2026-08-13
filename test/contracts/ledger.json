@@ -93,7 +93,7 @@
     },
     "test/contracts/doctor/phantom-dirty-repair.test.ts": {
       "spawns": 0,
-      "pin": "phantom dirty repair; drop BOUNDARY porcelain/diff preconditions; FS heal"
+      "pin": "phantom dirty repair; doctorCommand only:phantom-dirty; adopt + FS heal"
     },
     "test/contracts/materialize/materialize-eol.test.ts": {
       "spawns": 0,
