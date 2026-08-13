@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -60,15 +60,30 @@ function walk(dir: string): string[] {
   return out;
 }
 
-function walkTestFiles(dir: string): string[] {
-  return walk(dir).filter((file) => file.endsWith(".test.ts") && relativeFile(file) !== GUARD_FILE);
-}
-
 describe("subprocess bypass guard", () => {
+  // One walk + one read of src and test. Both guards share the inventory so the
+  // suite does not pay a second full-tree IO pass for the same files.
+  let srcFiles: string[] = [];
+  let testFiles: string[] = [];
+  let textByFile = new Map<string, string>();
+
+  before(() => {
+    srcFiles = walk(path.join(root, "src"));
+    testFiles = walk(path.join(root, "test"));
+    textByFile = new Map();
+    for (const file of srcFiles) {
+      textByFile.set(file, readFileSync(file, "utf8"));
+    }
+    for (const file of testFiles) {
+      textByFile.set(file, readFileSync(file, "utf8"));
+    }
+  });
+
   it("only the production seam and test guards touch process-creation APIs", () => {
-    const users = [...walk(path.join(root, "src")), ...walkTestFiles(path.join(root, "test"))]
+    const testCases = testFiles.filter((file) => file.endsWith(".test.ts") && relativeFile(file) !== GUARD_FILE);
+    const users = [...srcFiles, ...testCases]
       .filter((f) => {
-        const text = readFileSync(f, "utf8");
+        const text = textByFile.get(f) ?? "";
         return FORBIDDEN.some((pattern) => pattern.test(text));
       })
       .map((f) => relativeFile(f))
@@ -80,10 +95,10 @@ describe("subprocess bypass guard", () => {
   });
 
   it("keeps backend setup ownership centralized in true infrastructure only", () => {
-    const owners = walk(path.join(root, "test"))
+    const owners = testFiles
       .filter((f) => {
         const relativePath = relativeFile(f);
-        return relativePath !== GUARD_FILE && BACKEND_SETUP_FORBIDDEN.some((pattern) => pattern.test(readFileSync(f, "utf8")));
+        return relativePath !== GUARD_FILE && BACKEND_SETUP_FORBIDDEN.some((pattern) => pattern.test(textByFile.get(f) ?? ""));
       })
       .map((f) => relativeFile(f))
       .sort();

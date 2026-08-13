@@ -1,6 +1,6 @@
 {
   "name": "soda",
-  "version": "0.44.7",
+  "version": "0.44.8",
   "description": "Agent-first version control for ordinary git repos: the sd CLI wraps git with chunk-level changelists, branchless streams, first-class conflicts, and JSON-only output.",
   "type": "module",
   "bin": {
@@ -13,8 +13,8 @@
     "prepare-tests": "node scripts/prepare-compiled-tests.mjs",
     "perf-gate": "node scripts/perf-gate.mjs",
     "pretest": "npm run build:src",
-    "test": "node test/run.mjs",
-    "test:contracts": "node test/run.mjs test/contracts/**/*.test.ts",
+    "test": "npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled",
+    "test:contracts": "npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled test/contracts/**/*.test.ts",
     "ci": "npm run build && npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled",
     "update-goldens": "tsx scripts/update-goldens.ts",
     "lint": "eslint src/ test/ scripts/ && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",

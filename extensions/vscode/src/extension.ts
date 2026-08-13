@@ -5,6 +5,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   chunkSpec,
+  fileDiffFromStatus,
   findChunkAt as findCoreChunkAt,
   formatBinarySummary,
   groupChangelists,
@@ -12,6 +13,7 @@ import {
   isFileDiffRecord,
   isMaterializedFileRecord,
   isSchemaSummary,
+  isStatusSnapshot,
   parseSdEnvelope,
   sodaActionDecoration,
   type ChunkDiffRecord,
@@ -23,10 +25,11 @@ import {
 const MINIMUM_SD_VERSION = "0.5.0";
 const REQUIRED_COMMANDS = [
   "schema",
+  "status",
   "diff",
   "materialize",
   "chunk",
-  "reopen",
+  "assign",
   "revert",
   "submit",
 ];
@@ -42,7 +45,7 @@ interface SodaResourceState extends vscode.SourceControlResourceState {
   readonly sodaRecord: FileDiffRecord;
 }
 
-type SodaTreeElement = RepositoryTreeElement | IssueTreeElement | ChangelistTreeElement | FileTreeElement;
+type SodaTreeElement = RepositoryTreeElement | IssueTreeElement | LoadingTreeElement | ChangelistTreeElement | FileTreeElement;
 
 interface RepositoryTreeElement {
   kind: "repository";
@@ -53,6 +56,12 @@ interface IssueTreeElement {
   kind: "issue";
   repository: SodaRepository;
   issue: CapabilityIssue;
+}
+
+interface LoadingTreeElement {
+  kind: "loading";
+  repository: SodaRepository;
+  message: string;
 }
 
 interface ChangelistTreeElement {
@@ -220,6 +229,13 @@ class SodaTreeProvider implements vscode.TreeDataProvider<SodaTreeElement> {
       return item;
     }
 
+    if (element.kind === "loading") {
+      const item = new vscode.TreeItem(element.message, vscode.TreeItemCollapsibleState.None);
+      item.iconPath = new vscode.ThemeIcon("loading~spin");
+      item.contextValue = "soda.loading";
+      return item;
+    }
+
     if (element.kind === "changelist") {
       const item = new vscode.TreeItem(`${element.cl} (${element.files.length})`, vscode.TreeItemCollapsibleState.Expanded);
       item.contextValue = "soda.changelist";
@@ -229,7 +245,9 @@ class SodaTreeProvider implements vscode.TreeDataProvider<SodaTreeElement> {
 
     const action = sodaActionDecoration(element.record.action);
     const item = new vscode.TreeItem(element.record.path, vscode.TreeItemCollapsibleState.None);
-    item.description = `${action.label} +${element.record.additions} -${element.record.deletions}`;
+    item.description = element.record.format === "status"
+      ? action.label
+      : `${action.label} +${element.record.additions} -${element.record.deletions}`;
     item.iconPath = new vscode.ThemeIcon(action.icon, new vscode.ThemeColor(action.color));
     item.command = {
       command: "soda.openDiff",
@@ -242,6 +260,9 @@ class SodaTreeProvider implements vscode.TreeDataProvider<SodaTreeElement> {
 
   getChildren(element?: SodaTreeElement): SodaTreeElement[] {
     if (!element) {
+      if (this.repositories.length === 0) {
+        return [];
+      }
       if (this.repositories.length === 1) {
         return this.repositories[0].changelistTreeElements();
       }
@@ -252,7 +273,7 @@ class SodaTreeProvider implements vscode.TreeDataProvider<SodaTreeElement> {
       return element.repository.changelistTreeElements();
     }
 
-    if (element.kind === "issue") {
+    if (element.kind === "issue" || element.kind === "loading") {
       return [];
     }
 
@@ -276,9 +297,11 @@ class SodaRepositoriesTreeProvider implements vscode.TreeDataProvider<Repository
 
   getTreeItem(element: RepositoryTreeElement): vscode.TreeItem {
     const item = new vscode.TreeItem(element.repository.label, vscode.TreeItemCollapsibleState.None);
-    item.description = `${element.repository.touchedFileCount} file(s)`;
+    item.description = element.repository.isLoading
+      ? "loading…"
+      : `${element.repository.touchedFileCount} file(s)`;
     item.tooltip = element.repository.rootPath;
-    item.iconPath = new vscode.ThemeIcon("repo");
+    item.iconPath = new vscode.ThemeIcon(element.repository.isLoading ? "loading~spin" : "repo");
     item.contextValue = "soda.repository";
     return item;
   }
@@ -388,6 +411,7 @@ class SodaRepository implements vscode.Disposable {
   private files: FileDiffRecord[] = [];
   private readonly pendingChangelists = new Set<string>();
   private issue: CapabilityIssue | undefined;
+  private loading = false;
   private sourceControl: vscode.SourceControl | undefined;
   private statusBar: vscode.StatusBarItem | undefined;
   private disposed = false;
@@ -416,6 +440,10 @@ class SodaRepository implements vscode.Disposable {
     return this.files.length;
   }
 
+  get isLoading(): boolean {
+    return this.loading;
+  }
+
   fileCountForChangelist(cl: string): number {
     return this.files.filter((file) => (file.cl ?? "default") === cl).length;
   }
@@ -424,7 +452,11 @@ class SodaRepository implements vscode.Disposable {
     return vscode.Uri.file(path.join(this.rootUri.fsPath, filePath));
   }
 
-  async initialize(): Promise<void> {
+  /** Create SCM + status chrome without blocking on the first status snapshot. */
+  attach(): void {
+    if (this.sourceControl || this.disposed) {
+      return;
+    }
     this.output.appendLine(`Initializing soda SCM provider for ${this.folder.name} at ${this.folder.uri.fsPath}; repository root ${this.rootUri.fsPath}`);
     this.sourceControl = vscode.scm.createSourceControl(`soda.${this.id}`, "soda", this.rootUri);
     this.sourceControl.inputBox.placeholder = "Description for sd submit";
@@ -436,13 +468,14 @@ class SodaRepository implements vscode.Disposable {
     this.statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     this.statusBar.name = "soda";
     this.statusBar.command = "soda.showOutput";
-    this.statusBar.text = "$(source-control) soda";
-    this.statusBar.tooltip = `soda SCM: ${path.basename(this.rootUri.fsPath)}`;
+    this.statusBar.text = "$(sync~spin) soda";
+    this.statusBar.tooltip = `soda SCM loading: ${path.basename(this.rootUri.fsPath)}`;
     this.statusBar.show();
     this.documents.register(this);
     this.groupFor("default");
+    this.loading = true;
     this.output.appendLine(`Registered soda SCM provider for ${this.folder.name}.`);
-    await this.refresh();
+    this.onDidRefresh();
   }
 
   async refresh(): Promise<void> {
@@ -450,29 +483,43 @@ class SodaRepository implements vscode.Disposable {
       return;
     }
 
+    this.loading = true;
+    if (this.statusBar) {
+      this.statusBar.text = "$(sync~spin) soda";
+      this.statusBar.tooltip = `soda SCM loading: ${path.basename(this.rootUri.fsPath)}`;
+    }
+    this.onDidRefresh();
+
     try {
       const issue = await this.checkCapabilities();
       if (issue) {
+        this.loading = false;
         this.reportIssue(issue);
         return;
       }
       this.issue = undefined;
-      const data = await this.client.data(["diff"]);
-      if (!Array.isArray(data)) {
+      // List from status only. Full-tree sd diff is multi-minute on large opened sets
+      // (kb measured ~197s / 3MB for 176 files) and is never needed for the tree.
+      const data = await this.client.data(["status"]);
+      if (!isStatusSnapshot(data)) {
+        this.loading = false;
         this.reportIssue({
           reason: "malformed",
-          message: "sd diff did not return an array in its JSON envelope.",
-          recovery: "Update sd or fix the sd diff contract before enabling the SCM provider.",
+          message: "sd status did not return a files array in its JSON envelope.",
+          recovery: "Update sd or fix the sd status contract before enabling the SCM provider.",
         });
         this.clearGroups();
         return;
       }
-      const files = data.filter(isFileDiffRecord);
+      const files = data.files.map(fileDiffFromStatus);
       this.files = files;
+      this.loading = false;
       this.updateResourceGroups(files);
-      this.output.appendLine(`soda refresh for ${this.folder.name}: ${files.length} file(s).`);
+      this.output.appendLine(`soda refresh for ${this.folder.name}: ${files.length} file(s) via status.`);
       this.onDidRefresh();
     } catch (error) {
+      this.loading = false;
+      this.onDidRefresh();
       this.output.appendLine(errorToMessage(error));
       void vscode.window.showErrorMessage(`soda refresh failed: ${errorToMessage(error)}`);
     }
@@ -538,11 +585,11 @@ class SodaRepository implements vscode.Disposable {
     }
 
     try {
-      await this.client.data(["reopen", "-c", target, record.path]);
+      await this.client.data(["assign", "-c", target, record.path]);
       this.pendingChangelists.delete(target);
       await this.refresh();
     } catch (error) {
-      void vscode.window.showErrorMessage(`soda reopen failed: ${errorToMessage(error)}`);
+      void vscode.window.showErrorMessage(`soda assign failed: ${errorToMessage(error)}`);
     }
   }
 
@@ -734,9 +781,13 @@ class SodaRepository implements vscode.Disposable {
     }
   }
 
-  changelistTreeElements(): Array<IssueTreeElement | ChangelistTreeElement> {
+  changelistTreeElements(): Array<IssueTreeElement | LoadingTreeElement | ChangelistTreeElement> {
     if (this.issue) {
       return [{ kind: "issue", repository: this, issue: this.issue }];
+    }
+
+    if (this.loading) {
+      return [{ kind: "loading", repository: this, message: "Loading soda changelists…" }];
     }
 
     return groupChangelists(this.files, this.pendingChangelists)
@@ -752,6 +803,9 @@ class SodaRepository implements vscode.Disposable {
     const resourceUri = this.resourceUri(record.path);
     const cl = record.cl ?? "default";
     const action = sodaActionDecoration(record.action);
+    const tooltip = record.format === "status"
+      ? `${action.label} in ${cl}`
+      : `${action.label} in ${cl}: +${record.additions} -${record.deletions}`;
     return {
       resourceUri,
       command: {
@@ -762,7 +816,7 @@ class SodaRepository implements vscode.Disposable {
       decorations: {
         iconPath: new vscode.ThemeIcon(action.icon, new vscode.ThemeColor(action.color)),
         strikeThrough: action.strikeThrough,
-        tooltip: `${action.label} in ${cl}: +${record.additions} -${record.deletions}`,
+        tooltip,
       },
       contextValue: `soda.${record.action}`,
       sodaRepository: this,
@@ -771,7 +825,8 @@ class SodaRepository implements vscode.Disposable {
   }
 
   private async findChunkAt(filePath: string, line: number): Promise<ChunkDiffRecord | undefined> {
-    const data = await this.client.data(["diff"]);
+    // Path-scoped only — never full-tree diff from the extension.
+    const data = await this.client.data(["diff", filePath]);
     if (!Array.isArray(data)) {
       throw new Error("sd diff returned malformed output.");
     }
@@ -851,11 +906,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.window.registerWebviewViewProvider("soda.submit", submitView));
   context.subscriptions.push(treeRefresh);
 
+  // Attach SCM chrome and register tree providers before the first status
+  // snapshot so VS Code never shows the missing-provider empty state while loading.
   for (const [index, folder] of folders.entries()) {
     const repository = new SodaRepository(`repo${index}`, folder, output, documents, () => treeRefresh.fire());
     repositories.push(repository);
     context.subscriptions.push(repository);
-    await repository.initialize();
+    repository.attach();
   }
   const repositoriesView = vscode.window.createTreeView("soda.repositories", {
     treeDataProvider: new SodaRepositoriesTreeProvider(repositories, treeRefresh.event),
@@ -872,6 +929,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   context.subscriptions.push(repositoriesView, changelistsView, treeRefresh.event(updateViewBadges));
   updateViewBadges();
+  // Do not await the first status snapshot here. Returning from activate lets the
+  // Loading tree row paint; refresh completes in the background.
+  void Promise.all(repositories.map((repository) => repository.refresh()));
 
   context.subscriptions.push(vscode.commands.registerCommand("soda.showOutput", () => {
     output.show();

@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -116,31 +116,41 @@ function relPath(file: string): string {
   return path.relative(repoRoot, file).split(path.sep).join("/");
 }
 
-/** Every raw HEAD read call site, as file -> exact source line -> occurrences. */
-function findRawHeadReads(): SiteCounts {
-  const found: SiteCounts = {};
-  for (const file of walkTsFiles(srcDir)) {
-    const rel = relPath(file);
-    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
-      const text = line.trim();
-      if (!RAW_HEAD_CALL.test(text) || RAW_HEAD_DECL.test(text)) {
-        continue;
-      }
-      found[rel] ??= {};
-      found[rel][text] = (found[rel][text] ?? 0) + 1;
-    }
-  }
-  return found;
-}
-
 function allowedCount(file: string, text: string): number {
   return (INTENTIONAL_BLOB[file]?.[text] ?? 0) + (KNOWN_DEFERRED[file]?.[text] ?? 0);
 }
 
 describe("mixed byte-form guard", () => {
+  // One walk + one read of src. All three guards share the inventory so the
+  // suite does not pay a second or third full-tree IO pass for the same files.
+  let srcFiles: string[] = [];
+  let linesByFile = new Map<string, string[]>();
+  let rawHeadReads: SiteCounts = {};
+
+  before(() => {
+    srcFiles = walkTsFiles(srcDir);
+    linesByFile = new Map();
+    for (const file of srcFiles) {
+      linesByFile.set(file, readFileSync(file, "utf8").split(/\r?\n/));
+    }
+
+    // Every raw HEAD read call site, as file -> exact source line -> occurrences.
+    rawHeadReads = {};
+    for (const file of srcFiles) {
+      const rel = relPath(file);
+      for (const line of linesByFile.get(file) ?? []) {
+        const text = line.trim();
+        if (!RAW_HEAD_CALL.test(text) || RAW_HEAD_DECL.test(text)) {
+          continue;
+        }
+        rawHeadReads[rel] ??= {};
+        rawHeadReads[rel][text] = (rawHeadReads[rel][text] ?? 0) + 1;
+      }
+    }
+  });
+
   it("every raw HEAD read is either an intentional blob consumer or listed debt", () => {
-    const found = findRawHeadReads();
-    for (const [file, lines] of Object.entries(found)) {
+    for (const [file, lines] of Object.entries(rawHeadReads)) {
       for (const [text, count] of Object.entries(lines)) {
         const allowed = allowedCount(file, text);
         assert.ok(
@@ -160,7 +170,6 @@ describe("mixed byte-form guard", () => {
   });
 
   it("the guard lists carry no entries that no longer exist", () => {
-    const found = findRawHeadReads();
     for (const [label, table] of [
       ["INTENTIONAL_BLOB", INTENTIONAL_BLOB],
       ["KNOWN_DEFERRED", KNOWN_DEFERRED],
@@ -168,7 +177,7 @@ describe("mixed byte-form guard", () => {
       for (const [file, lines] of Object.entries(table)) {
         for (const text of Object.keys(lines)) {
           assert.ok(
-            (found[file]?.[text] ?? 0) > 0,
+            (rawHeadReads[file]?.[text] ?? 0) > 0,
             `${label} lists ${file}: ${text}, which no longer exists; remove the stale entry.`,
           );
         }
@@ -177,9 +186,9 @@ describe("mixed byte-form guard", () => {
   });
 
   it("HEAD blob reads are spelled through a listed reader, not copied inline", () => {
-    for (const file of walkTsFiles(srcDir)) {
+    for (const file of srcFiles) {
       const rel = relPath(file);
-      for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+      for (const line of linesByFile.get(file) ?? []) {
         const text = line.trim();
         if (!INLINE_HEAD_BLOB.test(text)) {
           continue;
