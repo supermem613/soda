@@ -33,19 +33,8 @@ describe("trusted git resolves the hooks path once per operation", () => {
         .toJSON()
         .phases.filter((phase) => phase.name === "git-hooks-path").length;
       assert.equal(singleOpResolutions, 1, "one git operation must resolve the trusted hooks path exactly once");
-
-      const recorderTwo = createPerfSink({ enabled: true });
-      if (!recorderTwo) {
-        throw new Error("expected perf recorder");
-      }
-      runWithPerf(recorderTwo, () => {
-        runGitRaw(["rev-parse", "--is-inside-work-tree"], { cwd: repo });
-        runGitRaw(["status", "--porcelain"], { cwd: repo });
-      });
-      const twoOpResolutions = recorderTwo
-        .toJSON()
-        .phases.filter((phase) => phase.name === "git-hooks-path").length;
-      assert.equal(twoOpResolutions, 2, "two git operations must resolve the trusted hooks path exactly twice");
+      // Multi-op ratio + zero-config pin live in the integrated-repo test below
+      // (identical status ops). A second plain-seed multi sample was pure DUP.
     } finally {
       removeTempDir(repo);
     }
@@ -82,7 +71,8 @@ describe("trusted git resolves the hooks path once per operation", () => {
       if (!recorder) {
         throw new Error("expected perf recorder");
       }
-      const opCount = 3;
+      // Two ops prove the multi-op 1:1 ratio; a third was DUP measurement.
+      const opCount = 2;
       runWithPerf(recorder, () => {
         for (let i = 0; i < opCount; i += 1) {
           runGitRaw(["status", "--porcelain"], { cwd: repo });
