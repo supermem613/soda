@@ -1465,30 +1465,41 @@ export function catFileFiltered(sha: string, repoRelPath: string, cwd: string): 
  * in-process path has no attribute drivers so the path only validates shape.
  */
 function catFileFilteredViaFs(sha: string, repoRelPath: string, cwd: string): Buffer | null {
-  void repoRelPath;
   if (requireGitBackend().hasRepo?.(cwd) === true) {
     return null;
   }
-  // Attribute files first, before any config probe: a custom filter driver under
-  // autocrlf=false must not pay a bootstrap config spawn on the way to git.
   let gitDir: string;
   try {
     gitDir = mainGitDir(cwd);
   } catch {
     return null;
   }
-  if (fs.existsSync(path.join(cwd, ".gitattributes"))) {
+  // Simple text/eol attributes only. filter=/ident or complex patterns fall through.
+  const attrEol = simpleTextEolAttrs(cwd, gitDir, repoRelPath);
+  if (attrEol === "unsupported") {
     return null;
   }
-  if (fs.existsSync(path.join(gitDir, "info", "attributes"))) {
-    return null;
-  }
-  if (!canInProcessAutocrlfClean(cwd)) {
-    return null;
+  if (attrEol === null) {
+    // No attribute files (or no match): global autocrlf path only.
+    if (!canInProcessAutocrlfClean(cwd)) {
+      return null;
+    }
   }
   const obj = readLoose(gitDir, sha.toLowerCase());
   if (!obj || obj.type !== "blob") {
     return null;
+  }
+  if (attrEol) {
+    if (attrEol.text === false) {
+      return obj.body;
+    }
+    if (attrEol.eol === "crlf") {
+      return autocrlfSmudgeBytes(obj.body);
+    }
+    if (attrEol.eol === "lf") {
+      return obj.body;
+    }
+    // text set without eol: honor autocrlf for smudge.
   }
   const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
   if (autocrlf === "true") {
@@ -1498,7 +1509,75 @@ function catFileFilteredViaFs(sha: string, repoRelPath: string, cwd: string): Bu
   if (autocrlf === "input") {
     return obj.body;
   }
+  // Explicit text+eol already handled; bare text with autocrlf off is identity.
+  if (attrEol?.text) {
+    return obj.body;
+  }
   return null;
+}
+
+/**
+ * Read root .gitattributes + info/attributes for a single path when only text/eol
+ * matter. Returns null when no attribute files exist. Returns "unsupported" when
+ * a filter/ident driver or non-literal pattern appears so callers use git.
+ */
+function simpleTextEolAttrs(
+  cwd: string,
+  gitDir: string,
+  repoRelPath: string,
+): { text?: boolean; eol?: string } | null | "unsupported" {
+  const files = [path.join(cwd, ".gitattributes"), path.join(gitDir, "info", "attributes")];
+  const existing = files.filter((f) => fs.existsSync(f));
+  if (existing.length === 0) {
+    return null;
+  }
+  let text: boolean | undefined;
+  let eol: string | undefined;
+  for (const file of existing) {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(file, "utf8");
+    } catch {
+      return "unsupported";
+    }
+    for (const lineRaw of raw.split(/\r?\n/)) {
+      const line = lineRaw.replace(/#.*$/, "").trim();
+      if (!line) {
+        continue;
+      }
+      const parts = line.split(/\s+/);
+      const pattern = parts[0]!;
+      // Only exact-path and * patterns; no globs, macros, or dir anchors.
+      if (pattern !== "*" && pattern !== repoRelPath) {
+        if (/[*?[\]\\]/.test(pattern) || pattern.startsWith(":") || pattern.includes("/")) {
+          return "unsupported";
+        }
+        continue;
+      }
+      for (let i = 1; i < parts.length; i += 1) {
+        const a = parts[i]!;
+        if (a.startsWith("filter") || a === "ident" || a === "-ident" || a.startsWith("diff") || a.startsWith("merge")) {
+          return "unsupported";
+        }
+        if (a === "text" || a === "text=auto") {
+          text = true;
+        } else if (a === "-text") {
+          text = false;
+        } else if (a.startsWith("eol=")) {
+          eol = a.slice(4).toLowerCase();
+          if (eol !== "crlf" && eol !== "lf" && eol !== "native") {
+            return "unsupported";
+          }
+        } else if (a === "binary") {
+          text = false;
+        } else {
+          // Unknown attribute: do not guess.
+          return "unsupported";
+        }
+      }
+    }
+  }
+  return { text, eol };
 }
 
 /**
@@ -1507,6 +1586,10 @@ function catFileFilteredViaFs(sha: string, repoRelPath: string, cwd: string): Bu
  */
 export async function catFileFilteredAsync(sha: string, repoRelPath: string, cwd: string): Promise<Buffer> {
   assertRepoRelativePath(repoRelPath);
+  const viaFs = catFileFilteredViaFs(sha, repoRelPath, cwd);
+  if (viaFs !== null) {
+    return viaFs;
+  }
   const r = await gitBufAsync(["cat-file", "--filters", `--path=${repoRelPath}`, sha], { cwd });
   if (r.status !== 0) {
     throw new Error(`git cat-file --filters failed for ${repoRelPath}@${sha}: ${r.stderr}`);
