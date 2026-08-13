@@ -365,12 +365,23 @@ export function hashObjectNoWriteBatch(repoRelPaths: string[], cwd: string): str
   if (requireGitBackend().hasRepo?.(cwd) !== true) {
     const raw = worktreeBlobHashIsRaw(cwd);
     const autocrlfOnly = !raw && canInProcessAutocrlfClean(cwd);
-    if (raw || autocrlfOnly) {
+    const simpleAttrs = !raw && !autocrlfOnly && canHashWorktreeInProcess(cwd);
+    if (raw || autocrlfOnly || simpleAttrs) {
       try {
         return repoRelPaths.map((rel) => {
           const abs = path.join(cwd, ...rel.split("/"));
           const bytes = fs.readFileSync(abs);
-          return hashBlob(raw ? bytes : autocrlfCleanBytes(bytes));
+          if (raw && !simpleAttrs) {
+            return hashBlob(bytes);
+          }
+          if (autocrlfOnly) {
+            return hashBlob(autocrlfCleanBytes(bytes));
+          }
+          const oid = hashWorktreeForCleanCompare(cwd, bytes, rel);
+          if (oid === null) {
+            throw new Error("in-process clean hash unsupported");
+          }
+          return oid;
         });
       } catch {
         // Fall through to git.
@@ -426,14 +437,10 @@ export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPa
   // Real disk only. MemoryPal keeps the git path so its filter stack stays one
   // source of truth with production under hosted backends.
   if (requireGitBackend().hasRepo?.(cwd) !== true) {
-    if (worktreeBlobHashIsRaw(cwd)) {
-      return hashBlob(content);
-    }
-    // Global autocrlf/input only, no attribute files: clean is CRLF/CR → LF for
-    // non-binary buffers. Matches finish pathEqualsHead under fixture autocrlf
-    // without a hash-object --path spawn. Any .gitattributes falls through.
-    if (canInProcessAutocrlfClean(cwd)) {
-      return hashBlob(autocrlfCleanBytes(content));
+    // Identity, global autocrlf, or simple text/eol attrs — path selects the clean.
+    const via = hashWorktreeForCleanCompare(cwd, content, repoRelPath);
+    if (via !== null) {
+      return via;
     }
   }
   const r = gitBuf(["hash-object", `--path=${repoRelPath}`, "--stdin"], { cwd, stdin: content });
@@ -583,17 +590,70 @@ export function worktreeBlobHashIsRaw(repoRoot: string): boolean {
   return true;
 }
 
-/** FS status/diff may inspect worktree when clean is identity or autocrlf-only. */
-function canHashWorktreeInProcess(cwd: string): boolean {
-  return worktreeBlobHashIsRaw(cwd) || canInProcessAutocrlfClean(cwd);
+/**
+ * True when attribute files are absent or only simple text/eol rules (exact
+ * path or `*`). filter=/ident/globs force git — same gate as catFileFilteredViaFs.
+ */
+function canProcessSimpleTextEolAttrs(cwd: string): boolean {
+  try {
+    const gitDir = mainGitDir(cwd);
+    // Empty path never matches a rule; unsupported still fires on bad attrs.
+    return simpleTextEolAttrs(cwd, gitDir, "") !== "unsupported";
+  } catch {
+    return false;
+  }
 }
 
-/** Hash worktree bytes as git clean would (diff / HEAD equality). */
-function hashWorktreeForCleanCompare(cwd: string, content: Buffer): string {
-  if (worktreeBlobHashIsRaw(cwd)) {
-    return hashBlob(content);
+/** FS status/diff may inspect worktree when clean is identity, autocrlf-only, or simple text/eol attrs. */
+function canHashWorktreeInProcess(cwd: string): boolean {
+  if (worktreeBlobHashIsRaw(cwd) || canInProcessAutocrlfClean(cwd)) {
+    return true;
   }
-  return hashBlob(autocrlfCleanBytes(content));
+  // ftxt-autocrlf seed: autocrlf=true + `.gitattributes` text/eol only.
+  const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+  if (autocrlf !== "true" && autocrlf !== "input") {
+    return false;
+  }
+  return canProcessSimpleTextEolAttrs(cwd);
+}
+
+/** Hash worktree bytes as git clean would (diff / HEAD equality). Path selects text/eol attrs. */
+function hashWorktreeForCleanCompare(cwd: string, content: Buffer, repoRelPath = ""): string | null {
+  try {
+    const gitDir = mainGitDir(cwd);
+    const attr = simpleTextEolAttrs(cwd, gitDir, repoRelPath);
+    if (attr === "unsupported") {
+      return null;
+    }
+    if (attr === null) {
+      if (worktreeBlobHashIsRaw(cwd)) {
+        return hashBlob(content);
+      }
+      if (canInProcessAutocrlfClean(cwd)) {
+        return hashBlob(autocrlfCleanBytes(content));
+      }
+      return null;
+    }
+    // -text / binary: clean is identity even under autocrlf=true.
+    if (attr.text === false) {
+      return hashBlob(content);
+    }
+    // text (+ optional eol): git normalizes CRLF/CR → LF on clean.
+    if (attr.text === true || attr.eol) {
+      return hashBlob(autocrlfCleanBytes(content));
+    }
+    // Attr file present but no match for this path: global rules.
+    if (worktreeBlobHashIsRaw(cwd)) {
+      return hashBlob(content);
+    }
+    const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+    if (autocrlf === "true" || autocrlf === "input") {
+      return hashBlob(autocrlfCleanBytes(content));
+    }
+    return hashBlob(content);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -640,10 +700,9 @@ function worktreeDirtyVsIndexBlob(cwd: string, gitDir: string, abs: string, inde
   } catch {
     return null;
   }
-  if (worktreeBlobHashIsRaw(cwd)) {
-    return hashBlob(work) !== indexOid.toLowerCase();
-  }
-  if (!canInProcessAutocrlfClean(cwd)) {
+  const repoRel = path.relative(cwd, abs).split(path.sep).join("/");
+  const attr = simpleTextEolAttrs(cwd, gitDir, repoRel);
+  if (attr === "unsupported") {
     return null;
   }
   const obj = readLoose(gitDir, indexOid.toLowerCase());
@@ -651,8 +710,33 @@ function worktreeDirtyVsIndexBlob(cwd: string, gitDir: string, abs: string, inde
     return null;
   }
   const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
-  // input: smudge is identity; true: LF→CRLF text smudge.
-  const expected = autocrlf === "true" ? autocrlfSmudgeBytes(obj.body) : obj.body;
+  let expected: Buffer;
+  if (attr === null) {
+    if (worktreeBlobHashIsRaw(cwd)) {
+      return hashBlob(work) !== indexOid.toLowerCase();
+    }
+    if (!canInProcessAutocrlfClean(cwd)) {
+      return null;
+    }
+    // input: smudge is identity; true: LF→CRLF text smudge.
+    expected = autocrlf === "true" ? autocrlfSmudgeBytes(obj.body) : obj.body;
+  } else if (attr.text === false) {
+    expected = obj.body;
+  } else if (attr.eol === "crlf") {
+    expected = autocrlfSmudgeBytes(obj.body);
+  } else if (attr.eol === "lf") {
+    expected = obj.body;
+  } else if (attr.text === true) {
+    expected = autocrlf === "true" ? autocrlfSmudgeBytes(obj.body) : obj.body;
+  } else if (worktreeBlobHashIsRaw(cwd)) {
+    return hashBlob(work) !== indexOid.toLowerCase();
+  } else if (autocrlf === "true") {
+    expected = autocrlfSmudgeBytes(obj.body);
+  } else if (autocrlf === "input" || canInProcessAutocrlfClean(cwd)) {
+    expected = obj.body;
+  } else {
+    return null;
+  }
   return !work.equals(expected);
 }
 
@@ -1045,7 +1129,10 @@ function modifiedAgainstHeadViaFs(cwd: string): Set<string> | null {
     let workOid: string | null = null;
     try {
       if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-        workOid = hashWorktreeForCleanCompare(cwd, fs.readFileSync(abs));
+        workOid = hashWorktreeForCleanCompare(cwd, fs.readFileSync(abs), rel);
+        if (workOid === null) {
+          return null;
+        }
       }
     } catch {
       return null;
@@ -1547,33 +1634,61 @@ function simpleTextEolAttrs(
       }
       const parts = line.split(/\s+/);
       const pattern = parts[0]!;
-      // Only exact-path and * patterns; no globs, macros, or dir anchors.
+      let lineText: boolean | undefined;
+      let lineEol: string | undefined;
+      let byteAffecting = false;
+      for (let i = 1; i < parts.length; i += 1) {
+        const a = parts[i]!;
+        // diff/merge only change presentation; status/smudge ignore them.
+        if (
+          a === "diff" ||
+          a === "-diff" ||
+          a.startsWith("diff=") ||
+          a === "merge" ||
+          a === "-merge" ||
+          a.startsWith("merge=")
+        ) {
+          continue;
+        }
+        if (a.startsWith("filter") || a === "ident" || a === "-ident") {
+          return "unsupported";
+        }
+        if (a === "text" || a === "text=auto") {
+          byteAffecting = true;
+          lineText = true;
+        } else if (a === "-text") {
+          byteAffecting = true;
+          lineText = false;
+        } else if (a.startsWith("eol=")) {
+          byteAffecting = true;
+          lineEol = a.slice(4).toLowerCase();
+          if (lineEol !== "crlf" && lineEol !== "lf" && lineEol !== "native") {
+            return "unsupported";
+          }
+        } else if (a === "binary") {
+          byteAffecting = true;
+          lineText = false;
+        } else {
+          // Unknown attribute that may rewrite bytes: do not guess.
+          return "unsupported";
+        }
+      }
+      if (!byteAffecting) {
+        // Presentation-only line (e.g. `*.py diff=python`): ignore for FS.
+        continue;
+      }
+      // Only exact-path and * patterns for byte-affecting rules; globs need git.
       if (pattern !== "*" && pattern !== repoRelPath) {
         if (/[*?[\]\\]/.test(pattern) || pattern.startsWith(":") || pattern.includes("/")) {
           return "unsupported";
         }
         continue;
       }
-      for (let i = 1; i < parts.length; i += 1) {
-        const a = parts[i]!;
-        if (a.startsWith("filter") || a === "ident" || a === "-ident" || a.startsWith("diff") || a.startsWith("merge")) {
-          return "unsupported";
-        }
-        if (a === "text" || a === "text=auto") {
-          text = true;
-        } else if (a === "-text") {
-          text = false;
-        } else if (a.startsWith("eol=")) {
-          eol = a.slice(4).toLowerCase();
-          if (eol !== "crlf" && eol !== "lf" && eol !== "native") {
-            return "unsupported";
-          }
-        } else if (a === "binary") {
-          text = false;
-        } else {
-          // Unknown attribute: do not guess.
-          return "unsupported";
-        }
+      if (lineText !== undefined) {
+        text = lineText;
+      }
+      if (lineEol !== undefined) {
+        eol = lineEol;
       }
     }
   }
