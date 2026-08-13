@@ -87,17 +87,19 @@ function renderSidebarTreeRows(entries: ReturnType<typeof buildReviewFileIndex>[
     const pathContext = escapeHtml(entry.pathContext);
     const cl = escapeHtml(entry.cl);
     const rawAction = entry.action;
-    const actionClass = rawAction
-      ? `act-${rawAction.toLowerCase() === "delete" ? "delete" : rawAction.toLowerCase() === "add" ? "add" : rawAction.toLowerCase() === "edit" ? "edit" : rawAction.toLowerCase() === "rename" ? "rename" : "other"}`
-      : "act-edit";
-    const badgeText = rawAction ? rawAction.toUpperCase().slice(0, 3) : "MOD";
+    const actionKey = rawAction
+      ? (rawAction.toLowerCase() === "delete" ? "delete" : rawAction.toLowerCase() === "add" ? "add" : rawAction.toLowerCase() === "edit" ? "edit" : rawAction.toLowerCase() === "rename" ? "rename" : "other")
+      : "edit";
+    const actionClass = `act-${actionKey}`;
+    // Hunk-style: single trailing letter (M/A/D/R), not a left MOD/ADD chip.
+    const statusLetter = actionKey === "add" ? "A" : actionKey === "delete" ? "D" : actionKey === "rename" ? "R" : actionKey === "edit" ? "M" : "?";
     const fileKey = escapeHtml(entry.id);
     const title = escapeHtml(rawAction ? `${rawAction}: ${entry.path}` : entry.path);
     const stats = (row.additions || row.deletions)
       ? `<span class="file-tree-stats"><span class="tree-stat-add">+${row.additions}</span><span class="tree-stat-del">-${row.deletions}</span></span>`
       : "";
     // CL identity is owned by .cl-group headers when real CLs exist; never badge rows.
-    return `<div class="cl-file" data-review-stream-file-row data-review-stream-file-name="${fileName}" data-review-stream-file-path="${path}" data-review-stream-file-path-context="${pathContext}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}" data-cl-file="${path}" data-cl="${cl}" title="${title}" style="padding-left:${14 + depthPad}px"><span class="file-action ${actionClass}">${badgeText}</span><span class="file-row-meta"><span class="file-name">${fileName}</span>${stats}</span></div>`;
+    return `<div class="cl-file" data-review-stream-file-row data-review-stream-file-name="${fileName}" data-review-stream-file-path="${path}" data-review-stream-file-path-context="${pathContext}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}" data-cl-file="${path}" data-cl="${cl}" title="${title}" style="padding-left:${14 + depthPad}px"><span class="file-row-meta"><span class="file-name">${fileName}</span>${stats}</span><span class="file-action ${actionClass}" aria-label="${escapeHtml(rawAction || "edit")}">${statusLetter}</span></div>`;
   }).join("");
 }
 
@@ -152,7 +154,6 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
     const cl = escapeHtml(getReviewStreamFileCl(file));
     const rawAction = getReviewStreamFileAction(file) || "edit";
     const action = escapeHtml(rawAction);
-    const actionClass = rawAction ? `act-${rawAction.toLowerCase() === "delete" ? "delete" : rawAction.toLowerCase() === "add" ? "add" : rawAction.toLowerCase() === "edit" ? "edit" : rawAction.toLowerCase() === "rename" ? "rename" : "other"}` : "act-edit";
     const additions = getReviewStreamFileAdditions(file);
     const deletions = getReviewStreamFileDeletions(file);
     const statsMarkup = additions !== null || deletions !== null ? `<div class="review-stream-file-stats">${additions !== null ? `<span class="review-stream-stat review-stream-stat-add">+${additions}</span>` : ""}${deletions !== null ? `<span class="review-stream-stat review-stream-stat-del">-${deletions}</span>` : ""}</div>` : "";
@@ -163,7 +164,8 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
     const contextControls = `<div class="seg file-context-controls" role="group" aria-label="Context for ${fileName}" data-file-context-controls data-review-stream-file-key="${fileKey}"><button class="seg-btn file-ctx-btn active" type="button" data-file-ctx-mode="changes" data-review-stream-file-key="${fileKey}">Changes</button><button class="seg-btn file-ctx-btn" type="button" data-file-ctx-mode="all" data-review-stream-file-key="${fileKey}">All</button></div>`;
     const jumpTargetId = buildReviewStreamJumpTargetId(file);
     // Single-line heading: bold name · parent path. Full path stays on title for hover.
-    return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading" title="${path}"><div class="review-stream-file-section-title-line"><span class="review-stream-file-section-title">${fileName}</span>${pathContextLine}</div></div><div class="review-stream-file-section-meta">${contextControls}${statsMarkup}<div class="review-stream-file-section-action ${actionClass}" data-review-stream-file-action="${action}">${action}</div></div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
+    // Action stays on the header attribute only — no EDIT/ADD pill in the document pane.
+    return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading" title="${path}"><div class="review-stream-file-section-title-line"><span class="review-stream-file-section-title">${fileName}</span>${pathContextLine}</div></div><div class="review-stream-file-section-meta">${contextControls}${statsMarkup}</div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
   }).join("");
   return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-main">${sections}</div><div class="change-overview" data-change-overview="scrollbar"></div></div>`;
 }
@@ -288,10 +290,10 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 .cl-group-head{display:flex;justify-content:flex-end;align-items:center;padding:4px 8px 2px;user-select:none}
 .cl-group-name{font-size:10px;font-weight:700;letter-spacing:.02em;color:var(--accent);background:rgba(88,166,255,.12);border:1px solid rgba(88,166,255,.28);border-radius:999px;padding:1px 7px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cl-group-body{padding:0 0 4px}
-.cl-file{display:grid;grid-template-columns:24px minmax(0,1fr);gap:5px;align-items:center;padding:1px 10px 1px 12px;cursor:pointer;color:var(--fg);font-size:11px;line-height:1.25;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap}
-.cl-file:hover,.cl-file.active,.cl-file.selected{background:var(--sel)}
-.cl-file.active{color:var(--accent)}
-.cl-file.selected:not(.active){box-shadow:inset 2px 0 0 var(--muted)}
+.cl-file{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center;padding:2px 8px 2px 12px;cursor:pointer;color:var(--fg);font-size:11px;line-height:1.25;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;border-radius:6px}
+.cl-file:hover{background:var(--sel)}
+.cl-file.active{background:var(--sel);color:var(--accent);box-shadow:inset 0 0 0 1px rgba(88,166,255,.55)}
+.cl-file.selected:not(.active){background:var(--sel);box-shadow:inset 2px 0 0 var(--muted)}
 .cl-file.file-filter-hidden{display:none}
 .tree-dir{display:flex;align-items:center;gap:4px;padding:1px 10px;cursor:pointer;color:var(--muted);font-size:10px;line-height:1.25;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;user-select:none}
 .tree-dir:hover{background:var(--sel);color:var(--fg)}
@@ -304,11 +306,12 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 #file-search{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);padding:4px 7px;font:11px/1.2 ui-sans-serif,system-ui,sans-serif}
 #file-search:focus{outline:1px solid var(--accent);outline-offset:0}
 #ws-completeness{font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
-.file-action{display:inline-flex;align-items:center;justify-content:center;height:14px;border-radius:3px;font-size:8px;font-weight:700;letter-spacing:.04em;color:var(--bg)}
+.file-action{display:inline-flex;align-items:center;justify-content:flex-end;min-width:12px;background:transparent;border:0;border-radius:0;font-size:11px;font-weight:700;letter-spacing:.02em;line-height:1;flex-shrink:0;user-select:none}
 .file-row-meta{display:flex;flex-direction:row;align-items:center;min-width:0;gap:6px}
 .file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;min-width:0}
 .file-path-context{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--muted)}
-.act-add{background:#3fb950}.act-edit{background:#d29922}.act-delete{background:#f85149}.act-rename{background:#a371f7}.act-other{background:var(--muted)}
+.file-action.act-add{color:#3fb950}.file-action.act-edit{color:#d29922}.file-action.act-delete{color:#f85149}.file-action.act-rename{color:#a371f7}.file-action.act-other{color:var(--muted)}
+.file-action.conflict-badge{color:#fff;background:#f85149;border-radius:3px;padding:0 4px;font-size:9px}
 #file-pane{display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
 #pane-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;min-height:36px}
 .pane-actions{display:flex;align-items:center;gap:12px;flex-shrink:0}
@@ -427,7 +430,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .review-stream-progress-btn:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
 .review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 40px 24px 16px;overflow:auto;min-height:0;background:var(--bg)}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg)}
-.review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;padding:6px 8px;background:#161b22;border:1px solid rgba(48,54,61,.55);border-radius:8px}
 .review-stream-file-section-heading{display:flex;flex-direction:row;align-items:center;min-width:0}
 .review-stream-file-section-title-line{display:flex;align-items:baseline;gap:6px;min-width:0;overflow:hidden;white-space:nowrap}
 .review-stream-file-section-title{font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;flex-shrink:0}
@@ -439,12 +442,6 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .review-stream-stat{font-size:10px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;padding:1px 5px;border-radius:999px}
 .review-stream-stat-add{background:rgba(63,185,80,.16);color:#3fb950}
 .review-stream-stat-del{background:rgba(248,81,73,.16);color:#f85149}
-.review-stream-file-section-action{display:inline-flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--fg);background:rgba(125,133,144,.2)}
-.review-stream-file-section-action.act-add{background:rgba(63,185,80,.18);color:#3fb950}
-.review-stream-file-section-action.act-edit{background:rgba(210,153,34,.2);color:#d29922}
-.review-stream-file-section-action.act-delete{background:rgba(248,81,73,.2);color:#f85149}
-.review-stream-file-section-action.act-rename{background:rgba(163,113,247,.2);color:#a371f7}
-.review-stream-file-section-action.act-other{background:rgba(125,133,144,.2);color:var(--muted)}
 .review-stream-placeholder{color:var(--muted);font-size:12px;padding:6px 2px}
 .continuous-review-stream{position:relative}
 .change-overview{position:absolute;top:12px;right:5px;bottom:10px;width:8px;border-left:1px solid rgba(125,133,144,.35);pointer-events:none;z-index:2}
@@ -554,10 +551,10 @@ var merges=[];
 var mergeChunks=[];
 var activeMergePath='';
 var ACTION_META={
-  add:{label:'ADD',className:'act-add',title:'Added'},
-  edit:{label:'MOD',className:'act-edit',title:'Modified'},
-  delete:{label:'DEL',className:'act-delete',title:'Deleted'},
-  rename:{label:'REN',className:'act-rename',title:'Renamed'}
+  add:{label:'A',className:'act-add',title:'Added'},
+  edit:{label:'M',className:'act-edit',title:'Modified'},
+  delete:{label:'D',className:'act-delete',title:'Deleted'},
+  rename:{label:'R',className:'act-rename',title:'Renamed'}
 };
 var liveDataUrl=location.protocol.indexOf('http')===0?'/data'+location.search:'';
 var liveSourcesUrl=location.protocol.indexOf('http')===0?'/sources'+location.search:'';
@@ -923,7 +920,6 @@ function appendSidebarTreeRows(parent,sourceFiles){
     a.setAttribute('data-file-action',String(fi.action||''));
     a.title=action.title+': '+pathText;
     a.style.paddingLeft=(14+depthPad)+'px';
-    var badge=document.createElement('span');badge.className='file-action '+action.className;badge.textContent=action.label;
     var rowMeta=document.createElement('span');rowMeta.className='file-row-meta';
     var nameEl=document.createElement('span');nameEl.className='file-name';nameEl.textContent=fileNameText;rowMeta.appendChild(nameEl);
     if(row.node.additions||row.node.deletions){
@@ -932,7 +928,8 @@ function appendSidebarTreeRows(parent,sourceFiles){
       var fd=document.createElement('span');fd.className='tree-stat-del';fd.textContent='-'+row.node.deletions;
       fsEl.appendChild(fa);fsEl.appendChild(fd);rowMeta.appendChild(fsEl);
     }
-    a.appendChild(badge);a.appendChild(rowMeta);
+    var badge=document.createElement('span');badge.className='file-action '+action.className;badge.textContent=action.label;badge.setAttribute('aria-label',action.title);
+    a.appendChild(rowMeta);a.appendChild(badge);
     (function(f,el){el.addEventListener('click',function(e){if(e.metaKey||e.ctrlKey){toggleSelectedFile(f,el);}else{selectOnlyFile(f,el);}jumpToReviewStreamFile(f,el);});})(fi,a);
     if(selectedFileKeys[fileKey(fi)])a.classList.add('selected');
     if(activeFile&&fileKey(activeFile)===fileKey(fi))a.classList.add('active');
@@ -1005,7 +1002,6 @@ function renderReviewStream(){
     var pathText=String(sectionFile.path||'');
     var fileNameText=reviewStreamFileName(pathText);
     var pathContextText=reviewStreamFilePathContext(pathText);
-    var action=actionMeta(sectionFile.action);
     var additions=reviewStreamFileAdditions(sectionFile);
     var deletions=reviewStreamFileDeletions(sectionFile);
     var section=document.createElement('section');
@@ -1065,11 +1061,6 @@ function renderReviewStream(){
       }
       meta.appendChild(stats);
     }
-    var actionEl=document.createElement('div');
-    actionEl.className='review-stream-file-section-action '+action.className;
-    actionEl.setAttribute('data-review-stream-file-action',String(sectionFile.action||'edit'));
-    actionEl.textContent=String(sectionFile.action||'edit');
-    meta.appendChild(actionEl);
     header.appendChild(heading);header.appendChild(meta);
     var body=document.createElement('div');
     body.className='review-stream-file-section-body';
@@ -1201,13 +1192,14 @@ function renderConflictSection(){
     a.className='cl-file';
     a.setAttribute('data-merge-file',String(m.path));
     a.title='Conflict: '+String(m.path)+' ('+(total-unresolved)+'/'+total+' chunks resolved)';
-    var badge=document.createElement('span');
-    badge.className='file-action conflict-badge';
-    badge.textContent='CONF';
     var pathEl=document.createElement('span');
     pathEl.className='file-path';
     pathEl.textContent=String(m.path)+' ('+(total-unresolved)+'/'+total+')';
-    a.appendChild(badge);a.appendChild(pathEl);
+    var badge=document.createElement('span');
+    badge.className='file-action conflict-badge';
+    badge.textContent='C';
+    badge.setAttribute('aria-label','Conflict');
+    a.appendChild(pathEl);a.appendChild(badge);
     (function(mm,el){el.addEventListener('click',function(){openMerge(String(mm.path),el);});})(m,a);
     if(activeMergePath===String(m.path))a.classList.add('active');
     group.appendChild(a);
@@ -1216,7 +1208,7 @@ function renderConflictSection(){
 }
 
 function actionMeta(value){
-  return ACTION_META[String(value||'').toLowerCase()]||{label:'UNK',className:'act-other',title:'Changed'};
+  return ACTION_META[String(value||'').toLowerCase()]||{label:'?',className:'act-other',title:'Changed'};
 }
 
 function selectOnlyFile(f,el){

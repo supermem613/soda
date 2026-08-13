@@ -80,7 +80,7 @@ describe("vdiff / sidebar header", () => {
 
   it("compacts sidebar file-list vertical density", () => {
     const html = renderVdiffHtml(fileBundle());
-    assert.match(html, /\.cl-file\{[^}]*padding:1px 10px 1px 12px/, "file rows use tight vertical padding");
+    assert.match(html, /\.cl-file\{[^}]*padding:2px 8px 2px 12px/, "file rows use tight vertical padding");
     assert.match(html, /\.cl-file\{[^}]*font-size:11px/, "file rows use a denser type size");
     assert.match(html, /\.file-row-meta\{[^}]*flex-direction:row/, "name and stats stay on one row");
     assert.match(html, /\.tree-dir\{[^}]*padding:1px 10px/, "directory rows match the denser list");
@@ -173,6 +173,39 @@ describe("vdiff / sidebar header", () => {
     );
     // No hairline between every diff row.
     assert.doesNotMatch(html, /\.dtbl tr\{[^}]*border-bottom:/, "diff rows have no per-line borders");
+  });
+
+  it("uses Hunk-style file status chrome in the list and file header", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
+      { kind: "file", path: "src/app.ts", action: "edit", cl: "default", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+      { kind: "file", path: "src/new.ts", action: "add", cl: "default", oldPath: "src/new.ts", newPath: "src/new.ts", format: "unified", additions: 1, deletions: 0, oldContent: "", newContent: "b\n" },
+    ] as unknown as VdiffRecord[]);
+
+    // Compact right-side single letters, not left MOD/ADD pills.
+    assert.match(html, /class="file-name">app\.ts<\/span>[\s\S]*?<span class="file-action act-edit"[^>]*>M<\/span>/, "edit status is a trailing M");
+    assert.match(html, /class="file-name">new\.ts<\/span>[\s\S]*?<span class="file-action act-add"[^>]*>A<\/span>/, "add status is a trailing A");
+    assert.doesNotMatch(html, /class="file-action[^"]*"[^>]*>(?:MOD|ADD|EDI|DEL|REN)</, "no multi-letter status pills in the file list");
+    assert.match(html, /\.file-action\{[^}]*(?:background:transparent|background:none)/, "status letters are not filled chips");
+    assert.match(html, /\.cl-file\{[^}]*grid-template-columns:minmax\(0,1fr\)\s+auto/, "status letter sits on the right column");
+    // Active file gets a clear border, not only a tint.
+    assert.match(
+      html,
+      /\.cl-file\.active\{[^}]*(?:box-shadow:inset 0 0 0 1px|outline:1px solid|border:1px solid)/,
+      "active file row has a visible border",
+    );
+
+    // Document pane drops the redundant EDIT/ADD action chip.
+    assert.doesNotMatch(html, /class="review-stream-file-section-action/, "file header has no action pill");
+    // Keep action on the header attribute for tooling, without visible chip text.
+    assert.match(html, /data-review-stream-file-header[^>]*data-review-stream-file-action="edit"/, "header still carries action metadata");
+
+    // One-line file header sits on a gray band.
+    assert.match(
+      html,
+      /\.review-stream-file-section-header\{[^}]*background:(?:#161b22|#21262d|var\(--surface\))/,
+      "file header uses a raised gray band",
+    );
   });
 
   it("hides synthetic stream CL badges and groups real CLs into named boxes", () => {
