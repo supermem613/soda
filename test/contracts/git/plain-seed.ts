@@ -254,6 +254,65 @@ export function materializeFinishBlobSeed(repoRoot: string): FinishBlobSeedMeta 
   return meta;
 }
 
+/**
+ * Zero-git SETUP: linked worktree detached at commitSha with full tree + index.
+ * Drops `git worktree add` / `sd sidequest start` SETUP cost for finish-boundary cards.
+ */
+export function materializeLinkedWorktreeAtCommitViaFs(
+  repoRoot: string,
+  worktreeDir: string,
+  commitSha: string,
+): void {
+  if (!/^[0-9a-f]{40,64}$/.test(commitSha)) {
+    throw new Error(`materializeLinkedWorktreeAtCommitViaFs: bad commit ${commitSha}`);
+  }
+  const gitDir = path.join(repoRoot, ".git");
+  const wtName = path.basename(path.resolve(worktreeDir));
+  if (!wtName || wtName === "." || wtName === "..") {
+    throw new Error(`bad worktree basename from ${worktreeDir}`);
+  }
+  const absWorktree = path.resolve(worktreeDir);
+  const wtAdmin = path.join(gitDir, "worktrees", wtName);
+  fs.mkdirSync(wtAdmin, { recursive: true });
+  fs.mkdirSync(absWorktree, { recursive: true });
+  const gitdirPath = path.join(absWorktree, ".git").replace(/\\/g, "/");
+  const adminPath = wtAdmin.replace(/\\/g, "/");
+  fs.writeFileSync(path.join(wtAdmin, "gitdir"), `${gitdirPath}\n`);
+  fs.writeFileSync(path.join(wtAdmin, "commondir"), "../..\n");
+  fs.writeFileSync(path.join(wtAdmin, "HEAD"), `${commitSha}\n`);
+  fs.writeFileSync(path.join(absWorktree, ".git"), `gitdir: ${adminPath}\n`);
+
+  const commit = readLoose(gitDir, commitSha);
+  if (!commit || commit.type !== "commit") {
+    throw new Error(`commit ${commitSha} is not loose`);
+  }
+  const treeMatch = commit.body.toString("utf8").match(/^tree ([0-9a-f]{40})/m);
+  if (!treeMatch) {
+    throw new Error(`commit ${commitSha} has no tree`);
+  }
+  const files = readTreePathsRecursive(gitDir, treeMatch[1]!);
+  for (const f of files) {
+    const blob = readLoose(gitDir, f.oid);
+    if (!blob || blob.type !== "blob") {
+      throw new Error(`missing blob ${f.oid} for ${f.path}`);
+    }
+    const dest = path.join(absWorktree, f.path);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, blob.body);
+  }
+  const written = writeFullIndexViaFs(
+    absWorktree,
+    files.map((f) => ({
+      mode: Number.parseInt(f.mode, 8),
+      oidHex: f.oid,
+      path: f.path,
+    })),
+  );
+  if (!written || written.status !== 0) {
+    throw new Error("materializeLinkedWorktreeAtCommitViaFs: writeFullIndexViaFs failed");
+  }
+}
+
 /** Zero-git SETUP: plain tip + .gitattributes + committed src/thing.py + deps.lock. */
 export function materializeGitattributesDriversSeed(repoRoot: string): void {
   materializeCheckedInSeed(repoRoot, GITATTRIBUTES_DRIVERS_SEED_FIXTURE);
