@@ -63,12 +63,12 @@ describe("doctor", () => {
         exitCode: () => 0,
         homeDir: () => home,
       };
-      const before = await runChecks({ workingDir: repo, host }, false);
+      const before = await runChecks({ workingDir: repo, host }, false, undefined, ["workspace-fs-parity"]);
       const bad = before.find((c) => c.name === "workspace-fs-parity");
       assert.ok(bad, "workspace-fs-parity check is present");
       assert.equal(bad!.ok, false, "missing exclude must fail the check");
 
-      const after = await runChecks({ workingDir: repo, host }, true);
+      const after = await runChecks({ workingDir: repo, host }, true, undefined, ["workspace-fs-parity"]);
       const fixed = after.find((c) => c.name === "workspace-fs-parity");
       assert.ok(fixed);
       assert.equal(fixed!.ok, true, "fix restores exclude");
@@ -99,7 +99,7 @@ describe("doctor", () => {
           exitCode: () => 0,
           homeDir: () => dir,
         },
-      }, false)).find((c) => c.name === "node");
+      }, false, undefined, ["node"])).find((c) => c.name === "node");
       assert.ok(node, "node check present");
       assert.equal(node!.ok, true, `node check must pass on the running supported Node ${process.versions.node}`);
     } finally {
@@ -380,13 +380,13 @@ describe("doctor", () => {
         const { runChecks } = await import("../../src/commands/doctor.js");
         const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
-        const before = await runChecks(globals, false);
+        const before = await runChecks(globals, false, undefined, ["repo-identity"]);
         const beforeCheck = before.find((c) => c.name === "repo-identity");
         assert.ok(beforeCheck, "a repo-identity check is reported");
         assert.equal(beforeCheck!.ok, false, "a missing repo identity is detected");
         assert.ok(!fs.existsSync(idFile), "repo-id is not created without fix");
 
-        const after = await runChecks(globals, true);
+        const after = await runChecks(globals, true, undefined, ["repo-identity"]);
         const afterCheck = after.find((c) => c.name === "repo-identity");
         assert.ok(afterCheck, "a repo-identity check is reported after fix");
         assert.equal(afterCheck!.ok, true, "fix initializes the repo identity");
@@ -464,12 +464,12 @@ describe("doctor", () => {
         const { runChecks } = await import("../../src/commands/doctor.js");
         const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
-        const before = await runChecks(globals, false);
+        const before = await runChecks(globals, false, undefined, ["sidequest-identity"]);
         const beforeCheck = before.find((c) => c.name === "sidequest-identity");
         assert.ok(beforeCheck, "a sidequest-identity check is reported");
         assert.equal(beforeCheck!.ok, false, "an active sidequest missing its repo identity is detected");
 
-        const after = await runChecks(globals, true);
+        const after = await runChecks(globals, true, undefined, ["sidequest-identity"]);
         const afterCheck = after.find((c) => c.name === "sidequest-identity");
         assert.ok(afterCheck, "a sidequest-identity check is reported after fix");
         assert.equal(afterCheck!.ok, true, "fix backfills the missing repo identity");
@@ -502,12 +502,12 @@ describe("doctor", () => {
         const { runChecks } = await import("../../src/commands/doctor.js");
         const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
-        const before = await runChecks(globals, false);
+        const before = await runChecks(globals, false, undefined, ["repo-sd-structure"]);
         const structure = before.find((c) => c.name === "repo-sd-structure");
         assert.ok(structure, "a repo-sd-structure check is reported");
         assert.equal(structure!.ok, true, "perf and dev are canonical, so the repo .sd layout is healthy");
 
-        await runChecks(globals, true);
+        await runChecks(globals, true, undefined, ["repo-sd-structure"]);
         assert.equal(fs.existsSync(perfDir), true, "fix preserves the perf report directory");
         assert.equal(fs.existsSync(devDir), true, "fix preserves the dev toggle directory");
       } finally {
@@ -529,7 +529,7 @@ describe("doctor", () => {
         const { runChecks } = await import("../../src/commands/doctor.js");
         const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
-        const before = await runChecks(globals, false);
+        const before = await runChecks(globals, false, undefined, ["perf-reports"]);
         const check = before.find((c) => c.name === "perf-reports");
         assert.ok(check, "a perf-reports check is reported");
         assert.equal(check!.ok, false, "25 reports exceed the retention window of 20");
@@ -556,7 +556,7 @@ describe("doctor", () => {
         const { runChecks } = await import("../../src/commands/doctor.js");
         const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
-        const after = await runChecks(globals, true);
+        const after = await runChecks(globals, true, undefined, ["perf-reports"]);
         const check = after.find((c) => c.name === "perf-reports");
         assert.ok(check, "a perf-reports check is reported after fix");
         assert.equal(check!.ok, true, "fix prunes down to within the retention window");

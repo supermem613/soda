@@ -907,31 +907,48 @@ export async function runChecks(
   globals: SdGlobalOpts,
   fix: boolean,
   onProgress?: (update: UndoHygieneProgress) => void,
+  only?: readonly string[],
 ): Promise<CheckResult[]> {
-  const checks = [
-    checkNode(),
-    await checkProfileSdStructure(globals, fix),
-    await checkRepoSdStructure(globals, fix),
-    await checkRegisteredTempResidue(globals, fix),
-    await checkUndoHygiene(globals, fix, onProgress),
-    await checkPersistentStateSchemas(globals, fix),
-    await checkRepoMeta(globals, fix),
-    await checkRepoIdentity(globals, fix),
-    await checkWorkspaceFsParity(globals, fix),
-    await checkSidequestIdentity(globals, fix),
-    await checkSidequestMetadata(globals, fix),
-    await checkSidequestIntegrity(globals, fix),
-    await checkWorktreeLedgers(globals, fix),
-    await checkSidequestRoot(globals, fix),
-    await checkPerfReports(globals, fix),
-    await checkStaleOpened(globals, fix),
-    await checkMissingWorkspaceOpened(globals, fix),
-    await checkPhantomDirty(globals, fix),
-    await checkCaseCollision(globals, fix),
-    await checkGitInterlock(globals, fix),
-    await checkSemanticRecovery(globals, fix),
-    await checkOversizedPublishRange(globals),
+  // Lazy runners so unit tests can request a subset without paying every check.
+  // Order matches the public doctor surface; keep it stable for JSON consumers.
+  const runners: Array<{ name: string; run: () => CheckResult | Promise<CheckResult> }> = [
+    { name: "node", run: () => checkNode() },
+    { name: "profile-sd-structure", run: () => checkProfileSdStructure(globals, fix) },
+    { name: "repo-sd-structure", run: () => checkRepoSdStructure(globals, fix) },
+    { name: "registered-temp-residue", run: () => checkRegisteredTempResidue(globals, fix) },
+    { name: "undo-hygiene", run: () => checkUndoHygiene(globals, fix, onProgress) },
+    { name: "persistent-state-schema", run: () => checkPersistentStateSchemas(globals, fix) },
+    { name: "repo-meta", run: () => checkRepoMeta(globals, fix) },
+    { name: "repo-identity", run: () => checkRepoIdentity(globals, fix) },
+    { name: "workspace-fs-parity", run: () => checkWorkspaceFsParity(globals, fix) },
+    { name: "sidequest-identity", run: () => checkSidequestIdentity(globals, fix) },
+    { name: "sidequest-metadata", run: () => checkSidequestMetadata(globals, fix) },
+    { name: "sidequest-integrity", run: () => checkSidequestIntegrity(globals, fix) },
+    { name: "worktree-ledger", run: () => checkWorktreeLedgers(globals, fix) },
+    { name: "sidequest-root", run: () => checkSidequestRoot(globals, fix) },
+    { name: "perf-reports", run: () => checkPerfReports(globals, fix) },
+    { name: "stale-opened", run: () => checkStaleOpened(globals, fix) },
+    { name: "missing-workspace-opened", run: () => checkMissingWorkspaceOpened(globals, fix) },
+    { name: "phantom-dirty", run: () => checkPhantomDirty(globals, fix) },
+    { name: "case-collision", run: () => checkCaseCollision(globals, fix) },
+    { name: "git-interlock", run: () => checkGitInterlock(globals, fix) },
+    { name: "semantic-recovery", run: () => checkSemanticRecovery(globals, fix) },
+    { name: "oversized-publish-range", run: () => checkOversizedPublishRange(globals) },
   ];
+  const selected = only?.length
+    ? runners.filter((runner) => only.includes(runner.name))
+    : runners;
+  if (only?.length) {
+    const known = new Set(runners.map((runner) => runner.name));
+    const missing = only.filter((name) => !known.has(name));
+    if (missing.length > 0) {
+      throw new Error(`unknown doctor check name(s): ${missing.join(", ")}`);
+    }
+  }
+  const checks: CheckResult[] = [];
+  for (const runner of selected) {
+    checks.push(await runner.run());
+  }
   return checks;
 }
 
