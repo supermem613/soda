@@ -367,7 +367,7 @@ Rules:
    Do not run a separate contract lane only to refresh the ledger.
 5. Sidequest `finishCheck` already runs `npm run ci`. Do not pre-run another full suite “to be safe.”
 
-`npm test` is not the ship gate: its `pretest` rebuilds src/tests but skips full lint and bundle.
+`npm test` is not the ship gate: it runs `prepare-tests` then the precompiled suite, and its `pretest` rebuilds src, but it skips full lint and bundle.
 
 ## Summary
 

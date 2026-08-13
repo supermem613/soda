@@ -9,8 +9,8 @@ const REPO_ROOT = path.resolve(HERE, "..", "..");
 
 describe("package scripts", () => {
   it("keeps CI on the build plus precompiled suite contract", () => {
-    // Local `npm test` stays on the source runner (no prepare). Full CI pays
-    // prepare-tests once so 449 files do not cold-load through tsx (~9 min measured).
+    // Local npm test and full CI both prepare once, then run the precompiled
+    // suite so files do not cold-load through tsx (~9 min measured historically).
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
@@ -32,15 +32,18 @@ describe("package scripts", () => {
     assert.doesNotMatch(workflow, /^\s*-\s*run:\s*npm run build\s*$/m);
   });
 
-  it("uses the source runner for the main test script", () => {
+  it("uses the precompiled runner for the main test script", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
-    assert.match(pkg.scripts?.test ?? "", /\bnode test\/run\.mjs\b/);
+    const test = pkg.scripts?.test ?? "";
+    assert.match(test, /\bnpm run prepare-tests\b/);
+    assert.match(test, /\btest-results\/compiled\/test\/run\.mjs\b/);
+    assert.match(test, /--precompiled(?:\s|$)/);
     assert.equal(
-      /\btest-results\/compiled\/test\/run\.mjs\b/.test(pkg.scripts?.test ?? ""),
+      /\bnode test\/run\.mjs\b/.test(test),
       false,
-      "main test script must not require the compiled mirror",
+      "main test script must not stay on the source+tsx runner",
     );
   });
 
@@ -62,7 +65,9 @@ describe("package scripts", () => {
     const contractsScript = pkg.scripts?.["test:contracts"] ?? "";
 
     assert.ok(contractsScript, "expected test:contracts script to exist");
-    assert.match(contractsScript, /\btest\/run\.mjs\b/);
+    assert.match(contractsScript, /\bnpm run prepare-tests\b/);
+    assert.match(contractsScript, /\btest-results\/compiled\/test\/run\.mjs\b/);
+    assert.match(contractsScript, /--precompiled(?:\s|$)/);
     assert.match(contractsScript, /\btest\/contracts\b/);
   });
 
