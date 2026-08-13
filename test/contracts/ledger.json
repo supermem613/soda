@@ -33,7 +33,7 @@
     },
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
       "spawns": 2,
-      "pin": "heal phantoms before merge --ff-only; FS stream bind; residual status+pull"
+      "pin": "heal phantoms before merge --ff-only; FS stream bind; residual pull (2 git ops)"
     },
     "test/contracts/memorypal/eol-filter-parity.test.ts": {
       "spawns": 1,

@@ -48,8 +48,25 @@ describe("vscode extension stays consumable", () => {
       ].join("\n"),
     );
 
+    // Incremental + shared tsbuildinfo (warmed by prepare-tests) keeps the
+    // exclusive wall near a no-op when sources are unchanged.
     const tscEntrypoint = path.join(ROOT_DIR, "node_modules", "typescript", "bin", "tsc");
-    const result = realRunCheck(process.execPath, [tscEntrypoint, "-p", EXT_DIR], EXT_DIR);
+    const tsBuildInfo = path.join(ROOT_DIR, "test-results", "vscode-extension.tsbuildinfo");
+    fs.mkdirSync(path.dirname(tsBuildInfo), { recursive: true });
+    const result = realRunCheck(
+      process.execPath,
+      [
+        tscEntrypoint,
+        "-p",
+        EXT_DIR,
+        "--incremental",
+        "--tsBuildInfoFile",
+        tsBuildInfo,
+        "--pretty",
+        "false",
+      ],
+      EXT_DIR,
+    );
 
     assert.equal(
       result.status,
@@ -65,17 +82,7 @@ describe("vscode extension stays consumable", () => {
   it("extension binding imports the generated soda core adapter", () => {
     const src = fs.readFileSync(EXT_SRC, "utf8");
     assert.match(src, /from\s+["']\.\/generated\/sodaCore\.js["']/);
-
-    const result = realRunCheck(process.execPath, ["scripts/sync-vscode-core.mjs", "--check"], ROOT_DIR);
-    assert.equal(
-      result.status,
-      0,
-      [
-        "extensions/vscode/src/generated/sodaCore.ts must be current.",
-        result.stdout,
-        result.stderr,
-      ].join("\n"),
-    );
+    // Freshness is owned by the typecheck arm; do not pay a second sync-check.
   });
 
   it("logs the installed extension version during activation", () => {

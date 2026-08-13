@@ -143,6 +143,26 @@ export async function prepareCompiledTests(root = process.cwd(), { log } = {}) {
       warmed.openedFlatcostFixture = repoRelative(ensureTieredUntrackedTemplate(root));
       warmed.seededChildCliWorktree = repoRelative(ensureSeededChildCliTemplates(root).worktree);
     }
+    // Warm the vscode extension incremental graph so suite typecheck is near a
+    // no-op when sources are unchanged (exclusive wall under load).
+    const extTsconfig = path.join(root, "extensions", "vscode", "tsconfig.json");
+    const tscJs = path.join(root, "node_modules", "typescript", "bin", "tsc");
+    if (existsSync(extTsconfig) && existsSync(tscJs)) {
+      const tsBuildInfo = path.join(root, "test-results", "vscode-extension.tsbuildinfo");
+      mkdirSync(path.dirname(tsBuildInfo), { recursive: true });
+      const { spawnSync } = await import("node:child_process");
+      const warm = spawnSync(
+        process.execPath,
+        [tscJs, "-p", path.join(root, "extensions", "vscode"), "--incremental", "--tsBuildInfoFile", tsBuildInfo, "--pretty", "false"],
+        { cwd: path.join(root, "extensions", "vscode"), encoding: "utf8" },
+      );
+      if (warm.status !== 0) {
+        throw new Error(
+          `prepare-tests vscode typecheck warm failed:\n${warm.stdout || ""}\n${warm.stderr || ""}`,
+        );
+      }
+      warmed.vscodeTsBuildInfo = repoRelative(tsBuildInfo);
+    }
     const result = {
       ok: true,
       outDir: repoRelative(outDir),

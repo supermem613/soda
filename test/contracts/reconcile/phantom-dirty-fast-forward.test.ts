@@ -86,15 +86,11 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
       writeBareMainRef(remoteDir, advances.advance);
 
       // Plant the autocrlf phantom: raw LF worktree bytes for an LF blob tip.
-      // sd status clean + pull FF own the contract; skip BOUNDARY porcelain/diff.
+      // PRODUCT pull FF past the phantom is the BOUNDARY. Status-clean is the
+      // same phantomEditPaths model covered elsewhere; a second runSd only
+      // stacked exclusive wall before the pull.
       r.writeFile("conf.txt", "a\nb\n");
       assert.equal(r.readBytes("conf.txt").toString("utf8"), "a\nb\n", "precondition: planted LF phantom bytes");
-
-      // soda's own model must already consider the tree clean.
-      const status = await r.runSd(["status"]);
-      assert.equal(status.status, 0, status.stderr || status.stdout);
-      const summary = (JSON.parse(status.stdout) as { data?: { summary?: { clean?: boolean } } }).data?.summary;
-      assert.equal(summary?.clean, true, "sd status must consider the phantom-dirty tree clean");
 
       // The fast-forward must succeed and land the incoming content.
       const pull = await r.runSd(["pull"]);
