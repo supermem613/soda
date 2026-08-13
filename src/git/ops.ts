@@ -21,7 +21,7 @@ import {
 } from "./plumbing.js";
 import { bootstrapConfigEntry } from "./configCache.js";
 import { mainGitDir } from "./head.js";
-import { readLoose, writeLoose } from "./objectdb.js";
+import { readLoose, readRef, writeLoose } from "./objectdb.js";
 import { buildCommit, type CommitIdentity } from "./objects.js";
 import { requireGitBackend } from "../platform/proc.js";
 
@@ -250,11 +250,46 @@ export function remoteBranchesContaining(sha: string, cwd: string): GitResult {
 }
 
 export function deleteRef(ref: string, cwd: string, expectedOld?: string): GitResult {
+  const viaFs = deleteRefViaFs(ref, cwd, expectedOld);
+  if (viaFs) {
+    return viaFs;
+  }
   const args = ["update-ref", "-d", ref];
   if (expectedOld) {
     args.push(expectedOld);
   }
   return git(args, { cwd });
+}
+
+/**
+ * Delete a loose ref with optional CAS on the prior tip. Packed-only refs and
+ * MemoryPal fall through to git.
+ */
+function deleteRefViaFs(ref: string, cwd: string, expectedOld?: string): GitResult | null {
+  if (requireGitBackend().hasRepo?.(cwd) === true) {
+    return null;
+  }
+  try {
+    const gitDir = mainGitDir(cwd);
+    const cur = readRef(gitDir, ref);
+    if (cur === null) {
+      // Match git update-ref -d: missing ref is an error when CAS expected,
+      // and also when deleting without expected (git exits nonzero).
+      return { status: 1, stdout: "", stderr: `error: cannot lock ref '${ref}': unable to resolve reference '${ref}'` };
+    }
+    if (expectedOld !== undefined && expectedOld.length > 0 && cur.toLowerCase() !== expectedOld.toLowerCase()) {
+      return {
+        status: 1,
+        stdout: "",
+        stderr: `fatal: cannot lock ref '${ref}': is at ${cur} but expected ${expectedOld}`,
+      };
+    }
+    const refPath = join(gitDir, ...ref.split("/"));
+    fs.rmSync(refPath, { force: true });
+    return { status: 0, stdout: "", stderr: "" };
+  } catch {
+    return null;
+  }
 }
 
 export function checkout(target: string, cwd: string): GitResult {

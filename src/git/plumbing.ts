@@ -1425,11 +1425,61 @@ export function blobSize(sha: string, cwd: string): number {
  */
 export function catFileFiltered(sha: string, repoRelPath: string, cwd: string): Buffer {
   assertRepoRelativePath(repoRelPath);
+  const viaFs = catFileFilteredViaFs(sha, repoRelPath, cwd);
+  if (viaFs !== null) {
+    return viaFs;
+  }
   const r = gitBuf(["cat-file", "--filters", `--path=${repoRelPath}`, sha], { cwd });
   if (r.status !== 0) {
     throw new Error(`git cat-file --filters failed for ${repoRelPath}@${sha}: ${r.stderr}`);
   }
   return r.stdout;
+}
+
+/**
+ * Smudge a loose blob for checkout form when only global autocrlf applies.
+ * Custom filters / attributes / packed-only graphs fall through to git.
+ * Gate is canInProcessAutocrlfClean only (checks no attribute files). Do not
+ * use worktreeBlobHashIsRaw here: that ignores attributes and would skip a
+ * custom smudge driver under autocrlf=false.
+ * repoRelPath is accepted for parity with git's --path= filter selection; the
+ * in-process path has no attribute drivers so the path only validates shape.
+ */
+function catFileFilteredViaFs(sha: string, repoRelPath: string, cwd: string): Buffer | null {
+  void repoRelPath;
+  if (requireGitBackend().hasRepo?.(cwd) === true) {
+    return null;
+  }
+  // Attribute files first, before any config probe: a custom filter driver under
+  // autocrlf=false must not pay a bootstrap config spawn on the way to git.
+  let gitDir: string;
+  try {
+    gitDir = mainGitDir(cwd);
+  } catch {
+    return null;
+  }
+  if (fs.existsSync(path.join(cwd, ".gitattributes"))) {
+    return null;
+  }
+  if (fs.existsSync(path.join(gitDir, "info", "attributes"))) {
+    return null;
+  }
+  if (!canInProcessAutocrlfClean(cwd)) {
+    return null;
+  }
+  const obj = readLoose(gitDir, sha.toLowerCase());
+  if (!obj || obj.type !== "blob") {
+    return null;
+  }
+  const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+  if (autocrlf === "true") {
+    return autocrlfSmudgeBytes(obj.body);
+  }
+  // input: smudge is identity (clean still normalizes CRLF on write).
+  if (autocrlf === "input") {
+    return obj.body;
+  }
+  return null;
 }
 
 /**

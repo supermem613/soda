@@ -4,7 +4,8 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult, structured } from "../domain/StructuredResult.js";
 import { runCommand, runGlobalCommand } from "../runtime.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
-import { revParse, isAncestor, revListCount, hashObjectForPathNoWrite, remoteRefTip } from "../git/plumbing.js";
+import { revParse, isAncestor, revListCount, hashObjectForPathNoWrite, lookupBlobAt, remoteRefTip } from "../git/plumbing.js";
+import { writeWorktreeFiltered } from "../git/materialize.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName, mainGitDir } from "../git/head.js";
 import { readStreams, currentStream, mutateStreams, recordTipHistory, reviewRef } from "../workspace/streams.js";
@@ -2268,14 +2269,20 @@ async function healStaleCleanIndexEntries(repoRoot: string, porcelain: string): 
   // sole fix is settling the stale real-index entry back to HEAD. The shared
   // refresh batches the whole set into one lock-taking write and retries under
   // contention, mirroring submit, so a briefly held index lock cannot leave a
-  // phantom behind. The per-path checkout then settles each worktree stat entry.
+  // phantom behind. Materialize checkout form in-process (smudge) so autocrlf
+  // worktrees match HEAD without a per-path `git checkout` spawn.
   const stalePaths = dirtyPorcelainPaths(repoRoot, porcelain).filter((rel) => pathEqualsHead(repoRoot, rel));
   if (stalePaths.length === 0) {
     return;
   }
   await refreshUserIndexFromCommit(repoRoot, "HEAD", stalePaths);
   for (const rel of stalePaths) {
-    pal.worktree.checkoutPath("HEAD", rel, repoRoot);
+    const blob = lookupBlobAt("HEAD", rel, repoRoot);
+    if (blob) {
+      writeWorktreeFiltered(repoRoot, rel, { blobSha: blob });
+    } else {
+      pal.worktree.checkoutPath("HEAD", rel, repoRoot);
+    }
   }
 }
 
