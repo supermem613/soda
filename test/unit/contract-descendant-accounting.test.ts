@@ -25,11 +25,8 @@ describe("descendant Git accounting", () => {
     const reportDir = await mkdtemp(path.join(tmpdir(), "soda-descendant-accounting-"));
     const reportPath = path.join(reportDir, "runner-report.json");
     const root = repositoryRoot();
-    // init-non-empty is the remaining contract-lane file with child-sd git while
-    // parent stays at 0 (vdiff workers no longer spawn git under the FS cuts).
-    const targetRel = "test/contracts/git/init-non-empty-dir-contract.test";
-    // Nest the same runner mode as the outer suite. A leftover compiled tree must
-    // not force precompiled when the public path is source+tsx.
+    // Probe owns one child-process git spawn without sd init or fixtures.
+    const targetRel = "test/unit/descendant-git-probe.test";
     const compiledRunner = path.join(root, "test-results", "compiled", "test", "run.mjs");
     const usePrecompiled = runningFromCompiledMirror() && existsSync(compiledRunner);
     const runnerArgs = usePrecompiled
@@ -69,16 +66,14 @@ describe("descendant Git accounting", () => {
       const targetContract = report.files?.find((entry) =>
         endsWithContract(entry.file, targetRel),
       );
-      assert.ok(targetContract, "nested contract report should include the init-non-empty contract");
+      assert.ok(targetContract, "nested runner report should include the descendant-git probe");
       const parentSpawns = Number(targetContract.gitSpawns);
       const descendantSpawns = Number(targetContract.descendantGitSpawns);
-      assert.equal(parentSpawns, 0, "init-non-empty fixture owns zero parent git spawns");
+      assert.equal(parentSpawns, 0, "probe owns zero parent git spawns");
       assert.ok(
         descendantSpawns > 0,
-        "init-non-empty should report descendant git spawns from child sd",
+        "probe should report descendant git spawns from the child process",
       );
-      // Parent counter is in-process instrumentation; descendant is the child
-      // git trace. They must stay separate ledgers (not double-count).
       assert.notEqual(
         parentSpawns,
         descendantSpawns,
