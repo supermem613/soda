@@ -8,6 +8,7 @@ import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./cas
 import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
 import { readIndexPathBlobs } from "./indexRead.js";
 import { buildTree } from "../merge/mergeCommits.js";
+import { writeFullIndexViaFs } from "./indexWrite.js";
 import { readLoose, writeLoose } from "./objectdb.js";
 import { hashBlob } from "./objects.js";
 
@@ -931,6 +932,43 @@ export function treeDroppingIndexEntry(repoRoot: string, fromRef: string, dropPa
  * update, which is not an error here, so its status is ignored.
  */
 export function resetIndexToRef(repoRoot: string, ref: string): void {
+  // Prefer full DIRC rewrite from the ref tree when objects are loose. Worktree
+  // stats fill the entries so a separate update-index --refresh is not needed.
+  // Use the loose-only walker so a packed graph does not pay an ls-tree spawn
+  // before falling through to read-tree.
+  const ls = lsTreeRecursiveZViaLoose(ref, repoRoot);
+  if (ls && ls.status === 0) {
+    const entries: Array<{ mode: number; oidHex: string; path: string }> = [];
+    let ok = true;
+    for (const rec of ls.stdout.split("\0")) {
+      if (!rec) {
+        continue;
+      }
+      const tab = rec.indexOf("\t");
+      if (tab < 0) {
+        ok = false;
+        break;
+      }
+      const meta = rec.slice(0, tab);
+      const rel = rec.slice(tab + 1);
+      const m = meta.match(/^(\d+) (\w+) ([0-9a-f]{40})$/i);
+      if (!m || !rel) {
+        ok = false;
+        break;
+      }
+      const kind = m[2]!;
+      if (kind !== "blob" && kind !== "commit") {
+        continue;
+      }
+      entries.push({ mode: Number.parseInt(m[1]!, 8), oidHex: m[3]!.toLowerCase(), path: rel });
+    }
+    if (ok) {
+      const written = writeFullIndexViaFs(repoRoot, entries);
+      if (written && written.status === 0) {
+        return;
+      }
+    }
+  }
   const rt = git(["read-tree", ref], { cwd: repoRoot });
   if (rt.status !== 0) {
     throw new Error(`git read-tree ${ref} (live index) failed: ${rt.stderr.trim()}`);

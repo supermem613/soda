@@ -20,6 +20,65 @@ import type { GitResult } from "./plumbing.js";
  * rehash; missing worktree files keep zeroed stats (delete path removes the
  * entry entirely).
  */
+/**
+ * Replace the live index with a full stage-0 entry set (read-tree shape).
+ * Used by resetIndexToRef so case-fold resolution need not spawn git.
+ * Returns null on MemoryPal / SHA-256 / lock / write failure.
+ */
+export function writeFullIndexViaFs(
+  repoRoot: string,
+  entriesIn: Array<{ mode: number; oidHex: string; path: string }>,
+): GitResult | null {
+  if (requireGitBackend().hasRepo?.(repoRoot) === true) {
+    return null;
+  }
+  let gitDir: string;
+  try {
+    gitDir = resolveGitDir(repoRoot);
+  } catch {
+    return null;
+  }
+  try {
+    const config = fs.readFileSync(path.join(gitDir, "config"), "utf8");
+    if (/objectformat\s*=\s*sha256/i.test(config)) {
+      return null;
+    }
+  } catch {
+    // Assume sha1.
+  }
+
+  const oidLen = 20;
+  const entries: IndexEntry[] = [];
+  for (const e of entriesIn) {
+    if (!e.path || e.path.includes("\0") || path.isAbsolute(e.path) || e.path.includes("\\")) {
+      return null;
+    }
+    const oid = Buffer.from(e.oidHex.toLowerCase(), "hex");
+    if (oid.length !== oidLen) {
+      return null;
+    }
+    const stats = statForIndex(path.join(repoRoot, e.path));
+    entries.push({
+      ctimeSec: stats.ctimeSec,
+      ctimeNsec: stats.ctimeNsec,
+      mtimeSec: stats.mtimeSec,
+      mtimeNsec: stats.mtimeNsec,
+      dev: stats.dev,
+      ino: stats.ino,
+      mode: e.mode >>> 0,
+      uid: stats.uid,
+      gid: stats.gid,
+      size: stats.size,
+      oid,
+      stage: 0,
+      path: e.path,
+      flagsExtra: 0,
+    });
+  }
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return commitIndexBytes(gitDir, entries, oidLen);
+}
+
 export function applyIndexInfoViaFs(repoRoot: string, indexInfo: string): GitResult | null {
   if (requireGitBackend().hasRepo?.(repoRoot) === true) {
     return null;
@@ -40,7 +99,6 @@ export function applyIndexInfoViaFs(repoRoot: string, indexInfo: string): GitRes
   }
 
   const indexPath = path.join(gitDir, "index");
-  const lockPath = `${indexPath}.lock`;
   let buf: Buffer;
   try {
     buf = fs.readFileSync(indexPath);
@@ -127,6 +185,12 @@ export function applyIndexInfoViaFs(repoRoot: string, indexInfo: string): GitRes
   }
 
   const ordered = [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return commitIndexBytes(gitDir, ordered, oidLen);
+}
+
+function commitIndexBytes(gitDir: string, ordered: IndexEntry[], oidLen: number): GitResult | null {
+  const indexPath = path.join(gitDir, "index");
+  const lockPath = `${indexPath}.lock`;
   // Emit DIRC v2 unless any entry needs extended flags (skip-worktree / intent).
   const needsV3 = ordered.some((e) => (e.flagsExtra & 0xffff) !== 0);
   const outVersion = needsV3 ? 3 : 2;
