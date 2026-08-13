@@ -6,7 +6,7 @@ import {
   runGitManifestContract,
   type GitManifestHandlersFactory,
 } from "./harness.js";
-import { materializePlainSeed } from "./plain-seed.js";
+import { commitRootWorktreeFileOntoHeadViaFs, materializePlainSeed } from "./plain-seed.js";
 import {
   validateContractManifest,
   type ContractManifest,
@@ -70,19 +70,15 @@ const largeBlobHandlers: GitManifestHandlersFactory = (ctx, commands) => {
       // seed
     },
     "catfile-large-stage-blob": () => {
-      const add = ctx.runCommand(["add", "big.bin"]);
-      commands.push(add);
-      assert.equal(add.status, 0, "catfile-batch-large-blob command add big.bin should exit 0");
+      // FS commit below owns stage+commit; keep the step so the manifest stays ordered.
+      void commands;
     },
     "catfile-large-commit-blob": () => {
-      const commit = ctx.runCommand(["commit", "-m", "large blob"]);
-      commands.push(commit);
-      assert.equal(commit.status, 0, "catfile-batch-large-blob command commit -m large blob should exit 0");
+      const sealed = commitRootWorktreeFileOntoHeadViaFs(ctx.repoRoot, "big.bin", "large blob");
+      head = sealed.tip;
     },
     "catfile-large-resolve-head": () => {
-      const result = ctx.runCommand(["rev-parse", "HEAD"]);
-      assert.equal(result.status, 0, "HEAD should resolve");
-      head = result.stdout.trim();
+      assert.ok(head, "HEAD tip must come from the FS commit step");
     },
     "catfile-large-read-batch": async () => {
       setMaxGitBuffer(SYNC_BUFFER_LIMIT_BYTES);

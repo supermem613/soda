@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readLoose, readRef, writeLoose } from "../../../src/git/objectdb.js";
+import { buildCommit, buildTree, hashBlob, type TreeEntry } from "../../../src/git/objects.js";
 
 const PLAIN_SEED_FIXTURE = path.resolve(process.cwd(), "test/fixtures/interlock-plain-seed");
 const PLAIN_SEED_DOT_GIT = path.join(PLAIN_SEED_FIXTURE, "dot-git");
@@ -290,6 +292,98 @@ export function materializePlainUpstream(upstreamDir: string, remoteUrl: string)
   fs.mkdirSync(upstreamDir, { recursive: true });
   materializePlainSeed(upstreamDir);
   writeOriginRemote(upstreamDir, remoteUrl);
+}
+
+/**
+ * Zero-git SETUP: commit one root-level worktree file onto the current HEAD.
+ * Parent tree must be flat (no subtrees). Rewrites the branch tip only.
+ * Skips the live index: contract product paths that use this helper read
+ * commit/tree objects, and writeFullIndexViaFs needs an installed git backend.
+ */
+export function commitRootWorktreeFileOntoHeadViaFs(
+  repoRoot: string,
+  relPath: string,
+  message: string,
+): { parent: string; tip: string; blob: string } {
+  if (!relPath || relPath.includes("/") || relPath.includes("\\") || relPath.includes("\0")) {
+    throw new Error(`commitRootWorktreeFileOntoHeadViaFs supports root paths only: ${relPath}`);
+  }
+  const gitDir = path.join(repoRoot, ".git");
+  const headRaw = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+  const headMatch = /^ref:\s*(.+)$/.exec(headRaw);
+  if (!headMatch) {
+    throw new Error(`expected symbolic HEAD, got: ${headRaw}`);
+  }
+  const branchRef = headMatch[1]!;
+  const parent = readRef(gitDir, branchRef);
+  if (!parent) {
+    throw new Error(`missing tip for ${branchRef}`);
+  }
+  const parentCommit = readLoose(gitDir, parent);
+  if (!parentCommit || parentCommit.type !== "commit") {
+    throw new Error(`parent commit ${parent} is not loose`);
+  }
+  const treeMatch = parentCommit.body.toString("utf8").match(/^tree ([0-9a-f]{40})/m);
+  if (!treeMatch) {
+    throw new Error(`parent commit ${parent} has no tree`);
+  }
+  const parentTree = readLoose(gitDir, treeMatch[1]!);
+  if (!parentTree || parentTree.type !== "tree") {
+    throw new Error(`parent tree ${treeMatch[1]} is not loose`);
+  }
+  const entries: TreeEntry[] = [];
+  let offset = 0;
+  const body = parentTree.body;
+  while (offset < body.length) {
+    const sp = body.indexOf(0x20, offset);
+    if (sp < 0) {
+      throw new Error("corrupt parent tree");
+    }
+    const mode = body.toString("utf8", offset, sp);
+    const nul = body.indexOf(0, sp + 1);
+    if (nul < 0 || nul + 21 > body.length) {
+      throw new Error("corrupt parent tree entry");
+    }
+    const name = body.toString("utf8", sp + 1, nul);
+    const oid = body.subarray(nul + 1, nul + 21).toString("hex");
+    offset = nul + 21;
+    if (mode === "40000" || mode === "040000") {
+      throw new Error(`commitRootWorktreeFileOntoHeadViaFs needs a flat parent tree; saw ${name}/`);
+    }
+    if (name !== relPath) {
+      entries.push({ mode, name, oid });
+    }
+  }
+  const bytes = fs.readFileSync(path.join(repoRoot, relPath));
+  // Direct loose write: hashObjectWrite needs a git backend and is for product paths.
+  const blob = hashBlob(bytes);
+  writeLoose(gitDir, blob, "blob", bytes);
+  entries.push({ mode: "100644", name: relPath, oid: blob });
+  const tree = buildTree(entries);
+  writeLoose(gitDir, tree.oid, "tree", tree.body);
+  let msg = message;
+  if (!msg.endsWith("\n")) {
+    msg += "\n";
+  }
+  // Match plain-seed identity; wall-clock when is fine for contract SETUP.
+  const when = Math.floor(Date.now() / 1000);
+  const identity = {
+    name: "Contract Card",
+    email: "contract@example.com",
+    when,
+    tz: "+0000",
+  };
+  const commit = buildCommit({
+    tree: tree.oid,
+    parents: [parent],
+    author: identity,
+    committer: identity,
+    message: msg,
+  });
+  writeLoose(gitDir, commit.oid, "commit", commit.body);
+  fs.mkdirSync(path.join(gitDir, path.dirname(branchRef)), { recursive: true });
+  fs.writeFileSync(path.join(gitDir, branchRef), `${commit.oid}\n`);
+  return { parent, tip: commit.oid, blob };
 }
 
 /**

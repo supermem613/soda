@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-08-13T01:51:02.154Z",
-  "laneSpawns": 104,
+  "laneSpawns": 96,
   "files": {
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
       "spawns": 5,
@@ -52,8 +52,8 @@
       "pin": "worktree form after revert; FS assert checkout bytes; residual product"
     },
     "test/contracts/git/merge-commits-large-blob-contract.test.ts": {
-      "spawns": 5,
-      "pin": "merge large blob; FS buildTree + hashObjectStdin"
+      "spawns": 0,
+      "pin": "merge large blob; FS SETUP commit + loose tree BOUNDARY"
     },
     "test/contracts/git/hooks-path-resolution.test.ts": {
       "spawns": 6,
@@ -88,8 +88,8 @@
       "pin": "PAL phantom-status card against real autocrlf status split"
     },
     "test/contracts/git/catfile-batch-large-blob-contract.test.ts": {
-      "spawns": 3,
-      "pin": "real cat-file --batch stream beyond sync maxBuffer"
+      "spawns": 0,
+      "pin": "cat-file batch large blob; FS SETUP commit; product loose path"
     },
     "test/contracts/git/interlock-hook-path-contract.test.ts": {
       "spawns": 3,

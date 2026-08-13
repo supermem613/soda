@@ -6,14 +6,51 @@ import {
   runGitManifestContract,
   type GitManifestHandlersFactory,
 } from "./harness.js";
-import { materializePlainSeed } from "./plain-seed.js";
+import { commitRootWorktreeFileOntoHeadViaFs, materializePlainSeed } from "./plain-seed.js";
 import {
   validateContractManifest,
   type ContractManifest,
   type ContractManifestContract,
 } from "../dsl/manifest.js";
+import { readLoose } from "../../../src/git/objectdb.js";
 import { setMaxGitBuffer } from "../../../src/platform/proc.js";
 import { mergeCommits } from "../../../src/merge/mergeCommits.js";
+
+/** Name-only recursive walk of a loose tree (BOUNDARY assert; no git spawn). */
+function listTreeNamesViaLoose(gitDir: string, treeOid: string, prefix = ""): string[] | null {
+  const tree = readLoose(gitDir, treeOid.toLowerCase());
+  if (!tree || tree.type !== "tree") {
+    return null;
+  }
+  const names: string[] = [];
+  let offset = 0;
+  const body = tree.body;
+  while (offset < body.length) {
+    const sp = body.indexOf(0x20, offset);
+    if (sp < 0) {
+      return null;
+    }
+    const mode = body.toString("utf8", offset, sp);
+    const nul = body.indexOf(0, sp + 1);
+    if (nul < 0 || nul + 21 > body.length) {
+      return null;
+    }
+    const name = body.toString("utf8", sp + 1, nul);
+    const oid = body.subarray(nul + 1, nul + 21).toString("hex");
+    offset = nul + 21;
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (mode === "40000" || mode === "040000") {
+      const nested = listTreeNamesViaLoose(gitDir, oid, rel);
+      if (!nested) {
+        return null;
+      }
+      names.push(...nested);
+    } else {
+      names.push(rel);
+    }
+  }
+  return names;
+}
 
 // mergeCommits prefetches every blob the merge needs across base, ours, and
 // theirs through one `git cat-file --batch`, so its stdout is the concatenation
@@ -76,7 +113,7 @@ const largeBlobMergeHandlers: GitManifestHandlersFactory = (ctx, _commands) => {
       // plain seed
     },
     "largeblob-base-head": () => {
-      base = ctx.runCommand(["rev-parse", "HEAD"]).stdout.trim();
+      base = fs.readFileSync(path.join(ctx.repoRoot, ".git", "refs", "heads", "main"), "utf8").trim();
     },
     "largeblob-size-facet": () => {
       buf = Buffer.alloc(OVER_SYNC_BUFFER_BYTES, 0x61);
@@ -87,13 +124,15 @@ const largeBlobMergeHandlers: GitManifestHandlersFactory = (ctx, _commands) => {
       fs.writeFileSync(path.join(ctx.repoRoot, "big.bin"), buf);
     },
     "largeblob-git-add-blob": () => {
-      assert.equal(ctx.runCommand(["add", "big.bin"]).status, 0);
+      // FS commit below owns stage+commit.
     },
     "largeblob-git-commit-blob": () => {
-      assert.equal(ctx.runCommand(["commit", "-m", "large blob"]).status, 0);
+      const sealed = commitRootWorktreeFileOntoHeadViaFs(ctx.repoRoot, "big.bin", "large blob");
+      assert.equal(sealed.parent, base);
+      ours = sealed.tip;
     },
     "largeblob-ours-head": () => {
-      ours = ctx.runCommand(["rev-parse", "HEAD"]).stdout.trim();
+      assert.ok(ours, "ours tip must come from the FS commit step");
     },
     "largeblob-configure-sync-buffer": () => {
       setMaxGitBuffer(SYNC_BUFFER_LIMIT_BYTES);
@@ -110,7 +149,9 @@ const largeBlobMergeHandlers: GitManifestHandlersFactory = (ctx, _commands) => {
       assert.equal(result.conflicts.length, 0, "an ours-only add is not a conflict");
     },
     "largeblob-merged-tree": () => {
-      merged = ctx.runCommand(["ls-tree", "-r", "--name-only", result.tree]).stdout.split("\n");
+      const names = listTreeNamesViaLoose(path.join(ctx.repoRoot, ".git"), result.tree);
+      assert.ok(names, "merged tree must be loose for zero-git BOUNDARY assert");
+      merged = names!;
     },
     "largeblob-survives-merge": () => {
       assert.ok(merged.includes("big.bin"), "the large ours-only blob should survive into the merged tree");
