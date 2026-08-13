@@ -21,15 +21,15 @@ import { TestRepo } from "./harness.js";
  * main. Leaves the worktree on feature-b. Returns the two stream tips.
  */
 async function divergentStreams(r: TestRepo): Promise<{ tipA: string; tipB: string }> {
-  await r.runSd(["stream", "feature-a"]);
+  await r.runSd(["stream", "create", "feature-a"]);
   await r.open("edit", ["conf.txt"], { content: "AAA\n" });
   assert.equal((await r.runSd(["submit", "-d", "a edit"])).status, 0);
   const tipA = r.runGit(["rev-parse", "refs/sd/streams/feature-a"]).stdout.trim();
 
   // Back to the common base, then fork the second stream and diverge on the
   // same line.
-  await r.runSd(["stream", "default"]);
-  await r.runSd(["stream", "feature-b"]);
+  await r.runSd(["stream", "switch", "default"]);
+  await r.runSd(["stream", "create", "feature-b"]);
   await r.open("edit", ["conf.txt"], { content: "BBB\n" });
   assert.equal((await r.runSd(["submit", "-d", "b edit"])).status, 0);
   const tipB = r.runGit(["rev-parse", "refs/sd/streams/feature-b"]).stdout.trim();
@@ -117,13 +117,13 @@ describe("#1 sd merge <stream> — local stream merge", () => {
     });
     try {
       // feature-a changes conf.txt; feature-b changes a DISJOINT file.
-      await r.runSd(["stream", "feature-a"]);
+      await r.runSd(["stream", "create", "feature-a"]);
       await r.open("edit", ["conf.txt"], { content: "AAA\n" });
       assert.equal((await r.runSd(["submit", "-d", "a edit"])).status, 0);
       const tipA = r.runGit(["rev-parse", "refs/sd/streams/feature-a"]).stdout.trim();
 
-      await r.runSd(["stream", "default"]);
-      await r.runSd(["stream", "feature-b"]);
+      await r.runSd(["stream", "switch", "default"]);
+      await r.runSd(["stream", "create", "feature-b"]);
       await r.open("edit", ["other.txt"], { content: "BBB\n" });
       assert.equal((await r.runSd(["submit", "-d", "b edit"])).status, 0);
       const tipB = r.runGit(["rev-parse", "refs/sd/streams/feature-b"]).stdout.trim();
@@ -162,17 +162,17 @@ describe("#1 sd merge <stream> — local stream merge", () => {
       assert.equal((await r.runSdRaw(["merge", "feature-a"])).status, 0, "the merge is recorded");
 
       // Switching away from the merge's stream is fenced until it is finalized.
-      const toDefault = await r.runSdRaw(["stream", "default"]);
+      const toDefault = await r.runSdRaw(["stream", "switch", "default"]);
       assert.notEqual(toDefault.status, 0, "cannot switch to default mid-merge");
       assert.match(JSON.parse(toDefault.stdout).error, /merge|finalize|progress/i, "switch explains the merge gate");
 
-      const toOther = await r.runSdRaw(["stream", "feature-a"]);
+      const toOther = await r.runSdRaw(["stream", "create", "feature-a"]);
       assert.notEqual(toOther.status, 0, "cannot switch to another stream mid-merge");
 
       // After resolving and finalizing, switching works again.
       assert.equal((await r.runSdRaw(["resolve", "conf.txt", "-a", "feature-a"])).status, 0);
       assert.equal((await r.runSdRaw(["submit", "-d", "merge"])).status, 0);
-      assert.equal((await r.runSdRaw(["stream", "default"])).status, 0, "switching is allowed once the merge is finalized");
+      assert.equal((await r.runSdRaw(["stream", "switch", "default"])).status, 0, "switching is allowed once the merge is finalized");
     } finally {
       r.destroy();
     }
@@ -184,11 +184,11 @@ describe("#1 sd merge <stream> — local stream merge", () => {
     });
     try {
       // Clean disjoint merge: feature-a touches conf.txt, feature-b touches other.txt.
-      await r.runSd(["stream", "feature-a"]);
+      await r.runSd(["stream", "create", "feature-a"]);
       await r.open("edit", ["conf.txt"], { content: "AAA\n" });
       assert.equal((await r.runSd(["submit", "-d", "a edit"])).status, 0);
-      await r.runSd(["stream", "default"]);
-      await r.runSd(["stream", "feature-b"]);
+      await r.runSd(["stream", "switch", "default"]);
+      await r.runSd(["stream", "create", "feature-b"]);
       await r.open("edit", ["other.txt"], { content: "BBB\n" });
       assert.equal((await r.runSd(["submit", "-d", "b edit"])).status, 0);
 

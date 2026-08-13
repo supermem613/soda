@@ -29,14 +29,14 @@ describe("#per-chunk sd resolve -c", () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "L1\nAAA\nL2\nBBB\nL3\n", "c2"]] });
     try {
       // feature-a changes both middle lines one way.
-      await r.runSd(["stream", "feature-a"]);
+      await r.runSd(["stream", "create", "feature-a"]);
       await r.open("edit", ["conf.txt"], { content: "L1\nA-a\nL2\nB-a\nL3\n" });
       assert.equal((await r.runSd(["submit", "-d", "a edit"])).status, 0);
       const tipA = r.runGit(["rev-parse", "refs/sd/streams/feature-a"]).stdout.trim();
 
       // feature-b changes both middle lines the other way.
-      await r.runSd(["stream", "default"]);
-      await r.runSd(["stream", "feature-b"]);
+      await r.runSd(["stream", "switch", "default"]);
+      await r.runSd(["stream", "create", "feature-b"]);
       await r.open("edit", ["conf.txt"], { content: "L1\nA-b\nL2\nB-b\nL3\n" });
       assert.equal((await r.runSd(["submit", "-d", "b edit"])).status, 0);
       const tipB = r.runGit(["rev-parse", "refs/sd/streams/feature-b"]).stdout.trim();

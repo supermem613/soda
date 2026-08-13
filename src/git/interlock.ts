@@ -2,7 +2,13 @@ import path from "node:path";
 
 import { fs } from "../platform/hostFs.js";
 import { runGitRaw } from "../platform/proc.js";
-import { localConfigValue, noteLocalConfigWrite, noteLocalConfigUnset } from "./configCache.js";
+import {
+  localConfigValue,
+  noteLocalConfigWrite,
+  noteLocalConfigUnset,
+  unsetLocalConfigValue,
+  writeLocalConfigValue,
+} from "./configCache.js";
 import { buildGitInterlockProvenanceRecord, compareAndSwapGitInterlockProvenance, readGitInterlockProvenance, recordGitInterlockProvenance } from "./interlockMeta.js";
 import { ensureDir, gitInterlockHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
 
@@ -280,20 +286,24 @@ export function uninstallGitInterlock(repoRoot: string): GitInterlockUninstallRe
       }),
     );
     if (provenance && currentConfigMatchesObservedGeneration) {
-      const restoreResult = runGitRaw(["config", "core.hooksPath", provenance.priorHooksPath], { cwd: resolvedRepoRoot });
-      if (restoreResult.status !== 0) {
-        throw new Error(`could not restore core.hooksPath to ${provenance.priorHooksPath} for ${resolvedRepoRoot}: ${restoreResult.stderr.trim() || restoreResult.stdout.toString("utf8").trim()}`);
+      if (!writeLocalConfigValue(resolvedRepoRoot, "core.hooksPath", provenance.priorHooksPath)) {
+        const restoreResult = runGitRaw(["config", "core.hooksPath", provenance.priorHooksPath], { cwd: resolvedRepoRoot });
+        if (restoreResult.status !== 0) {
+          throw new Error(`could not restore core.hooksPath to ${provenance.priorHooksPath} for ${resolvedRepoRoot}: ${restoreResult.stderr.trim() || restoreResult.stdout.toString("utf8").trim()}`);
+        }
+        noteLocalConfigWrite(resolvedRepoRoot, "core.hooksPath", provenance.priorHooksPath);
       }
-      noteLocalConfigWrite(resolvedRepoRoot, "core.hooksPath", provenance.priorHooksPath);
       items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "removed", reason: `restored prior hooks path ${provenance.priorHooksPath}` });
     } else if (provenance) {
       items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "retained", reason: "core.hooksPath diverged from the managed hooks generation recorded during integration" });
     } else {
-      const result = runGitRaw(["config", "--unset-all", "core.hooksPath"], { cwd: resolvedRepoRoot });
-      if (result.status !== 0 && result.status !== 5) {
-        throw new Error(`could not remove core.hooksPath for ${resolvedRepoRoot}: ${result.stderr.trim() || result.stdout.toString("utf8").trim()}`);
+      if (!unsetLocalConfigValue(resolvedRepoRoot, "core.hooksPath")) {
+        const result = runGitRaw(["config", "--unset-all", "core.hooksPath"], { cwd: resolvedRepoRoot });
+        if (result.status !== 0 && result.status !== 5) {
+          throw new Error(`could not remove core.hooksPath for ${resolvedRepoRoot}: ${result.stderr.trim() || result.stdout.toString("utf8").trim()}`);
+        }
+        noteLocalConfigUnset(resolvedRepoRoot, "core.hooksPath");
       }
-      noteLocalConfigUnset(resolvedRepoRoot, "core.hooksPath");
       items.push({ kind: "core.hooksPath", path: configuredHooksPath, status: "removed", reason: "removed managed hooks path" });
     }
   } else if (configuredHooksPath) {
@@ -373,8 +383,10 @@ export function installGitInterlock(repoRoot: string, options?: GitInterlockInst
         currentConfig: managedValue,
       });
     }
-    runGitRaw(["config", "core.hooksPath", managedValue], { cwd: resolvedRepoRoot });
-    noteLocalConfigWrite(resolvedRepoRoot, "core.hooksPath", managedValue);
+    if (!writeLocalConfigValue(resolvedRepoRoot, "core.hooksPath", managedValue)) {
+      runGitRaw(["config", "core.hooksPath", managedValue], { cwd: resolvedRepoRoot });
+      noteLocalConfigWrite(resolvedRepoRoot, "core.hooksPath", managedValue);
+    }
     effectiveHooksPath = managedValue;
   }
 

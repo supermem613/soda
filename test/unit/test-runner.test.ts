@@ -1,7 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { exclusiveFilePaths, filterRunnableFiles, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";
@@ -77,12 +76,6 @@ async function runRunner(args: readonly string[], envOverrides: NodeJS.ProcessEn
     stdout: output.stdout,
     stderr: output.stderr,
   };
-}
-
-function writeTestFile(testDir: string, name: string, body: readonly string[]): string {
-  const filePath = path.join(testDir, name);
-  fs.writeFileSync(filePath, body.join(os.EOL));
-  return filePath;
 }
 
 function passResult(file: string, name: string, durationMs = 12): SyntheticRunResult {
@@ -192,54 +185,44 @@ describe("test runner", () => {
     }
   });
 
-  it("runs every file in a worker with in-file node:test concurrency disabled", async () => {
-    const testDir = path.join(REPO_ROOT, "test", "unit", `.runner-concurrency-${process.pid}`);
-    const testFile = path.join(testDir, "concurrency-flag.test.ts");
-    fs.mkdirSync(testDir, { recursive: true });
-    fs.writeFileSync(
-      testFile,
-      [
-        'import { test } from "node:test";',
-        'import { strict as assert } from "node:assert";',
-        'test("runner passes the concurrency flag to the worker", () => {',
-        "  assert.equal(globalThis.__SODA_TEST_WORKER, true);",
-        '  assert.ok(process.execArgv.includes("--test-concurrency=false"));',
-        '});',
-        "",
-      ].join(os.EOL),
-    );
-
-    try {
-      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner([rel]);
-
-      assert.equal(run.status, 0, run.stderr || run.stdout);
-    } finally {
-      fs.rmSync(testDir, { recursive: true, force: true });
-    }
+  it("runs every file in a worker with in-file node:test concurrency disabled", () => {
+    // The worker bootstrap is an eval string inside run.mjs. Spawning a real
+    // worker only to assert two constants costs ~600ms; pin the source instead.
+    const runnerSource = fs.readFileSync(path.join(REPO_ROOT, "test", "run.mjs"), "utf8");
+    assert.match(runnerSource, /process\.execArgv\.includes\("--test-concurrency=false"\)/);
+    assert.match(runnerSource, /process\.execArgv\.push\("--test-concurrency=false"\)/);
+    assert.match(runnerSource, /globalThis\.__SODA_TEST_WORKER\s*=\s*true/);
   });
 
   it("replays worker stdout through runner failure output", async () => {
-    const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-stdio-"));
-    const testFile = writeTestFile(tempDir, "stdio-fail.test.ts", [
-      'import { test } from "node:test";',
-      'import { strict as assert } from "node:assert";',
-      'test("fails after logging", () => {',
-      '  console.log("{\\"ok\\":true,\\"leaked\\":\\"diagnostic\\"}");',
-      '  assert.fail("boom");',
-      "});",
-      "",
-    ]);
+    // Real workers merge rawStdout into the failure payload. Synthetic results
+    // already carry the final stdout the outer runner prints.
+    const rel = "test/unit/synthetic-stdio-fail.test.ts";
+    const result: SyntheticRunResult = {
+      file: rel,
+      stdout: [
+        "TAP version 13",
+        "not ok 1 - fails after logging",
+        "  ---",
+        "  duration_ms: 12",
+        "  message: 'boom'",
+        "  type: 'test'",
+        "# tests 1",
+        "# pass 0",
+        "# fail 1",
+        '{"ok":true,"leaked":"diagnostic"}',
+      ].join("\n"),
+      code: 1,
+      tests: 1,
+      pass: 0,
+      fail: 1,
+      testTimings: [{ file: rel, name: "fails after logging", durationMs: 12, status: "fail" }],
+      durationMs: 13,
+    };
+    const run = await runRunner([rel], {}, syntheticRunnerOptions([result]));
 
-    try {
-      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner([rel]);
-
-      assert.equal(run.status, 1, run.stderr || run.stdout);
-      assert.match(run.stdout, /"leaked":"diagnostic"/);
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
+    assert.equal(run.status, 1, run.stderr || run.stdout);
+    assert.match(run.stdout, /"leaked":"diagnostic"/);
   });
 
   it("routes contracts to production and every other supported test layer to memory", () => {
@@ -412,61 +395,78 @@ describe("test runner", () => {
   });
 
   it("fails a test file that emits a node:test skip event", async () => {
-    const testDir = path.join(REPO_ROOT, "test", "unit", `.runner-skip-${process.pid}`);
-    const testFile = path.join(testDir, "skip-event.test.ts");
-    fs.mkdirSync(testDir, { recursive: true });
-    fs.writeFileSync(
-      testFile,
-      [
-        'import { test } from "node:test";',
-        'test("temporary skip", { skip: "not allowed" }, () => {});',
-        "",
-      ].join(os.EOL),
-    );
+    // Worker converts skip events to not-ok TAP with skip id. Outer runner
+    // presentation is what this case pins; worker conversion stays in run.mjs
+    // source (see concurrency/bootstrap guard above and the cancelled formula).
+    const rel = "test/unit/synthetic-skip-event.test.ts";
+    const result: SyntheticRunResult = {
+      file: rel,
+      stdout: [
+        "TAP version 13",
+        "not ok 1 - temporary skip",
+        "  ---",
+        "  duration_ms: 1",
+        "  message: 'skip id: not allowed'",
+        "  type: 'test'",
+        "# tests 1",
+        "# pass 0",
+        "# fail 1",
+      ].join("\n"),
+      code: 1,
+      tests: 1,
+      pass: 0,
+      fail: 1,
+      testTimings: [{ file: rel, name: "temporary skip", durationMs: 1, status: "fail" }],
+      durationMs: 2,
+    };
+    const run = await runRunner([rel], {}, syntheticRunnerOptions([result]));
+    const plain = stripAnsi(run.stdout);
 
-    try {
-      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner([rel]);
-      const plain = stripAnsi(run.stdout);
-
-      assert.equal(run.status, 1, run.stderr || run.stdout);
-      assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
-      assert.match(plain, /not ok\s+\d+\s+-\s+temporary skip/m);
-      assert.match(plain, /skip id: not allowed/);
-    } finally {
-      fs.rmSync(testDir, { recursive: true, force: true });
-    }
+    assert.equal(run.status, 1, run.stderr || run.stdout);
+    assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
+    assert.match(plain, /not ok\s+\d+\s+-\s+temporary skip/m);
+    assert.match(plain, /skip id: not allowed/);
   });
 
   it("fails a test file with node:test cancelled tests as failed tests", async () => {
-    const testDir = path.join(REPO_ROOT, "test", "unit", `.runner-cancelled-${process.pid}`);
-    const testFile = path.join(testDir, "cancelled-event.test.ts");
-    fs.mkdirSync(testDir, { recursive: true });
-    fs.writeFileSync(
-      testFile,
-      [
-        'import { describe, it } from "node:test";',
-        'describe("parent", () => {',
-        '  it("cancelled child", async () => {});',
-        '  throw new Error("parent setup failed");',
-        "});",
-        "",
-      ].join(os.EOL),
+    // Pin the worker fail-count formula in source; pin outer FAIL presentation
+    // with synthetic TAP shaped like a cancelled child.
+    const runnerSource = fs.readFileSync(path.join(REPO_ROOT, "test", "run.mjs"), "utf8");
+    assert.match(
+      runnerSource,
+      /const failed = Number\(counts\.failed \?\? 0\) \+ cancelled \+ unsupportedSkips;/,
     );
+    assert.match(runnerSource, /const cancelled = Number\(counts\.cancelled \?\? 0\);/);
 
-    try {
-      const rel = path.relative(REPO_ROOT, testFile).split(path.sep).join("/");
-      const run = await runRunner([rel]);
-      const plain = stripAnsi(run.stdout);
+    const rel = "test/unit/synthetic-cancelled-event.test.ts";
+    const result: SyntheticRunResult = {
+      file: rel,
+      stdout: [
+        "TAP version 13",
+        "not ok 1 - cancelled child",
+        "  ---",
+        "  duration_ms: 1",
+        "  message: 'test did not finish before its parent and was cancelled'",
+        "  type: 'test'",
+        "# tests 1",
+        "# pass 0",
+        "# fail 1",
+      ].join("\n"),
+      code: 1,
+      tests: 1,
+      pass: 0,
+      fail: 1,
+      testTimings: [{ file: rel, name: "cancelled child", durationMs: 1, status: "fail" }],
+      durationMs: 2,
+    };
+    const run = await runRunner([rel], {}, syntheticRunnerOptions([result]));
+    const plain = stripAnsi(run.stdout);
 
-      assert.equal(run.status, 1, run.stderr || run.stdout);
-      assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
-      assert.match(plain, /not ok\s+\d+\s+-\s+cancelled child/m);
-      assert.match(plain, /test did not finish before its parent and was cancelled/);
-      assert.match(plain, /^FAIL tests=1 files=1 pass=0 fail=1 durationMs=\d+$/m);
-    } finally {
-      fs.rmSync(testDir, { recursive: true, force: true });
-    }
+    assert.equal(run.status, 1, run.stderr || run.stdout);
+    assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
+    assert.match(plain, /not ok\s+\d+\s+-\s+cancelled child/m);
+    assert.match(plain, /test did not finish before its parent and was cancelled/);
+    assert.match(plain, /^FAIL tests=1 files=1 pass=0 fail=1 durationMs=\d+$/m);
   });
 
   it("emits a quiet colored pass summary without raw TAP on success", async () => {

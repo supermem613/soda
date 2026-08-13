@@ -4,7 +4,6 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { writeLocalAutocrlf } from "../git/plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
 // Real-git contract for one whole-file pack facet. The chunk-scoped lifecycle
@@ -16,15 +15,10 @@ describe("pack facets survive a round trip under autocrlf", () => {
   it("delivers a whole-file pack in the recipient's CRLF checkout form", async () => {
     const scratchRoot = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-pack-form-")));
     const packPath = path.join(scratchRoot, "whole.dpk");
-    const author = new RealSdRepo({ seed: "plain" });
-    const recipient = new RealSdRepo({ seed: "plain" });
-    writeLocalAutocrlf(author.cwd, "true");
-    writeLocalAutocrlf(recipient.cwd, "true");
+    // Zero-git SETUP: shared f.txt tip already under autocrlf with CRLF worktree.
+    const author = new RealSdRepo({ seed: "ftxt-autocrlf" });
+    const recipient = new RealSdRepo({ seed: "ftxt-autocrlf" });
     try {
-      const seed = "1\r\n2\r\n3\r\n";
-      author.commit("f.txt", seed, "seed");
-      recipient.commit("f.txt", seed, "seed");
-
       author.writeFile("f.txt", "1\r\nEDITED\r\n3\r\n");
       const packed = await author.runSd(["pack", "default", "-o", packPath]);
       assert.equal(packed.status, 0, `setup: sd pack default: ${packed.stderr || packed.stdout}`);

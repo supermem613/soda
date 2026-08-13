@@ -34,7 +34,7 @@ describe("history", () => {
   it("combines smartlog streams and a bounded submitted tail in one payload", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "1\n" });
       await r.runSd(["submit", "-d", "first"]);
       await r.open("edit", ["a.txt"], { content: "2\n" });

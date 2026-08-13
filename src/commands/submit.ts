@@ -102,7 +102,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   if (!head.ref && !onStream) {
     throw new SodaError({
       sdMessage: "soda: cannot submit on detached HEAD.",
-      hint: "Check out a branch with 'git switch <branch>' first, or 'sd stream <name>'.",
+      hint: "Check out a branch with 'git switch <branch>' first, or 'sd stream switch <name>'.",
     });
   }
   const targetRef = onStream ? `refs/sd/streams/${stream}` : head.ref!;
@@ -737,45 +737,57 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     // paths that conflicted. Seeding from the recorded tree rather than rebuilding
     // from the worktree means a crash between the transaction write and the
     // worktree flush, or a mode-only change, can never finalize the wrong content.
+    //
+    // Clean finish/pull (no remaining conflict paths): partialTree is already the
+    // final tree OID from mergeCommits/buildTree. Re-staging it through a scratch
+    // index (read-tree + write-tree) is a pure identity transform and costs two
+    // git spawns on every clean merge — skip it.
     ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
-    const idxPath = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
-    if (fs.existsSync(idxPath)) {
-      fs.rmSync(idxPath, { force: true });
-    }
-    const env = { ...process.env, GIT_INDEX_FILE: idxPath };
-    const rt = pal.index.readTree(t.partialTree, { cwd: ctx.repoRoot, env });
-    if (rt.status !== 0) {
-      throw new Error(`read-tree failed: ${rt.stderr}`);
-    }
-
-    const mergedPaths: string[] = [];
-    for (const rel of t.conflictPaths.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)) {
-      const abs = path.join(ctx.repoRoot, rel);
-      mergedPaths.push(rel);
-      if (!fs.existsSync(abs)) {
-        const r = pal.index.updateIndexForceRemovePathspec(rel, { cwd: ctx.repoRoot, env });
-        if (r.status !== 0) {
-          throw new Error(`update-index --force-remove ${rel}: ${r.stderr}`);
-        }
-        continue;
-      }
-      assertNotSymlink(abs, rel);
-      const blob = hashObjectForPath(fs.readFileSync(abs), ctx.repoRoot, rel);
-      const mode = currentFileMode(abs);
-      const r = pal.index.updateIndexCacheinfo(mode, blob, rel, { cwd: ctx.repoRoot, env });
-      if (r.status !== 0) {
-        throw new Error(`update-index --add ${rel}: ${r.stderr}`);
-      }
-    }
+    const conflictPaths = t.conflictPaths.filter(
+      (entry): entry is string => typeof entry === "string" && entry.length > 0,
+    );
     // The full set of paths the merge touched, for pending cleanup and the user
     // index refresh below.
     const union = unionChangedPaths(ctx.repoRoot, t.base, t.currentCommit, t.incomingCommit);
 
-    const wt = pal.index.writeTree({ cwd: ctx.repoRoot, env });
-    if (wt.status !== 0) {
-      throw new Error(`write-tree: ${wt.stderr}`);
+    let tree: string;
+    if (conflictPaths.length === 0) {
+      tree = t.partialTree;
+    } else {
+      const idxPath = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
+      if (fs.existsSync(idxPath)) {
+        fs.rmSync(idxPath, { force: true });
+      }
+      const env = { ...process.env, GIT_INDEX_FILE: idxPath };
+      const rt = pal.index.readTree(t.partialTree, { cwd: ctx.repoRoot, env });
+      if (rt.status !== 0) {
+        throw new Error(`read-tree failed: ${rt.stderr}`);
+      }
+
+      for (const rel of conflictPaths) {
+        const abs = path.join(ctx.repoRoot, rel);
+        if (!fs.existsSync(abs)) {
+          const r = pal.index.updateIndexForceRemovePathspec(rel, { cwd: ctx.repoRoot, env });
+          if (r.status !== 0) {
+            throw new Error(`update-index --force-remove ${rel}: ${r.stderr}`);
+          }
+          continue;
+        }
+        assertNotSymlink(abs, rel);
+        const blob = hashObjectForPath(fs.readFileSync(abs), ctx.repoRoot, rel);
+        const mode = currentFileMode(abs);
+        const r = pal.index.updateIndexCacheinfo(mode, blob, rel, { cwd: ctx.repoRoot, env });
+        if (r.status !== 0) {
+          throw new Error(`update-index --add ${rel}: ${r.stderr}`);
+        }
+      }
+
+      const wt = pal.index.writeTree({ cwd: ctx.repoRoot, env });
+      if (wt.status !== 0) {
+        throw new Error(`write-tree: ${wt.stderr}`);
+      }
+      tree = wt.stdout.trim();
     }
-    const tree = wt.stdout.trim();
 
     const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
     assertDefaultSubmitDescription(cmdOpts, DEFAULT_CL);

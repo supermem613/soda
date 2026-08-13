@@ -30,7 +30,7 @@ describe("history / smartlog", () => {
   it("reports each stream's commits ahead of its base, marking the current one", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "1\n" });
       assert.equal((await r.runSd(["submit", "-d", "s1"])).status, 0);
       await r.open("edit", ["a.txt"], { content: "2\n" });
@@ -53,7 +53,7 @@ describe("history / smartlog", () => {
   it("lists each stream's unpushed commits, newest first", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "1\n" });
       await r.runSd(["submit", "-d", "first step"]);
       await r.open("edit", ["a.txt"], { content: "2\n" });

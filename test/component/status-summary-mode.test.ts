@@ -8,7 +8,7 @@ describe("status summary mode", () => {
     try {
       r.writeFile("base.txt", "base edited\n");
       r.writeFile("notes.txt", "draft\n");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
 
       const full = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: {

@@ -34,7 +34,7 @@ async function makeDivergence(r: TestRepo, tmp: string): Promise<void> {
   assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0);
   assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
-  await r.runSd(["stream", "feature-x"]);
+  await r.runSd(["stream", "create", "feature-x"]);
   assert.equal((await r.runSd(["push", "shared"])).status, 0);
 
   await r.open("edit", ["conf.txt"], { content: "STREAM\n" });

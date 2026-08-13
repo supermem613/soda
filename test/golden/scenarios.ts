@@ -26,15 +26,15 @@ export interface ScenarioResult {
  * the goldened `conflicts` / `resolve` output matches a known-good setup.
  */
 async function makeConflict(r: TestRepo): Promise<void> {
-  await r.runSd(["stream", "feature-x"]);
+  await r.runSd(["stream", "create", "feature-x"]);
   await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
   await r.runSd(["submit", "-d", "stream edit"]);
 
-  await r.runSd(["stream", "default"]);
+  await r.runSd(["stream", "switch", "default"]);
   await r.open("edit", ["conf.txt"], { content: "BASE-CHANGED\n" });
   await r.runSd(["submit", "-d", "main edit"]);
 
-  await r.runSd(["stream", "feature-x"]);
+  await r.runSd(["stream", "switch", "feature-x"]);
   fs.writeFileSync(path.join(r.cwd, "conf.txt"), "PENDING\n");
   await r.runSd(["pull"]);
 }
@@ -45,12 +45,12 @@ async function makeConflict(r: TestRepo): Promise<void> {
  * test/component/merge-stream.test.ts.
  */
 async function divergentStreams(r: TestRepo): Promise<void> {
-  await r.runSd(["stream", "feature-a"]);
+  await r.runSd(["stream", "create", "feature-a"]);
   await r.open("edit", ["conf.txt"], { content: "AAA\n" });
   await r.runSd(["submit", "-d", "a edit"]);
 
-  await r.runSd(["stream", "default"]);
-  await r.runSd(["stream", "feature-b"]);
+  await r.runSd(["stream", "switch", "default"]);
+  await r.runSd(["stream", "create", "feature-b"]);
   await r.open("edit", ["conf.txt"], { content: "BBB\n" });
   await r.runSd(["submit", "-d", "b edit"]);
 }
@@ -267,7 +267,7 @@ export const scenarios: GoldenScenario[] = [
     description: "sd stream lists streams with one extra named stream",
     run: async () => {
       const repo = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      await repo.runSd(["stream", "feature-x"]);
+      await repo.runSd(["stream", "create", "feature-x"]);
       return { repo, result: await repo.runSd(["stream"]) };
     },
   },

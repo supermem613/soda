@@ -11,6 +11,57 @@ const CASE_COLLISION_SEED_FIXTURE = path.resolve(
   process.cwd(),
   "test/fixtures/case-collision-seed",
 );
+const FTXT_AUTOCRLF_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/ftxt-autocrlf-seed",
+);
+const SPARSE_CONE_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/sparse-cone-seed",
+);
+const FINISH_BLOB_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/finish-blob-seed",
+);
+const GITATTRIBUTES_DRIVERS_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/gitattributes-drivers-seed",
+);
+const HOOK_ADVANCE_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/hook-advance-seed",
+);
+const HOOK_ADVANCE_SEED_DOT_GIT = path.join(HOOK_ADVANCE_SEED_FIXTURE, "dot-git");
+const HOOK_CHECKOUT_STREAM_SEED_FIXTURE = path.resolve(
+  process.cwd(),
+  "test/fixtures/hook-checkout-stream-seed",
+);
+const PHANTOM_FF_SEED_FIXTURE = path.resolve(process.cwd(), "test/fixtures/phantom-ff-seed");
+const PHANTOM_FF_SEED_DOT_GIT = path.join(PHANTOM_FF_SEED_FIXTURE, "dot-git");
+
+export interface FinishBlobSeedMeta {
+  parent: string;
+  tipCommit: string;
+  tipBlob: string;
+}
+
+export interface HookAdvanceSeedMeta {
+  plainHead: string;
+  advance1: string;
+  advance2: string;
+}
+
+export interface HookCheckoutStreamSeedMeta {
+  plainHead: string;
+  streamTip: string;
+  streamBlob: string;
+}
+
+export interface PhantomFfSeedMeta {
+  parent: string;
+  advance: string;
+  advanceBlob: string;
+}
 
 function materializeCheckedInSeed(repoRoot: string, fixtureRoot: string): void {
   for (const name of fs.readdirSync(repoRoot)) {
@@ -56,21 +107,50 @@ export function materializeCaseCollisionSeed(repoRoot: string): void {
 }
 
 /**
- * Zero-git bare remote at the plain-seed tip (main = plain HEAD).
- * Callers still need git only for later advances that create new commits.
+ * Zero-git SETUP: tip with f.txt under core.autocrlf=true.
+ * Blob is LF (`1\\n2\\n3\\n`); worktree is forced CRLF after copy.
  */
-export function materializePlainBare(remoteDir: string): void {
+export function materializeFtxtAutocrlfSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, FTXT_AUTOCRLF_SEED_FIXTURE);
+  fs.writeFileSync(path.join(repoRoot, "f.txt"), Buffer.from("1\r\n2\r\n3\r\n", "utf8"));
+}
+
+/** Zero-git SETUP: tip with only src/keep.txt + docs/skip.txt for sparse cone pins. */
+export function materializeSparseConeSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, SPARSE_CONE_SEED_FIXTURE);
+}
+
+/**
+ * Zero-git SETUP: autocrlf-phantom main tip plus dangling sidequest tip objects
+ * (conf.txt = sidequest/keep LF blob). meta.json names tipCommit + tipBlob.
+ */
+export function materializeFinishBlobSeed(repoRoot: string): FinishBlobSeedMeta {
+  materializeCheckedInSeed(repoRoot, FINISH_BLOB_SEED_FIXTURE);
+  fs.writeFileSync(path.join(repoRoot, "conf.txt"), Buffer.from("a\r\nb\r\n", "utf8"));
+  const metaPath = path.join(repoRoot, "meta.json");
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as FinishBlobSeedMeta;
+  // meta.json is fixture-only; keep the worktree free of untracked noise.
+  fs.rmSync(metaPath, { force: true });
+  return meta;
+}
+
+/** Zero-git SETUP: plain tip + .gitattributes + committed src/thing.py + deps.lock. */
+export function materializeGitattributesDriversSeed(repoRoot: string): void {
+  materializeCheckedInSeed(repoRoot, GITATTRIBUTES_DRIVERS_SEED_FIXTURE);
+}
+
+function writeBareSkeleton(remoteDir: string, objectsFrom: string, mainSha: string): void {
   fs.mkdirSync(remoteDir, { recursive: true });
   for (const name of fs.readdirSync(remoteDir)) {
     fs.rmSync(path.join(remoteDir, name), { recursive: true, force: true });
   }
-  fs.cpSync(path.join(PLAIN_SEED_DOT_GIT, "objects"), path.join(remoteDir, "objects"), {
+  fs.cpSync(path.join(objectsFrom, "objects"), path.join(remoteDir, "objects"), {
     recursive: true,
   });
   fs.mkdirSync(path.join(remoteDir, "refs", "heads"), { recursive: true });
   fs.mkdirSync(path.join(remoteDir, "info"), { recursive: true });
-  const headSha = fs.readFileSync(path.join(PLAIN_SEED_DOT_GIT, "refs", "heads", "main"), "utf8");
-  fs.writeFileSync(path.join(remoteDir, "refs", "heads", "main"), headSha);
+  const sha = mainSha.endsWith("\n") ? mainSha : `${mainSha}\n`;
+  fs.writeFileSync(path.join(remoteDir, "refs", "heads", "main"), sha);
   fs.writeFileSync(path.join(remoteDir, "HEAD"), "ref: refs/heads/main\n");
   fs.writeFileSync(
     path.join(remoteDir, "config"),
@@ -85,6 +165,98 @@ export function materializePlainBare(remoteDir: string): void {
 	auto = 0
 `,
   );
+}
+
+/**
+ * Zero-git bare remote at the plain-seed tip (main = plain HEAD).
+ * Callers still need git only for later advances that create new commits.
+ */
+export function materializePlainBare(remoteDir: string): void {
+  const headSha = fs.readFileSync(path.join(PLAIN_SEED_DOT_GIT, "refs", "heads", "main"), "utf8");
+  writeBareSkeleton(remoteDir, PLAIN_SEED_DOT_GIT, headSha);
+}
+
+/**
+ * Zero-git bare remote already at the first hook-boundary upstream advance.
+ * Objects include advance2 so a later FS ref move needs no commit/push SETUP.
+ */
+export function materializeHookAdvanceBare(remoteDir: string): HookAdvanceSeedMeta {
+  const meta = JSON.parse(
+    fs.readFileSync(path.join(HOOK_ADVANCE_SEED_FIXTURE, "meta.json"), "utf8"),
+  ) as HookAdvanceSeedMeta;
+  writeBareSkeleton(remoteDir, HOOK_ADVANCE_SEED_DOT_GIT, meta.advance1);
+  return meta;
+}
+
+/** Point a bare remote main ref at a prebuilt OID without spawning git. */
+export function writeBareMainRef(remoteDir: string, sha: string): void {
+  const normalized = sha.trim();
+  fs.mkdirSync(path.join(remoteDir, "refs", "heads"), { recursive: true });
+  fs.writeFileSync(path.join(remoteDir, "refs", "heads", "main"), `${normalized}\n`);
+}
+
+/**
+ * Inject prebuilt stream tip objects into a plain-seeded repo and return meta.
+ * Does not move HEAD or the worktree — call applyHookCheckoutStreamTip after
+ * `sd stream` creates the stream so refs/index/worktree land together.
+ */
+export function loadHookCheckoutStreamMeta(): HookCheckoutStreamSeedMeta {
+  return JSON.parse(
+    fs.readFileSync(path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "meta.json"), "utf8"),
+  ) as HookCheckoutStreamSeedMeta;
+}
+
+/**
+ * Zero-git SETUP: place the prebuilt stream tip as HEAD + stream ref + index +
+ * worktree file. Objects are copied from the checked-in seed. Call after stream
+ * create so soda already owns the stream entry. After `sd stream create <name>`, HEAD
+ * is usually `refs/sd/streams/<name>` (not main) — update that symbolic target.
+ */
+export function applyHookCheckoutStreamTip(repoRoot: string, streamName: string): HookCheckoutStreamSeedMeta {
+  const meta = loadHookCheckoutStreamMeta();
+  const gitDir = path.join(repoRoot, ".git");
+  const seedObjects = path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "dot-git", "objects");
+  fs.cpSync(seedObjects, path.join(gitDir, "objects"), { recursive: true });
+
+  // After `sd stream create <name>`, HEAD is often a detached concrete OID at the fork
+  // tip. Move that OID to the prebuilt stream tip. When HEAD is symbolic, move
+  // the named ref instead.
+  const headPath = path.join(gitDir, "HEAD");
+  const headText = fs.readFileSync(headPath, "utf8").trim();
+  const headMatch = /^ref:\s*(.+)$/.exec(headText);
+  if (headMatch) {
+    const headRef = headMatch[1];
+    fs.mkdirSync(path.join(gitDir, path.dirname(headRef)), { recursive: true });
+    fs.writeFileSync(path.join(gitDir, ...headRef.split("/")), `${meta.streamTip}\n`);
+  } else {
+    fs.writeFileSync(headPath, `${meta.streamTip}\n`);
+  }
+
+  const streamRef = `refs/sd/streams/${streamName}`;
+  fs.mkdirSync(path.join(gitDir, "refs", "sd", "streams"), { recursive: true });
+  fs.writeFileSync(path.join(gitDir, ...streamRef.split("/")), `${meta.streamTip}\n`);
+
+  fs.writeFileSync(
+    path.join(gitDir, "index"),
+    fs.readFileSync(path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "tip-index")),
+  );
+  fs.writeFileSync(
+    path.join(repoRoot, "stream.txt"),
+    fs.readFileSync(path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "stream.txt")),
+  );
+  return meta;
+}
+
+/**
+ * Zero-git bare at the autocrlf-phantom parent tip, with dangling advance objects
+ * (conf.txt a/b/c LF). Call writeBareMainRef(remote, meta.advance) after seed push.
+ */
+export function materializePhantomFfBare(remoteDir: string): PhantomFfSeedMeta {
+  const meta = JSON.parse(
+    fs.readFileSync(path.join(PHANTOM_FF_SEED_FIXTURE, "meta.json"), "utf8"),
+  ) as PhantomFfSeedMeta;
+  writeBareSkeleton(remoteDir, PHANTOM_FF_SEED_DOT_GIT, meta.parent);
+  return meta;
 }
 
 /** Point a non-bare plain seed at a bare origin without spawning git. */

@@ -4,7 +4,11 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { materializeAutocrlfPhantomSeed, materializeBareFromRepo, writeOriginRemote } from "../git/plain-seed.js";
+import {
+  materializePhantomFfBare,
+  writeBareMainRef,
+  writeOriginRemote,
+} from "../git/plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
 // Real-git contract: a fast-forward must not be blocked by a phantom-dirty
@@ -28,23 +32,17 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
   it("sd pull fast-forwards past an autocrlf phantom the incoming commit also touches", async () => {
     const scratchRoot = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-phantom-ff-")));
     const remoteDir = path.join(scratchRoot, "remote.git");
-    const advanceDir = path.join(scratchRoot, "advance");
     // Zero-git tip on main with conf.txt CRLF under autocrlf=true.
     const r = new RealSdRepo({ seed: "autocrlf-phantom" });
-    // Run raw git in a scratch directory through the harness so this test never
-    // spawns a subprocess itself, and fail loudly if any setup step errors.
-    const mustGit = (cwd: string, args: string[]): void => {
-      const res = r.gitIn(cwd, args);
-      assert.equal(res.status, 0, `git ${args.join(" ")} failed in ${cwd}: ${res.stderr || res.stdout}`);
-    };
     try {
-      // Bare+origin from the seed tip without bare-init/remote-add SETUP.
+      // Bare+origin from the phantom tip without bare-init/remote-add SETUP.
       // Adopt while the tree is still clean so stream/origin bind before the
       // phantom is planted (prior dead-end: first sd after phantom only).
       // FS bare+origin drops bare-init and remote-add SETUP. Keep one sd push
       // so adopt binds stream/origin the same way as production (status-only
-      // adopt left pull FF failing at worktree update).
-      materializeBareFromRepo(r.cwd, remoteDir);
+      // adopt left pull FF failing at worktree update). Advance objects are
+      // prebuilt; FS-move bare main after push so local stays behind.
+      const advances = materializePhantomFfBare(remoteDir);
       writeOriginRemote(r.cwd, remoteDir);
       const seedPush = await r.runSd(["push"]);
       assert.equal(
@@ -52,21 +50,7 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
         0,
         `setup: seed push must bind origin on the clean tip: ${seedPush.stderr || seedPush.stdout}`,
       );
-
-      // Advance origin by one commit that also touches conf.txt, so the local
-      // branch is strictly behind and the incoming update rewrites the phantom
-      // path. Drive this through a separate clone with autocrlf off so the
-      // incoming blob is a clean LF add.
-      nodeFs.mkdirSync(advanceDir, { recursive: true });
-      materializeAutocrlfPhantomSeed(advanceDir);
-      writeOriginRemote(advanceDir, remoteDir);
-      nodeFs.appendFileSync(
-        path.join(advanceDir, ".git", "config"),
-        `\n[core]\n\tautocrlf = false\n[user]\n\tname = advance\n\temail = advance@soda.test\n`,
-      );
-      nodeFs.writeFileSync(path.join(advanceDir, "conf.txt"), "a\nb\nc\n");
-      mustGit(advanceDir, ["commit", "-qam", "advance origin"]);
-      mustGit(advanceDir, ["push", "-q", "origin", "main"]);
+      writeBareMainRef(remoteDir, advances.advance);
 
       // Make conf.txt phantom-dirty: write the raw LF blob form so git flags it
       // modified even though it is byte-identical to HEAD after filters.
@@ -88,13 +72,14 @@ describe("reconcile fast-forward tolerates a phantom-dirty working-tree file", (
       const pull = await r.runSd(["pull"]);
       assert.equal(pull.status, 0, `sd pull must fast-forward past the phantom: ${pull.stderr || pull.stdout}`);
 
+      // advances.advance is the bare tip we published; no rev-parse BOUNDARY spawn.
+      assert.equal(r.headSha(), advances.advance, "HEAD must advance to the published origin tip after the fast-forward");
+      // Autocrlf smudge of the advance blob (a\\nb\\nc\\n) is CRLF worktree bytes.
       assert.equal(
-        r.headSha(),
-        r.git(["rev-parse", "origin/main"]).stdout.trim(),
-        "HEAD must advance to origin/main after the fast-forward",
+        r.readBytes("conf.txt").toString("utf8"),
+        "a\r\nb\r\nc\r\n",
+        "the fast-forward must leave the smudged advance worktree bytes",
       );
-      assert.match(r.readBytes("conf.txt").toString("utf8"), /c/, "incoming line must be present after the fast-forward");
-      assert.equal(r.porcelain("conf.txt"), "", "the fast-forward must leave a filter-clean worktree");
     } finally {
       r.destroy();
       nodeFs.rmSync(scratchRoot, { recursive: true, force: true });

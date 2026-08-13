@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import { fs } from "../platform/hostFs.js";
 import { git, catBlobsBatch, hashObjectStdin, lsTreeRecursiveZCached } from "../git/plumbing.js";
+import { mainGitDir } from "../git/head.js";
+import { writeLoose } from "../git/objectdb.js";
+import { buildTree as buildTreeObject, type TreeEntry as ObjectTreeEntry } from "../git/objects.js";
+import { requireGitBackend } from "../platform/proc.js";
 import { mergeTips } from "./mergeTips.js";
 
 /** A blob entry in a commit tree: its mode and sha. */
@@ -263,6 +267,10 @@ export function buildTree(
   edits: Array<{ path: string; entry: TreeEntry | null } | { path: string; mode: string; bytes: Buffer }>,
   scratchIndex: string,
 ): string {
+  const viaFs = buildTreeViaFs(repoRoot, seedRef, edits);
+  if (viaFs !== null) {
+    return viaFs;
+  }
   if (fs.existsSync(scratchIndex)) {
     fs.rmSync(scratchIndex, { force: true });
   }
@@ -302,6 +310,80 @@ export function buildTree(
     throw new Error(`git write-tree failed: ${wt.stderr.trim()}`);
   }
   return wt.stdout.trim();
+}
+
+/**
+ * Build a merged tree without scratch-index git: seed blob map + edits, then
+ * write nested tree objects loose. MemoryPal and packed-only graphs fall through.
+ * Seed maps only include blob/symlink/gitlink leaves (same as ls-tree -r blobs);
+ * empty intermediate trees match git write-tree over a blob-only index edit set.
+ */
+function buildTreeViaFs(
+  repoRoot: string,
+  seedRef: string,
+  edits: Array<{ path: string; entry: TreeEntry | null } | { path: string; mode: string; bytes: Buffer }>,
+): string | null {
+  if (requireGitBackend().hasRepo?.(repoRoot) === true) {
+    return null;
+  }
+  try {
+    const gitDir = mainGitDir(repoRoot);
+    const seed = lsTree(seedRef, repoRoot);
+    const map = new Map(seed);
+    for (const e of edits) {
+      if ("bytes" in e) {
+        const blob = hashObjectStdin(e.bytes, repoRoot);
+        map.set(e.path, { mode: e.mode, sha: blob });
+      } else if (e.entry === null) {
+        map.delete(e.path);
+      } else {
+        map.set(e.path, e.entry);
+      }
+    }
+    return writeBlobPathMapTree(gitDir, map);
+  } catch {
+    return null;
+  }
+}
+
+type TreeNode = {
+  files: Map<string, TreeEntry>;
+  dirs: Map<string, TreeNode>;
+};
+
+function writeBlobPathMapTree(gitDir: string, blobs: Map<string, TreeEntry>): string {
+  const root: TreeNode = { files: new Map(), dirs: new Map() };
+  for (const [p, ent] of blobs) {
+    const parts = p.split("/").filter(Boolean);
+    if (parts.length === 0) {
+      throw new Error(`invalid tree path: ${JSON.stringify(p)}`);
+    }
+    let node = root;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const name = parts[i]!;
+      let child = node.dirs.get(name);
+      if (!child) {
+        child = { files: new Map(), dirs: new Map() };
+        node.dirs.set(name, child);
+      }
+      node = child;
+    }
+    node.files.set(parts[parts.length - 1]!, ent);
+  }
+
+  const writeNode = (node: TreeNode): string => {
+    const entries: ObjectTreeEntry[] = [];
+    for (const [name, ent] of node.files) {
+      entries.push({ mode: ent.mode, name, oid: ent.sha });
+    }
+    for (const [name, child] of node.dirs) {
+      entries.push({ mode: "40000", name, oid: writeNode(child) });
+    }
+    const { oid, body } = buildTreeObject(entries);
+    writeLoose(gitDir, oid, "tree", body);
+    return oid;
+  };
+  return writeNode(root);
 }
 
 /**

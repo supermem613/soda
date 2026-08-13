@@ -7,6 +7,7 @@ import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
 import { readIndexPathBlobs } from "./indexRead.js";
+import { buildTree } from "../merge/mergeCommits.js";
 import { readLoose, writeLoose } from "./objectdb.js";
 import { hashBlob } from "./objects.js";
 
@@ -231,6 +232,16 @@ export async function gitBufAsync(args: string[], opts: GitRunOptions): Promise<
  * worktree bytes destined for a real repo path, use hashObjectForPath instead.
  */
 export function hashObjectStdin(content: Buffer, cwd: string): string {
+  // No path/clean filters: store blob bytes as-is (same contract as hashObjectWrite).
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const oid = hashBlob(content);
+      writeLoose(mainGitDir(cwd), oid, "blob", content);
+      return oid;
+    } catch {
+      // Fall through to git.
+    }
+  }
   const r = gitBuf(["hash-object", "-w", "--stdin"], { cwd, stdin: content });
   if (r.status !== 0) {
     throw new Error(`git hash-object failed: ${r.stderr}`);
@@ -348,15 +359,21 @@ export function hashObjectNoWriteBatch(repoRelPaths: string[], cwd: string): str
   for (const repoRelPath of repoRelPaths) {
     assertHashObjectBatchPath(repoRelPath);
   }
-  // Fixture / raw worktree: hash bytes in-process (status phantom path).
-  if (worktreeBlobHashIsRaw(cwd) && requireGitBackend().hasRepo?.(cwd) !== true) {
-    try {
-      return repoRelPaths.map((rel) => {
-        const abs = path.join(cwd, ...rel.split("/"));
-        return hashBlob(fs.readFileSync(abs));
-      });
-    } catch {
-      // Fall through to git.
+  // Real disk: hash worktree bytes in-process when clean is identity or when only
+  // global autocrlf clean applies (same gate as hashObjectForPathNoWrite).
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    const raw = worktreeBlobHashIsRaw(cwd);
+    const autocrlfOnly = !raw && canInProcessAutocrlfClean(cwd);
+    if (raw || autocrlfOnly) {
+      try {
+        return repoRelPaths.map((rel) => {
+          const abs = path.join(cwd, ...rel.split("/"));
+          const bytes = fs.readFileSync(abs);
+          return hashBlob(raw ? bytes : autocrlfCleanBytes(bytes));
+        });
+      } catch {
+        // Fall through to git.
+      }
     }
   }
   const r = gitBuf(["hash-object", "--stdin-paths"], {
@@ -405,11 +422,77 @@ export function hashObjectWrite(content: Buffer, cwd: string): string {
 
 export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPath: string): string {
   assertRepoRelativePath(repoRelPath);
+  // Real disk only. MemoryPal keeps the git path so its filter stack stays one
+  // source of truth with production under hosted backends.
+  if (requireGitBackend().hasRepo?.(cwd) !== true) {
+    if (worktreeBlobHashIsRaw(cwd)) {
+      return hashBlob(content);
+    }
+    // Global autocrlf/input only, no attribute files: clean is CRLF/CR → LF for
+    // non-binary buffers. Matches finish pathEqualsHead under fixture autocrlf
+    // without a hash-object --path spawn. Any .gitattributes falls through.
+    if (canInProcessAutocrlfClean(cwd)) {
+      return hashBlob(autocrlfCleanBytes(content));
+    }
+  }
   const r = gitBuf(["hash-object", `--path=${repoRelPath}`, "--stdin"], { cwd, stdin: content });
   if (r.status !== 0) {
     throw new Error(`git hash-object failed for ${repoRelPath}: ${r.stderr}`);
   }
   return r.stdout.toString("utf8").trim();
+}
+
+/** True when only core.autocrlf true|input can rewrite worktree bytes on clean. */
+function canInProcessAutocrlfClean(repoRoot: string): boolean {
+  const autocrlf = (bootstrapConfigEntry(repoRoot, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+  if (autocrlf !== "true" && autocrlf !== "input") {
+    return false;
+  }
+  const eol = (bootstrapConfigEntry(repoRoot, "core.eol")?.value ?? "").trim().toLowerCase();
+  if (eol !== "" && eol !== "native" && eol !== "lf") {
+    return false;
+  }
+  let gitDir: string;
+  try {
+    gitDir = mainGitDir(repoRoot);
+  } catch {
+    return false;
+  }
+  if (fs.existsSync(path.join(repoRoot, ".gitattributes"))) {
+    return false;
+  }
+  if (fs.existsSync(path.join(gitDir, "info", "attributes"))) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Git's default text clean under autocrlf: CRLF and lone CR become LF. A NUL in
+ * the first 8KiB marks the buffer binary (git's heuristic) and skips conversion.
+ */
+function autocrlfCleanBytes(content: Buffer): Buffer {
+  const probe = content.subarray(0, Math.min(content.length, 8000));
+  if (probe.includes(0)) {
+    return content;
+  }
+  const out = Buffer.allocUnsafe(content.length);
+  let w = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    const b = content[i];
+    if (b === 0x0d) {
+      const next = i + 1 < content.length ? content[i + 1] : -1;
+      if (next === 0x0a) {
+        out[w++] = 0x0a;
+        i += 1;
+      } else {
+        out[w++] = 0x0a;
+      }
+      continue;
+    }
+    out[w++] = b;
+  }
+  return out.subarray(0, w);
 }
 
 /**
@@ -499,12 +582,86 @@ export function worktreeBlobHashIsRaw(repoRoot: string): boolean {
   return true;
 }
 
+/** FS status/diff may inspect worktree when clean is identity or autocrlf-only. */
+function canHashWorktreeInProcess(cwd: string): boolean {
+  return worktreeBlobHashIsRaw(cwd) || canInProcessAutocrlfClean(cwd);
+}
+
+/** Hash worktree bytes as git clean would (diff / HEAD equality). */
+function hashWorktreeForCleanCompare(cwd: string, content: Buffer): string {
+  if (worktreeBlobHashIsRaw(cwd)) {
+    return hashBlob(content);
+  }
+  return hashBlob(autocrlfCleanBytes(content));
+}
+
+/**
+ * autocrlf=true smudge: LF → CRLF for text. Binary (NUL in first 8KiB) unchanged.
+ * Leaves existing CRLF pairs intact.
+ */
+function autocrlfSmudgeBytes(content: Buffer): Buffer {
+  const probe = content.subarray(0, Math.min(content.length, 8000));
+  if (probe.includes(0)) {
+    return content;
+  }
+  let extra = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    if (content[i] === 0x0a && (i === 0 || content[i - 1] !== 0x0d)) {
+      extra += 1;
+    }
+  }
+  if (extra === 0) {
+    return content;
+  }
+  const out = Buffer.allocUnsafe(content.length + extra);
+  let w = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    const b = content[i];
+    if (b === 0x0a && (i === 0 || content[i - 1] !== 0x0d)) {
+      out[w++] = 0x0d;
+      out[w++] = 0x0a;
+    } else {
+      out[w++] = b;
+    }
+  }
+  return out.subarray(0, w);
+}
+
+/**
+ * Worktree dirty vs index for status Y. Status compares smudge form under
+ * autocrlf=true (LF blob → CRLF worktree); clean-hash equality is for diff.
+ * null → packed/missing blob or unsupported filter; caller falls through to git.
+ */
+function worktreeDirtyVsIndexBlob(cwd: string, gitDir: string, abs: string, indexOid: string): boolean | null {
+  let work: Buffer;
+  try {
+    work = fs.readFileSync(abs);
+  } catch {
+    return null;
+  }
+  if (worktreeBlobHashIsRaw(cwd)) {
+    return hashBlob(work) !== indexOid.toLowerCase();
+  }
+  if (!canInProcessAutocrlfClean(cwd)) {
+    return null;
+  }
+  const obj = readLoose(gitDir, indexOid.toLowerCase());
+  if (!obj || obj.type !== "blob") {
+    return null;
+  }
+  const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+  // input: smudge is identity; true: LF→CRLF text smudge.
+  const expected = autocrlf === "true" ? autocrlfSmudgeBytes(obj.body) : obj.body;
+  return !work.equals(expected);
+}
+
 /**
  * `git status --porcelain=v1 -z --no-renames --untracked-files=all` when clean
- * filters are off and the object graph is loose. Returns null to keep git.
+ * filters are off or only global autocrlf, and the object graph is loose.
+ * Returns null to keep git.
  */
 export function statusPorcelainV1ZViaFs(cwd: string): GitResult | null {
-  if (!worktreeBlobHashIsRaw(cwd)) {
+  if (!canHashWorktreeInProcess(cwd)) {
     return null;
   }
   const backend = requireGitBackend();
@@ -541,12 +698,10 @@ export function statusPorcelainV1ZViaFs(cwd: string): GitResult | null {
     const abs = path.join(cwd, ...rel.split("/"));
     const indexOid = indexMap.get(rel);
     const headOid = headBlobs.get(rel);
-    let workOid: string | undefined;
     let workExists = false;
     try {
       if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
         workExists = true;
-        workOid = hashBlob(fs.readFileSync(abs));
       }
     } catch {
       return null;
@@ -568,8 +723,14 @@ export function statusPorcelainV1ZViaFs(cwd: string): GitResult | null {
     if (indexOid !== undefined) {
       if (!workExists) {
         y = "D";
-      } else if (workOid !== indexOid) {
-        y = "M";
+      } else {
+        const dirty = worktreeDirtyVsIndexBlob(cwd, gitDir, abs, indexOid);
+        if (dirty === null) {
+          return null;
+        }
+        if (dirty) {
+          y = "M";
+        }
       }
     }
     if (x !== " " || y !== " ") {
@@ -614,12 +775,13 @@ export function statusPorcelainV1ZViaFs(cwd: string): GitResult | null {
 }
 
 /**
- * `git status --porcelain=v2 --branch -z ...` when clean filters are off and the
- * object graph is loose. Emits branch headers plus ordinary/untracked entries
- * with enough mode/oid fields for phantomEditPathsFromStatus. null → keep git.
+ * `git status --porcelain=v2 --branch -z ...` when clean is identity or only
+ * global autocrlf, and the object graph is loose. Emits branch headers plus
+ * ordinary/untracked entries with enough mode/oid fields for
+ * phantomEditPathsFromStatus. null → keep git.
  */
 export function statusBranchV2ZViaFs(cwd: string): GitResult | null {
-  if (!worktreeBlobHashIsRaw(cwd)) {
+  if (!canHashWorktreeInProcess(cwd)) {
     return null;
   }
   const backend = requireGitBackend();
@@ -665,7 +827,6 @@ export function statusBranchV2ZViaFs(cwd: string): GitResult | null {
     const indexEnt = indexMap.get(rel);
     const headEnt = headMeta.get(rel);
     const abs = path.join(cwd, ...rel.split("/"));
-    let workOid: string | undefined;
     let workMode = "100644";
     let workExists = false;
     try {
@@ -673,7 +834,6 @@ export function statusBranchV2ZViaFs(cwd: string): GitResult | null {
         workExists = true;
         const st = fs.statSync(abs);
         workMode = (st.mode & 0o111) !== 0 ? "100755" : "100644";
-        workOid = hashBlob(fs.readFileSync(abs));
       }
     } catch {
       return null;
@@ -694,8 +854,14 @@ export function statusBranchV2ZViaFs(cwd: string): GitResult | null {
     if (indexEnt !== undefined) {
       if (!workExists) {
         y = "D";
-      } else if (workOid !== indexEnt.blob) {
-        y = "M";
+      } else {
+        const dirty = worktreeDirtyVsIndexBlob(cwd, gitDir, abs, indexEnt.blob);
+        if (dirty === null) {
+          return null;
+        }
+        if (dirty) {
+          y = "M";
+        }
       }
     }
     if (x === "." && y === ".") {
@@ -752,30 +918,10 @@ export function statusBranchV2ZViaFs(cwd: string): GitResult | null {
  * `fromRef` regardless of any drift in the live index. Returns the tree sha.
  */
 export function treeDroppingIndexEntry(repoRoot: string, fromRef: string, dropPath: string): string {
+  // Same delete-edit shape as mergeCommits.buildTree: FS path seeds fromRef and
+  // drops dropPath without scratch-index git when objects are loose.
   const scratchIndex = path.join(repoRoot, ".git", `sd-collision-${process.pid}-${Date.now()}.index`);
-  if (fs.existsSync(scratchIndex)) {
-    fs.rmSync(scratchIndex, { force: true });
-  }
-  const env = { ...process.env, GIT_INDEX_FILE: scratchIndex };
-  try {
-    const rt = git(["read-tree", fromRef], { cwd: repoRoot, env });
-    if (rt.status !== 0) {
-      throw new Error(`git read-tree ${fromRef} failed: ${rt.stderr.trim()}`);
-    }
-    const rm = git(["update-index", "--force-remove", "--", dropPath], { cwd: repoRoot, env });
-    if (rm.status !== 0) {
-      throw new Error(`git update-index --force-remove ${dropPath} failed: ${rm.stderr.trim()}`);
-    }
-    const wt = git(["write-tree"], { cwd: repoRoot, env });
-    if (wt.status !== 0) {
-      throw new Error(`git write-tree failed: ${wt.stderr.trim()}`);
-    }
-    return wt.stdout.trim();
-  } finally {
-    if (fs.existsSync(scratchIndex)) {
-      fs.rmSync(scratchIndex, { force: true });
-    }
-  }
+  return buildTree(repoRoot, fromRef, [{ path: dropPath, entry: null }], scratchIndex);
 }
 
 /**
@@ -819,11 +965,12 @@ export function modifiedAgainstHead(cwd: string): Set<string> | null {
 }
 
 /**
- * When clean filters are off, compare worktree bytes to the HEAD tree without
- * `git diff`. Returns null when filters may rewrite or any object is packed.
+ * Compare worktree bytes to the HEAD tree without `git diff` when clean is
+ * identity or only global autocrlf. Returns null when filters may rewrite or
+ * any object is packed.
  */
 function modifiedAgainstHeadViaFs(cwd: string): Set<string> | null {
-  if (!worktreeBlobHashIsRaw(cwd)) {
+  if (!canHashWorktreeInProcess(cwd)) {
     return null;
   }
   const backend = requireGitBackend();
@@ -860,7 +1007,7 @@ function modifiedAgainstHeadViaFs(cwd: string): Set<string> | null {
     let workOid: string | null = null;
     try {
       if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-        workOid = hashBlob(fs.readFileSync(abs));
+        workOid = hashWorktreeForCleanCompare(cwd, fs.readFileSync(abs));
       }
     } catch {
       return null;
@@ -1259,11 +1406,61 @@ export function blobSize(sha: string, cwd: string): number {
  */
 export function catFileFiltered(sha: string, repoRelPath: string, cwd: string): Buffer {
   assertRepoRelativePath(repoRelPath);
+  const viaFs = catFileFilteredViaFs(sha, repoRelPath, cwd);
+  if (viaFs !== null) {
+    return viaFs;
+  }
   const r = gitBuf(["cat-file", "--filters", `--path=${repoRelPath}`, sha], { cwd });
   if (r.status !== 0) {
     throw new Error(`git cat-file --filters failed for ${repoRelPath}@${sha}: ${r.stderr}`);
   }
   return r.stdout;
+}
+
+/**
+ * Smudge a loose blob for checkout form when only global autocrlf applies.
+ * Custom filters / attributes / packed-only graphs fall through to git.
+ * Gate is canInProcessAutocrlfClean only (checks no attribute files). Do not
+ * use worktreeBlobHashIsRaw here: that ignores attributes and would skip a
+ * custom smudge driver under autocrlf=false.
+ * repoRelPath is accepted for parity with git's --path= filter selection; the
+ * in-process path has no attribute drivers so the path only validates shape.
+ */
+function catFileFilteredViaFs(sha: string, repoRelPath: string, cwd: string): Buffer | null {
+  void repoRelPath;
+  if (requireGitBackend().hasRepo?.(cwd) === true) {
+    return null;
+  }
+  // Attribute files first, before any config probe: a custom filter driver under
+  // autocrlf=false must not pay a bootstrap config spawn on the way to git.
+  let gitDir: string;
+  try {
+    gitDir = mainGitDir(cwd);
+  } catch {
+    return null;
+  }
+  if (fs.existsSync(path.join(cwd, ".gitattributes"))) {
+    return null;
+  }
+  if (fs.existsSync(path.join(gitDir, "info", "attributes"))) {
+    return null;
+  }
+  if (!canInProcessAutocrlfClean(cwd)) {
+    return null;
+  }
+  const obj = readLoose(gitDir, sha.toLowerCase());
+  if (!obj || obj.type !== "blob") {
+    return null;
+  }
+  const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+  if (autocrlf === "true") {
+    return autocrlfSmudgeBytes(obj.body);
+  }
+  // input: smudge is identity (clean still normalizes CRLF on write).
+  if (autocrlf === "input") {
+    return obj.body;
+  }
+  return null;
 }
 
 /**

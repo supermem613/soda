@@ -68,7 +68,7 @@ describe("stream / git anchoring (slice 2)", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const before = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      const sw = await r.runSd(["stream", "feature-x"]);
+      const sw = await r.runSd(["stream", "create", "feature-x"]);
       assert.equal(sw.status, 0, sw.stderr);
 
       assert.equal(
@@ -91,8 +91,8 @@ describe("stream / git anchoring (slice 2)", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const branch = r.runGit(["symbolic-ref", "--short", "HEAD"]).stdout.trim();
-      await r.runSd(["stream", "feature-x"]);
-      const back = await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "create", "feature-x"]);
+      const back = await r.runSd(["stream", "switch", "default"]);
       assert.equal(back.status, 0, back.stderr);
       assert.equal(
         r.runGit(["symbolic-ref", "--short", "HEAD"]).stdout.trim(),
@@ -108,7 +108,7 @@ describe("stream / git anchoring (slice 2)", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       const baseBefore = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "a changed\n" });
       const sub = await r.runSd(["submit", "-d", "work on stream"]);
       assert.equal(sub.status, 0, sub.stderr);
@@ -131,14 +131,14 @@ describe("stream / git anchoring (slice 2)", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       // Advance feature-x to a tip ahead of main.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "a on stream\n" });
       await r.runSd(["submit", "-d", "stream commit"]);
-      await r.runSd(["stream", "default"]); // back to main (older tip)
+      await r.runSd(["stream", "switch", "default"]); // back to main (older tip)
 
       // Open a pending file on default, then try to switch to the ahead stream.
       await r.open("add", ["b.txt"], { content: "b\n" });
-      const sw = await r.runSd(["stream", "feature-x"]);
+      const sw = await r.runSd(["stream", "switch", "feature-x"]);
       assert.notEqual(sw.status, 0, "switching streams with opened files must refuse");
       assert.match(sw.stderr + sw.stdout, /opened|pending|revert|submit/i);
       assert.equal(
@@ -156,7 +156,7 @@ describe("stream / git anchoring (slice 2)", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.open("edit", ["a.txt"], { content: "wip\n" });
-      const sw = await r.runSd(["stream", "wip-stream"]);
+      const sw = await r.runSd(["stream", "create", "wip-stream"]);
       assert.equal(sw.status, 0, sw.stderr);
       assert.equal(r.readFile("a.txt"), "wip\n", "pending edit preserved across new-stream start");
     } finally {
@@ -169,7 +169,7 @@ describe("stream / create + switch", () => {
   it("creates a named stream and makes it current", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      const created = await r.runSd(["stream", "feature-x"]);
+      const created = await r.runSd(["stream", "create", "feature-x"]);
       assert.equal(created.status, 0, created.stderr);
 
       const list = await streams(r);
@@ -185,12 +185,12 @@ describe("stream / create + switch", () => {
   it("switching to an existing stream does not duplicate it", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]); // create + switch
-      await r.runSd(["stream", "default"]); // switch back
+      await r.runSd(["stream", "create", "feature-x"]); // create + switch
+      await r.runSd(["stream", "switch", "default"]); // switch back
       const back = await streams(r);
       assert.equal(back.find((s) => s.name === "default")!.current, true, "switched back to default");
 
-      await r.runSd(["stream", "feature-x"]); // switch to existing
+      await r.runSd(["stream", "switch", "feature-x"]); // switch to existing
       const list = await streams(r);
       assert.equal(list.filter((s) => s.name === "feature-x").length, 1, "no duplicate stream entry");
       assert.equal(list.find((s) => s.name === "feature-x")!.current, true, "current again");
@@ -204,7 +204,7 @@ describe("stream / status awareness", () => {
   it("sd status reports the current stream when on a named stream", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       const raw = await r.runSdRaw(["status"]);
       assert.equal(raw.status, 0, raw.stderr);
       const summary = (
@@ -290,12 +290,65 @@ describe("stream / status awareness", () => {
   });
 });
 
+describe("stream / verb contract (hard cut)", () => {
+  it("create fails when the stream already exists", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      assert.equal((await r.runSd(["stream", "create", "feature-x"])).status, 0);
+      const again = await r.runSd(["stream", "create", "feature-x"]);
+      assert.notEqual(again.status, 0, "create must fail when the stream exists");
+      assert.match(again.stderr + again.stdout, /already exists/i);
+      assert.match(again.stderr + again.stdout, /sd stream switch feature-x/);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("switch fails when the stream is absent", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const missing = await r.runSd(["stream", "switch", "nope"]);
+      assert.notEqual(missing.status, 0, "switch must fail when the stream is absent");
+      assert.match(missing.stderr + missing.stdout, /no such stream/i);
+      assert.match(missing.stderr + missing.stdout, /sd stream create nope/);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("rejects bare positional stream name", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const bare = await r.runSd(["stream", "feature-x"]);
+      assert.notEqual(bare.status, 0, "positional stream name must fail");
+      assert.match(bare.stderr + bare.stdout, /unknown|usage|create|switch/i);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("create/switch/delete treat create as a normal stream name", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      assert.equal((await r.runSd(["stream", "create", "create"])).status, 0);
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
+      assert.equal((await r.runSd(["stream", "switch", "create"])).status, 0);
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
+      assert.equal((await r.runSd(["stream", "delete", "create"])).status, 0);
+      const list = await streams(r);
+      assert.ok(!list.some((s) => s.name === "create"));
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
 describe("stream / delete", () => {
   it("deletes a named stream and removes its ref", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]);
-      await r.runSd(["stream", "default"]); // switch away first
+      await r.runSd(["stream", "create", "feature-x"]);
+      await r.runSd(["stream", "switch", "default"]); // switch away first
       const del = await r.runSd(["stream", "delete", "feature-x"]);
       assert.equal(del.status, 0, del.stderr);
 
@@ -313,7 +366,7 @@ describe("stream / delete", () => {
   it("refuses to delete the current stream", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]); // current
+      await r.runSd(["stream", "create", "feature-x"]); // current
       const del = await r.runSd(["stream", "delete", "feature-x"]);
       assert.notEqual(del.status, 0, "deleting the current stream must fail");
       assert.match(del.stderr + del.stdout, /current|switch/i);

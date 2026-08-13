@@ -120,8 +120,9 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git diff` | `sd diff` |
 | `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff -i <a> -t <b>` |
 | `git branch` (list lines of work) | `sd stream` (soda-owned lines of work) |
-| `git switch <b>` / `git checkout <b>` (switch line of work) | `sd stream <name>` (creates it if needed); reach for raw git only for genuine git-branch interop |
-| `git branch -d <b>` (delete a line of work) | `sd stream -d <name>` |
+| `git switch -c <b>` (create line of work) | `sd stream create <name>` (fails if the stream already exists) |
+| `git switch <b>` / `git checkout <b>` (switch line of work) | `sd stream switch <name>` (fails if the stream is absent); reach for raw git only for genuine git-branch interop |
+| `git branch -d <b>` (delete a line of work) | `sd stream delete <name>` |
 | `git pull` (catch up / reconcile) | `sd pull` |
 | `git fetch` (update remote-tracking refs only) | `sd pull -e` |
 | `git push` (publish) | `sd push` |

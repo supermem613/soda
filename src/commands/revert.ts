@@ -222,7 +222,7 @@ async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<R
   if (!head.ref && !onStream) {
     throw new SodaError({
       sdMessage: "soda: cannot resolve a case collision on detached HEAD.",
-      hint: "Check out a branch with 'git switch <branch>' first, or 'sd stream <name>'.",
+      hint: "Check out a branch with 'git switch <branch>' first, or 'sd stream switch <name>'.",
     });
   }
 

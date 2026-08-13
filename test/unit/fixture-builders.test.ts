@@ -37,13 +37,6 @@ function makeContext(): FixtureBuilderContext {
   };
 }
 
-function makeProductionContext(): FixtureBuilderContext {
-  return {
-    repoRoot: mkdtempSync(join(tmpdir(), "soda-fixture-builder-")),
-    backend: installRunnerGitBackend("production"),
-  };
-}
-
 function disposeContext(ctx: FixtureBuilderContext): void {
   rmSync(ctx.repoRoot, { recursive: true, force: true });
 }
@@ -137,7 +130,8 @@ describe("canonical fixture builders", () => {
       if (!isSeeded(builder)) {
         continue;
       }
-      const ctx = makeProductionContext();
+      // Memory is enough: builder-owned calls record coverage without real git.
+      const ctx = makeContext();
       try {
         const before = contractCoverageRecords().length;
         buildFixture(name, ctx);

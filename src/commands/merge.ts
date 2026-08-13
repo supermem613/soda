@@ -178,7 +178,7 @@ async function mergeStream(ctx: SdContext, source: string, force: boolean): Prom
   if (current === DEFAULT_STREAM) {
     throw new SodaError({
       sdMessage: "soda: 'sd merge <stream>' merges into a named stream; you are on the default stream.",
-      hint: "Switch to a stream with 'sd stream <name>' first.",
+      hint: "Switch to a stream with 'sd stream switch <name>' first.",
     });
   }
   if (source === current) {

@@ -140,7 +140,7 @@ workspace.
 
 **Walkthrough.**
 ```bash
-sd stream feature-x        # start a hidden line of work (auto if omitted)
+sd stream create feature-x        # start a hidden line of work (auto if omitted)
 # edit, sd chunk, sd submit ... all within the stream, no branch named
 sd history                 # smartlog: my streams + unpushed stack, branches hidden
 sd stream                  # list my lines of work
@@ -200,12 +200,12 @@ sd submit -d "..."        # ✅ land your work once reconciled
 Keep several independent lines of work without ever naming a branch.
 
 ```bash
-sd stream feature-x       # ✅ start a hidden line of work (detached HEAD on refs/sd/streams/*)
+sd stream create feature-x       # ✅ start a hidden line of work (detached HEAD on refs/sd/streams/*)
 # edit files, group into changelists as usual …
 sd submit -d "first step" # ✅ lands on feature-x, not on main
 sd submit -d "second step"
 sd history # ✅ smartlog: your streams + each one's unpushed stack
-sd stream default         # ✅ hop back to your real branch; feature-x waits
+sd stream switch default         # ✅ hop back to your real branch; feature-x waits
 sd stream                 # ✅ list your lines of work
 ```
 

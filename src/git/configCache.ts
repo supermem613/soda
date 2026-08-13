@@ -139,6 +139,157 @@ export function noteLocalConfigUnset(repoRoot: string, key: string): void {
   }
 }
 
+function splitSimpleConfigKey(key: string): { section: string; name: string } | null {
+  const lower = key.toLowerCase();
+  const dot = lower.indexOf(".");
+  if (dot <= 0 || lower.indexOf(".", dot + 1) !== -1) {
+    // Only section.name (no subsection). Subsections need git's quoting rules.
+    return null;
+  }
+  return { section: lower.slice(0, dot), name: lower.slice(dot + 1) };
+}
+
+function rewriteSimpleLocalConfig(
+  text: string,
+  section: string,
+  name: string,
+  mode: { kind: "set"; value: string } | { kind: "unset" },
+): string {
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  let inSection = false;
+  let sectionHadKey = false;
+  let wrote = false;
+  const header = `[${section}]`;
+
+  const flushPendingInsert = (): void => {
+    if (mode.kind === "set" && inSection && !sectionHadKey) {
+      out.push(`\t${name} = ${mode.value}`);
+      wrote = true;
+      sectionHadKey = true;
+    }
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      flushPendingInsert();
+      inSection = trimmed.toLowerCase() === header;
+      sectionHadKey = false;
+      out.push(line);
+      continue;
+    }
+    if (inSection) {
+      const eq = trimmed.indexOf("=");
+      if (eq !== -1 && !trimmed.startsWith("#") && !trimmed.startsWith(";")) {
+        const keyPart = trimmed.slice(0, eq).trim().toLowerCase();
+        if (keyPart === name) {
+          sectionHadKey = true;
+          if (mode.kind === "set") {
+            const indent = /^\s*/.exec(line)?.[0] ?? "\t";
+            out.push(`${indent}${name} = ${mode.value}`);
+            wrote = true;
+          }
+          // unset drops the line
+          continue;
+        }
+      }
+    }
+    out.push(line);
+  }
+  flushPendingInsert();
+  if (mode.kind === "set" && !wrote) {
+    if (out.length > 0 && out[out.length - 1] !== "") {
+      out.push("");
+    }
+    out.push(header);
+    out.push(`\t${name} = ${mode.value}`);
+  }
+  let result = out.join("\n");
+  if ((text.endsWith("\n") || text.endsWith("\r\n")) && !result.endsWith("\n")) {
+    result += "\n";
+  }
+  return result;
+}
+
+function noteBootstrapLocalWrite(repoRoot: string, key: string, value: string, configPath: string): void {
+  const boot = bootstrapSnapshots.get(repoRoot);
+  if (boot) {
+    boot.set(key.toLowerCase(), { value, origin: `file:${configPath}` });
+  }
+}
+
+function noteBootstrapLocalUnset(repoRoot: string, key: string): void {
+  const boot = bootstrapSnapshots.get(repoRoot);
+  if (boot) {
+    boot.delete(key.toLowerCase());
+  }
+}
+
+/**
+ * Write one simple local config key by editing `.git/config` (no git spawn).
+ * Supports only `section.name` keys (no subsection). Returns false when the
+ * backend owns config (MemoryPal), the file is missing, or the key shape needs
+ * git. Measured: installGitInterlock paid 1 `config core.hooksPath` spawn per
+ * RealSdRepo adopt (~17 contract-lane hits at lane 201).
+ */
+export function writeLocalConfigValue(repoRoot: string, key: string, value: string): boolean {
+  if (requireGitBackend().hasRepo?.(repoRoot) === true) {
+    return false;
+  }
+  const parts = splitSimpleConfigKey(key);
+  if (!parts) {
+    return false;
+  }
+  const configPath = localConfigFilePath(repoRoot);
+  if (!configPath || !fs.existsSync(configPath)) {
+    return false;
+  }
+  try {
+    const before = fs.readFileSync(configPath, "utf8");
+    const after = rewriteSimpleLocalConfig(before, parts.section, parts.name, { kind: "set", value });
+    if (after !== before) {
+      fs.writeFileSync(configPath, after);
+    }
+    noteLocalConfigWrite(repoRoot, key, value);
+    noteBootstrapLocalWrite(repoRoot, key, value, configPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Unset one simple local config key by editing `.git/config`. Same limits as
+ * writeLocalConfigValue. Returns true when the file path was handled (including
+ * key already absent).
+ */
+export function unsetLocalConfigValue(repoRoot: string, key: string): boolean {
+  if (requireGitBackend().hasRepo?.(repoRoot) === true) {
+    return false;
+  }
+  const parts = splitSimpleConfigKey(key);
+  if (!parts) {
+    return false;
+  }
+  const configPath = localConfigFilePath(repoRoot);
+  if (!configPath || !fs.existsSync(configPath)) {
+    return false;
+  }
+  try {
+    const before = fs.readFileSync(configPath, "utf8");
+    const after = rewriteSimpleLocalConfig(before, parts.section, parts.name, { kind: "unset" });
+    if (after !== before) {
+      fs.writeFileSync(configPath, after);
+    }
+    noteLocalConfigUnset(repoRoot, key);
+    noteBootstrapLocalUnset(repoRoot, key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Per-process, per-repo snapshot of CROSS-SCOPE git config (system, global, and
 // local) with origins. soda bootstraps several keys per invocation via
 // `git config --show-origin --get <key>`, one cold spawn each, including

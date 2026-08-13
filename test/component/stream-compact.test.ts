@@ -35,7 +35,7 @@ function headSha(repo: TestRepo): string {
   return repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
 }
 
-describe("sd stream -c", () => {
+describe("sd stream compact", () => {
   it("collapses unpushed commits onto base while keeping the tip tree", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
@@ -56,7 +56,7 @@ describe("sd stream -c", () => {
 
       const out = await r.runSd([
         "stream",
-        "-c",
+        "compact",
         "-b",
         base,
         "-d",
@@ -100,7 +100,7 @@ describe("sd stream -c", () => {
       assert.equal((await r.runSd(["submit", "-d", "c1"])).status, 0);
       const before = headSha(r);
 
-      const out = await r.runSd(["stream", "-c", "-n", "-b", base]);
+      const out = await r.runSd(["stream", "compact", "-n", "-b", base]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
       const env = parseEnvelope(out.stdout);
       assert.equal(env.data?.dryRun, true);
@@ -119,7 +119,7 @@ describe("sd stream -c", () => {
       await r.open("edit", ["a.txt"], { content: "x\n" });
       assert.equal((await r.runSd(["submit", "-d", "c1"])).status, 0);
 
-      const out = await r.runSd(["stream", "-c", "-b", base]);
+      const out = await r.runSd(["stream", "compact", "-b", base]);
       assert.notEqual(out.status, 0, out.stdout || out.stderr);
       const env = parseEnvelope(out.stdout || "{}");
       assert.equal(env.ok, false, out.stdout || out.stderr);
@@ -139,7 +139,7 @@ describe("sd stream -c", () => {
 
       const out = await r.runSd([
         "stream",
-        "-c",
+        "compact",
         "-b",
         foreign,
         "-d",
@@ -163,7 +163,7 @@ describe("sd stream -c", () => {
 
       const out = await r.runSd([
         "stream",
-        "-c",
+        "compact",
         "-b",
         base,
         "-d",
@@ -189,7 +189,7 @@ describe("sd stream -c", () => {
 
       const out = await r.runSd([
         "stream",
-        "-c",
+        "compact",
         "-n",
         "-b",
         base,
@@ -208,29 +208,28 @@ describe("sd stream -c", () => {
     }
   });
 
-  it("keeps compact as a normal stream name", async () => {
+  it("keeps compact as a normal stream name via create/switch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
-      const out = await r.runSd(["stream", "compact"]);
-      assert.equal(out.status, 0, out.stderr || out.stdout);
-      const env = parseEnvelope(out.stdout);
-      assert.equal(env.ok, true);
-      assert.notEqual(env.data?.op, "stream-compact");
+      const created = await r.runSd(["stream", "create", "compact"]);
+      assert.equal(created.status, 0, created.stderr || created.stdout);
       const list = await r.runSd(["stream"]);
       assert.equal(list.status, 0, list.stderr || list.stdout);
-      assert.match(list.stdout, /compact/);
+      assert.match(list.stdout, /"name"\s*:\s*"compact"/);
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
+      const back = await r.runSd(["stream", "switch", "compact"]);
+      assert.equal(back.status, 0, back.stderr || back.stdout);
     } finally {
       r.destroy();
     }
   });
 
-  it("refuses stream -c with a stream name", async () => {
+  it("refuses bare stream -c (compact is a verb, not a flag)", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
-      const out = await r.runSd(["stream", "-c", "feature", "-n"]);
+      const out = await r.runSd(["stream", "-c", "-n"]);
       assert.notEqual(out.status, 0, out.stdout || out.stderr);
-      const env = parseEnvelope(out.stdout || "{}");
-      assert.match(`${errorText(env)}\n${out.stdout}\n${out.stderr}`, /does not take a stream name/i);
+      assert.match(`${out.stdout}\n${out.stderr}`, /unknown|usage|compact|option/i);
     } finally {
       r.destroy();
     }

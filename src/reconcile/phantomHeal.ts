@@ -1,5 +1,6 @@
+import { writeWorktreeFiltered } from "../git/materialize.js";
 import { pal } from "../git/pal.js";
-import { phantomEditPaths } from "../git/plumbing.js";
+import { lookupBlobAt, phantomEditPaths } from "../git/plumbing.js";
 
 /**
  * Repo-relative paths that are phantom-dirty: worktree-modified per `git
@@ -55,6 +56,19 @@ export function healPhantomDirtyPaths(repoRoot: string): string[] {
   }
   const healed: string[] = [];
   for (const rel of phantoms) {
+    // Prefer in-process smudge materialize: phantoms already match HEAD after
+    // clean filters, so rewriting checkout form clears status without git.
+    // Fall back to checkout when the blob is unavailable (packed-only/MemoryPal).
+    const blob = lookupBlobAt("HEAD", rel, repoRoot);
+    if (blob) {
+      try {
+        writeWorktreeFiltered(repoRoot, rel, { blobSha: blob });
+        healed.push(rel);
+        continue;
+      } catch {
+        // Fall through to checkout.
+      }
+    }
     const restore = pal.worktree.checkoutPath("HEAD", rel, repoRoot);
     if (restore.status !== 0) {
       throw new Error(`failed to restore phantom-dirty path ${rel}: ${restore.stderr.trim()}`);
