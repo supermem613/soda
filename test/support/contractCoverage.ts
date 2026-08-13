@@ -171,6 +171,11 @@ export async function withFixtureBuilderAsync<T>(name: string, body: () => Promi
   }
 }
 
+/** Active fixture builder name, or null when the call is not builder-owned setup. */
+export function currentFixtureBuilder(): string | null {
+  return builderStack.length ? builderStack[builderStack.length - 1]! : null;
+}
+
 /**
  * Redact volatile tokens from observed output before it is hashed.
  *
