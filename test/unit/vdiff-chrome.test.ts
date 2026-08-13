@@ -372,18 +372,32 @@ describe("vdiff / toolbar controls", () => {
 
   it("uses arrow review navigation controls wired to client handlers", () => {
     const html = renderVdiffHtml(fileBundle());
-    assert.match(html, /aria-label="Previous file"[^>]*>↑/, "previous file uses an up arrow");
-    assert.match(html, /aria-label="Next file"[^>]*>↓/, "next file uses a down arrow");
-    assert.match(html, /aria-label="Previous hunk"[^>]*>←/, "previous hunk uses a left arrow");
-    assert.match(html, /aria-label="Next hunk"[^>]*>→/, "next hunk uses a right arrow");
-    assert.match(html, /class="review-stream-nav-pair"[^>]*data-review-stream-file-nav/, "file arrows are visually paired");
+    // Up/down = hunk starts; left/right = changed lines across hunks.
+    assert.match(html, /aria-label="Previous hunk"[^>]*>↑/, "previous hunk uses an up arrow");
+    assert.match(html, /aria-label="Next hunk"[^>]*>↓/, "next hunk uses a down arrow");
+    assert.match(html, /aria-label="Previous line"[^>]*>←/, "previous line uses a left arrow");
+    assert.match(html, /aria-label="Next line"[^>]*>→/, "next line uses a right arrow");
     assert.match(html, /class="review-stream-nav-pair"[^>]*data-review-stream-hunk-nav/, "hunk arrows are visually paired");
-    assert.match(html, /function navigateReviewStreamFile/, "file arrows call a navigation helper");
-    assert.match(html, /function navigateReviewStreamHunk/, "hunk arrows call a navigation helper");
+    assert.match(html, /class="review-stream-nav-pair"[^>]*data-review-stream-line-nav/, "line arrows are visually paired");
+    assert.match(html, /function navigateReviewStreamHunk/, "hunk arrows call a hunk-start navigation helper");
+    assert.match(html, /function navigateReviewStreamLine/, "line arrows call a line navigation helper");
+    assert.match(html, /function listReviewStreamHunkStarts/, "hunk nav collects contiguous change-run starts");
+    assert.match(
+      html,
+      /function listReviewStreamHunkStarts\([\s\S]*?previousElementSibling/,
+      "hunk starts are rows whose previous sibling is not a changed line",
+    );
+    assert.match(
+      html,
+      /function navigateReviewStreamLine\([\s\S]*?data-context-menu/,
+      "line nav walks every changed row",
+    );
+    assert.doesNotMatch(html, /data-review-stream-prev-file|data-review-stream-next-file/, "pane-bar arrows no longer jump whole files");
+    assert.doesNotMatch(html, /aria-label="Previous file"|aria-label="Next file"/, "file jump labels are gone from the pane bar");
     assert.match(html, /function scrollReviewStreamTo/, "navigation scrolls the review stream scroller directly");
     assert.match(html, /main\.scrollTo\(\{top:targetTop,behavior:'smooth'\}\)/, "navigation uses the review stream scroll container");
-    assert.doesNotMatch(html, /row\.scrollIntoView/, "hunk navigation does not rely on row scrollIntoView");
-    assert.doesNotMatch(html, /section\.scrollIntoView/, "file navigation does not rely on section scrollIntoView");
+    assert.doesNotMatch(html, /row\.scrollIntoView/, "line/hunk navigation does not rely on row scrollIntoView");
+    assert.doesNotMatch(html, /section\.scrollIntoView/, "navigation does not rely on section scrollIntoView");
     assert.doesNotMatch(html, /border-radius:999px;background:rgba\(88,166,255,.08\)/, "navigation has no enveloping pill");
     assert.doesNotMatch(html, /Loading later files in background/, "loading is shown through the refresh spinner");
     assert.doesNotMatch(html, /data-review-stream-view-mode="auto"/, "review stream does not ship a second auto layout control");
@@ -401,7 +415,7 @@ describe("vdiff / toolbar controls", () => {
 
   it("hosts review navigation on the pane bar and keeps the overview lane on content", () => {
     const html = renderVdiffHtml(fileBundle());
-    assert.match(html, /id="pane-bar"[\s\S]*data-review-stream-navigation[\s\S]*id="pane-content"/, "file/hunk nav sits on the pane bar above content");
+    assert.match(html, /id="pane-bar"[\s\S]*data-review-stream-navigation[\s\S]*id="pane-content"/, "hunk/line nav sits on the pane bar above content");
     assert.doesNotMatch(html, /review-stream-toolbar/, "the dedicated review-stream toolbar row is gone");
     assert.match(html, /\.review-stream-progressive-controls\{[^}]*margin-left:auto/, "nav stays right-aligned on the pane bar");
     assert.match(html, /\.review-stream-main\{[^}]*padding:12px 40px 24px 16px/, "scrollable content keeps the right-side safe lane");

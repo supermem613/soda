@@ -494,13 +494,13 @@ ${historyColumnMarkup}${filesColOpen}<nav id="sidebar" data-review-stream-left-p
       </button>
     </div>
     <div class="review-stream-progressive-controls" data-review-stream-navigation>
-      <div class="review-stream-nav-pair" data-review-stream-file-nav>
-        <button class="review-stream-progress-btn" type="button" data-review-stream-prev-file aria-label="Previous file" title="Previous file">↑</button>
-        <button class="review-stream-progress-btn" type="button" data-review-stream-next-file aria-label="Next file" title="Next file">↓</button>
-      </div>
       <div class="review-stream-nav-pair" data-review-stream-hunk-nav>
-        <button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">←</button>
-        <button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">→</button>
+        <button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">↑</button>
+        <button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">↓</button>
+      </div>
+      <div class="review-stream-nav-pair" data-review-stream-line-nav>
+        <button class="review-stream-progress-btn" type="button" data-review-stream-prev-line aria-label="Previous line" title="Previous changed line">←</button>
+        <button class="review-stream-progress-btn" type="button" data-review-stream-next-line aria-label="Next line" title="Next changed line">→</button>
       </div>
     </div>
   </div>
@@ -1389,14 +1389,14 @@ function bindReviewStreamNavigation(){
   var root=document.querySelector('[data-review-stream-navigation]');
   if(!root||root.getAttribute('data-review-stream-nav-bound')==='1')return;
   root.setAttribute('data-review-stream-nav-bound','1');
-  var prevFile=root.querySelector('[data-review-stream-prev-file]');
-  var nextFile=root.querySelector('[data-review-stream-next-file]');
   var prevHunk=root.querySelector('[data-review-stream-prev-hunk]');
   var nextHunk=root.querySelector('[data-review-stream-next-hunk]');
-  if(prevFile)prevFile.addEventListener('click',function(){navigateReviewStreamFile(-1);});
-  if(nextFile)nextFile.addEventListener('click',function(){navigateReviewStreamFile(1);});
+  var prevLine=root.querySelector('[data-review-stream-prev-line]');
+  var nextLine=root.querySelector('[data-review-stream-next-line]');
   if(prevHunk)prevHunk.addEventListener('click',function(){navigateReviewStreamHunk(-1);});
   if(nextHunk)nextHunk.addEventListener('click',function(){navigateReviewStreamHunk(1);});
+  if(prevLine)prevLine.addEventListener('click',function(){navigateReviewStreamLine(-1);});
+  if(nextLine)nextLine.addEventListener('click',function(){navigateReviewStreamLine(1);});
 }
 
 function renderFileContextControls(f){
@@ -1427,37 +1427,72 @@ function fileContextButton(key,mode,label,active){
   return btn;
 }
 
-function navigateReviewStreamFile(delta){
-  var navFiles=visibleFilesForNav();
-  if(!navFiles.length)return;
-  var idx=-1;
+function listReviewStreamChangedRows(){
+  return Array.prototype.slice.call(document.querySelectorAll('#pane-content .review-stream-file-section [data-context-menu]'));
+}
+
+function listReviewStreamHunkStarts(){
+  // A hunk start is the first changed row in a contiguous run (previous sibling is not changed).
+  var rows=listReviewStreamChangedRows();
+  var starts=[];
+  for(var i=0;i<rows.length;i++){
+    var row=rows[i];
+    var prev=row.previousElementSibling;
+    if(prev&&prev.hasAttribute&&prev.hasAttribute('data-context-menu'))continue;
+    starts.push(row);
+  }
+  return starts;
+}
+
+function indexNearActiveChangedRow(rows){
+  if(!rows.length)return -1;
+  var idx=activeHunkEl?rows.indexOf(activeHunkEl):-1;
+  if(idx>=0)return idx;
+  // Hunk-start lists omit mid-hunk lines: walk back to the contiguous run start.
+  if(activeHunkEl){
+    var cursor=activeHunkEl;
+    while(cursor&&cursor.previousElementSibling&&cursor.previousElementSibling.hasAttribute&&cursor.previousElementSibling.hasAttribute('data-context-menu')){
+      cursor=cursor.previousElementSibling;
+    }
+    idx=rows.indexOf(cursor);
+    if(idx>=0)return idx;
+  }
   if(activeFile){
     var activeKey=fileKey(activeFile);
-    for(var i=0;i<navFiles.length;i++){
-      if(fileKey(navFiles[i])===activeKey){idx=i;break;}
+    for(var j=0;j<rows.length;j++){
+      var section=rows[j].closest('.review-stream-file-section');
+      if(section&&section.getAttribute('data-review-stream-file-key')===activeKey)return j;
     }
   }
-  var nextIndex=idx<0?(delta>0?0:navFiles.length-1):stepFileSelection(idx,navFiles.length,delta);
-  var nextFile=navFiles[nextIndex];
-  var link=findFileLink(nextFile);
-  selectOnlyFile(nextFile,link);
-  jumpToReviewStreamFile(nextFile,link);
-  updateReviewCompleteness();
+  return -1;
 }
 
 function navigateReviewStreamHunk(delta){
-  var hunks=Array.prototype.slice.call(document.querySelectorAll('#pane-content .review-stream-file-section [data-context-menu]'));
+  var hunks=listReviewStreamHunkStarts();
   if(!hunks.length)return;
-  var idx=activeHunkEl?hunks.indexOf(activeHunkEl):-1;
-  if(idx<0&&activeFile){
-    var activeKey=fileKey(activeFile);
-    for(var i=0;i<hunks.length;i++){
-      var section=hunks[i].closest('.review-stream-file-section');
-      if(section&&section.getAttribute('data-review-stream-file-key')===activeKey){idx=i;break;}
-    }
+  var idx=indexNearActiveChangedRow(hunks);
+  // From mid-hunk, up lands on the current hunk start before leaving the run.
+  if(delta<0&&idx>=0&&activeHunkEl&&hunks[idx]!==activeHunkEl){
+    activateReviewStreamHunk(hunks[idx]);
+    return;
   }
   var nextIndex=idx<0?(delta>0?0:hunks.length-1):(idx+delta+hunks.length)%hunks.length;
   activateReviewStreamHunk(hunks[nextIndex]);
+}
+
+function navigateReviewStreamLine(delta){
+  var lines=listReviewStreamChangedRows();
+  if(!lines.length)return;
+  var idx=activeHunkEl?lines.indexOf(activeHunkEl):-1;
+  if(idx<0&&activeFile){
+    var activeKey=fileKey(activeFile);
+    for(var i=0;i<lines.length;i++){
+      var section=lines[i].closest('.review-stream-file-section');
+      if(section&&section.getAttribute('data-review-stream-file-key')===activeKey){idx=i;break;}
+    }
+  }
+  var nextIndex=idx<0?(delta>0?0:lines.length-1):(idx+delta+lines.length)%lines.length;
+  activateReviewStreamHunk(lines[nextIndex]);
 }
 
 function activateReviewStreamHunk(row){

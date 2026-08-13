@@ -36,14 +36,15 @@ describe("vdiff review stream planning", () => {
 
     const html = renderVdiffHtml(manifest);
 
-    assert.match(html, /data-review-stream-next-file/);
-    assert.match(html, /data-review-stream-prev-file/);
     assert.match(html, /data-review-stream-next-hunk/);
     assert.match(html, /data-review-stream-prev-hunk/);
-    assert.match(html, /aria-label="Previous file"[^>]*>↑/);
-    assert.match(html, /aria-label="Next file"[^>]*>↓/);
-    assert.match(html, /aria-label="Previous hunk"[^>]*>←/);
-    assert.match(html, /aria-label="Next hunk"[^>]*>→/);
+    assert.match(html, /data-review-stream-next-line/);
+    assert.match(html, /data-review-stream-prev-line/);
+    assert.match(html, /aria-label="Previous hunk"[^>]*>↑/);
+    assert.match(html, /aria-label="Next hunk"[^>]*>↓/);
+    assert.match(html, /aria-label="Previous line"[^>]*>←/);
+    assert.match(html, /aria-label="Next line"[^>]*>→/);
+    assert.doesNotMatch(html, /data-review-stream-next-file|data-review-stream-prev-file/);
     assert.doesNotMatch(html, /Loading later files in background/);
   });
 
