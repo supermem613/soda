@@ -67,6 +67,11 @@ interface DoctorRecord {
 
 export interface DoctorOptions {
   fix?: boolean;
+  /**
+   * Unit-test filter: run only these check names through doctorCommand's
+   * JSON envelope. Production CLI never sets this; full suite remains default.
+   */
+  only?: readonly string[];
 }
 
 function describeStructureIssues(issues: AuditIssue[]): string {
@@ -2055,7 +2060,12 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
 
   let results: CheckResult[];
   try {
-    results = [...await runStreamDiagnostics(globals, fix), ...await runChecks(globals, fix, { onProgress })];
+    const only = opts.only;
+    const streamPart = only ? [] : await runStreamDiagnostics(globals, fix);
+    results = [
+      ...streamPart,
+      ...await runChecks(globals, fix, { onProgress, only }),
+    ];
   } finally {
     renderer.done();
   }

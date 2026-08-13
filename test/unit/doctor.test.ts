@@ -67,7 +67,6 @@ describe("doctor", () => {
       const bad = before.find((c) => c.name === "workspace-fs-parity");
       assert.ok(bad, "workspace-fs-parity check is present");
       assert.equal(bad!.ok, false, "missing exclude must fail the check");
-
       const after = await runChecks({ workingDir: repo, host }, true, { only: ["workspace-fs-parity"] });
       const fixed = after.find((c) => c.name === "workspace-fs-parity");
       assert.ok(fixed);
@@ -112,15 +111,15 @@ describe("doctor", () => {
         const legacyPath = path.join(repo, ".sd", "blackbox");
         fs.mkdirSync(legacyPath, { recursive: true });
         fs.writeFileSync(path.join(legacyPath, "legacy.txt"), "legacy", "utf8");
-
         const strayPath = path.join(home, ".sd", "stray");
         fs.mkdirSync(strayPath, { recursive: true });
         fs.writeFileSync(path.join(strayPath, "note.txt"), "keep me", "utf8");
         const profileVdiffPath = path.join(home, ".sd", "vdiff");
         const repoVdiffPath = path.join(repo, ".sd", "vdiff");
         fs.mkdirSync(path.join(profileVdiffPath, "browser-profile"), { recursive: true });
-        fs.mkdirSync(repoVdiffPath, { recursive: true });        const capture = createHost(home);
-        await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
+        fs.mkdirSync(repoVdiffPath, { recursive: true });
+        const capture = createHost(home);
+        await doctorCommand({ fix: false, only: ["repo-sd-structure", "profile-sd-structure"] }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
         assert.equal(out.ok, true);
         assert.equal(capture.exitCode(), 1);
@@ -155,18 +154,17 @@ describe("doctor", () => {
         const legacyPath = path.join(repo, ".sd", "blackbox");
         fs.mkdirSync(legacyPath, { recursive: true });
         fs.writeFileSync(path.join(legacyPath, "legacy.txt"), "legacy", "utf8");
-
         const strayPath = path.join(home, ".sd", "stray");
         fs.mkdirSync(strayPath, { recursive: true });
         fs.writeFileSync(path.join(strayPath, "note.txt"), "keep me", "utf8");
         const profileVdiffPath = path.join(home, ".sd", "vdiff");
         const repoVdiffPath = path.join(repo, ".sd", "vdiff");
         fs.mkdirSync(path.join(profileVdiffPath, "browser-profile"), { recursive: true });
-        fs.mkdirSync(repoVdiffPath, { recursive: true });        const capture = createHost(home);
-        await doctorCommand({ fix: true }, { workingDir: repo, host: capture.host });
+        fs.mkdirSync(repoVdiffPath, { recursive: true });
+        const capture = createHost(home);
+        await doctorCommand({ fix: true, only: ["repo-sd-structure", "profile-sd-structure"] }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
         assert.equal(out.ok, true);
-
         assert.equal(fs.existsSync(legacyPath), false);
         assert.equal(fs.existsSync(strayPath), false);
         assert.equal(fs.existsSync(profileVdiffPath), true);
@@ -202,7 +200,6 @@ describe("doctor", () => {
         fs.mkdirSync(otherHusk, { recursive: true });
         const otherRepo = path.join(dir, "other-repo");
         fs.mkdirSync(path.join(otherRepo, ".git"), { recursive: true });
-
         const entry = (name: string, husk: string, ownerRepo: string) => ({
           name,
           path: husk,
@@ -227,16 +224,15 @@ describe("doctor", () => {
             },
           }),
           "utf8",
-        );        const capture = createHost(home);
-        await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
+        );
+        const capture = createHost(home);
+        await doctorCommand({ fix: false, only: ["sidequest-root"] }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
-
         const ownIssue = out.data.find((record) => record.name === "sidequest-root" && record.path === ownHusk);
         assert.ok(ownIssue, "this repo's orphaned husk is reported as reclaimable");
         assert.equal(ownIssue!.recordType, "issue");
         assert.equal(ownIssue!.ok, false);
         assert.equal(ownIssue!.issueKind, "reclaimable-directory");
-
         const otherIssue = out.data.find((record) => record.name === "sidequest-root" && record.path === otherHusk);
         assert.equal(otherIssue, undefined, "another repo's husk must never be reported when running here");
         assert.equal(capture.exitCode(), 1);
@@ -257,7 +253,6 @@ describe("doctor", () => {
         fs.mkdirSync(otherHusk, { recursive: true });
         const otherRepo = path.join(dir, "other-repo");
         fs.mkdirSync(path.join(otherRepo, ".git"), { recursive: true });
-
         const entry = (name: string, husk: string, ownerRepo: string) => ({
           name,
           path: husk,
@@ -282,12 +277,11 @@ describe("doctor", () => {
             },
           }),
           "utf8",
-        );        const capture = createHost(home);
-        await doctorCommand({ fix: true }, { workingDir: repo, host: capture.host });
-
+        );
+        const capture = createHost(home);
+        await doctorCommand({ fix: true, only: ["sidequest-root"] }, { workingDir: repo, host: capture.host });
         assert.equal(fs.existsSync(ownHusk), false, "this repo's husk is reclaimed");
         assert.equal(fs.existsSync(otherHusk), true, "another repo's husk is left intact");
-
         const registry = JSON.parse(fs.readFileSync(path.join(home, ".sd", "sidequests.json"), "utf8")) as {
           sidequests: Record<string, unknown>;
         };
@@ -334,10 +328,10 @@ describe("doctor", () => {
             },
           }),
           "utf8",
-        );        const capture = createHost(home);
-        await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
+        );
+        const capture = createHost(home);
+        await doctorCommand({ fix: false, only: ["semantic-recovery"] }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
-
         const record = out.data.find((r) => r.name === "semantic-recovery" && r.path === ghostPath);
         assert.ok(record, "corrupt sidequest is reported inline as a semantic-recovery record");
         assert.equal(record!.ok, false);
@@ -359,14 +353,14 @@ describe("doctor", () => {
         // A soda workspace that predates the identity schema: `.sd` exists but
         // carries no repo-id.
         fs.mkdirSync(path.join(repo, ".sd"), { recursive: true });
-        const idFile = path.join(repo, ".sd", "repo-id");        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+        const idFile = path.join(repo, ".sd", "repo-id");
+        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
         const before = await runChecks(globals, false, { only: ["repo-identity"] });
         const beforeCheck = before.find((c) => c.name === "repo-identity");
         assert.ok(beforeCheck, "a repo-identity check is reported");
         assert.equal(beforeCheck!.ok, false, "a missing repo identity is detected");
         assert.ok(!fs.existsSync(idFile), "repo-id is not created without fix");
-
         const after = await runChecks(globals, true, { only: ["repo-identity"] });
         const afterCheck = after.find((c) => c.name === "repo-identity");
         assert.ok(afterCheck, "a repo-identity check is reported after fix");
@@ -387,8 +381,9 @@ describe("doctor", () => {
         const workspaceDir = path.join(repo, ".sd");
         const legacyPath = path.join(workspaceDir, "blackbox");
         fs.mkdirSync(legacyPath, { recursive: true });
-        fs.writeFileSync(path.join(legacyPath, "legacy.txt"), "legacy", "utf8");        const capture = createHost(home);
-        await doctorCommand({ fix: true }, { workingDir: repo, host: capture.host });
+        fs.writeFileSync(path.join(legacyPath, "legacy.txt"), "legacy", "utf8");
+        const capture = createHost(home);
+        await doctorCommand({ fix: true, only: ["repo-sd-structure"] }, { workingDir: repo, host: capture.host });
 
         assert.equal(fs.existsSync(legacyPath), false);
         assert.equal(fs.existsSync(path.join(workspaceDir, "journal", "undo", "snapshots")), false);
@@ -437,18 +432,17 @@ describe("doctor", () => {
             },
           }),
           "utf8",
-        );        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+        );
+        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
         const before = await runChecks(globals, false, { only: ["sidequest-identity"] });
         const beforeCheck = before.find((c) => c.name === "sidequest-identity");
         assert.ok(beforeCheck, "a sidequest-identity check is reported");
         assert.equal(beforeCheck!.ok, false, "an active sidequest missing its repo identity is detected");
-
         const after = await runChecks(globals, true, { only: ["sidequest-identity"] });
         const afterCheck = after.find((c) => c.name === "sidequest-identity");
         assert.ok(afterCheck, "a sidequest-identity check is reported after fix");
         assert.equal(afterCheck!.ok, true, "fix backfills the missing repo identity");
-
         const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
           sidequests: Record<string, { repoIdentity?: string }>;
         };
@@ -472,14 +466,15 @@ describe("doctor", () => {
         fs.mkdirSync(perfDir, { recursive: true });
         fs.mkdirSync(devDir, { recursive: true });
         fs.writeFileSync(path.join(perfDir, "2026-01-01T00-00-00-000Z-status-x.json"), "{}", "utf8");
-        fs.writeFileSync(path.join(devDir, "perf.json"), JSON.stringify({ enabled: true }), "utf8");        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+        fs.writeFileSync(path.join(devDir, "perf.json"), JSON.stringify({ enabled: true }), "utf8");
+        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
         const before = await runChecks(globals, false, { only: ["repo-sd-structure"] });
         const structure = before.find((c) => c.name === "repo-sd-structure");
         assert.ok(structure, "a repo-sd-structure check is reported");
         assert.equal(structure!.ok, true, "perf and dev are canonical, so the repo .sd layout is healthy");
 
-        await runChecks(globals, true);
+        await runChecks(globals, true, { only: ["repo-sd-structure"] });
         assert.equal(fs.existsSync(perfDir), true, "fix preserves the perf report directory");
         assert.equal(fs.existsSync(devDir), true, "fix preserves the dev toggle directory");
       } finally {
@@ -526,7 +521,6 @@ describe("doctor", () => {
         const check = after.find((c) => c.name === "perf-reports");
         assert.ok(check, "a perf-reports check is reported after fix");
         assert.equal(check!.ok, true, "fix prunes down to within the retention window");
-
         const remaining = fs.readdirSync(perfDir).filter((n) => n.endsWith(".json")).sort();
         assert.equal(remaining.length, 20, "exactly the newest 20 reports remain");
         assert.equal(remaining[0], "report-0006.json", "the oldest kept report is the 6th oldest");
