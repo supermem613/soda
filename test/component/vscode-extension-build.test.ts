@@ -114,4 +114,35 @@ describe("vscode extension stays consumable", () => {
       "extension must not reference removed reopen command",
     );
   });
+
+  it("lists changelists from sd status and never full-tree sd diff", () => {
+    // Fixture provenance: kb activation hung ~197s on sd diff for 176 opened files
+    // while views showed VS Code's missing data-provider empty state.
+    const src = fs.readFileSync(EXT_SRC, "utf8");
+    assert.match(
+      src,
+      /data\(\[\s*["']status["']\s*\]\)/,
+      "refresh must list opened files via sd status",
+    );
+    assert.match(
+      src,
+      /Loading soda changelists/,
+      "tree must show an explicit loading row while the first status snapshot runs",
+    );
+    assert.match(
+      src,
+      /createTreeView\([\s\S]*?void Promise\.all\(repositories\.map\(\(repository\) => repository\.refresh\(\)\)\)/,
+      "tree providers must register before the first background status refresh",
+    );
+    assert.doesNotMatch(
+      src,
+      /data\(\[\s*["']diff["']\s*\]\)/,
+      "extension must not call bare full-tree sd diff",
+    );
+    assert.match(
+      src,
+      /data\(\[\s*["']diff["']\s*,\s*filePath\s*\]\)/,
+      "chunk lookup may path-scope sd diff to one file only",
+    );
+  });
 });
