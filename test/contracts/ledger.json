@@ -1,6 +1,6 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-08-13T20:36:06.163Z",
+  "measuredOn": "2026-08-13T20:40:51.030Z",
   "laneSpawns": 33,
   "files": {
     "test/contracts/git/diff-noindex-parity.test.ts": {
@@ -85,7 +85,7 @@
     },
     "test/contracts/materialize/pack-facet-form.test.ts": {
       "spawns": 0,
-      "pin": "pack facet; FS status/diff/show under simple text/eol attrs"
+      "pin": "pack facet; checked-in whole.dpk; PRODUCT apply only under autocrlf"
     },
     "test/contracts/materialize/shelf-restore-eol.test.ts": {
       "spawns": 0,
