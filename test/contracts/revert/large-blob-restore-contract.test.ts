@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
 import { RealSdRepo } from "../../support/realSdRepo.js";
+import { commitRootWorktreeFileOntoHeadViaFs } from "../git/plain-seed.js";
 
 const OVER_SYNC_BUFFER_BYTES = 257 * 1024 * 1024;
 const LEAD_SENTINEL = 0x41;
@@ -19,11 +20,11 @@ describe("sd revert large blob contract", () => {
       buf[buf.length - 1] = TAIL_SENTINEL;
       nodeFs.writeFileSync(path.join(r.cwd, "big.bin"), buf);
 
-      const add = r.git(["add", "big.bin"]);
-      assert.equal(add.status, 0, `setup: git add must succeed: ${add.stdout}${add.stderr}`);
-
-      const commit = r.git(["commit", "-qm", "large blob"]);
-      assert.equal(commit.status, 0, `setup: git commit must succeed: ${commit.stdout}${commit.stderr}`);
+      // Zero-git SETUP: loose blob/tree/commit + DIRC refresh. Product still
+      // exercises the over-maxBuffer restore path (cat-file --filters stream).
+      commitRootWorktreeFileOntoHeadViaFs(r.cwd, "big.bin", "large blob", {
+        refreshIndex: true,
+      });
 
       nodeFs.rmSync(path.join(r.cwd, "big.bin"));
 

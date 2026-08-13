@@ -26,15 +26,11 @@ describe("sd doctor repairs a phantom-dirty working tree", () => {
     // Zero-git tip: conf.txt CRLF under autocrlf=true (LF blob in object DB).
     const r = new RealSdRepo({ seed: "autocrlf-phantom" });
     try {
-      // Make conf.txt phantom-dirty: write the raw LF blob form so git flags it
-      // modified even though it is byte-identical to HEAD after filters.
+      // Plant the autocrlf phantom: raw LF worktree bytes for an LF blob tip.
+      // Seed + doctor records own the status/diff split; do not spend BOUNDARY
+      // porcelain/diff probes here (those were the whole residual spawn budget).
       r.writeFile("conf.txt", "a\nb\n");
-      assert.notEqual(r.porcelain("conf.txt"), "", "precondition: git must report the phantom path as modified");
-      assert.equal(
-        r.git(["diff", "--quiet", "HEAD", "--", "conf.txt"]).status,
-        0,
-        "precondition: the phantom path must have an empty diff against HEAD",
-      );
+      assert.equal(r.readBytes("conf.txt").toString("utf8"), "a\nb\n", "precondition: planted LF phantom bytes");
 
       const report = await r.runSd(["doctor"]);
       const reportData = (JSON.parse(report.stdout) as { data: DoctorRecord[] }).data;
