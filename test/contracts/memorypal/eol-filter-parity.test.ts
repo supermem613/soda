@@ -4,7 +4,7 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { writeLocalAutocrlf } from "../git/plain-seed.js";
+import { commitRootWorktreeFilesOntoHeadViaFs, writeLocalAutocrlf } from "../git/plain-seed.js";
 
 import { RealSdRepo } from "../../support/realSdRepo.js";
 import { MemGitBackend, type BackendResult } from "../../support/memorypal/backend.js";
@@ -172,8 +172,21 @@ function readRealTriple(): Map<string, Triple> {
       r.writeFile(payload.path, payload.input);
     }
 
-    mustGitOk("git add", r.git(["add", "-A"]));
-    mustGitOk("git commit", r.git(["commit", "-qm", "seed"]));
+    // SETUP: FS commit with payload clean bytes (same as git clean under these attrs).
+    // Keep cat-file / checkout / check-attr as the real-git calibration BOUNDARY.
+    const cleanByPath = new Map<string, Buffer>([
+      [".gitattributes", bytes(attrFile)],
+      ...payloads.map((payload) => [payload.path, bytes(payload.clean)] as const),
+    ]);
+    commitRootWorktreeFilesOntoHeadViaFs(
+      r.cwd,
+      [".gitattributes", ...payloads.map((payload) => payload.path)],
+      "seed",
+      {
+        refreshIndex: true,
+        clean: (relPath, worktreeBytes) => cleanByPath.get(relPath) ?? worktreeBytes,
+      },
+    );
 
     const batchInput = Buffer.from(payloads.map((payload) => `HEAD:${payload.path}`).join("\n") + "\n", "utf8");
     const stored = parseBatch(r.git(["cat-file", "--batch"], { input: batchInput }).stdout, payloads);

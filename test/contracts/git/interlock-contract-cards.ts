@@ -63,7 +63,7 @@ const preCommitHookContract: ContractManifestContract = preCommitHookContractCan
 export { preCommitHookContract };
 
 
-import { materializePlainSeed } from "./plain-seed.js";
+import { materializePlainBare, materializePlainSeed, writeOriginRemote } from "./plain-seed.js";
 
 export function combineOutput(result: { stdout: string; stderr: string }): string {
   return `${result.stdout}\n${result.stderr}`.trim();
@@ -376,14 +376,13 @@ export const rawUserGitPushHandlers: GitManifestHandlersFactory = (ctx, commands
     // seed already on main
   },
   "push-initialize-bare-remote": () => {
+    // Zero-git bare at plain tip — push interlock never needs a live remote tip.
     const remoteDir = path.join(path.dirname(ctx.repoRoot), `${path.basename(ctx.repoRoot)}-remote.git`);
-    const initialized = ctx.runCommand(["init", "--bare", remoteDir]);
-    assert.equal(initialized.status, 0, "the remote should be initialized");
+    materializePlainBare(remoteDir);
   },
   "push-configure-origin-remote": () => {
     const remoteDir = path.join(path.dirname(ctx.repoRoot), `${path.basename(ctx.repoRoot)}-remote.git`);
-    const configured = ctx.runCommand(["remote", "add", "origin", remoteDir]);
-    assert.equal(configured.status, 0, "the remote should be configured");
+    writeOriginRemote(ctx.repoRoot, remoteDir);
   },
   "push-install-interlock": async () => {
     await initializeOrAdopt(ctx.repoRoot);
