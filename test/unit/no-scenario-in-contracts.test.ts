@@ -34,10 +34,6 @@ interface Waiver {
 // behaviour justifies keeping the contract pinned to real git. Every entry must
 // name the git behaviour that justifies it rather than any cost.
 const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
-  "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
-    count: 3,
-    reason: "Under core.autocrlf=true, real git status reports a tracked file modified when its committed blob is LF-normalized and its worktree bytes are raw LF, while git diff --quiet HEAD is empty, and native git merge --ff-only refuses the fast-forward soda's model considers safe. MemoryPal cannot reproduce that disagreement because memgit status hashes the cleaned worktree bytes through hashWorktreeEntry -> cleanForPath -> hashBlobNoWrite and compares them to the index blob, matching git diff's normalization, so status and diff cannot disagree there. The three sd calls are the minimum needed to observe it: push creates the divergence, status proves soda calls the phantom-dirty tree clean, and pull proves the fast-forward survives what native ff-only refuses.",
-  },
   "test/contracts/case-fold/case-collision.test.ts": {
     count: 6,
     reason: "On a case-insensitive filesystem, real git can track two paths that differ only by case and leave the worktree permanently dirty. Status must report the collision without auto-open, doctor must flag it read-only even under fix, and only explicit `sd revert <path> -f` may rewrite HEAD. Bare revert and bulk `sd revert -a` must fail or no-op. MemoryPal cannot host a real case-folding filesystem collision. The six sd calls are the minimum product surface on one shared fixture: status, doctor, doctor fix, bare refuse, bulk refuse, and -f resolve.",

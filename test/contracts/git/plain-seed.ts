@@ -428,7 +428,8 @@ export function applyHookCheckoutStreamTip(repoRoot: string, streamName: string)
 
 /**
  * Zero-git bare at the autocrlf-phantom parent tip, with dangling advance objects
- * (conf.txt a/b/c LF). Call writeBareMainRef(remote, meta.advance) after seed push.
+ * (conf.txt a/b/c LF). Call writeBareMainRef(remote, meta.advance) after local
+ * stream/origin bind so the bare tip moves ahead without a seed push.
  */
 export function materializePhantomFfBare(remoteDir: string): PhantomFfSeedMeta {
   const meta = JSON.parse(
