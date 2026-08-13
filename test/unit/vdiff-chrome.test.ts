@@ -267,7 +267,7 @@ describe("vdiff / sidebar header", () => {
       },
     ] as unknown as VdiffRecord[]);
 
-    // Client already toggles .active-file on the selected section; paint must match sidebar.
+    // Client already toggles .active-file on the selected section; right pane uses outer border only.
     assert.match(
       html,
       /function updateActiveReviewStreamSelection\([\s\S]*?classList\.add\('active-file'\)/,
@@ -275,13 +275,23 @@ describe("vdiff / sidebar header", () => {
     );
     assert.match(
       html,
-      /\.review-stream-file-section\.active-file\{[^}]*(?:box-shadow:inset 0 0 0 1px rgba\(88,166,255|\bborder-color:[^;]*#58a6ff|\bborder-color:[^;]*rgba\(88,166,255)/,
-      "active document section has the blue active border",
+      /\.review-stream-file-section\.active-file\{[^}]*\bborder-color:[^;]*(?:#58a6ff|rgba\(88,166,255)/,
+      "active document section has a single outer blue border",
     );
-    assert.match(
+    assert.doesNotMatch(
       html,
       /\.review-stream-file-section\.active-file\{[^}]*(?:background:var\(--sel\)|background:rgba\(56,139,253)/,
-      "active document section uses the selection tint",
+      "active document section does not fill with selection blue",
+    );
+    assert.doesNotMatch(
+      html,
+      /\.review-stream-file-section\.active-file\{[^}]*box-shadow:/,
+      "active document section does not double the border with inset shadow",
+    );
+    assert.doesNotMatch(
+      html,
+      /\.review-stream-file-section\.active-file \.review-stream-file-section-header\{/,
+      "active state does not recolor the inner file header band",
     );
   });
 

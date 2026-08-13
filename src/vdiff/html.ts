@@ -430,9 +430,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .review-stream-progress-btn:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
 .review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 40px 24px 16px;overflow:auto;min-height:0;background:var(--bg)}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg)}
-.review-stream-file-section.active-file{background:var(--sel);border-color:rgba(88,166,255,.55);box-shadow:inset 0 0 0 1px rgba(88,166,255,.55)}
-.review-stream-file-section.active-file .review-stream-file-section-header{border-color:rgba(88,166,255,.4);background:rgba(56,139,253,.12)}
-.review-stream-file-section.active-file .review-stream-file-section-title{color:var(--accent)}
+.review-stream-file-section.active-file{border-color:rgba(88,166,255,.55)}
 .review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;padding:6px 8px;background:#161b22;border:1px solid rgba(48,54,61,.55);border-radius:8px}
 .review-stream-file-section-heading{display:flex;flex-direction:row;align-items:center;min-width:0}
 .review-stream-file-section-title-line{display:flex;align-items:baseline;gap:6px;min-width:0;overflow:hidden;white-space:nowrap}
