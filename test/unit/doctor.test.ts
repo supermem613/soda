@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import { ensureRepoIdentity } from "../../src/workspace/repoIdentity.js";
 import { testGitBackend } from "../support/testBackend.js";
 
@@ -50,6 +51,17 @@ describe("doctor", () => {
   it("workspace-fs-parity reports missing exclude and doctor fix restores it", async () => {
     const { runChecks } = await import("../../src/commands/doctor.js");
     const { dir, repo, home } = createDoctorFixture();
+    // Doctor check uses real host FS + Windows attrib by default. Unit scope only
+    // needs exclude restore; Hidden is covered in fsParity.test with injected deps.
+    // A non-identity hostFs backend keeps disk I/O but skips isRealHostFs attrib work.
+    const realHostFs = getHostFs();
+    const unitHostFs = new Proxy(realHostFs, {
+      get(target, prop, recv) {
+        const value = Reflect.get(target as object, prop, recv);
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    }) as HostFs;
+    setHostFs(unitHostFs);
     try {
       fs.mkdirSync(path.join(repo, ".sd"), { recursive: true });
       fs.writeFileSync(path.join(repo, ".sd", "repo-id"), "00000000-0000-4000-8000-000000000001\n", "utf8");
@@ -75,6 +87,7 @@ describe("doctor", () => {
       const exclude = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
       assert.match(exclude, /^\/\.sd\/$/m);
     } finally {
+      setHostFs(realHostFs);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
