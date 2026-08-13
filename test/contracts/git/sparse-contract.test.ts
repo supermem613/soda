@@ -46,8 +46,8 @@ describe("sparse git contracts", () => {
         `expected only the in-cone edit pending but got: ${dirtyStatus.stdout}`,
       );
 
-      await runTrustedGitText(["add", "src/keep.txt"], worktreeDir, env);
-      await runTrustedGitText(["commit", "-m", "edit in cone"], worktreeDir, env);
+      // One commit -am folds the add spawn; dirty status already scoped the path.
+      await runTrustedGitText(["commit", "-am", "edit in cone"], worktreeDir, env);
 
       const committedFiles = await runTrustedGitText(["show", "--name-only", "--format=", "HEAD"], worktreeDir, env);
       assert.deepEqual(
