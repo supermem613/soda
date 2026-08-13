@@ -87,6 +87,36 @@ describe("vdiff / sidebar header", () => {
     assert.match(html, /#file-search-wrap\{[^}]*padding:6px 10px 4px/, "search chrome is tighter");
   });
 
+  it("defaults Live on only for mutable pending live serve and polls revision cheaply", () => {
+    const pending = renderVdiffHtml(fileBundle(), "review", { live: true, liveDefault: true });
+    assert.match(pending, /data-live-default="true"/, "mutable pending advertises Live on by default");
+    assert.match(pending, /var liveDefault=true/, "client receives liveDefault true for pending");
+    assert.match(pending, /if\(liveDefault\)setLiveEnabled\(true\)/, "client enables Live when defaulted");
+    assert.match(pending, /['"]\/live['"]/, "client has a cheap live revision probe path");
+    assert.match(pending, /function pollLiveRevision/, "client polls revision without full refresh chrome");
+    assert.match(pending, /beginLiveRefresh\(\)/, "full refresh still paints refreshing only when applying");
+
+    const stream = renderVdiffHtml([
+      { kind: "meta", head: "abc", root: "/r", branch: "main", stream: "feature", previewKind: "stream", previewStream: "feature", readOnly: true },
+      { kind: "file", path: "src/a.ts", action: "edit", cl: "default", oldPath: "src/a.ts", newPath: "src/a.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+    ] as unknown as VdiffRecord[], "review", { live: true, liveDefault: false });
+    assert.match(stream, /data-live-default="false"/, "stream preview stays Live off by default");
+    assert.match(stream, /var liveDefault=false/, "client receives liveDefault false for stream preview");
+  });
+
+  it("renders file section headers as a single name · path line", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "abc", root: "/r", branch: "main", stream: "default" },
+      { kind: "file", path: "src/commands/diff.ts", action: "edit", cl: "default", oldPath: "src/commands/diff.ts", newPath: "src/commands/diff.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+    ] as unknown as VdiffRecord[]);
+    assert.match(html, /review-stream-file-section-title-line/, "heading uses a single title line");
+    assert.match(html, /review-stream-file-section-title">diff\.ts</, "bold file name stays first");
+    assert.match(html, /review-stream-file-section-sep[^>]*>·</, "middle dot separates name from path context");
+    assert.match(html, /review-stream-file-section-path-context">src\/commands</, "path context follows the middle dot");
+    assert.doesNotMatch(html, /review-stream-file-section-path">src\/commands\/diff\.ts</, "full path is not a second header line");
+    assert.match(html, /\.review-stream-file-section-heading\{[^}]*flex-direction:row|\.review-stream-file-section-title-line\{[^}]*display:flex/, "header layout is single-row");
+  });
+
   it("hides synthetic stream CL badges and groups real CLs into named boxes", () => {
     const streamHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "extract-file-index", previewKind: "stream", previewStream: "extract-file-index" },

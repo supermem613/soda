@@ -107,6 +107,9 @@ export interface VdiffServerOptions {
   // the server debounces FS events and bumps liveRevision so clients can poll
   // /data for generation-safe reload without owning the watcher themselves.
   watchRoots?: string[];
+  // When true, the browser enables Live on first paint. Use only for mutable
+  // pending working-set views — not stream/commit read-only previews.
+  liveDefault?: boolean;
 }
 
 const DEFAULT_IDLE_GRACE_MS = 90_000;
@@ -155,6 +158,7 @@ export async function startVdiffServer(
       const isKnownPath =
         requestUrl.pathname === "/" ||
         requestUrl.pathname === "/data" ||
+        requestUrl.pathname === "/live" ||
         requestUrl.pathname === "/file" ||
         requestUrl.pathname === "/action" ||
         requestUrl.pathname === "/blame" ||
@@ -256,6 +260,15 @@ export async function startVdiffServer(
         }
         const records = await handleAction(await readJson(req));
         writeJson(res, 200, { ok: true, data: records });
+        return;
+      }
+      if (requestUrl.pathname === "/live") {
+        // Cheap revision probe for Live poll. Does not recompute the bundle.
+        writeJson(res, 200, {
+          ok: true,
+          liveRevision,
+          watching: Boolean(fsWatch),
+        });
         return;
       }
       if (requestUrl.pathname === "/data") {
@@ -390,7 +403,12 @@ export async function startVdiffServer(
           perf.startSpan("server:root");
         }
         try {
-          writeHtml(res, renderVdiffHtml([], undefined, { perfEnabled: perfEnabled, historyMode: Boolean(options?.historyMode), live: true }));
+          writeHtml(res, renderVdiffHtml([], undefined, {
+            perfEnabled: perfEnabled,
+            historyMode: Boolean(options?.historyMode),
+            live: true,
+            liveDefault: Boolean(options?.liveDefault),
+          }));
         } finally {
           if (perf) {
             perf.endSpan("server:root");
@@ -402,7 +420,12 @@ export async function startVdiffServer(
         perf.startSpan("server:root");
       }
       try {
-        writeHtml(res, renderVdiffHtml(await getRecords(), undefined, { perfEnabled: perfEnabled, historyMode: Boolean(options?.historyMode), live: true }));
+        writeHtml(res, renderVdiffHtml(await getRecords(), undefined, {
+          perfEnabled: perfEnabled,
+          historyMode: Boolean(options?.historyMode),
+          live: true,
+          liveDefault: Boolean(options?.liveDefault),
+        }));
       } finally {
         if (perf) {
           perf.endSpan("server:root");

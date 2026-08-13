@@ -156,20 +156,25 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
     const additions = getReviewStreamFileAdditions(file);
     const deletions = getReviewStreamFileDeletions(file);
     const statsMarkup = additions !== null || deletions !== null ? `<div class="review-stream-file-stats">${additions !== null ? `<span class="review-stream-stat review-stream-stat-add">+${additions}</span>` : ""}${deletions !== null ? `<span class="review-stream-stat review-stream-stat-del">-${deletions}</span>` : ""}</div>` : "";
-    const pathContextMarkup = pathContext ? `<div class="review-stream-file-section-path-context">${pathContext}</div>` : "";
+    const pathContextLine = pathContext
+      ? `<span class="review-stream-file-section-sep" aria-hidden="true">·</span><span class="review-stream-file-section-path-context">${pathContext}</span>`
+      : "";
     const fileKey = escapeHtml(createReviewStreamFileIdentifier(file));
     const contextControls = `<div class="seg file-context-controls" role="group" aria-label="Context for ${fileName}" data-file-context-controls data-review-stream-file-key="${fileKey}"><button class="seg-btn file-ctx-btn active" type="button" data-file-ctx-mode="changes" data-review-stream-file-key="${fileKey}">Changes</button><button class="seg-btn file-ctx-btn" type="button" data-file-ctx-mode="all" data-review-stream-file-key="${fileKey}">All</button></div>`;
     const jumpTargetId = buildReviewStreamJumpTargetId(file);
-    return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading"><div class="review-stream-file-section-title">${fileName}</div><div class="review-stream-file-section-path">${path}</div>${pathContextMarkup}</div><div class="review-stream-file-section-meta">${contextControls}${statsMarkup}<div class="review-stream-file-section-action ${actionClass}" data-review-stream-file-action="${action}">${action}</div></div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
+    // Single-line heading: bold name · parent path. Full path stays on title for hover.
+    return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading" title="${path}"><div class="review-stream-file-section-title-line"><span class="review-stream-file-section-title">${fileName}</span>${pathContextLine}</div></div><div class="review-stream-file-section-meta">${contextControls}${statsMarkup}<div class="review-stream-file-section-action ${actionClass}" data-review-stream-file-action="${action}">${action}</div></div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
   }).join("");
   return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-main">${sections}</div><div class="change-overview" data-change-overview="scrollbar"></div></div>`;
 }
 
-export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean; historyMode?: boolean; live?: boolean } | boolean): string {
+export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean; historyMode?: boolean; live?: boolean; liveDefault?: boolean } | boolean): string {
   const perfEnabled = typeof options === "boolean" ? options : options?.perfEnabled === true;
   const historyMode = typeof options === "object" && options !== null ? options.historyMode === true : false;
   const live = typeof options === "object" && options !== null ? options.live === true : false;
+  const liveDefault = typeof options === "object" && options !== null ? options.liveDefault === true : false;
   const historyModeLiteral = historyMode ? "true" : "false";
+  const liveDefaultLiteral = liveDefault ? "true" : "false";
   const resolvedBundle = normalizeVdiffRecords(bundle);
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   const perfEnabledLiteral = perfEnabled ? "true" : "false";
@@ -423,9 +428,11 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .review-stream-main{display:flex;flex-direction:column;gap:12px;padding:12px 40px 24px 16px;overflow:auto;min-height:0}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface)}
 .review-stream-file-section-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
-.review-stream-file-section-heading{display:flex;flex-direction:column;min-width:0;gap:2px}
-.review-stream-file-section-title{font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.review-stream-file-section-path,.review-stream-file-section-path-context{font-size:10px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.review-stream-file-section-heading{display:flex;flex-direction:row;align-items:center;min-width:0}
+.review-stream-file-section-title-line{display:flex;align-items:baseline;gap:6px;min-width:0;overflow:hidden;white-space:nowrap}
+.review-stream-file-section-title{font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;flex-shrink:0}
+.review-stream-file-section-sep{font-size:11px;color:var(--muted);flex-shrink:0}
+.review-stream-file-section-path-context{font-size:11px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .review-stream-file-section-meta{display:flex;align-items:center;gap:8px;flex-shrink:0}
 .file-context-controls .seg-btn{padding:2px 8px;font-size:10px}
 .review-stream-file-stats{display:inline-flex;gap:6px}
@@ -480,8 +487,8 @@ ${historyColumnMarkup}${filesColOpen}<nav id="sidebar" data-review-stream-left-p
       <button id="refresh-data" class="icon-btn" data-refresh-data title="Refresh diff" aria-label="Refresh diff">
         <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834Zm6.295-5.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.505Z"/></svg>
       </button>
-      <button id="live-toggle" class="icon-btn" data-live-toggle title="Toggle Live reload" aria-label="Toggle Live reload" aria-pressed="false"${live ? "" : " hidden"}>Live</button>
-      <span id="live-status" data-live-status data-live-phase="idle"${live ? "" : " hidden"}>Live off</span>
+      <button id="live-toggle" class="icon-btn" data-live-toggle data-live-default="${liveDefault ? "true" : "false"}" title="Toggle Live reload" aria-label="Toggle Live reload" aria-pressed="false"${live ? "" : " hidden"}>Live</button>
+      <span id="live-status" data-live-status data-live-phase="idle"${live ? "" : " hidden"}></span>
       <button id="blame-toggle" class="icon-btn blame-toggle" data-blame-toggle title="Toggle blame gutter" aria-label="Toggle blame gutter" aria-pressed="false" disabled>
         <svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M4 1.5a.5.5 0 0 0-.5.5v12a.5.5 0 0 0 1 0V8h7.5a.5.5 0 0 0 0-1H4.5V2a.5.5 0 0 0-.5-.5Zm8 4.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>
       </button>
@@ -505,6 +512,7 @@ ${historyColumnMarkup}${filesColOpen}<nav id="sidebar" data-review-stream-left-p
 (function(){
 var perfEnabled=${perfEnabledLiteral};
 var historyMode=${historyModeLiteral};
+var liveDefault=${liveDefaultLiteral};
 var perfEventBatch=[];
 var livePerfUrl=location.protocol.indexOf('http')===0?'/perf'+location.search:'';
 var data=[];
@@ -530,10 +538,12 @@ var liveEnabled=false;
 var livePhase='idle';
 var liveError='';
 var liveGeneration=0;
-var liveServerRevision=-1;
+// Match server start (liveRevision=0) so the first /live probe is a no-op until
+// the FS watch advances the generation.
+var liveServerRevision=0;
 var livePollTimer=null;
-// Measured: 1000ms poll while Live is on stays under interactive cost when
-// /data returns a cheap liveRevision compare before full signature work.
+// Measured: 1000ms /live probe while Live is on stays cheap; full /data runs
+// only when liveRevision advances.
 var LIVE_POLL_MS=1000;
 var liveToggleEl=document.getElementById('live-toggle');
 var liveStatusEl=document.getElementById('live-status');
@@ -1015,20 +1025,25 @@ function renderReviewStream(){
     header.setAttribute('data-review-stream-file-action',String(sectionFile.action||'edit'));
     var heading=document.createElement('div');
     heading.className='review-stream-file-section-heading';
-    var title=document.createElement('div');
+    heading.title=pathText;
+    var titleLine=document.createElement('div');
+    titleLine.className='review-stream-file-section-title-line';
+    var title=document.createElement('span');
     title.className='review-stream-file-section-title';
     title.textContent=fileNameText;
-    heading.appendChild(title);
-    var pathEl=document.createElement('div');
-    pathEl.className='review-stream-file-section-path';
-    pathEl.textContent=pathText;
-    heading.appendChild(pathEl);
+    titleLine.appendChild(title);
     if(pathContextText){
-      var pathContextEl=document.createElement('div');
+      var sep=document.createElement('span');
+      sep.className='review-stream-file-section-sep';
+      sep.setAttribute('aria-hidden','true');
+      sep.textContent='·';
+      var pathContextEl=document.createElement('span');
       pathContextEl.className='review-stream-file-section-path-context';
       pathContextEl.textContent=pathContextText;
-      heading.appendChild(pathContextEl);
+      titleLine.appendChild(sep);
+      titleLine.appendChild(pathContextEl);
     }
+    heading.appendChild(titleLine);
     var meta=document.createElement('div');
     meta.className='review-stream-file-section-meta';
     meta.appendChild(renderFileEditLock(sectionFile));
@@ -2472,20 +2487,31 @@ if(liveToggleEl){
 }
 
 window.addEventListener('focus',function(){
-  refreshData(true);
+  if(liveEnabled)pollLiveRevision();
 });
 
 document.addEventListener('visibilitychange',function(){
-  if(!document.hidden)refreshData(true);
+  if(!document.hidden&&liveEnabled)pollLiveRevision();
 });
 
+function liveProbeUrl(){
+  if(!liveDataUrl)return '';
+  try{
+    var u=new URL(liveDataUrl,location.href);
+    u.pathname='/live';
+    return u.pathname+u.search;
+  }catch(e){
+    return '/live'+location.search;
+  }
+}
+
 function formatLiveStatus(){
-  if(!liveEnabled&&livePhase==='idle')return 'Live off';
-  if(livePhase==='refreshing')return 'Live refreshing';
-  if(livePhase==='stale')return liveError?('Live stale: '+liveError):'Live stale';
-  if(livePhase==='error')return liveError?('Live error: '+liveError):'Live error';
-  if(liveEnabled)return 'Live';
-  return 'Live off';
+  if(!liveEnabled&&livePhase==='idle')return '';
+  if(livePhase==='refreshing')return 'Updating';
+  if(livePhase==='stale')return liveError?('Stale: '+liveError):'Stale';
+  if(livePhase==='error')return liveError?('Error: '+liveError):'Error';
+  if(liveEnabled)return '';
+  return '';
 }
 
 function paintLiveChrome(){
@@ -2507,9 +2533,34 @@ function setLiveEnabled(next){
   paintLiveChrome();
   if(livePollTimer){clearInterval(livePollTimer);livePollTimer=null;}
   if(liveEnabled&&liveDataUrl){
-    livePollTimer=setInterval(function(){refreshData(true);},LIVE_POLL_MS);
-    refreshData(true);
+    livePollTimer=setInterval(function(){pollLiveRevision();},LIVE_POLL_MS);
+    pollLiveRevision();
   }
+}
+
+function pollLiveRevision(){
+  if(!liveEnabled||!liveDataUrl)return;
+  if(refreshInFlight)return;
+  var probe=liveProbeUrl();
+  if(!probe)return;
+  fetch(probe,{cache:'no-store'})
+    .then(function(res){
+      if(!res.ok)throw new Error('live probe failed');
+      return res.json();
+    })
+    .then(function(payload){
+      var nextRevision=typeof payload.liveRevision==='number'?payload.liveRevision:liveServerRevision;
+      if(nextRevision!==liveServerRevision){
+        refreshData(true);
+      }else if(livePhase==='error'||livePhase==='stale'){
+        livePhase='live';
+        liveError='';
+        paintLiveChrome();
+      }
+    })
+    .catch(function(){
+      // Probe failures are soft; the next tick retries without turning Live off.
+    });
 }
 
 function beginLiveRefresh(){
@@ -2538,6 +2589,7 @@ function markLiveStale(message){
 }
 
 paintLiveChrome();
+if(liveDefault)setLiveEnabled(true);
 
 // Heartbeat: while this page is open it pings the server so the CLI knows the
 // window is still in use. When the window closes the pings stop and the server
@@ -2591,7 +2643,8 @@ function refreshData(silent){
       liveServerRevision=nextRevision;
       if(nextSignature!==dataSignature){
         setData(next,{preserveActive:true});
-        if(!silent||liveEnabled)toast('Updated');
+        // Manual refresh toasts; quiet Live apply stays chrome-only via status.
+        if(!silent)toast('Updated');
       }else{
         // Unchanged refresh preserves any cached active file body. It only
         // lazily fetches the active file if it was never loaded.
