@@ -24,6 +24,7 @@ import { mainGitDir } from "./head.js";
 import { readLoose, readRef, writeLoose } from "./objectdb.js";
 import { buildCommit, type CommitIdentity } from "./objects.js";
 import { requireGitBackend } from "../platform/proc.js";
+import { applyIndexInfoViaFs } from "./indexWrite.js";
 
 import { fs } from "../platform/hostFs.js";
 
@@ -94,6 +95,14 @@ export function updateIndexForceRemovePathspec(repoRel: string, opts: IndexOpts)
 }
 
 export function updateIndexInfo(indexInfo: string, opts: IndexOpts): GitResult {
+  // Scratch indexes (GIT_INDEX_FILE) stay on real git. The user worktree index
+  // refresh path is the hot PRODUCT spawn on finish/heal.
+  if (!opts.env || opts.env.GIT_INDEX_FILE === undefined) {
+    const viaFs = applyIndexInfoViaFs(opts.cwd, indexInfo);
+    if (viaFs) {
+      return viaFs;
+    }
+  }
   return git(["update-index", "--index-info"], { cwd: opts.cwd, env: opts.env, stdin: indexInfo });
 }
 
