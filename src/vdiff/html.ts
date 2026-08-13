@@ -105,8 +105,12 @@ export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", optio
   const sourceMeta = resolvedBundle.find((record) => record.kind === "meta") as Record<string, unknown> | undefined;
   const sourceKind = String(sourceMeta?.sourceKind || sourceMeta?.previewKind || "");
   const sourceId = String(sourceMeta?.sourceId || sourceMeta?.previewStream || sourceMeta?.previewCommit || "");
+  const workspaceStream = String(sourceMeta?.stream || "");
+  // Stream identity already lives on the ws-ref line ("stream <name>"). Repeating
+  // the same stream under Resolved source only burns vertical space.
+  const sourceRedundant = sourceKind === "stream" && sourceId !== "" && sourceId === workspaceStream;
   const sourceValue = sourceKind === "stream" ? `stream: ${sourceId}` : sourceKind === "commit" ? `commit: ${sourceId}` : sourceKind === "changelist" ? `changelist: ${sourceId}` : sourceId;
-  const sourceMarkup = sourceKind && sourceId ? `<span class="ws-source-label">Resolved source</span><span class="ws-source-value">${escapeHtml(sourceValue)}</span>` : "";
+  const sourceMarkup = sourceKind && sourceId && !sourceRedundant ? `<span class="ws-source-label">Resolved source</span><span class="ws-source-value">${escapeHtml(sourceValue)}</span>` : "";
   const sidebarMarkup = renderSidebarMarkup(resolvedBundle);
   const reviewStreamMarkup = renderReviewStreamMarkup(resolvedBundle);
   const historyColumnMarkup = historyMode
@@ -180,17 +184,17 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 .gutter-tab{position:relative;z-index:6;cursor:pointer;color:#7fb0e6;background:transparent;border:0;width:100%;padding:8px 0;font-size:10px;line-height:1;display:flex;align-items:center;justify-content:center;transition:color .12s}
 .gutter-tab:hover{color:#fff}
 #sidebar{background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
-#ws-head{padding:14px 12px 10px;border-bottom:1px solid var(--border);flex-shrink:0}
+#ws-head{padding:10px 10px 8px;border-bottom:1px solid var(--border);flex-shrink:0}
 .ws-path{font-size:12px;font-weight:600;color:var(--fg);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left;cursor:pointer}
 .ws-path:hover{color:var(--accent)}
-.ws-ref{font-size:11px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-ref{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-ref .ws-stream{color:var(--accent);cursor:pointer}
 .ws-ref .ws-stream:hover{text-decoration:underline}
-.ws-source{margin-top:5px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-source{margin-top:4px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-source[hidden]{display:none}
 .ws-source-label{font-weight:700;color:var(--fg)}
 .ws-source-value{margin-left:3px;color:var(--accent)}
-.ws-mode{margin-top:9px;padding:6px 8px;border:1px solid rgba(210,153,34,.55);border-radius:7px;background:rgba(210,153,34,.12);color:#d29922;font-size:11px;font-weight:700;letter-spacing:.02em}
+.ws-mode{margin-top:6px;padding:4px 7px;border:1px solid rgba(210,153,34,.55);border-radius:7px;background:rgba(210,153,34,.12);color:#d29922;font-size:11px;font-weight:700;letter-spacing:.02em}
 .ws-mode[hidden]{display:none}
 .ws-mode small{display:block;margin-top:1px;color:var(--muted);font-weight:500;letter-spacing:0}
 .ws-stats{display:inline-flex;gap:7px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
@@ -200,28 +204,28 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 .ws-stat-del{color:#f85149}
 .ws-stat-other{color:var(--muted)}
 .ws-stat-conf{color:#f85149}
-#cl-list{flex:1;overflow-y:auto;padding:6px 0}
-.cl-section-head{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:10px 12px 4px;user-select:none}
-.cl-name{font-size:11px;font-weight:600;color:var(--muted);padding:6px 12px 2px;user-select:none}
-.cl-file{display:grid;grid-template-columns:28px minmax(0,1fr);gap:7px;align-items:center;padding:3px 12px 3px 14px;cursor:pointer;color:var(--fg);font-size:12px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap}
+#cl-list{flex:1;overflow-y:auto;padding:2px 0}
+.cl-section-head{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:6px 10px 2px;user-select:none}
+.cl-name{font-size:11px;font-weight:600;color:var(--muted);padding:4px 10px 1px;user-select:none}
+.cl-file{display:grid;grid-template-columns:24px minmax(0,1fr);gap:5px;align-items:center;padding:1px 10px 1px 12px;cursor:pointer;color:var(--fg);font-size:11px;line-height:1.25;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap}
 .cl-file:hover,.cl-file.active,.cl-file.selected{background:var(--sel)}
 .cl-file.active{color:var(--accent)}
 .cl-file.selected:not(.active){box-shadow:inset 2px 0 0 var(--muted)}
 .cl-file.file-filter-hidden{display:none}
-.tree-dir{display:flex;align-items:center;gap:6px;padding:3px 12px;cursor:pointer;color:var(--muted);font-size:11px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;user-select:none}
+.tree-dir{display:flex;align-items:center;gap:4px;padding:1px 10px;cursor:pointer;color:var(--muted);font-size:10px;line-height:1.25;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;user-select:none}
 .tree-dir:hover{background:var(--sel);color:var(--fg)}
 .tree-dir-twist{width:10px;display:inline-block;color:var(--muted)}
 .tree-dir-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tree-dir-stats,.file-tree-stats{margin-left:auto;display:inline-flex;gap:4px;font-size:10px;font-variant-numeric:tabular-nums}
+.tree-dir-stats,.file-tree-stats{margin-left:auto;display:inline-flex;gap:4px;font-size:10px;font-variant-numeric:tabular-nums;flex-shrink:0}
 .tree-stat-add{color:#3fb950}.tree-stat-del{color:#f85149}
-.file-cl{font-size:10px;color:var(--muted);margin-left:4px}
-#file-search-wrap{padding:8px 12px 6px;border-bottom:1px solid var(--border);flex-shrink:0;display:flex;flex-direction:column;gap:6px}
-#file-search{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);padding:6px 8px;font:12px/1.3 ui-sans-serif,system-ui,sans-serif}
+.file-cl{font-size:10px;color:var(--muted);margin-left:4px;flex-shrink:0}
+#file-search-wrap{padding:6px 10px 4px;border-bottom:1px solid var(--border);flex-shrink:0;display:flex;flex-direction:column;gap:4px}
+#file-search{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);padding:4px 7px;font:11px/1.2 ui-sans-serif,system-ui,sans-serif}
 #file-search:focus{outline:1px solid var(--accent);outline-offset:0}
-#ws-completeness{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
-.file-action{display:inline-flex;align-items:center;justify-content:center;height:16px;border-radius:4px;font-size:9px;font-weight:700;letter-spacing:.04em;color:var(--bg)}
-.file-row-meta{display:flex;flex-direction:column;min-width:0;gap:1px}
-.file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+#ws-completeness{font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+.file-action{display:inline-flex;align-items:center;justify-content:center;height:14px;border-radius:3px;font-size:8px;font-weight:700;letter-spacing:.04em;color:var(--bg)}
+.file-row-meta{display:flex;flex-direction:row;align-items:center;min-width:0;gap:6px}
+.file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;min-width:0}
 .file-path-context{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--muted)}
 .act-add{background:#3fb950}.act-edit{background:#d29922}.act-delete{background:#f85149}.act-rename{background:#a371f7}.act-other{background:var(--muted)}
 #file-pane{display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
@@ -623,7 +627,9 @@ function renderHeader(){
   if(sourceEl){
     var sourceKind=String(meta.sourceKind||meta.previewKind||'');
     var sourceId=String(meta.sourceId||meta.previewStream||meta.previewCommit||'');
-    if(sourceKind&&sourceId){
+    // Do not restate the same stream already shown on the ws-ref line.
+    var sourceRedundant=sourceKind==='stream'&&!!sourceId&&sourceId===stream;
+    if(sourceKind&&sourceId&&!sourceRedundant){
       var sourceValue=sourceKind==='stream'?'stream: '+sourceId:sourceKind==='commit'?'commit: '+sourceId:sourceKind==='changelist'?'changelist: '+sourceId:sourceId;
       sourceEl.hidden=false;
       sourceEl.innerHTML='<span class="ws-source-label">Resolved source</span><span class="ws-source-value">'+esc(sourceValue)+'</span>';
@@ -636,10 +642,9 @@ function renderHeader(){
   }
   if(modeEl){
     if(isStreamPreview()){
-      var target=String(meta.previewStream||stream||'default');
       modeEl.hidden=false;
-      modeEl.innerHTML='Whole-stream preview<small>Read-only from stream base through '+esc(target)+'</small>';
-      modeEl.title='This window is not showing pending changelists only';
+      modeEl.innerHTML='Read-only preview<small>Whole stream from base to tip</small>';
+      modeEl.title='Shows the whole stream, not only pending changelists';
     }else{
       modeEl.hidden=true;
       modeEl.innerHTML='';
@@ -782,7 +787,7 @@ function renderSidebar(){
   for(var selectedKey in selectedFileKeys){if(!validKeys[selectedKey])delete selectedFileKeys[selectedKey];}
   renderHeader();
   var sectionTitle=document.getElementById('cl-section-title');
-  if(sectionTitle)sectionTitle.textContent=isStreamPreview()?'Whole stream':'Files';
+  if(sectionTitle)sectionTitle.textContent='Files';
   clFilesEl.innerHTML='';
   var root=buildClientPathTree(files);
   ensureTreeExpansionSeed(root);

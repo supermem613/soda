@@ -188,8 +188,10 @@ describe("diff / stream preview", () => {
         const out = await runCliInProcess(sqPath, ["vdiff", ".", "-o", outFile], r.home);
         assert.equal(out.status, 0, out.stderr || out.stdout);
         const html = fs.readFileSync(outFile, "utf8");
-        assert.match(html, /Resolved source/i);
-        assert.match(html, /stream: feature/i);
+        assert.match(html, /"previewKind":"stream"/);
+        assert.match(html, /"previewStream":"feature"/);
+        assert.match(html, /s\.textContent='stream '\+stream/);
+        assert.match(html, /Read-only preview/);
         assert.match(html, /f\.txt/i);
         assert.match(html, /feature/i);
       } finally {
@@ -211,7 +213,8 @@ describe("diff / stream preview", () => {
         const out = await runCliInProcess(sqPath, ["vdiff", "-s", ".", "-o", outFile], r.home);
         assert.equal(out.status, 0, out.stderr || out.stdout);
         const html = fs.readFileSync(outFile, "utf8");
-        assert.match(html, /stream: feature/i);
+        assert.match(html, /"previewStream":"feature"/);
+        assert.match(html, /s\.textContent='stream '\+stream/);
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }
@@ -231,8 +234,9 @@ describe("diff / stream preview", () => {
         const out = await runCliInProcess(sqPath, ["vdiff", "feature", "-o", outFile], r.home);
         assert.equal(out.status, 0, out.stderr || out.stdout);
         const html = fs.readFileSync(outFile, "utf8");
-        assert.match(html, /Resolved source/i);
-        assert.match(html, /stream: feature/i);
+        assert.match(html, /"previewKind":"stream"/);
+        assert.match(html, /"previewStream":"feature"/);
+        assert.match(html, /s\.textContent='stream '\+stream/);
         assert.match(html, /f\.txt/i);
         assert.match(html, /feature/i);
       } finally {
@@ -445,8 +449,9 @@ describe("diff / stream preview", () => {
       assert.match(html, /data-sd-vdiff-data/);
       assert.match(html, /"kind":"meta"/);
       assert.match(html, /"previewKind":"stream"/);
-      assert.match(html, /Whole-stream preview/);
-      assert.match(html, /Whole stream/);
+      assert.match(html, /Read-only preview/);
+      assert.match(html, /Whole stream from base to tip/);
+      assert.match(html, /sectionTitle\.textContent='Files'/);
       assert.match(html, /"kind":"file"/);
       assert.match(html, /"readOnly":true/);
       assert.match(html, /"path":"f.txt"/);

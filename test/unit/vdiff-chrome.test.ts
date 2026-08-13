@@ -57,13 +57,18 @@ describe("vdiff / sidebar header", () => {
     assert.match(html, /'-'\+dels/, "deletes render with a - marker");
   });
 
-  it("renders the resolved vdiff source in the header for stream and commit meta", () => {
+  it("dedupes stream identity and keeps commit sources explicit", () => {
     const streamHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "feature", previewKind: "stream", previewStream: "feature" },
       { kind: "file", path: "src/app.ts", action: "edit", cl: "feature", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 1, oldContent: "a\nb\n", newContent: "a\nB\n" },
     ] as unknown as VdiffRecord[]);
-    assert.match(streamHtml, /Resolved source/i, "stream previews label their resolved source in the header");
-    assert.match(streamHtml, /stream: feature/i, "stream previews render the source label in the header");
+    assert.match(streamHtml, /s\.textContent='stream '\+stream/, "stream name is owned by the ws-ref line");
+    assert.match(streamHtml, /sourceRedundant=sourceKind==='stream'/, "same-stream source is treated as redundant");
+    assert.match(streamHtml, /Read-only preview/, "stream preview keeps a single mode banner");
+    assert.match(streamHtml, /Whole stream from base to tip/, "mode banner explains whole-stream scope without restating the name");
+    assert.doesNotMatch(streamHtml, /ws-source-value">stream: feature/, "does not restate the same stream under Resolved source");
+    assert.match(streamHtml, /sectionTitle\.textContent='Files'/, "file list keeps a single Files heading");
+    assert.doesNotMatch(streamHtml, /'Whole stream'/, "file list does not add a second Whole stream heading");
 
     const commitHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default", previewKind: "commit", previewCommit: "abc123" },
@@ -71,6 +76,15 @@ describe("vdiff / sidebar header", () => {
     ] as unknown as VdiffRecord[]);
     assert.match(commitHtml, /Resolved source/i, "commit previews label their resolved source in the header");
     assert.match(commitHtml, /commit: abc123/i, "commit previews render the source label in the header");
+  });
+
+  it("compacts sidebar file-list vertical density", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /\.cl-file\{[^}]*padding:1px 10px 1px 12px/, "file rows use tight vertical padding");
+    assert.match(html, /\.cl-file\{[^}]*font-size:11px/, "file rows use a denser type size");
+    assert.match(html, /\.file-row-meta\{[^}]*flex-direction:row/, "name and stats stay on one row");
+    assert.match(html, /\.tree-dir\{[^}]*padding:1px 10px/, "directory rows match the denser list");
+    assert.match(html, /#file-search-wrap\{[^}]*padding:6px 10px 4px/, "search chrome is tighter");
   });
 });
 
