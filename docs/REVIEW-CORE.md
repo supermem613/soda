@@ -19,6 +19,10 @@ The renderer-neutral seam has these modules:
   `sd tdiff` and `sd vdiff`.
 - `src/review/fileTree.ts` projects the shared index into a path tree (dir rollups,
   filter-with-prune, flatten for expand/collapse) while leaves keep CL metadata.
+- `src/review/liveSession.ts` owns dual-consumer Live phase state
+  (`off`/`live`/`refreshing`/`stale`/`error`) and generation counters.
+- `src/review/fsWatch.ts` debounces multi-root filesystem watch for runtime-owned
+  Live reload (server and tdiff process), not browser-owned watchers.
 - `src/review/controller.ts` owns selection, refresh generation, and prefetch
   for both renderers.
 
@@ -123,3 +127,18 @@ Finding: dual-consumer file identity and B-minus filter/step stay well under
 interactive budgets through 2000 files. Tree and Live must not treat shared
 index/nav as the bottleneck; measure DOM/stream/runtime cost separately when
 those slices land.
+
+## Live / watch ownership
+
+Live reload is runtime-owned:
+
+- `createReviewFsWatch` runs in the vdiff server (`watchRoots`, usually
+  `repoRoot`) and in interactive tdiff. Debounce default is 150ms (measured for
+  editor atomic-save bursts).
+- `/data` returns `liveRevision` + `watching` so the browser polls a generation
+  instead of owning an FS watcher.
+- `createReviewLiveSession` drives explicit Live / refreshing / stale / error
+  chrome for both surfaces. vdiff: Live toggle + status chip; tdiff: `L` toggle,
+  `u` manual reload, status line via `formatReviewLiveStatus`.
+- Refresh stays generation-safe through `ReviewController.refresh` and vdiff
+  `setData({ preserveActive: true })` (selection + pane scroll).

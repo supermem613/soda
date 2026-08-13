@@ -399,6 +399,8 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // exported snapshots stay two-pane.
         const liveExtras: Partial<VdiffServerOptions> = {
           layoutDir: path.join(ctx.workspaceDir, "vdiff"),
+          // Runtime-owned Live: watch the working tree, not the browser.
+          watchRoots: [ctx.repoRoot],
           ...(ellipsisAlias
             ? {
               historyMode: true,

@@ -2,6 +2,7 @@ import http from "node:http";
 import { randomBytes } from "node:crypto";
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
+import { createReviewFsWatch, type ReviewFsWatchHandle } from "../review/fsWatch.js";
 import { renderVdiffHtml, type VdiffRecord, type VdiffSource } from "./html.js";
 import { createPerfSink, type PerfRecorder } from "../platform/perf.js";
 
@@ -102,6 +103,10 @@ export interface VdiffServerOptions {
   // commit-history rail. Off by default so ordinary single-diff sessions keep
   // the original two-pane layout.
   historyMode?: boolean;
+  // Runtime-owned Live watch roots (usually the repo working tree). When set,
+  // the server debounces FS events and bumps liveRevision so clients can poll
+  // /data for generation-safe reload without owning the watcher themselves.
+  watchRoots?: string[];
 }
 
 const DEFAULT_IDLE_GRACE_MS = 90_000;
@@ -124,10 +129,20 @@ export async function startVdiffServer(
   let armed = false;
   let lastSeen = Date.now();
   let watchdog: NodeJS.Timeout | undefined;
+  let liveRevision = 0;
+  let fsWatch: ReviewFsWatchHandle | undefined;
   const markActivity = (): void => {
     armed = true;
     lastSeen = Date.now();
   };
+  if (options?.watchRoots?.length) {
+    fsWatch = createReviewFsWatch({
+      roots: options.watchRoots,
+      onChange() {
+        liveRevision += 1;
+      },
+    });
+  }
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -248,7 +263,12 @@ export async function startVdiffServer(
           perf.startSpan("server:/data");
         }
         try {
-          writeJson(res, 200, { ok: true, data: await getRecords() });
+          writeJson(res, 200, {
+            ok: true,
+            data: await getRecords(),
+            liveRevision,
+            watching: Boolean(fsWatch),
+          });
         } finally {
           if (perf) {
             perf.endSpan("server:/data");
@@ -422,6 +442,8 @@ export async function startVdiffServer(
     url: `http://${host}:${port}/?token=${token}`,
     close: () => {
       stopWatchdog();
+      fsWatch?.close();
+      fsWatch = undefined;
       return close(server);
     },
   };

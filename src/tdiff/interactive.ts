@@ -1,3 +1,8 @@
+import { createReviewFsWatch, type ReviewFsWatchHandle } from "../review/fsWatch.js";
+import {
+  createReviewLiveSession,
+  formatReviewLiveStatus,
+} from "../review/liveSession.js";
 import { ReviewController } from "../review/controller.js";
 import {
   buildTdiffAction,
@@ -13,23 +18,37 @@ import {
 } from "./frame.js";
 import { withTerminalSession, type InteractiveTerminalDriver, type TdiffTerminalCommand } from "./terminal.js";
 
+// Measured with Live on: 1000ms keeps terminal redraws calm while still catching
+// FS-watch-coalesced saves that already debounced at 150ms.
+const TDIFF_LIVE_POLL_MS = 1000;
+
+export interface RunInteractiveTdiffOptions {
+  watchRoots?: string[];
+}
+
 export async function runInteractiveTdiff(
   controller: ReviewController,
   driver: InteractiveTerminalDriver,
+  options?: RunInteractiveTdiffOptions,
 ): Promise<void> {
   let status = "loading";
   let scrollOffset = 0;
   let lastMaxScroll = 0;
   let focus: PaneFocus = "files";
   let lastFrame: ReviewFrame | undefined;
-  const draw = () => {
+  let pendingWatchReload = false;
+  const liveSession = createReviewLiveSession();
+  let fsWatch: ReviewFsWatchHandle | undefined;
+
+  const draw = (): void => {
     const snapshot = controller.snapshot();
+    const liveLabel = formatReviewLiveStatus(liveSession.snapshot());
     const frame = renderReviewFrame(snapshot.records, {
       width: driver.width(),
       height: driver.height(),
       selectedFileIndex: snapshot.selectedFileIndex,
       selectedFileId: snapshot.selectedFileId,
-      status: snapshot.error || status,
+      status: snapshot.error || `${status} · ${liveLabel}`,
       sources: snapshot.sources,
       scrollOffset,
       focus,
@@ -40,16 +59,73 @@ export async function runInteractiveTdiff(
     driver.draw(frame);
   };
 
+  const applyReload = async (silent: boolean): Promise<void> => {
+    liveSession.beginRefresh();
+    draw();
+    try {
+      await controller.refresh();
+      const snapshot = controller.snapshot();
+      if (snapshot.error) {
+        liveSession.endRefreshError(snapshot.error);
+        status = snapshot.error;
+      } else {
+        liveSession.endRefreshOk();
+        status = silent ? "live updated" : "reloaded";
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      liveSession.endRefreshError(message);
+      status = message;
+    }
+    pendingWatchReload = false;
+    draw();
+  };
+
   await withTerminalSession(driver, async () => {
     const unsubscribe = controller.subscribe(draw);
+    const unsubscribeLive = liveSession.subscribe(() => {
+      draw();
+    });
+    if (options?.watchRoots?.length) {
+      fsWatch = createReviewFsWatch({
+        roots: options.watchRoots,
+        onChange() {
+          pendingWatchReload = true;
+          if (liveSession.snapshot().enabled) {
+            liveSession.markStale("workspace changed");
+          }
+        },
+      });
+    }
     try {
       await Promise.all([controller.refresh(), controller.loadSources()]);
       status = "ready";
       draw();
       while (true) {
-        const command = await driver.nextCommand();
+        const command = await nextInteractiveCommand(driver, liveSession.snapshot().enabled);
         if (command === "exit") {
           return;
+        }
+        if (command === "toggleLive") {
+          const next = !liveSession.snapshot().enabled;
+          liveSession.setEnabled(next);
+          status = next ? "live on" : "live off";
+          if (next) {
+            await applyReload(true);
+          } else {
+            draw();
+          }
+          continue;
+        }
+        if (command === "reload") {
+          await applyReload(false);
+          continue;
+        }
+        if (command === "liveTick") {
+          if (pendingWatchReload) {
+            await applyReload(true);
+          }
+          continue;
         }
         if (command === "next" || command === "previous") {
           await controller.selectNextFile(command === "next" ? 1 : -1);
@@ -118,6 +194,7 @@ export async function runInteractiveTdiff(
           if (source) {
             await controller.selectSource(source);
             scrollOffset = 0;
+            status = `source ${source}`;
             draw();
           }
           continue;
@@ -153,8 +230,23 @@ export async function runInteractiveTdiff(
         draw();
       }
     } finally {
+      unsubscribeLive();
       unsubscribe();
+      fsWatch?.close();
     }
+  });
+}
+
+async function nextInteractiveCommand(
+  driver: InteractiveTerminalDriver,
+  liveEnabled: boolean,
+): Promise<TdiffTerminalCommand> {
+  if (!liveEnabled) {
+    return driver.nextCommand();
+  }
+  return driver.nextCommand({
+    timeoutMs: TDIFF_LIVE_POLL_MS,
+    timeoutCommand: "liveTick",
   });
 }
 

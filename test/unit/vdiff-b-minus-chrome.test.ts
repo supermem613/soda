@@ -15,4 +15,8 @@ test("vdiff html ships B-minus search completeness and gap wording hooks", () =>
   assert.match(html, /e\.key==='j'/);
   assert.match(html, /data-tree-dir/);
   assert.match(html, /buildClientPathTree/);
+  assert.match(html, /data-live-toggle/);
+  assert.match(html, /data-live-status/);
+  assert.match(html, /setLiveEnabled/);
+  assert.match(html, /liveRevision/);
 });

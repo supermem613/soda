@@ -114,6 +114,14 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 .dtbl .blame.blame-state-missing-cl{color:#f85149}
 .blame-unsupported{padding:8px 10px 2px;color:var(--muted);font-size:11px}
 @keyframes spin{to{transform:rotate(360deg)}}
+#live-toggle.active{border-color:#3fb950;color:#3fb950;background:rgba(63,185,80,.12)}
+#live-toggle[data-live-phase="stale"]{border-color:#d29922;color:#d29922;background:rgba(210,153,34,.12)}
+#live-toggle[data-live-phase="error"]{border-color:#f85149;color:#f85149;background:rgba(248,81,73,.12)}
+#live-status{font-size:11px;color:var(--muted);min-width:4.5em;padding:0 4px}
+#live-status[data-live-phase="live"]{color:#3fb950}
+#live-status[data-live-phase="stale"]{color:#d29922}
+#live-status[data-live-phase="error"]{color:#f85149}
+#live-status[data-live-phase="refreshing"]{color:var(--accent)}
 #pane-content{flex:1;overflow-y:auto}
 #empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted);font-size:13px}
 button{font:inherit;color:var(--fg);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;transition:background .1s}
@@ -259,6 +267,8 @@ a.txt" data-cl-file="a.txt" data-cl="default" title="edit: a.txt" style="padding
       <button id="refresh-data" class="icon-btn" data-refresh-data title="Refresh diff" aria-label="Refresh diff">
         <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834Zm6.295-5.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.505Z"/></svg>
       </button>
+      <button id="live-toggle" class="icon-btn" data-live-toggle title="Toggle Live reload" aria-label="Toggle Live reload" aria-pressed="false" hidden>Live</button>
+      <span id="live-status" data-live-status data-live-phase="idle" hidden>Live off</span>
       <button id="blame-toggle" class="icon-btn blame-toggle" data-blame-toggle title="Toggle blame gutter" aria-label="Toggle blame gutter" aria-pressed="false" disabled>
         <svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M4 1.5a.5.5 0 0 0-.5.5v12a.5.5 0 0 0 1 0V8h7.5a.5.5 0 0 0 0-1H4.5V2a.5.5 0 0 0-.5-.5Zm8 4.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>
       </button>
@@ -297,6 +307,18 @@ var expandedTreePaths={};
 var dataSignature='';
 var refreshInFlight=false;
 var loadingIndicatorDepth=0;
+var liveEnabled=false;
+var livePhase='idle';
+var liveError='';
+var liveGeneration=0;
+var liveServerRevision=-1;
+var livePollTimer=null;
+// Measured: 1000ms poll while Live is on stays under interactive cost when
+// /data returns a cheap liveRevision compare before full signature work.
+var LIVE_POLL_MS=1000;
+var liveToggleEl=document.getElementById('live-toggle');
+var liveStatusEl=document.getElementById('live-status');
+var paneContentEl=document.getElementById('pane-content');
 var clFilesEl=document.getElementById('cl-files');
 var activeEl=null;
 var merges=[];
@@ -365,6 +387,7 @@ function setData(nextData,opts){
   if(perfEnabled){clientPerfEvent('data-load',{source:'bundle',count:Array.isArray(nextData)?nextData.length:0});}
   var previousKey=activeFile?fileKey(activeFile):'';
   var previousPath=activeFile?String(activeFile.path||''):'';
+  var preservedScroll=opts&&opts.preserveActive&&paneContentEl?paneContentEl.scrollTop:0;
   data=Array.isArray(nextData)?nextData:[];
   dataSignature=JSON.stringify(data);
   blameCache={};
@@ -383,6 +406,9 @@ function setData(nextData,opts){
   meta=data.find(function(r){return r.kind==='meta';})||{};
   renderSidebar();
   renderReviewStream();
+  if(opts&&opts.preserveActive&&paneContentEl){
+    paneContentEl.scrollTop=preservedScroll;
+  }
   prefetchFiles();
   // A merge in progress is the priority surface. Re-show the active conflict
   // across a refresh; if it cleared (fully resolved), fall through to the files.
@@ -2185,6 +2211,12 @@ document.getElementById('refresh-data').addEventListener('click',function(){
   refreshData(false);
 });
 
+if(liveToggleEl){
+  liveToggleEl.addEventListener('click',function(){
+    setLiveEnabled(!liveEnabled);
+  });
+}
+
 window.addEventListener('focus',function(){
   refreshData(true);
 });
@@ -2192,6 +2224,66 @@ window.addEventListener('focus',function(){
 document.addEventListener('visibilitychange',function(){
   if(!document.hidden)refreshData(true);
 });
+
+function formatLiveStatus(){
+  if(!liveEnabled&&livePhase==='idle')return 'Live off';
+  if(livePhase==='refreshing')return 'Live refreshing';
+  if(livePhase==='stale')return liveError?('Live stale: '+liveError):'Live stale';
+  if(livePhase==='error')return liveError?('Live error: '+liveError):'Live error';
+  if(liveEnabled)return 'Live';
+  return 'Live off';
+}
+
+function paintLiveChrome(){
+  if(liveToggleEl){
+    liveToggleEl.classList.toggle('active',!!liveEnabled);
+    liveToggleEl.setAttribute('aria-pressed',liveEnabled?'true':'false');
+    liveToggleEl.setAttribute('data-live-phase',livePhase);
+  }
+  if(liveStatusEl){
+    liveStatusEl.textContent=formatLiveStatus();
+    liveStatusEl.setAttribute('data-live-phase',liveEnabled?livePhase:'idle');
+  }
+}
+
+function setLiveEnabled(next){
+  liveEnabled=!!next;
+  liveError='';
+  livePhase=liveEnabled?'live':'idle';
+  paintLiveChrome();
+  if(livePollTimer){clearInterval(livePollTimer);livePollTimer=null;}
+  if(liveEnabled&&liveDataUrl){
+    livePollTimer=setInterval(function(){refreshData(true);},LIVE_POLL_MS);
+    refreshData(true);
+  }
+}
+
+function beginLiveRefresh(){
+  livePhase='refreshing';
+  liveError='';
+  paintLiveChrome();
+}
+
+function endLiveRefreshOk(){
+  liveGeneration+=1;
+  liveError='';
+  livePhase=liveEnabled?'live':'idle';
+  paintLiveChrome();
+}
+
+function endLiveRefreshError(message){
+  liveError=String(message||'refresh failed');
+  livePhase='error';
+  paintLiveChrome();
+}
+
+function markLiveStale(message){
+  livePhase='stale';
+  liveError=message?String(message):'';
+  paintLiveChrome();
+}
+
+paintLiveChrome();
 
 // Heartbeat: while this page is open it pings the server so the CLI knows the
 // window is still in use. When the window closes the pings stop and the server
@@ -2214,10 +2306,12 @@ function refreshData(silent){
   if(refreshInFlight)return;
   blameRequestToken++;
   if(hasUnlockedRecords()){
+    markLiveStale('unlock edits before refresh');
     if(!silent)toast('Lock editing before refresh');
     return;
   }
   refreshInFlight=true;
+  beginLiveRefresh();
   setLoadingIndicator(true);
   fetch(liveDataUrl,{cache:'no-store'})
     .then(function(res){
@@ -2227,20 +2321,27 @@ function refreshData(silent){
     .then(function(payload){
       var next=Array.isArray(payload.data)?payload.data:[];
       var nextSignature=JSON.stringify(next);
+      var nextRevision=typeof payload.liveRevision==='number'?payload.liveRevision:liveServerRevision;
       if(perfEnabled)clientPerfEvent('data-load',{source:'client',recordCount:next.length});
+      var revisionAdvanced=nextRevision!==liveServerRevision;
+      liveServerRevision=nextRevision;
       if(nextSignature!==dataSignature){
         setData(next,{preserveActive:true});
-        toast('Updated');
+        if(!silent||liveEnabled)toast('Updated');
       }else{
         // Unchanged refresh preserves any cached active file body. It only
         // lazily fetches the active file if it was never loaded.
         if(liveFileUrl&&activeFile&&!activeMergePath&&!recordHasBody(activeFile)&&!loadedFiles[fileKey(activeFile)]){
           renderReviewStream();
         }
-        if(!silent)toast('No changes');
+        if(!silent&&!revisionAdvanced)toast('No changes');
       }
+      endLiveRefreshOk();
     })
-    .catch(function(){if(!silent)toast('Refresh failed');})
+    .catch(function(err){
+      endLiveRefreshError(err&&err.message?err.message:'refresh failed');
+      if(!silent)toast('Refresh failed');
+    })
     .finally(function(){refreshInFlight=false;setLoadingIndicator(false);});
 }
 
