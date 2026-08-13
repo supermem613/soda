@@ -1,5 +1,6 @@
-import { createReviewFileIdentifier, getReviewFiles } from "../review/fileIndex.js";
+import { buildReviewFileIndex, createReviewFileIdentifier, getReviewFiles } from "../review/fileIndex.js";
 import { formatReviewFileCompleteness } from "../review/fileNav.js";
+import { buildReviewPathTree, flattenReviewPathTree } from "../review/fileTree.js";
 import type { NormalizedVdiffRecord, VdiffFileRecord } from "../review/records.js";
 
 export type FrameStyle =
@@ -217,18 +218,45 @@ function fileSidebarRows(
     }
     rows.push([{ text: " ".repeat(width), style: "sidebar" }]);
   }
+  const indexEntries = buildReviewFileIndex(files).files;
+  const flat = flattenReviewPathTree(buildReviewPathTree(indexEntries), { expandAll: true });
+  const idToFileIndex = new Map<string, number>();
+  for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
+    idToFileIndex.set(createReviewFileIdentifier(files[fileIndex]!), fileIndex);
+  }
+  let selectedFlat = 0;
+  for (let flatIndex = 0; flatIndex < flat.length; flatIndex += 1) {
+    const row = flat[flatIndex]!;
+    if (row.kind === "file" && idToFileIndex.get(row.entry.id) === selectedIndex) {
+      selectedFlat = flatIndex;
+      break;
+    }
+  }
   const available = Math.max(0, height - rows.length);
-  const start = selectedIndex >= available
-    ? Math.max(0, selectedIndex - Math.floor(available / 2))
+  const start = selectedFlat >= available
+    ? Math.max(0, selectedFlat - Math.floor(available / 2))
     : 0;
-  for (let index = start; index < Math.min(files.length, start + available); index += 1) {
-    const file = files[index];
-    const selected = index === selectedIndex;
-    const stats = fileStats(file);
+  for (let flatIndex = start; flatIndex < Math.min(flat.length, start + available); flatIndex += 1) {
+    const row = flat[flatIndex]!;
+    const indent = " ".repeat(Math.min(6, row.depth));
+    if (row.kind === "dir") {
+      const stats = row.additions || row.deletions
+        ? ` +${row.additions}/-${row.deletions}`
+        : "";
+      rows.push([{
+        text: fit(`  ${indent}${sanitizeTerminalText(row.name)}/${stats}`, width),
+        style: "muted",
+      }]);
+      continue;
+    }
+    const fileIndex = idToFileIndex.get(row.entry.id) ?? -1;
+    const selected = fileIndex === selectedIndex;
+    const stats = row.additions || row.deletions ? ` +${row.additions}/-${row.deletions}` : "";
+    const cl = row.entry.cl && row.entry.cl !== "default" ? ` [${sanitizeTerminalText(row.entry.cl)}]` : "";
     rows.push([{
-      text: fit(`${selected ? ">" : " "} ${actionBadge(file.action)} ${sanitizeTerminalText(file.path || "(unknown)")}${stats ? ` ${stats}` : ""}`, width),
+      text: fit(`${selected ? ">" : " "} ${indent}${actionBadge(row.entry.action)} ${sanitizeTerminalText(row.name)}${cl}${stats}`, width),
       style: selected && focus === "files" ? "sidebar-selected" : "sidebar",
-      target: { kind: "file", index },
+      target: fileIndex >= 0 ? { kind: "file", index: fileIndex } : undefined,
     }]);
   }
   while (rows.length < height) {

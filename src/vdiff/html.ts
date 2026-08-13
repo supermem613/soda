@@ -1,4 +1,6 @@
+import { buildReviewFileIndex } from "../review/fileIndex.js";
 import { normalizeVdiffRecords } from "../review/normalize.js";
+import { buildReviewPathTree, flattenReviewPathTree } from "../review/fileTree.js";
 import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getReviewStreamFileAction, getReviewStreamFileAdditions, getReviewStreamFileCl, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePath, getReviewStreamFilePathContext, getReviewStreamFiles } from "./reviewStream.js";
 import type { VdiffRecord } from "../review/records.js";
 export type { VdiffRecord } from "../review/records.js";
@@ -31,23 +33,38 @@ const SODA_FAVICON_SVG =
 const SODA_FAVICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(SODA_FAVICON_SVG).toString("base64")}`;
 
 function renderSidebarMarkup(bundle: VdiffRecord[]): string {
-  const files = getReviewStreamFiles(bundle);
-  if (!files.length) {
+  const index = buildReviewFileIndex(bundle);
+  if (!index.files.length) {
     return `<div id="cl-files"></div>`;
   }
-  const rows = files.map((file) => {
-    const path = escapeHtml(getReviewStreamFilePath(file));
-    const fileName = escapeHtml(getReviewStreamFileName(file));
-    const pathContext = escapeHtml(getReviewStreamFilePathContext(file));
-    const cl = escapeHtml(getReviewStreamFileCl(file));
-    const rawAction = getReviewStreamFileAction(file);
-    const action = escapeHtml(rawAction);
-    const actionClass = rawAction ? `act-${rawAction.toLowerCase() === "delete" ? "delete" : rawAction.toLowerCase() === "add" ? "add" : rawAction.toLowerCase() === "edit" ? "edit" : rawAction.toLowerCase() === "rename" ? "rename" : "other"}` : "act-edit";
-    const badgeText = action ? action.toUpperCase().slice(0, 3) : "MOD";
-    const fileKey = escapeHtml(createReviewStreamFileIdentifier(file));
-    const title = escapeHtml(rawAction ? `${rawAction}: ${getReviewStreamFilePath(file)}` : getReviewStreamFilePath(file));
-    const pathContextMarkup = pathContext ? `<span class="file-path-context">${pathContext}</span>` : "";
-    return `<div class="cl-file" data-review-stream-file-row data-review-stream-file-name="${fileName}" data-review-stream-file-path="${path}" data-review-stream-file-path-context="${pathContext}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}" data-cl-file="${path}" data-cl="${cl}" title="${title}"><span class="file-action ${actionClass}">${badgeText}</span><span class="file-row-meta"><span class="file-name">${fileName}</span>${pathContextMarkup}</span></div>`;
+  const flat = flattenReviewPathTree(buildReviewPathTree(index.files), { expandAll: true });
+  const rows = flat.map((row) => {
+    const depthPad = Math.max(0, row.depth) * 12;
+    if (row.kind === "dir") {
+      const path = escapeHtml(row.path);
+      const name = escapeHtml(row.name);
+      const stats = (row.additions || row.deletions)
+        ? `<span class="tree-dir-stats"><span class="tree-stat-add">+${row.additions}</span><span class="tree-stat-del">-${row.deletions}</span></span>`
+        : "";
+      return `<div class="tree-dir" data-tree-dir data-tree-path="${path}" data-expanded="true" style="padding-left:${12 + depthPad}px"><span class="tree-dir-twist">▾</span><span class="tree-dir-name">${name}</span>${stats}</div>`;
+    }
+    const entry = row.entry;
+    const path = escapeHtml(entry.path);
+    const fileName = escapeHtml(entry.name);
+    const pathContext = escapeHtml(entry.pathContext);
+    const cl = escapeHtml(entry.cl);
+    const rawAction = entry.action;
+    const actionClass = rawAction
+      ? `act-${rawAction.toLowerCase() === "delete" ? "delete" : rawAction.toLowerCase() === "add" ? "add" : rawAction.toLowerCase() === "edit" ? "edit" : rawAction.toLowerCase() === "rename" ? "rename" : "other"}`
+      : "act-edit";
+    const badgeText = rawAction ? rawAction.toUpperCase().slice(0, 3) : "MOD";
+    const fileKey = escapeHtml(entry.id);
+    const title = escapeHtml(rawAction ? `${rawAction}: ${entry.path}` : entry.path);
+    const clMark = entry.cl && entry.cl !== "default" ? `<span class="file-cl">${cl}</span>` : "";
+    const stats = (row.additions || row.deletions)
+      ? `<span class="file-tree-stats"><span class="tree-stat-add">+${row.additions}</span><span class="tree-stat-del">-${row.deletions}</span></span>`
+      : "";
+    return `<div class="cl-file" data-review-stream-file-row data-review-stream-file-name="${fileName}" data-review-stream-file-path="${path}" data-review-stream-file-path-context="${pathContext}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}" data-cl-file="${path}" data-cl="${cl}" title="${title}" style="padding-left:${14 + depthPad}px"><span class="file-action ${actionClass}">${badgeText}</span><span class="file-row-meta"><span class="file-name">${fileName}</span>${clMark}${stats}</span></div>`;
   }).join("");
   return `<div id="cl-files">${rows}</div>`;
 }
@@ -191,6 +208,13 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 .cl-file.active{color:var(--accent)}
 .cl-file.selected:not(.active){box-shadow:inset 2px 0 0 var(--muted)}
 .cl-file.file-filter-hidden{display:none}
+.tree-dir{display:flex;align-items:center;gap:6px;padding:3px 12px;cursor:pointer;color:var(--muted);font-size:11px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;user-select:none}
+.tree-dir:hover{background:var(--sel);color:var(--fg)}
+.tree-dir-twist{width:10px;display:inline-block;color:var(--muted)}
+.tree-dir-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tree-dir-stats,.file-tree-stats{margin-left:auto;display:inline-flex;gap:4px;font-size:10px;font-variant-numeric:tabular-nums}
+.tree-stat-add{color:#3fb950}.tree-stat-del{color:#f85149}
+.file-cl{font-size:10px;color:var(--muted);margin-left:4px}
 #file-search-wrap{padding:8px 12px 6px;border-bottom:1px solid var(--border);flex-shrink:0;display:flex;flex-direction:column;gap:6px}
 #file-search{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);padding:6px 8px;font:12px/1.3 ui-sans-serif,system-ui,sans-serif}
 #file-search:focus{outline:1px solid var(--accent);outline-offset:0}
@@ -352,7 +376,7 @@ ${historyColumnMarkup}${filesColOpen}<nav id="sidebar" data-review-stream-left-p
     <div id="ws-completeness" data-review-completeness></div>
   </div>
   <div id="cl-list">
-    <div id="cl-section-title" class="cl-section-head">Changelists</div>
+    <div id="cl-section-title" class="cl-section-head">Files</div>
     ${sidebarMarkup}
   </div>
 </nav>${filesRailGutterMarkup}
@@ -399,6 +423,8 @@ var editLocks={};
 var expandedContextGroups={};
 var selectedFileKeys={};
 var fileFilterQuery="";
+var treeExpandAll=true;
+var expandedTreePaths={};
 var dataSignature='';
 var refreshInFlight=false;
 var loadingIndicatorDepth=0;
@@ -643,76 +669,148 @@ function reviewStreamFileDeletions(file){
   return null;
 }
 
+function normalizeTreePath(path){return String(path||'').split(String.fromCharCode(92)).join('/').replace(/^[/]+/, '');}
+function buildClientPathTree(fileList){
+  function dir(name,path){return {kind:'dir',name:name,path:path,dirs:Object.create(null),files:[],additions:0,deletions:0,fileCount:0};}
+  var root=dir('','');
+  for(var i=0;i<fileList.length;i++){
+    var fi=fileList[i];
+    var normalized=normalizeTreePath(fi.path||'');
+    var segments=normalized.split('/').filter(Boolean);
+    if(!segments.length)continue;
+    var cursor=root;
+    for(var s=0;s<segments.length-1;s++){
+      var seg=segments[s];
+      if(!cursor.dirs[seg])cursor.dirs[seg]=dir(seg,cursor.path?cursor.path+'/'+seg:seg);
+      cursor=cursor.dirs[seg];
+    }
+    var leaf=segments[segments.length-1];
+    var add=typeof fi.additions==='number'&&isFinite(fi.additions)?fi.additions:(fi.stats&&typeof fi.stats.additions==='number'?fi.stats.additions:0);
+    var del=typeof fi.deletions==='number'&&isFinite(fi.deletions)?fi.deletions:(fi.stats&&typeof fi.stats.deletions==='number'?fi.stats.deletions:0);
+    cursor.files.push({kind:'file',name:leaf,path:normalized,file:fi,additions:add,deletions:del,fileCount:1});
+  }
+  function freeze(node){
+    var childDirs=Object.keys(node.dirs).map(function(k){return freeze(node.dirs[k]);});
+    var childFiles=node.files.slice();
+    var children=childDirs.concat(childFiles).sort(function(a,b){
+      var n=a.name.localeCompare(b.name);
+      if(n!==0)return n;
+      if(a.kind!==b.kind)return a.kind==='dir'?-1:1;
+      if(a.kind==='file'&&b.kind==='file')return String(a.file.cl||'default').localeCompare(String(b.file.cl||'default'));
+      return 0;
+    });
+    var additions=0,deletions=0,fileCount=0;
+    for(var c=0;c<children.length;c++){additions+=children[c].additions;deletions+=children[c].deletions;fileCount+=children[c].fileCount;}
+    return {kind:'dir',name:node.name,path:node.path,children:children,additions:additions,deletions:deletions,fileCount:fileCount};
+  }
+  return freeze(root);
+}
+function filterClientPathTree(root,query){
+  function walk(node){
+    if(node.kind==='file')return fileMatchesQuery(node.file,query)?node:null;
+    var kids=[];
+    for(var i=0;i<node.children.length;i++){var k=walk(node.children[i]);if(k)kids.push(k);}
+    if(!kids.length)return null;
+    var additions=0,deletions=0,fileCount=0;
+    for(var j=0;j<kids.length;j++){additions+=kids[j].additions;deletions+=kids[j].deletions;fileCount+=kids[j].fileCount;}
+    return {kind:'dir',name:node.name,path:node.path,children:kids,additions:additions,deletions:deletions,fileCount:fileCount};
+  }
+  var filtered=walk(root);
+  return filtered&&filtered.kind==='dir'?filtered:{kind:'dir',name:'',path:'',children:[],additions:0,deletions:0,fileCount:0};
+}
+function flattenClientPathTree(root){
+  var rows=[];
+  function expanded(path){if(treeExpandAll)return true;return !!expandedTreePaths[path];}
+  function walk(node,depth){
+    if(node.kind==='file'){rows.push({kind:'file',depth:depth,node:node});return;}
+    var isOpen=expanded(node.path);
+    rows.push({kind:'dir',depth:depth,node:node,expanded:isOpen});
+    if(!isOpen)return;
+    for(var i=0;i<node.children.length;i++)walk(node.children[i],depth+1);
+  }
+  for(var i=0;i<root.children.length;i++)walk(root.children[i],0);
+  return rows;
+}
+function ensureTreeExpansionSeed(root){
+  if(!treeExpandAll)return;
+  function visit(node){if(node.kind!=='dir')return;expandedTreePaths[node.path]=true;for(var i=0;i<node.children.length;i++)visit(node.children[i]);}
+  visit(root);
+}
+function toggleTreeDir(path){
+  treeExpandAll=false;
+  if(expandedTreePaths[path])delete expandedTreePaths[path]; else expandedTreePaths[path]=true;
+  renderSidebar();
+}
 function renderSidebar(){
-  var clMap={},clOrder=[],validKeys={};
-  for(var i=0;i<files.length;i++){
-    var fi=files[i],cl=String(fi.cl||'default');
-    validKeys[fileKey(fi)]=true;
-    if(!clMap[cl]){clMap[cl]=[];clOrder.push(cl);}
-    clMap[cl].push(fi);
-  }
-  clOrder.sort();
-  for(var selectedKey in selectedFileKeys){
-    if(!validKeys[selectedKey])delete selectedFileKeys[selectedKey];
-  }
+  var validKeys={};
+  for(var i=0;i<files.length;i++)validKeys[fileKey(files[i])]=true;
+  for(var selectedKey in selectedFileKeys){if(!validKeys[selectedKey])delete selectedFileKeys[selectedKey];}
   renderHeader();
   var sectionTitle=document.getElementById('cl-section-title');
-  if(sectionTitle)sectionTitle.textContent=isStreamPreview()?'Whole stream':'Changelists';
+  if(sectionTitle)sectionTitle.textContent=isStreamPreview()?'Whole stream':'Files';
   clFilesEl.innerHTML='';
-  clOrder.forEach(function(cl){
-    var g=document.createElement('div');
-    var h=document.createElement('div');h.className='cl-name';h.textContent=cl;h.setAttribute('data-cl-name',cl);g.appendChild(h);
-    clMap[cl].forEach(function(fi){
-      var action=actionMeta(fi.action);
-      var pathText=String(fi.path||'');
-      var fileNameText=reviewStreamFileName(pathText);
-      var pathContextText=reviewStreamFilePathContext(pathText);
-      var a=document.createElement('div');
-      a.className='cl-file';
-      a.setAttribute('data-review-stream-file-row','');
-      a.setAttribute('data-review-stream-file-name',fileNameText);
-      a.setAttribute('data-review-stream-file-path',pathText);
-      a.setAttribute('data-review-stream-file-path-context',pathContextText);
-      a.setAttribute('data-review-stream-file-cl',cl);
-      a.setAttribute('data-review-stream-file-key',fileKey(fi));
-      a.setAttribute('data-cl-file',pathText);
-      a.setAttribute('data-cl',cl);
-      a.setAttribute('data-file-action',String(fi.action||''));
-      a.title=action.title+': '+pathText;
-      var badge=document.createElement('span');
-      badge.className='file-action '+action.className;
-      badge.textContent=action.label;
-      var rowMeta=document.createElement('span');
-      rowMeta.className='file-row-meta';
-      var nameEl=document.createElement('span');
-      nameEl.className='file-name';
-      nameEl.textContent=fileNameText;
-      rowMeta.appendChild(nameEl);
-      if(pathContextText){
-        var pathContextEl=document.createElement('span');
-        pathContextEl.className='file-path-context';
-        pathContextEl.textContent=pathContextText;
-        rowMeta.appendChild(pathContextEl);
+  var root=buildClientPathTree(files);
+  ensureTreeExpansionSeed(root);
+  var filtered=filterClientPathTree(root,fileFilterQuery);
+  var flat=flattenClientPathTree(filtered);
+  for(var r=0;r<flat.length;r++){
+    var row=flat[r];
+    var depthPad=Math.max(0,row.depth)*12;
+    if(row.kind==='dir'){
+      var d=document.createElement('div');
+      d.className='tree-dir';
+      d.setAttribute('data-tree-dir','');
+      d.setAttribute('data-tree-path',row.node.path);
+      d.setAttribute('data-expanded',row.expanded?'true':'false');
+      d.style.paddingLeft=(12+depthPad)+'px';
+      var twist=document.createElement('span');twist.className='tree-dir-twist';twist.textContent=row.expanded?'▾':'▸';
+      var dname=document.createElement('span');dname.className='tree-dir-name';dname.textContent=row.node.name||'/';
+      d.appendChild(twist);d.appendChild(dname);
+      if(row.node.additions||row.node.deletions){
+        var ds=document.createElement('span');ds.className='tree-dir-stats';
+        var da=document.createElement('span');da.className='tree-stat-add';da.textContent='+'+row.node.additions;
+        var dd=document.createElement('span');dd.className='tree-stat-del';dd.textContent='-'+row.node.deletions;
+        ds.appendChild(da);ds.appendChild(dd);d.appendChild(ds);
       }
-      a.appendChild(badge);a.appendChild(rowMeta);
-      (function(f,el){
-        el.addEventListener('click',function(e){
-          if(e.metaKey||e.ctrlKey){
-            toggleSelectedFile(f,el);
-          }else{
-            selectOnlyFile(f,el);
-          }
-          jumpToReviewStreamFile(f,el);
-        });
-      })(fi,a);
-      if(selectedFileKeys[fileKey(fi)])a.classList.add('selected');
-      if(activeFile&&fileKey(activeFile)===fileKey(fi))a.classList.add('active');
-      g.appendChild(a);
-    });
-    clFilesEl.appendChild(g);
-  });
+      (function(path){d.addEventListener('click',function(e){e.preventDefault();toggleTreeDir(path);});})(row.node.path);
+      clFilesEl.appendChild(d);
+      continue;
+    }
+    var fi=row.node.file;
+    var action=actionMeta(fi.action);
+    var pathText=String(fi.path||'');
+    var fileNameText=reviewStreamFileName(pathText);
+    var cl=String(fi.cl||'default');
+    var a=document.createElement('div');
+    a.className='cl-file';
+    a.setAttribute('data-review-stream-file-row','');
+    a.setAttribute('data-review-stream-file-name',fileNameText);
+    a.setAttribute('data-review-stream-file-path',pathText);
+    a.setAttribute('data-review-stream-file-path-context',reviewStreamFilePathContext(pathText));
+    a.setAttribute('data-review-stream-file-cl',cl);
+    a.setAttribute('data-review-stream-file-key',fileKey(fi));
+    a.setAttribute('data-cl-file',pathText);
+    a.setAttribute('data-cl',cl);
+    a.setAttribute('data-file-action',String(fi.action||''));
+    a.title=action.title+': '+pathText;
+    a.style.paddingLeft=(14+depthPad)+'px';
+    var badge=document.createElement('span');badge.className='file-action '+action.className;badge.textContent=action.label;
+    var rowMeta=document.createElement('span');rowMeta.className='file-row-meta';
+    var nameEl=document.createElement('span');nameEl.className='file-name';nameEl.textContent=fileNameText;rowMeta.appendChild(nameEl);
+    if(cl&&cl!=='default'){var clEl=document.createElement('span');clEl.className='file-cl';clEl.textContent=cl;rowMeta.appendChild(clEl);}
+    if(row.node.additions||row.node.deletions){
+      var fsEl=document.createElement('span');fsEl.className='file-tree-stats';
+      var fa=document.createElement('span');fa.className='tree-stat-add';fa.textContent='+'+row.node.additions;
+      var fd=document.createElement('span');fd.className='tree-stat-del';fd.textContent='-'+row.node.deletions;
+      fsEl.appendChild(fa);fsEl.appendChild(fd);rowMeta.appendChild(fsEl);
+    }
+    a.appendChild(badge);a.appendChild(rowMeta);
+    (function(f,el){el.addEventListener('click',function(e){if(e.metaKey||e.ctrlKey){toggleSelectedFile(f,el);}else{selectOnlyFile(f,el);}jumpToReviewStreamFile(f,el);});})(fi,a);
+    if(selectedFileKeys[fileKey(fi)])a.classList.add('selected');
+    if(activeFile&&fileKey(activeFile)===fileKey(fi))a.classList.add('active');
+    clFilesEl.appendChild(a);
+  }
   renderConflictSection();
-  applyFileFilter();
   updateReviewCompleteness();
 }
 
@@ -1032,18 +1130,8 @@ function visibleFilesForNav(){
 }
 
 function applyFileFilter(){
-  var nodes=clFilesEl?clFilesEl.querySelectorAll(".cl-file"):[];
-  for(var i=0;i<nodes.length;i++){
-    var f=fileFromElement(nodes[i]);
-    if(f&&fileMatchesQuery(f,fileFilterQuery))nodes[i].classList.remove("file-filter-hidden");
-    else nodes[i].classList.add("file-filter-hidden");
-  }
-  var groups=clFilesEl?clFilesEl.children:[];
-  for(var g=0;g<groups.length;g++){
-    var group=groups[g];
-    var any=group.querySelector&&group.querySelector(".cl-file:not(.file-filter-hidden)");
-    group.style.display=any?"":"none";
-  }
+  // Path tree is rebuilt from fileFilterQuery in renderSidebar.
+  if(clFilesEl)renderSidebar();
 }
 
 function updateReviewCompleteness(){

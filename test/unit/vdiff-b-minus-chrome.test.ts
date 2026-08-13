@@ -13,4 +13,6 @@ test("vdiff html ships B-minus search completeness and gap wording hooks", () =>
   assert.match(html, /formatUnmodifiedGapLabel/);
   assert.match(html, /navigateReviewStreamFile\(1\)/);
   assert.match(html, /e\.key==='j'/);
+  assert.match(html, /data-tree-dir/);
+  assert.match(html, /buildClientPathTree/);
 });

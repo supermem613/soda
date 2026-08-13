@@ -17,6 +17,8 @@ The renderer-neutral seam has these modules:
 - `src/review/fileNav.ts` contains shared file search, completeness labels, and selection stepping
   (stable ids, path+cl ordering, stats, completeness counts) used by both
   `sd tdiff` and `sd vdiff`.
+- `src/review/fileTree.ts` projects the shared index into a path tree (dir rollups,
+  filter-with-prune, flatten for expand/collapse) while leaves keep CL metadata.
 - `src/review/controller.ts` owns selection, refresh generation, and prefetch
   for both renderers.
 

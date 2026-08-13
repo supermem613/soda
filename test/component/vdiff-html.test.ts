@@ -419,7 +419,7 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /<title>sd vdiff<\/title>/);
       assert.match(html, /rel="icon" href="data:image\/svg\+xml;base64,/);
       assert.match(html, /data-sd-vdiff-data/);
-      assert.match(html, /Changelists/);
+      assert.match(html, /Files/);
       assert.match(html, /data-cl-file/);
       assert.match(html, /data-cl-name/);
       assert.match(html, /data-file-action/);
@@ -682,7 +682,7 @@ describe("vdiff / standalone HTML", () => {
       fs.writeFileSync(outFile, renderVdiffHtml(resolveContentReferences(payload.data)), "utf8");
 
       const html = fs.readFileSync(outFile, "utf8");
-      assert.match(html, /Changelists/);
+      assert.match(html, /Files/);
       assert.match(html, /"kind":"file"/);
       assert.match(html, /"kind":"chunk"/);
     } finally {
@@ -704,7 +704,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");
-      assert.match(html, /Changelists/);
+      assert.match(html, /Files/);
       assert.match(html, /"kind":"file"/);
     } finally {
       r.destroy();

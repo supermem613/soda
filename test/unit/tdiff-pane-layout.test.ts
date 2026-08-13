@@ -19,8 +19,9 @@ test("tdiff renders a vdiff-like sidebar and split selected-file pane", () => {
 
   const text = frame.lines.join("\n");
   assert.match(text, /FILES \(2\)/);
-  assert.match(text, />\s+M\s+src\/a\.ts/);
-  assert.match(text, /\s+A\s+src\/b\.ts\s+\+2/);
+  assert.match(text, /src\//);
+  assert.match(text, />\s+M\s+a\.ts/);
+  assert.match(text, /\s+A\s+b\.ts/);
   assert.match(text, /src\/a\.ts\s+EDIT\s+\+1 -1/);
   assert.match(text, /ORIGINAL\s+│\s+MODIFIED/);
   assert.match(text, /two\s+│.*TWO/);
