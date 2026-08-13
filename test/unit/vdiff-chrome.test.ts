@@ -128,6 +128,19 @@ describe("vdiff / sidebar header", () => {
     assert.doesNotMatch(html, /\.dtbl\.split td\.tx\{[^}]*text-overflow:ellipsis/, "split mode does not hide overflow behind ellipsis");
   });
 
+  it("paints empty sidebar and content chrome truly black", () => {
+    const html = renderVdiffHtml(fileBundle());
+    // Unused canvas (file-list remainder, stream gutters, short-line ends) must
+    // read as pure black, not raised GitHub gray surface slabs.
+    assert.match(html, /:root\{[^}]*--bg:#000(?:000)?[;}]/, "canvas token is pure black");
+    assert.match(html, /#sidebar\{[^}]*background:var\(--bg\)/, "files pane empty chrome is black");
+    assert.match(html, /#cl-list\{[^}]*background:var\(--bg\)|#cl-list\{[^}]*flex:1/, "file list fills with black canvas");
+    assert.match(html, /#file-pane\{[^}]*background:var\(--bg\)/, "diff pane empty chrome is black");
+    assert.match(html, /#pane-content\{[^}]*background:var\(--bg\)/, "scroll canvas is black");
+    assert.match(html, /\.review-stream-main\{[^}]*background:var\(--bg\)/, "stream main empty regions are black");
+    assert.match(html, /\.review-stream-file-section\{[^}]*background:var\(--bg\)/, "file cards do not leave gray empty cells");
+  });
+
   it("hides synthetic stream CL badges and groups real CLs into named boxes", () => {
     const streamHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "extract-file-index", previewKind: "stream", previewStream: "extract-file-index" },
