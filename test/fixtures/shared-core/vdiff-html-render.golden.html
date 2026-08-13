@@ -67,6 +67,10 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 #cl-list{flex:1;overflow-y:auto;padding:2px 0}
 .cl-section-head{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:6px 10px 2px;user-select:none}
 .cl-name{font-size:11px;font-weight:600;color:var(--muted);padding:4px 10px 1px;user-select:none}
+.cl-group{border:1px solid var(--border);border-radius:8px;margin:4px 6px 8px;background:var(--surface);overflow:hidden}
+.cl-group-head{display:flex;justify-content:flex-end;align-items:center;padding:4px 8px 2px;user-select:none}
+.cl-group-name{font-size:10px;font-weight:700;letter-spacing:.02em;color:var(--accent);background:rgba(88,166,255,.12);border:1px solid rgba(88,166,255,.28);border-radius:999px;padding:1px 7px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cl-group-body{padding:0 0 4px}
 .cl-file{display:grid;grid-template-columns:24px minmax(0,1fr);gap:5px;align-items:center;padding:1px 10px 1px 12px;cursor:pointer;color:var(--fg);font-size:11px;line-height:1.25;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap}
 .cl-file:hover,.cl-file.active,.cl-file.selected{background:var(--sel)}
 .cl-file.active{color:var(--accent)}
@@ -646,15 +650,19 @@ function toggleTreeDir(path){
   if(expandedTreePaths[path])delete expandedTreePaths[path]; else expandedTreePaths[path]=true;
   renderSidebar();
 }
-function renderSidebar(){
-  var validKeys={};
-  for(var i=0;i<files.length;i++)validKeys[fileKey(files[i])]=true;
-  for(var selectedKey in selectedFileKeys){if(!validKeys[selectedKey])delete selectedFileKeys[selectedKey];}
-  renderHeader();
-  var sectionTitle=document.getElementById('cl-section-title');
-  if(sectionTitle)sectionTitle.textContent='Files';
-  clFilesEl.innerHTML='';
-  var root=buildClientPathTree(files);
+function isAnonymousCl(cl){
+  var name=String(cl||'default').trim()||'default';
+  if(name==='default')return true;
+  var stream=String(meta.stream||'');
+  if(stream&&name===stream)return true;
+  if(String(meta.previewKind||'')==='stream'){
+    var preview=String(meta.previewStream||stream||'');
+    if(preview&&name===preview)return true;
+  }
+  return false;
+}
+function appendSidebarTreeRows(parent,sourceFiles){
+  var root=buildClientPathTree(sourceFiles);
   ensureTreeExpansionSeed(root);
   var filtered=filterClientPathTree(root,fileFilterQuery);
   var flat=flattenClientPathTree(filtered);
@@ -678,7 +686,7 @@ function renderSidebar(){
         ds.appendChild(da);ds.appendChild(dd);d.appendChild(ds);
       }
       (function(path){d.addEventListener('click',function(e){e.preventDefault();toggleTreeDir(path);});})(row.node.path);
-      clFilesEl.appendChild(d);
+      parent.appendChild(d);
       continue;
     }
     var fi=row.node.file;
@@ -702,7 +710,6 @@ function renderSidebar(){
     var badge=document.createElement('span');badge.className='file-action '+action.className;badge.textContent=action.label;
     var rowMeta=document.createElement('span');rowMeta.className='file-row-meta';
     var nameEl=document.createElement('span');nameEl.className='file-name';nameEl.textContent=fileNameText;rowMeta.appendChild(nameEl);
-    if(cl&&cl!=='default'){var clEl=document.createElement('span');clEl.className='file-cl';clEl.textContent=cl;rowMeta.appendChild(clEl);}
     if(row.node.additions||row.node.deletions){
       var fsEl=document.createElement('span');fsEl.className='file-tree-stats';
       var fa=document.createElement('span');fa.className='tree-stat-add';fa.textContent='+'+row.node.additions;
@@ -713,7 +720,51 @@ function renderSidebar(){
     (function(f,el){el.addEventListener('click',function(e){if(e.metaKey||e.ctrlKey){toggleSelectedFile(f,el);}else{selectOnlyFile(f,el);}jumpToReviewStreamFile(f,el);});})(fi,a);
     if(selectedFileKeys[fileKey(fi)])a.classList.add('selected');
     if(activeFile&&fileKey(activeFile)===fileKey(fi))a.classList.add('active');
-    clFilesEl.appendChild(a);
+    parent.appendChild(a);
+  }
+}
+function renderSidebar(){
+  var validKeys={};
+  for(var i=0;i<files.length;i++)validKeys[fileKey(files[i])]=true;
+  for(var selectedKey in selectedFileKeys){if(!validKeys[selectedKey])delete selectedFileKeys[selectedKey];}
+  renderHeader();
+  var sectionTitle=document.getElementById('cl-section-title');
+  if(sectionTitle)sectionTitle.textContent='Files';
+  clFilesEl.innerHTML='';
+  var anonymous=[];
+  var named={};
+  var namedOrder=[];
+  for(var i=0;i<files.length;i++){
+    var f=files[i];
+    var clName=String(f.cl||'default');
+    if(isAnonymousCl(clName)){anonymous.push(f);continue;}
+    if(!named[clName]){named[clName]=[];namedOrder.push(clName);}
+    named[clName].push(f);
+  }
+  namedOrder.sort(function(a,b){return a<b?-1:a>b?1:0;});
+  if(!namedOrder.length){
+    appendSidebarTreeRows(clFilesEl,files);
+  }else{
+    if(anonymous.length)appendSidebarTreeRows(clFilesEl,anonymous);
+    for(var n=0;n<namedOrder.length;n++){
+      var groupCl=namedOrder[n];
+      var group=document.createElement('div');
+      group.className='cl-group';
+      group.setAttribute('data-cl-group',groupCl);
+      var head=document.createElement('div');
+      head.className='cl-group-head';
+      head.setAttribute('data-cl-name',groupCl);
+      var label=document.createElement('span');
+      label.className='cl-group-name';
+      label.textContent=groupCl;
+      head.appendChild(label);
+      var body=document.createElement('div');
+      body.className='cl-group-body';
+      appendSidebarTreeRows(body,named[groupCl]);
+      group.appendChild(head);
+      group.appendChild(body);
+      clFilesEl.appendChild(group);
+    }
   }
   renderConflictSection();
   updateReviewCompleteness();
@@ -2396,7 +2447,7 @@ for(var vi=0;vi<viewBtns.length;vi++){
 var ctx=document.getElementById('ctx-menu');
 document.addEventListener('contextmenu',function(e){
   var el=e.target;
-  var clEl=el&&el.closest?el.closest('.cl-name'):null;
+  var clEl=el&&el.closest?el.closest('.cl-name,.cl-group-head'):null;
   if(clEl){
     e.preventDefault();
     var clName=clEl.getAttribute('data-cl-name')||'default';

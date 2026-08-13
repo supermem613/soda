@@ -214,8 +214,11 @@ describe("vdiff / standalone HTML", () => {
 
     const html = renderVdiffHtml(manifest);
 
-    assert.ok(html.indexOf('data-review-stream-file-path="README.md"') < html.indexOf('data-review-stream-file-path="src/nested/alpha.ts"'), "file rows are sorted by path");
-    assert.ok(html.indexOf('data-review-stream-file-path="src/nested/alpha.ts"') < html.indexOf('data-review-stream-file-path="src/zeta.ts"'), "nested rows stay in path order");
+    assert.match(html, /data-cl-group="cl-a"/, "named CL cl-a is boxed");
+    assert.match(html, /data-cl-group="cl-b"/, "named CL cl-b is boxed");
+    assert.ok(html.indexOf('data-cl-group="cl-a"') < html.indexOf('data-cl-group="cl-b"'), "CL groups are ordered by name");
+    assert.ok(html.indexOf('data-review-stream-file-path="README.md"') < html.indexOf('data-review-stream-file-path="src/zeta.ts"'), "path order is preserved inside a CL group");
+    assert.ok(html.indexOf('data-review-stream-file-path="src/zeta.ts"') < html.indexOf('data-review-stream-file-path="src/nested/alpha.ts"'), "later CL groups follow earlier ones");
     assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-name="alpha\.ts"/);
     assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-path="src\/nested\/alpha\.ts"/);
     assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-path="src\/zeta\.ts"/);

@@ -86,6 +86,33 @@ describe("vdiff / sidebar header", () => {
     assert.match(html, /\.tree-dir\{[^}]*padding:1px 10px/, "directory rows match the denser list");
     assert.match(html, /#file-search-wrap\{[^}]*padding:6px 10px 4px/, "search chrome is tighter");
   });
+
+  it("hides synthetic stream CL badges and groups real CLs into named boxes", () => {
+    const streamHtml = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "extract-file-index", previewKind: "stream", previewStream: "extract-file-index" },
+      { kind: "file", path: "src/app.ts", action: "edit", cl: "extract-file-index", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+      { kind: "file", path: "src/other.ts", action: "edit", cl: "extract-file-index", oldPath: "src/other.ts", newPath: "src/other.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+    ] as unknown as VdiffRecord[]);
+    assert.doesNotMatch(streamHtml, /class="file-cl"/, "stream-named synthetic CL is not painted per file");
+    assert.doesNotMatch(streamHtml, /class="cl-group"/, "synthetic stream bucket does not create CL boxes");
+    assert.doesNotMatch(streamHtml, /class="cl-group-name"[^>]*>extract-file-index</, "stream name is not restated as a CL group label");
+    assert.doesNotMatch(streamHtml, /id="cl-files"[\s\S]*?>extract-file-index</, "stream name is not restated inside the file list markup");
+
+    const multiHtml = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
+      { kind: "file", path: "src/a.ts", action: "edit", cl: "alpha", oldPath: "src/a.ts", newPath: "src/a.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+      { kind: "file", path: "src/b.ts", action: "edit", cl: "beta", oldPath: "src/b.ts", newPath: "src/b.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+      { kind: "file", path: "src/c.ts", action: "edit", cl: "default", oldPath: "src/c.ts", newPath: "src/c.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+    ] as unknown as VdiffRecord[]);
+    assert.match(multiHtml, /class="cl-group"[^>]*data-cl-group="alpha"/, "named CL alpha gets a box");
+    assert.match(multiHtml, /class="cl-group"[^>]*data-cl-group="beta"/, "named CL beta gets a box");
+    assert.match(multiHtml, /class="cl-group-name"[^>]*>alpha</, "CL name sits in the group header");
+    assert.match(multiHtml, /\.cl-group-head\{[^}]*justify-content:flex-end/, "CL name is right-aligned in the box");
+    assert.doesNotMatch(multiHtml, /class="file-cl"/, "per-file CL badges are replaced by group headers");
+    assert.match(multiHtml, /data-cl-file="src\/c\.ts"/, "default-CL files still render outside named boxes");
+    assert.match(multiHtml, /function isAnonymousCl\(/, "client paint shares the synthetic-CL hide rule");
+    assert.match(multiHtml, /className='cl-group'/, "client re-render builds CL boxes");
+  });
 });
 
 describe("vdiff / toolbar controls", () => {
