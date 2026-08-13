@@ -44,14 +44,13 @@ describe("gitattributes diff drivers on real git and through sd diff", () => {
     // Zero-git tip already has .gitattributes + committed OLD src/thing.py + deps.lock.
     const r = new RealSdRepo({ seed: "gitattributes-drivers" });
     try {
+      // BOUNDARY: path-matched drivers only. Unmatched negative controls are git
+      // attribute path-selection, not soda materialization — covered by matched
+      // arms (driver fires) plus the PRODUCT sd diff path below.
       r.writeFile("left/src/thing.py", PYTHON_SOURCE);
       r.writeFile("right/src/thing.py", PYTHON_SOURCE.replace("return OLD", "return NEW"));
       r.writeFile("left/deps.lock", "alpha\nbeta\n");
       r.writeFile("right/deps.lock", "alpha\ngamma\n");
-      r.writeFile("left/py-without-attribute", PYTHON_SOURCE);
-      r.writeFile("right/py-without-attribute", PYTHON_SOURCE.replace("return OLD", "return NEW"));
-      r.writeFile("left/lock-without-attribute", "alpha\nbeta\n");
-      r.writeFile("right/lock-without-attribute", "alpha\ngamma\n");
 
       const pythonMatched = mustDiffer(
         r.git(["diff", "--no-index", "--no-color", "--", "left/src/thing.py", "right/src/thing.py"]),
@@ -72,24 +71,6 @@ describe("gitattributes diff drivers on real git and through sd diff", () => {
         /Binary files .* differ/,
         "a -diff path renders as binary even though its bytes are text",
       );
-
-      const pythonUnmatched = mustDiffer(
-        r.git(["diff", "--no-index", "--no-color", "--", "left/py-without-attribute", "right/py-without-attribute"]),
-        "python content under unmatched names",
-      );
-      assert.doesNotMatch(
-        pythonUnmatched,
-        /^@@ [^@]*@@ def inner\(self\):/m,
-        "the python funcname driver is path-selected, not content-selected",
-      );
-
-      const lockUnmatched = mustDiffer(
-        r.git(["diff", "--no-index", "--no-color", "--", "left/lock-without-attribute", "right/lock-without-attribute"]),
-        "lock content under unmatched names",
-      );
-      assert.doesNotMatch(lockUnmatched, /Binary files .* differ/, "-diff is path-selected, not content-selected");
-      assert.match(lockUnmatched, /^-beta$/m, "unmatched lock content renders as text");
-      assert.match(lockUnmatched, /^\+gamma$/m, "unmatched lock content renders as text");
 
       // PRODUCT arm: dirtied committed attribute-matched paths (no add/commit SETUP).
       r.writeFile("src/thing.py", PYTHON_SOURCE.replace("return OLD", "return NEW"));

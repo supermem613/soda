@@ -1,19 +1,19 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-08-13T17:02:59.568Z",
-  "laneSpawns": 56,
+  "measuredOn": "2026-08-13T17:09:13.541Z",
+  "laneSpawns": 53,
   "files": {
     "test/contracts/git/diff-noindex-parity.test.ts": {
       "spawns": 12,
       "pin": "unique real-git BOUNDARY arms only; golden unit owns bulk"
     },
     "test/contracts/diff/gitattributes-drivers.test.ts": {
-      "spawns": 6,
-      "pin": "real git attribute-driven diff drivers; zero-git gitattributes seed"
+      "spawns": 4,
+      "pin": "path-matched real-git drivers + PRODUCT sd; unmatched path-selection dropped"
     },
     "test/contracts/git/sparse-contract.test.ts": {
-      "spawns": 5,
-      "pin": "real sparse-cone skip-worktree; FS linked cone worktree SETUP"
+      "spawns": 4,
+      "pin": "real sparse-cone skip-worktree; dirty+add+commit+show; no clean-status DUP"
     },
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "spawns": 4,

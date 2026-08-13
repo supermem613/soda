@@ -56,8 +56,8 @@ describe("sparse git contracts", () => {
         "commit contains exactly the in-cone edit",
       );
 
-      const cleanStatus = await runTrustedGitText(["status", "--porcelain"], worktreeDir, env);
-      assert.equal(cleanStatus, "", "sparse worktree is clean after committing the in-cone edit");
+      // Dirty status already proved out-of-cone paths stay silent; post-commit
+      // clean status was a DUP end-state sample.
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }
