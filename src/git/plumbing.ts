@@ -1070,7 +1070,8 @@ export function resetIndexToRef(repoRoot: string, ref: string): void {
  */
 export function modifiedAgainstHead(cwd: string): Set<string> | null {
   const viaFs = modifiedAgainstHeadViaFs(cwd);
-  if (viaFs) {
+  // Empty set is a successful FS answer (clean tree). Do not fall through to git.
+  if (viaFs !== null) {
     return viaFs;
   }
   const r = git(["diff", "--no-renames", "--name-only", "-z", "HEAD"], { cwd });
@@ -1131,11 +1132,15 @@ function modifiedAgainstHeadViaFs(cwd: string): Set<string> | null {
       if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
         workOid = hashWorktreeForCleanCompare(cwd, fs.readFileSync(abs), rel);
         if (workOid === null) {
-          return null;
+          // Cannot prove clean under filters: treat as modified so phantom
+          // detection does not drop a real edit, and skip a full-tree git diff.
+          out.add(rel);
+          continue;
         }
       }
     } catch {
-      return null;
+      out.add(rel);
+      continue;
     }
     const headOid = headBlobs.get(rel) ?? null;
     if (workOid !== headOid) {
@@ -1793,6 +1798,20 @@ export function resolveCommit(rev: string, cwd: string): string | null {
   ) {
     return revParse(rev, cwd);
   }
+  // Full object id: read the loose commit header instead of peeling via git.
+  if (CONCRETE_OBJECT_ID.test(rev) && requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const obj = readLoose(mainGitDir(cwd), rev.toLowerCase());
+      if (obj?.type === "commit") {
+        return rev.toLowerCase();
+      }
+      if (obj) {
+        return null;
+      }
+    } catch {
+      // Fall through to git for packed objects.
+    }
+  }
   const r = git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], { cwd });
   if (r.status !== 0) {
     return null;
@@ -1868,7 +1887,21 @@ export function lookupBlobsAtBatch(
   if (paths.length === 0) {
     return out;
   }
-  const memo = CONCRETE_OBJECT_ID.test(ref) ? getBlobMemo(cwd, ref) : undefined;
+  // Resolve symbolic tips (HEAD, refs/...) once so the loose-tree path and the
+  // concrete-oid memo apply. Revert/shelf always pass "HEAD"; without this peel
+  // every restore paid a cat-file --batch-check spawn.
+  let concreteRef = ref;
+  if (!CONCRETE_OBJECT_ID.test(ref) && requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const peeled = revParse(ref, cwd);
+      if (peeled && CONCRETE_OBJECT_ID.test(peeled)) {
+        concreteRef = peeled.toLowerCase();
+      }
+    } catch {
+      // Keep the caller's ref for the git fallthrough.
+    }
+  }
+  const memo = CONCRETE_OBJECT_ID.test(concreteRef) ? getBlobMemo(cwd, concreteRef) : undefined;
   const unique: string[] = [];
   const seen = new Set<string>();
   for (const p of paths) {
@@ -1890,9 +1923,9 @@ export function lookupBlobsAtBatch(
     return out;
   }
   // Loose commit tree: resolve path→blob without cat-file --batch-check.
-  if (CONCRETE_OBJECT_ID.test(ref) && requireGitBackend().hasRepo?.(cwd) !== true) {
+  if (CONCRETE_OBJECT_ID.test(concreteRef) && requireGitBackend().hasRepo?.(cwd) !== true) {
     try {
-      const blobs = listCommitBlobPaths(mainGitDir(cwd), ref);
+      const blobs = listCommitBlobPaths(mainGitDir(cwd), concreteRef);
       if (blobs) {
         for (const p of unique) {
           const oid = blobs.has(p) ? blobs.get(p)! : null;
@@ -1905,6 +1938,7 @@ export function lookupBlobsAtBatch(
       // Fall through to git.
     }
   }
+  // Prefer the original ref in the batch protocol so git still peels tags/etc.
   const stdin = unique.map((p) => `${ref}:${p}`).join("\n") + "\n";
   const r = git(["cat-file", "--batch-check"], { cwd, stdin });
   if (r.status !== 0) {
