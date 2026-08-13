@@ -209,7 +209,7 @@ export function loadHookCheckoutStreamMeta(): HookCheckoutStreamSeedMeta {
 /**
  * Zero-git SETUP: place the prebuilt stream tip as HEAD + stream ref + index +
  * worktree file. Objects are copied from the checked-in seed. Call after stream
- * create so soda already owns the stream entry. After `sd stream <name>`, HEAD
+ * create so soda already owns the stream entry. After `sd stream create <name>`, HEAD
  * is usually `refs/sd/streams/<name>` (not main) — update that symbolic target.
  */
 export function applyHookCheckoutStreamTip(repoRoot: string, streamName: string): HookCheckoutStreamSeedMeta {
@@ -218,7 +218,7 @@ export function applyHookCheckoutStreamTip(repoRoot: string, streamName: string)
   const seedObjects = path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "dot-git", "objects");
   fs.cpSync(seedObjects, path.join(gitDir, "objects"), { recursive: true });
 
-  // After `sd stream <name>`, HEAD is often a detached concrete OID at the fork
+  // After `sd stream create <name>`, HEAD is often a detached concrete OID at the fork
   // tip. Move that OID to the prebuilt stream tip. When HEAD is symbolic, move
   // the named ref instead.
   const headPath = path.join(gitDir, "HEAD");

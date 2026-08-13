@@ -1,7 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { exclusiveFilePaths, filterRunnableFiles, resolveRouting, runRunnerInProcess as runRunnerEntry } from "../run.mjs";

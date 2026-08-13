@@ -38,8 +38,8 @@ describe("sd merge abort under autocrlf", () => {
       const reset = repo.runGit(["reset", "--hard", base]);
       assert.equal(reset.status, 0, `setup: reset to base: ${reset.stderr || reset.stdout}`);
 
-      const stream = await repo.runSd(["stream", "feature-b"]);
-      assert.equal(stream.status, 0, `setup: sd stream feature-b: ${stream.stderr || stream.stdout}`);
+      const stream = await repo.runSd(["stream", "create", "feature-b"]);
+      assert.equal(stream.status, 0, `setup: sd stream create feature-b: ${stream.stderr || stream.stdout}`);
       await mutateStreams(path.join(repo.cwd, ".sd"), (state) => {
         state.streams["feature-a"] = { name: "feature-a", createdAt: new Date(0).toISOString(), tip: featureA };
       });

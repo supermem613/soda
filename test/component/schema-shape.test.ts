@@ -120,7 +120,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
   it("status uses summary and null branch on named streams", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
-      const switched = await r.runSd(["stream", "feature-x"]);
+      const switched = await r.runSd(["stream", "create", "feature-x"]);
       assert.equal(switched.status, 0, `stream failed: ${switched.stderr}\n${switched.stdout}`);
       const data = dataOf(await r.runSd(["status"]), "status") as Record<string, unknown>;
       assert.ok("summary" in data, "status data missing summary");

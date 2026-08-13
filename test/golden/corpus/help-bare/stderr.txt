@@ -95,8 +95,8 @@ Commands:
   - rewind [options] <path@rev>
     Rewind tracked file selectors to a past revision (HEAD unmoved).
 
-  - stream [options] [name]
-    List streams, create/switch a named stream, or compact unpushed history on the current stream.
+  - stream [options]
+    List streams, or manage them with create/switch/delete/compact.
 
   - sync [options]
     Run the ordinary pull then push workflow. A bound named stream, whether it is current in the

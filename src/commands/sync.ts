@@ -179,7 +179,7 @@ export function registerSync(globals: SdGlobalOpts) {
         if (!head.ref) {
           throw new SodaError({
             sdMessage: "soda: sync requires a branch checkout (detached HEAD).",
-            hint: "Check out a branch with raw git, or switch back to the default stream with 'sd stream default'.",
+            hint: "Check out a branch with raw git, or switch back to the default stream with 'sd stream switch default'.",
           });
         }
 

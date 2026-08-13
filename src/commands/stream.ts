@@ -16,23 +16,31 @@ import { createCapturingHost, productionHost, ExitSignal } from "../platform/hos
 import { registerStreamCompact, type StreamCompactOpts } from "./streamCompact.js";
 
 /**
- * sd stream [<name>] — manage hidden, named lines of work.
+ * sd stream — manage hidden, named lines of work.
  *
- * Bare `sd stream` lists the repo's streams, marking the one this worktree is
- * on. `sd stream <name>` switches this worktree onto a stream (creating it if
- * needed). `sd stream -c` collapses unpushed commits onto a
- * verified base while keeping the tip tree. Compact is flag-only so the name
- * slot stays free for real stream names (including "compact"). A named stream
- * lives as `refs/sd/streams/<name>` and is checked out with a detached HEAD, so
- * it never appears as a git branch. The `default` stream is the repo's base
- * stream; switching to it re-attaches HEAD to the recorded base branch.
+ * Bare `sd stream` lists streams. Explicit verbs:
+ *   sd stream create <name>  — create and enter (fails if the stream exists)
+ *   sd stream switch <name>  — enter an existing stream (fails if absent)
+ *   sd stream delete <name>  — delete a non-current named stream
+ *   sd stream compact [...]  — collapse unpushed history on the current stream
+ *
+ * Verb routing keeps literal stream names free (including create/switch/delete/compact).
+ * A named stream lives as `refs/sd/streams/<name>` with detached HEAD. The `default`
+ * stream re-attaches HEAD to the recorded base branch.
  */
+export type StreamVerb = "list" | "create" | "switch" | "delete" | "compact";
+
 export function registerStream(globals: SdGlobalOpts) {
   return async (
-    name: string | undefined,
-    cmdOpts: {
-      delete?: boolean;
-      c?: boolean;
+    verbOrName: string | undefined,
+    nameOrOpts?: string | {
+      noHooks?: boolean;
+      n?: boolean;
+      reason?: string;
+      base?: string;
+      threshold?: string;
+    },
+    maybeOpts?: {
       noHooks?: boolean;
       n?: boolean;
       reason?: string;
@@ -40,12 +48,48 @@ export function registerStream(globals: SdGlobalOpts) {
       threshold?: string;
     },
   ) => {
-    const compact = !!cmdOpts.c;
-    if (compact) {
+    // Route shapes:
+    //   list:    registerStream()()  or registerStream()(undefined, opts)
+    //   verb:    registerStream()(verb, name?, opts)
+    // Legacy positional name is rejected at the CLI layer; keep handler strict.
+    let verb: StreamVerb = "list";
+    let name: string | undefined;
+    let cmdOpts: {
+      noHooks?: boolean;
+      n?: boolean;
+      reason?: string;
+      base?: string;
+      threshold?: string;
+    } = {};
+
+    if (verbOrName === undefined) {
+      cmdOpts = (typeof nameOrOpts === "object" && nameOrOpts !== null ? nameOrOpts : {}) as typeof cmdOpts;
+    } else if (
+      verbOrName === "list"
+      || verbOrName === "create"
+      || verbOrName === "switch"
+      || verbOrName === "delete"
+      || verbOrName === "compact"
+    ) {
+      verb = verbOrName;
+      if (typeof nameOrOpts === "string") {
+        name = nameOrOpts;
+        cmdOpts = maybeOpts ?? {};
+      } else {
+        cmdOpts = nameOrOpts ?? {};
+      }
+    } else {
+      throw new SodaError({
+        sdMessage: `soda: unknown 'sd stream' subcommand '${verbOrName}'.`,
+        hint: "Use: sd stream | sd stream create <name> | sd stream switch <name> | sd stream delete <name> | sd stream compact.",
+      });
+    }
+
+    if (verb === "compact") {
       if (name !== undefined) {
         throw new SodaError({
-          sdMessage: "soda: stream -c does not take a stream name.",
-          hint: "Compact acts on the current stream. Switch first with 'sd stream <name>', then run 'sd stream -c'.",
+          sdMessage: "soda: stream compact does not take a stream name.",
+          hint: "Compact acts on the current stream. Switch first with 'sd stream switch <name>', then run 'sd stream compact'.",
         });
       }
       const compactOpts: StreamCompactOpts = {
@@ -62,11 +106,16 @@ export function registerStream(globals: SdGlobalOpts) {
       }
       return registerStreamCompact(globals)(compactOpts);
     }
-    if (!cmdOpts.delete && name !== undefined) {
-      return runStreamSwitch(globals, name, !!cmdOpts.noHooks);
+
+    if (verb === "create" || verb === "switch") {
+      if (!name) {
+        throw new SodaError({ sdMessage: `Usage: stream ${verb} <name>` });
+      }
+      return runStreamSwitch(globals, name, !!cmdOpts.noHooks, verb);
     }
+
     return runCommand("stream", globals, async (ctx) => {
-      if (cmdOpts.delete) {
+      if (verb === "delete") {
         if (!name) {
           throw new SodaError({ sdMessage: "Usage: stream delete <name>" });
         }
@@ -137,7 +186,7 @@ async function deleteStream(
   if (name === currentStream(state, ctx.wtName)) {
     throw new SodaError({
       sdMessage: `soda: cannot delete the current stream ${name}.`,
-      hint: "Switch away first: sd stream default.",
+      hint: "Switch away first: sd stream switch default.",
     });
   }
   if (!state.streams[name]) {
@@ -167,7 +216,12 @@ async function deleteStream(
  * which can only run after HEAD has moved, can still be reported inside the
  * single JSON envelope this command is allowed to print.
  */
-async function runStreamSwitch(globals: SdGlobalOpts, name: string, noHooks: boolean): Promise<void> {
+async function runStreamSwitch(
+  globals: SdGlobalOpts,
+  name: string,
+  noHooks: boolean,
+  mode: "create" | "switch",
+): Promise<void> {
   if (!isValidPendingClName(name)) {
     throw invalidPendingClName(name);
   }
@@ -184,7 +238,7 @@ async function runStreamSwitch(globals: SdGlobalOpts, name: string, noHooks: boo
       // pull's journal would otherwise be stranded once HEAD moves. The guard
       // is the outermost lock, so the inner mutateStreams (WORKSPACE) is safe.
       guardedMutation(ctx.workspaceDir, ctx.wtName, "switching streams", () =>
-        switchStream(ctx, name, { noHooks, hookEntries }),
+        switchStream(ctx, name, { noHooks, hookEntries, mode }),
       ),
     );
   } catch (err) {
@@ -203,7 +257,7 @@ async function runStreamSwitch(globals: SdGlobalOpts, name: string, noHooks: boo
 async function switchStream(
   ctx: { repoRoot: string; workspaceDir: string; wtName: string; homeDir: string },
   name: string,
-  opts: { noHooks?: boolean; hookEntries?: LifecycleHookEntry[] } = {},
+  opts: { noHooks?: boolean; hookEntries?: LifecycleHookEntry[]; mode: "create" | "switch" },
 ): Promise<ResultSet> {
   const sidequest = activeSidequestFor(ctx.repoRoot, ctx.wtName, ctx.homeDir);
   if (sidequest && name !== sidequest.stream) {
@@ -232,6 +286,22 @@ async function switchStream(
       }
     });
   }
+
+  const exists = name === DEFAULT_STREAM || Boolean(state.streams[name]);
+  if (opts.mode === "create") {
+    if (exists) {
+      throw new SodaError({
+        sdMessage: `soda: stream ${name} already exists.`,
+        hint: `Switch with 'sd stream switch ${name}'.`,
+      });
+    }
+  } else if (!exists) {
+    throw new SodaError({
+      sdMessage: `soda: no such stream ${name}.`,
+      hint: `Create it with 'sd stream create ${name}'.`,
+    });
+  }
+
   // Capture the real branch the default stream re-attaches to, the first time
   // this worktree leaves it while still attached.
   const baseBranch = state.defaultBranch ?? (head.ref ? head.ref.replace(/^refs\/heads\//, "") : undefined);
@@ -318,13 +388,14 @@ async function switchStream(
   }
 
   const rs = new ResultSet("stream");
+  const action = opts.mode === "create" ? "created" : "switched";
   rs.addRecord(
     [
       { tag: "name", value: name },
       { tag: "current", value: true },
-      { tag: "action", value: "switched" },
+      { tag: "action", value: action },
     ],
-    `Now on stream ${name}.`,
+    opts.mode === "create" ? `Created and entered stream ${name}.` : `Now on stream ${name}.`,
   );
   return rs;
 }

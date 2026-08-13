@@ -53,7 +53,7 @@ A sidequest can inherit an already-bound review stream instead of forking a new
 local-only child stream:
 
 ```bash
-sd stream review
+sd stream create review
 sd pull teammate-review-branch
 sd sidequest start pr-review -e review
 ```

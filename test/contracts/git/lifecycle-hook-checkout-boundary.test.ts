@@ -143,7 +143,7 @@ describe("lifecycle hook checkout boundary", () => {
       const initialHead = fixture.repo.headSha();
       assert.ok(initialHead, "setup: the fixture repo must have a current HEAD before creating the stream");
 
-      const createStream = await fixture.repo.runSd(["stream", "alpha"]);
+      const createStream = await fixture.repo.runSd(["stream", "create", "alpha"]);
       assert.equal(createStream.status, 0, `setup: creating a new stream must succeed: ${combineOutput(createStream)}`);
 
       const streamHeadAfterCreate = fixture.repo.headSha();
@@ -152,9 +152,9 @@ describe("lifecycle hook checkout boundary", () => {
       await createStreamCommit(fixture.repo, "alpha");
 
       nodeFs.rmSync(fixture.markerPath, { force: true });
-      const stream = await fixture.repo.runSd(["stream", "default"]);
+      const stream = await fixture.repo.runSd(["stream", "switch", "default"]);
 
-      assert.equal(stream.status, 0, `setup: sd stream default must succeed even when the post-checkout hook exits nonzero: ${combineOutput(stream)}`);
+      assert.equal(stream.status, 0, `setup: sd stream switch default must succeed even when the post-checkout hook exits nonzero: ${combineOutput(stream)}`);
       const errorEnvelope = parseEnvelope(stream.stdout);
       assert.equal(errorEnvelope.status, "ok", "AssertionError: expected the sd stream envelope status to remain ok when the post-checkout hook exits nonzero");
       const failingHook = getHookEntry(errorEnvelope, "post-checkout");
@@ -175,7 +175,7 @@ describe("lifecycle hook checkout boundary", () => {
       writeHook(fixture.ownHooksDir, "post-checkout", buildHookBody(fixture.markerPath));
       nodeFs.rmSync(fixture.markerPath, { force: true });
       const previousHead = fixture.repo.headSha();
-      const movingSwitch = await fixture.repo.runSd(["stream", "alpha"]);
+      const movingSwitch = await fixture.repo.runSd(["stream", "switch", "alpha"]);
 
       const envelope = parseEnvelope(movingSwitch.stdout);
       const postCheckout = getHookEntry(envelope, "post-checkout");
