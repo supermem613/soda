@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -42,6 +43,48 @@ export class VdiffContractRepo {
 
   runSd(args: string[], timeoutMs = 10_000): CommandResult {
     return realRunCheck(process.execPath, [DIST_CLI, ...args], this.cwd, timeoutMs, this.childEnv());
+  }
+
+  /** Async CLI launch so dual vdiff cold starts can overlap on the exclusive wall. */
+  runSdAsync(args: string[], timeoutMs = 10_000): Promise<CommandResult> {
+    return new Promise((resolve) => {
+      const child = spawn(process.execPath, [DIST_CLI, ...args], {
+        cwd: this.cwd,
+        env: this.childEnv(),
+        windowsHide: true,
+      });
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      const finish = (status: number, errText?: string) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve({
+          status,
+          stdout,
+          stderr: errText ? `${stderr}${stderr ? "\n" : ""}${errText}` : stderr,
+        });
+      };
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+        finish(124, "timeout");
+      }, timeoutMs);
+      child.stdout?.on("data", (chunk: Buffer | string) => {
+        stdout += String(chunk);
+      });
+      child.stderr?.on("data", (chunk: Buffer | string) => {
+        stderr += String(chunk);
+      });
+      child.on("error", (error) => finish(-1, error.message));
+      child.on("close", (code) => finish(code ?? -1));
+    });
   }
 
   async destroy(): Promise<void> {

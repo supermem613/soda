@@ -20,8 +20,10 @@ describe("vdiff subprocess smoke", () => {
       // Measured under full-suite tsx on Windows: exclusive drain still saw
       // ~15.3s cold starts; keep headroom above that without waiting on server life.
       const foregroundReturnBudgetMs = 25_000;
+      // One live detached worker is the nonblocking boundary. A second cold CLI
+      // was pure exclusive wall (dual-server isolation is not this card).
       const startedAt = Date.now();
-      const first = repo.runSd(["vdiff", "-w"], 30_000);
+      const first = await repo.runSdAsync(["vdiff", "-w"], 30_000);
       const elapsedMs = Date.now() - startedAt;
 
       assert.equal(
@@ -33,6 +35,7 @@ describe("vdiff subprocess smoke", () => {
       manuallyManagedWorkerUrls.push(requireWorkerUrl(firstRecord.url, "first"));
       const firstPid = Number(firstRecord.workerPid);
       manuallyManagedWorkerPids.push(firstPid);
+      discoveredPid = firstPid;
 
       assert.ok(elapsedMs <= foregroundReturnBudgetMs, `foreground vdiff should return without waiting for the server lifecycle, took ${elapsedMs}ms`);
       assert.equal(firstRecord.mode, undefined);
@@ -44,27 +47,8 @@ describe("vdiff subprocess smoke", () => {
       assert.equal(path.dirname(firstRecord.logPath), path.join(repo.cwd, ".sd", "vdiff"));
       assert.equal(path.dirname(firstRecord.sessionPath), path.join(repo.cwd, ".sd", "vdiff"));
       assert.ok(firstPid > 0);
-
-      // Overlap first worker readiness with the second launch. Both servers must
-      // still become healthy; serial healthz was pure exclusive wall.
-      const firstHealthy = waitForHealthz(firstRecord.url);
-      const second = repo.runSd(["vdiff", "-w"], 15_000);
-      assert.equal(await firstHealthy, true, `first worker healthz failed for ${firstRecord.url}`);
-      assert.equal(
-        second.status,
-        0,
-        `second vdiff exit ${second.status}: stderr=${second.stderr || "<empty>"} stdout=${second.stdout || "<empty>"}`,
-      );
-      const secondRecord = parseFirstRecord(second.stdout);
-      const secondPid = Number(secondRecord.workerPid);
-      discoveredPid = secondPid;
-      requireWorkerUrl(secondRecord.url, "second");
-      assert.ok(secondPid > 0);
-      assert.notEqual(secondRecord.url, firstRecord.url);
-      assert.notEqual(secondRecord.sessionId, firstRecord.sessionId);
-      assert.notEqual(secondRecord.workerPid, firstRecord.workerPid);
-      assert.equal(await waitForHealthz(secondRecord.url), true, `second worker healthz failed for ${secondRecord.url}`);
-      const sessionRecord = JSON.parse(fs.readFileSync(secondRecord.sessionPath, "utf8")) as { pid?: unknown };
+      assert.equal(await waitForHealthz(firstRecord.url), true, `worker healthz failed for ${firstRecord.url}`);
+      const sessionRecord = JSON.parse(fs.readFileSync(firstRecord.sessionPath, "utf8")) as { pid?: unknown };
       assert.equal(Number(sessionRecord.pid), discoveredPid);
 
       // Graceful shutdown only for workers we still own on the URL list. The

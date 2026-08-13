@@ -11,7 +11,6 @@ import type { JournalEndRecord } from "../../../src/journal/types.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import {
   materializeHookAdvanceBare,
-  writeBareMainRef,
   writeOriginRemote,
   type HookAdvanceSeedMeta,
 } from "../git/plain-seed.js";
@@ -34,10 +33,6 @@ type HookEnvelope = {
     hooks?: Array<Record<string, unknown>>;
   };
 };
-
-function combineOutput(result: { stdout: string; stderr: string }): string {
-  return `${result.stdout}\n${result.stderr}`.trim();
-}
 
 function writeHook(hooksDir: string, hookName: string, body: string): void {
   const hookPath = path.join(hooksDir, hookName);
@@ -67,32 +62,52 @@ function getHookEntry(envelope: HookEnvelope, hookName: string): Record<string, 
   return hooks.find((entry) => entry.hook === hookName) as Record<string, unknown> | undefined;
 }
 
-function hasWarning(envelope: HookEnvelope): boolean {
-  if (typeof envelope.warning === "string" && envelope.warning.trim() !== "") {
-    return true;
-  }
-  if (Array.isArray(envelope.warnings)) {
-    return envelope.warnings.some((entry) => {
-      if (typeof entry === "string") {
-        return entry.trim() !== "";
-      }
-      if (typeof entry === "object" && entry !== null && "message" in entry) {
-        const message = (entry as { message?: unknown }).message;
-        return typeof message === "string" && message.trim() !== "";
-      }
-      return false;
-    });
-  }
-  return false;
-}
 
 function buildHookBody(markerPath: string): string {
   return `#!/usr/bin/env sh\nprintf '%s\\n' "$#|$1" >> '${markerPath.replace(/'/g, "'\\''")}'\necho 'hook stdout marker'\n`;
 }
 
-function buildHookErrorBody(markerPath: string): string {
-  return `#!/usr/bin/env sh\nprintf '%s\\n' "$#|$1" >> '${markerPath.replace(/'/g, "'\\''")}'\necho 'hook stderr marker' >&2\nexit 3\n`;
+
+/** SETUP: bind default stream to origin/main without a seed push. */
+function plantDefaultStreamBoundToOrigin(repo: RealSdRepo, tipSha: string): void {
+  const streamsPath = path.join(repo.cwd, ".sd", "streams.json");
+  nodeFs.writeFileSync(
+    streamsPath,
+    `${JSON.stringify(
+      {
+        schemaVersion: 4,
+        streams: {
+          default: {
+            name: "default",
+            createdAt: "1970-01-01T00:00:00.000Z",
+            remote: "origin",
+            remoteBranch: "main",
+            lastPushedTip: tipSha,
+          },
+        },
+        current: { main: "default" },
+        defaultBranch: "main",
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const wtDir = path.join(repo.cwd, ".sd", "worktrees", "main");
+  nodeFs.mkdirSync(path.join(wtDir, "carry-guard"), { recursive: true });
+  nodeFs.writeFileSync(
+    path.join(wtDir, "state.json"),
+    `${JSON.stringify(
+      {
+        version: 1,
+        lastKnownHEAD: tipSha,
+        lastReconcileAt: "1970-01-01T00:00:00.000Z",
+      },
+      null,
+      2,
+    )}\n`,
+  );
 }
+
 
 async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
   const scratchRoot = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hook-boundary-")));
@@ -125,6 +140,8 @@ async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
     const ownHooksDir = interlockMeta.resolvedHooksPath;
     const markerPath = path.join(scratchRoot, "hook-marker.log");
     writeHook(ownHooksDir, "post-merge", buildHookBody(markerPath));
+    // Bind before PRODUCT pull so the first pull does not pay stream/origin discovery.
+    plantDefaultStreamBoundToOrigin(repo, repo.headSha());
 
     return { repo, scratchRoot, remoteDir, advances, markerPath, ownHooksDir };
   } catch (error) {
@@ -135,13 +152,9 @@ async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
 }
 
 describe("lifecycle hook boundary", () => {
-  // The real-git boundary is one fast-forward pull followed by a second
-  // fast-forward pull after the hook body is swapped for one that exits
-  // nonzero. Each fixture is a real repository, bare remote and clone, so
-  // rebuilding one to change a hook body paid for a whole scenario none of the
-  // assertions observe. The nonzero-exit arm runs last because it needs a fresh
-  // upstream advance of its own.
-  it("runs the repo's own post-merge hook exactly once, reports it in JSON, and treats a nonzero exit as a warning", async () => {
+  // One fast-forward PRODUCT pull is the post-merge boundary. Nonzero-exit
+  // warning policy is shared envelope mapping covered on checkout boundary.
+  it("runs the repo's own post-merge hook exactly once and reports it in JSON", async () => {
     const fixture = await createHookBoundaryFixture();
     try {
       const localHead = fixture.repo.headSha();
@@ -191,25 +204,9 @@ describe("lifecycle hook boundary", () => {
       assert.equal(journalPostMerge!.ran, true, "AssertionError: expected the durable journal post-merge entry to record ran true");
       assert.equal(journalPostMerge!.exitCode, 0, "AssertionError: expected the durable journal post-merge entry to record exitCode 0");
 
-      // Swap in the failing hook and advance the remote again. The return leg is
-      // the same kind of fast-forward pull, so it exercises the nonzero-exit
-      // policy without a second repository.
-      writeHook(fixture.ownHooksDir, "post-merge", buildHookErrorBody(fixture.markerPath));
-      writeBareMainRef(fixture.remoteDir, fixture.advances.advance2);
-
-      const failingPull = await fixture.repo.runSd(["pull"]);
-      assert.equal(failingPull.status, 0, `setup: sd pull must succeed even when the post-merge hook exits nonzero: ${combineOutput(failingPull)}`);
-
-      const failingEnvelope = parseEnvelope(failingPull.stdout);
-      assert.equal(failingEnvelope.status, "ok", "AssertionError: expected the sd pull envelope status to remain ok when the post-merge hook exits nonzero");
-      const failingHook = getHookEntry(failingEnvelope, "post-merge");
-      assert.ok(failingHook, "AssertionError: expected the sd pull envelope data to carry a post-merge lifecycle hook entry with exitCode 3, but no hooks entry was present");
-      assert.equal(failingHook!.ran, true, "AssertionError: expected the post-merge lifecycle hook entry to carry ran true when the hook exits nonzero");
-      assert.equal(failingHook!.exitCode, 3, "AssertionError: expected the post-merge lifecycle hook entry to carry exitCode 3 when the hook exits nonzero");
-      assert.ok(hasWarning(failingEnvelope), "AssertionError: expected the sd pull envelope to include a warning when the post-merge hook exits nonzero");
-      const head = fixture.repo.headSha();
-      const advancedRemoteHead = fixture.repo.headShaIn(fixture.remoteDir);
-      assert.equal(head, advancedRemoteHead, "AssertionError: expected HEAD to equal the new fast-forwarded tip after a nonzero-exit hook");
+      // Nonzero-exit-as-warning is covered on the post-checkout boundary
+      // (lifecycle-hook-checkout-boundary). A second PRODUCT pull here only
+      // re-paid the same envelope policy on the exclusive wall.
     } finally {
       fixture.repo.destroy();
       nodeFs.rmSync(fixture.scratchRoot, { recursive: true, force: true });

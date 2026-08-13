@@ -48,6 +48,28 @@ function shQuote(value: string): string {
   return "'" + shPath(value).replace(/'/g, "'\\''") + "'";
 }
 
+
+function toMsysPath(winPath: string): string {
+  const norm = path.resolve(winPath).replace(/\\/g, "/");
+  const m = /^([A-Za-z]):\/(.*)$/.exec(norm);
+  if (!m) {
+    return norm;
+  }
+  return "/" + m[1].toLowerCase() + "/" + m[2];
+}
+
+function createStubGitBin(tempDir: string): string {
+  const binDir = path.join(tempDir, "stub-git-bin");
+  mkdirSync(binDir, { recursive: true });
+  // Hook body falls back to `git config` only on the blocked arm. A PATH stub
+  // answers that probe without a real git cold spawn (~0.5s+ on Windows).
+  const shGit = path.join(binDir, "git");
+  writeFileSync(shGit, "#!/bin/sh\nexit 1\n", "utf8");
+  chmodSync(shGit, 0o755);
+  writeFileSync(path.join(binDir, "git.cmd"), "@echo off\r\nexit /b 1\r\n", "utf8");
+  return binDir;
+}
+
 function resolveShExecutable(): string {
   const candidates = [
     "C:\\Program Files\\Git\\bin\\sh.exe",
@@ -69,10 +91,13 @@ function runAllArms(opts: {
   recursePriorPath: string;
   defaultPriorPath: string;
   priorLogPath: string;
+  stubGitBin: string;
 }): CommandResult {
   const nl = "\\n";
   const script = [
     "set +e",
+    // Force stub git ahead of mingw64/bin (MSYS rewrites PATH and drops bare PATH prepend).
+    "export PATH=" + shQuote(toMsysPath(opts.stubGitBin)) + ":$PATH",
     shQuote(opts.hookPath) + " alpha beta < /dev/null",
     "blocked_status=$?",
     "printf 'blocked=%s" + nl + "' \"$blocked_status\"",
@@ -88,7 +113,14 @@ function runAllArms(opts: {
     "recurse_status=$?",
     "printf 'recurse=%s" + nl + "' \"$recurse_status\"",
   ].join("; ");
-  return realRunCheck(resolveShExecutable(), ["-c", script], opts.cwd);
+  const pathKey = process.platform === "win32" ? "Path" : "PATH";
+  const priorPath = process.env[pathKey] ?? process.env.PATH ?? "";
+  const env = {
+    ...process.env,
+    PATH: opts.stubGitBin + path.delimiter + priorPath,
+    Path: opts.stubGitBin + path.delimiter + priorPath,
+  };
+  return realRunCheck(resolveShExecutable(), ["-c", script], opts.cwd, undefined, env);
 }
 
 test("managed hook body delegates only when allowed and guards recursion", () => {
@@ -119,6 +151,7 @@ test("managed hook body delegates only when allowed and guards recursion", () =>
       name: "prior-recurse.sh",
     });
 
+    const stubGitBin = createStubGitBin(tempDir);
     const report = runAllArms({
       hookPath,
       cwd: repoRoot,
@@ -126,6 +159,7 @@ test("managed hook body delegates only when allowed and guards recursion", () =>
       recursePriorPath,
       defaultPriorPath,
       priorLogPath,
+      stubGitBin,
     });
     assert.equal(report.status, 0, "driver sh must exit 0: " + report.stderr + "\n" + report.stdout);
 

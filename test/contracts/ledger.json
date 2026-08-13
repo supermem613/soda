@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-08-13T20:40:51.030Z",
-  "laneSpawns": 33,
+  "measuredOn": "2026-08-13",
+  "laneSpawns": 31,
   "files": {
     "test/contracts/git/diff-noindex-parity.test.ts": {
       "spawns": 3,
@@ -24,8 +24,8 @@
       "pin": "finish blob; FS plant active sidequest + tip tree; PRODUCT finish only"
     },
     "test/contracts/reconcile/lifecycle-hook-boundary.test.ts": {
-      "spawns": 4,
-      "pin": "lifecycle hooks; zero-git hook-advance bare + FS second advance"
+      "spawns": 2,
+      "pin": "lifecycle hooks; one PRODUCT pull; zero-git bare + FS stream bind"
     },
     "test/contracts/git/hooks-path-resolution.test.ts": {
       "spawns": 3,
