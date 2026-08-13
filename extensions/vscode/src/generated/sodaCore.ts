@@ -40,6 +40,19 @@ export interface FileDiffRecord {
   diff: string;
 }
 
+/** One opened path from `sd status` data.files — list-only, no patch body. */
+export interface StatusOpenedFile {
+  path: string;
+  action: string;
+  cl?: string;
+  type?: string;
+  auto?: boolean;
+}
+
+export interface StatusSnapshot {
+  files: StatusOpenedFile[];
+}
+
 export interface ChunkDiffRecord {
   kind: "chunk";
   path: string;
@@ -110,6 +123,40 @@ export function isFileDiffRecord(value: unknown): value is FileDiffRecord {
     typeof value.deletions === "number" &&
     typeof value.diff === "string" &&
     (value.cl === undefined || typeof value.cl === "string");
+}
+
+export function isStatusOpenedFile(value: unknown): value is StatusOpenedFile {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return typeof value.path === "string" &&
+    typeof value.action === "string" &&
+    (value.cl === undefined || typeof value.cl === "string") &&
+    (value.type === undefined || typeof value.type === "string") &&
+    (value.auto === undefined || typeof value.auto === "boolean");
+}
+
+export function isStatusSnapshot(value: unknown): value is StatusSnapshot {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return Array.isArray(value.files) && value.files.every(isStatusOpenedFile);
+}
+
+/** Map a status opened file into the list shape the SCM tree already consumes. */
+export function fileDiffFromStatus(file: StatusOpenedFile): FileDiffRecord {
+  return {
+    kind: "file",
+    path: file.path,
+    action: file.action,
+    cl: file.cl,
+    oldPath: file.path,
+    newPath: file.path,
+    format: "status",
+    additions: 0,
+    deletions: 0,
+    diff: "",
+  };
 }
 
 export function isChunkDiffRecord(value: unknown): value is ChunkDiffRecord {

@@ -57,8 +57,8 @@ export interface StreamCompactResult {
  */
 export function registerStreamCompact(globals: SdGlobalOpts) {
   return async (cmdOpts: StreamCompactOpts) => {
-    // CLI is `sd stream -c` / `--compact`. Journal command stays `stream` so capture
-    // and schema stay on the stream verb; undo treats -c/--compact as non-undoable.
+    // CLI is `sd stream -c`. Journal command stays `stream` so capture
+    // and schema stay on the stream verb; undo treats -c as non-undoable.
     return runMutatingCommand("stream", globals, "compacting stream history", async (ctx) => {
       const result = await compactCurrentStream(ctx, cmdOpts);
       return new StructuredResult("stream", result);

@@ -6,7 +6,7 @@ contract new commands learn from so the surface stays consistent and optimal for
 the agents that drive it.
 
 soda is **agent-first** and **JSON-only**. The text surfaces are `sd help`,
-explicit `--help` screens, the global `sd -V` exception, and the
+explicit `-h` screens, the global `sd -V` exception, and the
 deliberately human-facing `sd tdiff` review surface. Invalid non-help usage
 returns a JSON error envelope. Every other byte a
 command writes to stdout is one JSON envelope.
@@ -133,7 +133,7 @@ Examples in-tree:
 the detached worker is ready and emits one record with `url`, `window`,
 `sessionId`, `workerPid`, `logPath`, and `sessionPath`. It does not emit
 `recordCount` in live worker mode because the worker computes and serves diff
-data lazily through the browser endpoints. Static `--html` and captured input
+data lazily through the browser endpoints. Static `-o` and captured input
 modes may still report `recordCount` because they already have the bundle.
 
 A flat `ResultSet` (one record per row) renders to the **List** shape and is the
@@ -182,7 +182,7 @@ The argument vector contract is parity with Git: `sd` invokes `post-merge` with 
 `sd pull` and `sd sync` report `post-merge`; `sd stream <name>` reports
 `post-checkout`. The array is empty when HEAD did not move, because the hook
 belongs to a real worktree change and nothing ran. `skipped` distinguishes the
-four reasons a hook did not run: `flag` for `--no-hooks`, `preview` for `-n`,
+four reasons a hook did not run: `flag` for `-k`, `preview` for `-n`,
 `config` for `lifecycleHooks.enabled=false`, and `missing` when the repo has no
 such hook.
 
@@ -300,8 +300,14 @@ The VS Code extension's contract parsing lives in `src/vscodeCore/index.ts`.
 `extensions/vscode/src/extension.ts` owns only VS Code UI wiring and imports the
 generated adapter.
 
-The extension can be validated without launching VS Code:
-`node test/run.mjs test/component/vscode-extension-build.test.ts test/unit/vscode-core.test.ts --fail-fast`.
+The extension can be validated without launching VS Code. Prefer the precompiled
+runner after a one-time compile:
+
+```text
+npm run prepare-tests
+node test-results/compiled/test/run.mjs --precompiled --fail-fast test/component/vscode-extension-build.test.ts test/unit/vscode-core.test.ts
+```
+
 The component guard checks that the generated adapter is current and that the
 extension package typechecks.
 

@@ -1,15 +1,18 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { buildConflictsResult } from "../../src/commands/conflicts.js";
 import { formatResultOrStructured } from "../../src/formatters/index.js";
 import type { CarryConflict, PendingState } from "../../src/domain/types.js";
+import { fs } from "../../src/platform/hostFs.js";
 import { writeJsonAtomic } from "../../src/workspace/pending.js";
 import { writeConflictsDirect } from "../../src/workspace/conflicts.js";
 import { pendingPath } from "../../src/workspace/paths.js";
+import { installMemFs } from "../support/memfs.js";
+
+installMemFs();
 
 const WT = "wt";
 

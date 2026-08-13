@@ -1051,7 +1051,7 @@ function resolvePublishBaseTipFs(
   }
 }
 
-// The perf breakdown (`--perf`, `sd dev perf`) writes one JSON report per capture
+// The perf breakdown (`-z`, `sd dev perf`) writes one JSON report per capture
 // under `.sd/perf/`, so an always-available opt-in flag accumulates reports
 // without bound. Doctor caps the directory at the newest reports and prunes the
 // rest under `fix`. Newest is decided by filename: reports are named with a

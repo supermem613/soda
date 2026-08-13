@@ -120,7 +120,7 @@ These hold across every multi-agent run. A design that breaks one is wrong.
    the bound source branch, while a PR-backed worker may use the exact recorded PR
    target as a separate pull. A different branch or remote is rejected before fetch. Publishing
    uses the bound push or the executable `sd push <branch> -t <target>`
-   command with recorded target provenance. Supplying `--target` records explicit
+   command with recorded target provenance. Supplying `-t` records explicit
    provenance; omitting it records repository-default provenance. ✅ (enforced by
    the stream lock)
 3. **Fold-back is refresh-first and serialized.** `finish` refuses on a stale
@@ -165,7 +165,7 @@ preserves the review binding. Clean divergence finalizes locally without leaving
 transaction files opened; only conflicts require `sd continue`. Argumentless push
 publishes through it. A worker may
 also use `sd push <branch> -t <target>` for explicit target metadata;
-supplying `--target` records explicit provenance, while an omitted target records
+supplying `-t` records explicit provenance, while an omitted target records
 repository-default provenance.
 A successful push marks the active sidequest `published`. `sd sidequest finish`
 refuses a published sidequest, so it cannot finish locally. The coordinator's
@@ -259,7 +259,7 @@ a slow-but-alive worker (a long test run, a paused step) from a dead one, and
 `abandon` *discards* a line — so auto-firing it on a timer risks throwing away
 live work. The process runner, human operator, or external supervisor has the
 definitive signal; it calls the existing `abandon` / `finish` to reclaim,
-optionally scoped by `--owner`. soda supplies the facts (`owner`, derived
+optionally scoped by `-o`. soda supplies the facts (`owner`, derived
 `lastActivity`); the driver owns the trigger.
 
 ---
@@ -308,7 +308,7 @@ sd sync                                      # pull-union + CAS fast-forward pus
 ```
 
 Each fold in a multi-agent flow carries its own authored description. A single
-`--description` is accepted for one sidequest finish, but a batch finish refuses
+`-d` is accepted for one sidequest finish, but a batch finish refuses
 a single shared description because one authored description cannot describe
 several independent folds.
 

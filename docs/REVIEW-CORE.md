@@ -66,7 +66,7 @@ terminal command.
 commits, streams, and the `...` history view. Interactive terminals expose the
 same seven mutation actions as `sd vdiff`. Piped and CI use remains read-only.
 The deprecated, non-functional `sd vdiff --bundle` alias was removed; use
-`--from-diff`.
+`-p`.
 
 ## Capability tiers
 

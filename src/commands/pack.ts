@@ -18,10 +18,13 @@ import { transformDiffBundleToDpk } from "../diff/dpkTransform.js";
 import { readHeadDirect } from "../git/head.js";
 import { currentStream, readStreams } from "../workspace/streams.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
+import { resolvePendingClOperand } from "../workspace/resolveOperand.js";
 
 /**
- * sd pack <cl> [-o file.dpk] — serialize a changelist into a .dpk
+ * sd pack [change] [-o file.dpk] — serialize a changelist into a .dpk
  * archive that soda and other DPK tooling can apply.
+ * When change is omitted, resolve to the non-empty default CL, else the sole
+ * non-empty pending CL.
  *
  * Scope:
  *  - Pending CL by number, default CL, or submitted CL by number.
@@ -85,21 +88,25 @@ export function registerPack(globals: SdGlobalOpts) {
         ]);
       }
 
-      if (!cl) {
-        throw new SodaError({ sdMessage: "Usage: pack <change> [-o <file.dpk>]" });
-      }
-
       // A pending CL name (default or clonePrefix.seq) wins over rev parsing;
       // those names are never valid git revs so the namespaces are disjoint.
       // Anything else is resolved as a git commit. The canonical change id we
       // print and name the archive with is the full sha for submitted CLs.
+      // Omitted change uses the unambiguous pending-CL resolver (not commits).
       const pending = readPending(ctx.workspaceDir, ctx.wtName);
-      const isPending = cl === DEFAULT_CL || !!pending.changelists[cl];
-      const submittedSha = isPending ? null : pal.history.resolveCommit(cl, ctx.repoRoot);
-      if (!isPending && !submittedSha) {
-        throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
+      let changeOperand = typeof cl === "string" ? cl.trim() : "";
+      let inferred = false;
+      if (!changeOperand) {
+        const resolved = resolvePendingClOperand(undefined, pending, { commandHint: "sd pack" });
+        changeOperand = resolved.cl;
+        inferred = resolved.inferred;
       }
-      const changeId = submittedSha ?? cl;
+      const isPending = changeOperand === DEFAULT_CL || !!pending.changelists[changeOperand];
+      const submittedSha = isPending ? null : pal.history.resolveCommit(changeOperand, ctx.repoRoot);
+      if (!isPending && !submittedSha) {
+        throw new SodaError({ sdMessage: `Change ${changeOperand} unknown.` });
+      }
+      const changeId = submittedSha ?? changeOperand;
       const outFile = resolveFilesystemArtifactPath(workingDir, cmdOpts.o ?? `${changeId}.dpk`);
 
       const records: PackRecord[] = [];
@@ -123,13 +130,17 @@ export function registerPack(globals: SdGlobalOpts) {
           meta.provenance = buildProvenance(ctx.repoRoot, ctx.workspaceDir, ctx.wtName, ctx.globals.journalEventId);
           manifestText = encodeManifest(meta, records);
         } else {
-          const built = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, cl);
+          const built = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, changeOperand);
           if (built.records.length === 0) {
             throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
           }
           records.push(...built.records);
           entries.push(...built.entries);
-          const meta = await buildMeta(ctx.repoRoot, pending.changelists[cl]?.description ?? `Pack of changelist ${cl}`, ctx.workspaceDir);
+          const meta = await buildMeta(
+            ctx.repoRoot,
+            pending.changelists[changeOperand]?.description ?? `Pack of changelist ${changeOperand}`,
+            ctx.workspaceDir,
+          );
           meta.provenance = buildProvenance(ctx.repoRoot, ctx.workspaceDir, ctx.wtName, ctx.globals.journalEventId);
           manifestText = encodeManifest(meta, built.records);
         }
@@ -144,6 +155,7 @@ export function registerPack(globals: SdGlobalOpts) {
           file: outFile,
           fileCount: records.length,
           paths: records.map((r) => depotToRepoRel(r.depotSpec)),
+          inferred,
         },
       ]);
     });

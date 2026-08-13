@@ -82,7 +82,7 @@ function restorePathToCommit(repoRoot: string, commit: string, rel: string): voi
 
 export async function abortMerge(ctx: SdContext, command = "merge"): Promise<ResultSet> {
   // Take the WORKSPACE lock FIRST and re-read the transaction inside it: a
-  // concurrent `sd submit` / `sd merge --continue` (which do not take the carry
+  // concurrent `sd submit` / `sd merge continue` (which do not take the carry
   // guard) could finalize and delete the transaction between a pre-lock read and
   // the lock, after which restoring to currentCommit would clobber the merge.
   const restored = await withLock(ctx.workspaceDir, async (): Promise<{ union: string[]; targetRef: string }> => {

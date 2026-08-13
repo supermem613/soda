@@ -2,10 +2,8 @@ import { strict as assert } from "node:assert";
 import path from "node:path";
 import { describe, it } from "node:test";
 
-import { fs, setHostFs } from "../../src/platform/hostFs.js";
+import { fs } from "../../src/platform/hostFs.js";
 import { TestRepo } from "./harness.js";
-
-setHostFs(null);
 
 type JournalRecord =
   | { type: "begin"; eventId: string; command: string; undo?: { eligible: boolean; reason?: string } }

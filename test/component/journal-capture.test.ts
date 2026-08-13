@@ -1,6 +1,5 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -9,13 +8,16 @@ import { registerConfig } from "../../src/commands/config.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { ResultSet } from "../../src/domain/ResultSet.js";
 import { SodaError } from "../../src/errors.js";
+import { fs } from "../../src/platform/hostFs.js";
 import { testGitBackend } from "../support/testBackend.js";
-import { removeTempDir } from "../support/temp.js";
+import { installMemFs } from "../support/memfs.js";
 import { readRecords } from "../../src/journal/log.js";
 import { journalDir } from "../../src/journal/paths.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import type { JournalRecord } from "../../src/journal/types.js";
 import type { SdGlobalOpts } from "../../src/domain/types.js";
+
+installMemFs();
 
 class ExitIntercept extends Error {
   constructor(readonly code: string | number | null | undefined) {
@@ -25,6 +27,10 @@ class ExitIntercept extends Error {
 
 function tmpDir(prefix: string): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
+function removeSandbox(dir: string): void {
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 async function tmpRepo(): Promise<string> {
@@ -149,7 +155,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       const exclude = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
       assert.match(exclude, /^\/\.sd\/$/m);
     } finally {
-      removeTempDir(repo);
+      removeSandbox(repo);
     }
   });
 
@@ -168,7 +174,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       assert.ok(end.type === "end");
       assert.equal(end.outputPreview, written);
     } finally {
-      removeTempDir(repo);
+      removeSandbox(repo);
     }
   });
 
@@ -196,7 +202,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       assert.equal(end.exitCode, 7);
       assert.equal(end.errorMessage, "boom --token secret-value");
     } finally {
-      removeTempDir(repo);
+      removeSandbox(repo);
     }
   });
 
@@ -219,7 +225,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       assert.equal(records.length, 2);
       assert.equal(records[1]?.type, "end");
     } finally {
-      removeTempDir(repo);
+      removeSandbox(repo);
     }
   });
 
@@ -239,7 +245,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       assert.equal(end.status, "ok");
       assert.equal(end.exitCode, 0);
     } finally {
-      removeTempDir(repo);
+      removeSandbox(repo);
     }
   });
 
@@ -258,7 +264,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
         assert.equal(parsed.command, "outside");
       });
     } finally {
-      removeTempDir(dir);
+      removeSandbox(dir);
     }
   });
 });

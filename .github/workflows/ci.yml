@@ -18,8 +18,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build
-      - run: npm run test
+      - run: npm run ci
       - name: Check test performance regression
         if: github.event_name == 'pull_request'
         run: npm run perf-gate -- --base ${{ github.event.pull_request.base.sha }}

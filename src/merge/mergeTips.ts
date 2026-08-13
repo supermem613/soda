@@ -59,6 +59,11 @@ export function mergeTips(repoRoot: string, sides: MergeSides): MergeOutcome {
     if (!(theirs !== null && !buffersEqual(ours, theirs))) {
       return { kind: "clean-write", bytes: ours };
     }
+  } else if (buffersEqual(base, theirs)) {
+    // HEAD still matches the pre-image. Re-apply our WIP whole-file without
+    // running the text merge engine — required for binary payloads and for any
+    // side that would otherwise be mis-parsed as text.
+    return { kind: "clean-write", bytes: ours };
   } else {
     // We edited a tracked file: 3-way merge against the rebased base.
     const merged = threeWayMergeBlob(repoRoot, ours, base, theirs ?? Buffer.alloc(0));

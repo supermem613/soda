@@ -42,4 +42,20 @@ describe("nested source-runner TypeScript load path", () => {
     assert.equal(existsSync(tsxLoaderPath), true, `missing tsx loader at ${tsxLoaderPath}`);
     assert.match(pathToFileURL(tsxLoaderPath).href, /^file:/);
   });
+
+  it("registers tsx/esm/api inside source workers before loading testBackend", () => {
+    // Guards the historic Node 22 Windows failure where execArgv --import alone
+    // left worker-thread nested .js -> .ts resolution unhandled
+    // (ERR_MODULE_NOT_FOUND for src/platform/proc.js from testBackend.ts).
+    // Runtime Worker proof stays in test/run.mjs; unit tests must not import
+    // worker_threads (see no-spawn-bypass).
+    const runnerSource = readFileSync(runnerPath, "utf8");
+    assert.match(runnerSource, /if\s*\(\s*!workerData\.precompiled\s*\)/);
+    assert.match(runnerSource, /await import\(["']tsx\/esm\/api["']\)/);
+    assert.match(
+      runnerSource,
+      /register\(\)[\s\S]{0,160}import\(workerData\.backendInstallerUrl\)/,
+    );
+    assert.match(runnerSource, /precompiled:\s*Boolean\(opts\.precompiled\)/);
+  });
 });

@@ -178,7 +178,7 @@ sd sidequest finish feature-x             # 2-parent local merge commit, then pr
 sd sidequest finish feature-x -d "feature-x: ship the parser"  # write a real subject and body
 ```
 
-Pass `-d`/`--description` so the merge commit lands with a subject describing the
+Pass `-d` so the merge commit lands with a subject describing the
 change instead of the generated one. A batch finish refuses it.
 
 Once a sidequest is published, `sd sidequest finish <name>` refuses it. The
@@ -225,7 +225,7 @@ in the pull command and leaves no opened transaction files. Only conflicts
 require `sd resolve` and `sd continue`.
 
 Use the executable command `sd push <branch> -t <target>` for explicit
-target metadata. Supplying `--target` records explicit target provenance;
+target metadata. Supplying `-t` records explicit target provenance;
 omitting it uses the repository default target and records repo-default
 provenance. A successful push transitions an active sidequest to `published`;
 published sidequests cannot finish locally. Use `sd sidequest close <name>` after
@@ -367,7 +367,7 @@ Rules:
    Do not run a separate contract lane only to refresh the ledger.
 5. Sidequest `finishCheck` already runs `npm run ci`. Do not pre-run another full suite “to be safe.”
 
-`npm test` is not the ship gate: its `pretest` rebuilds src/tests but skips full lint and bundle.
+`npm test` is not the ship gate: it runs `prepare-tests` then the precompiled suite, and its `pretest` rebuilds src, but it skips full lint and bundle.
 
 ## Summary
 

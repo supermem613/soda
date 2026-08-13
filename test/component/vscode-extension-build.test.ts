@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { SCHEMA_VERSION } from "../../src/formatters/index.js";
 import { realRunCheck } from "../../src/platform/proc.js";
+import { buildSchema } from "../../src/registry.js";
 
 function sourceRoot(cwd: string): string {
   const normalized = path.normalize(cwd);
@@ -81,5 +82,67 @@ describe("vscode extension stays consumable", () => {
     const src = fs.readFileSync(EXT_SRC, "utf8");
     assert.match(src, /context\.extension\.packageJSON/);
     assert.match(src, /soda extension \$\{extensionVersion\(context\)\} activated/);
+  });
+
+  it("required SCM commands are all advertised by the sd schema summary", () => {
+    // Fixture provenance: live activation failure on kb — capability gate text
+    // "Installed sd is missing required command(s): reopen." against sd schema -s.
+    const src = fs.readFileSync(EXT_SRC, "utf8");
+    const block = src.match(/const REQUIRED_COMMANDS = \[([\s\S]*?)\];/);
+    assert.ok(block, "extension must declare REQUIRED_COMMANDS");
+    const required = [...block[1].matchAll(/"([^"]+)"/g)].map((entry) => entry[1]);
+    const summary = buildSchema("0.1.0", [], true) as { commandPaths: string[][] };
+    const advertised = new Set(summary.commandPaths.map((parts) => parts.join(" ")));
+    const missing = required.filter((command) => !advertised.has(command));
+    assert.deepEqual(
+      missing,
+      [],
+      `Installed sd is missing required command(s): ${missing.join(", ")}.`,
+    );
+  });
+
+  it("moves files between changelists with sd assign", () => {
+    const src = fs.readFileSync(EXT_SRC, "utf8");
+    assert.match(
+      src,
+      /data\(\[\s*["']assign["']/,
+      "moveFile must call sd assign after reopen was removed from the public schema",
+    );
+    assert.doesNotMatch(
+      src,
+      /["']reopen["']/,
+      "extension must not reference removed reopen command",
+    );
+  });
+
+  it("lists changelists from sd status and never full-tree sd diff", () => {
+    // Fixture provenance: kb activation hung ~197s on sd diff for 176 opened files
+    // while views showed VS Code's missing data-provider empty state.
+    const src = fs.readFileSync(EXT_SRC, "utf8");
+    assert.match(
+      src,
+      /data\(\[\s*["']status["']\s*\]\)/,
+      "refresh must list opened files via sd status",
+    );
+    assert.match(
+      src,
+      /Loading soda changelists/,
+      "tree must show an explicit loading row while the first status snapshot runs",
+    );
+    assert.match(
+      src,
+      /createTreeView\([\s\S]*?void Promise\.all\(repositories\.map\(\(repository\) => repository\.refresh\(\)\)\)/,
+      "tree providers must register before the first background status refresh",
+    );
+    assert.doesNotMatch(
+      src,
+      /data\(\[\s*["']diff["']\s*\]\)/,
+      "extension must not call bare full-tree sd diff",
+    );
+    assert.match(
+      src,
+      /data\(\[\s*["']diff["']\s*,\s*filePath\s*\]\)/,
+      "chunk lookup may path-scope sd diff to one file only",
+    );
   });
 });

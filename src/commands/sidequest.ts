@@ -76,7 +76,25 @@ export function registerSidequest(globals: SdGlobalOpts) {
   return async (
     op: string | undefined,
     name: string | undefined,
-    cmdOpts: { root?: string; f?: boolean; force?: boolean; to?: string; dryRun?: boolean; setup?: string; owner?: string; all?: boolean; sparse?: string[]; fromStream?: string; description?: string; abandoned?: boolean; metadata?: string[] },
+    cmdOpts: {
+      root?: string;
+      f?: boolean;
+      force?: boolean;
+      to?: string;
+      dryRun?: boolean;
+      setup?: string;
+      owner?: string;
+      all?: boolean;
+      sparse?: string[];
+      fromStream?: string;
+      description?: string;
+      abandoned?: boolean;
+      metadata?: string[];
+      set?: string | string[];
+      unset?: string | string[];
+      ifMatch?: string | string[];
+      clear?: boolean;
+    },
   ) => {
     const verb = op ?? "";
     const owner = cmdOpts.owner ?? parseOwnerFromArgv(process.argv);
@@ -167,7 +185,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
           return runWithDisabledState(disabled, () => listSidequests(gctx, owner));
         case "metadata":
           requireName(verb, name);
-          return runWithDisabledState(disabled, () => updateSidequestMetadataCommand(gctx, name!, process.argv));
+          return runWithDisabledState(disabled, () => updateSidequestMetadataCommand(gctx, name!, cmdOpts));
         case "abandon":
           return runWithDisabledState(
             disabled,
@@ -288,7 +306,7 @@ function parseMetadataPairsFromArgv(argv: string[]): string[] {
     const arg = argv[i];
     if (arg === "-m") {
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--")) {
+      if (next !== undefined && !next.startsWith("-")) {
         pairs.push(next);
         i += 1;
       }
@@ -358,7 +376,7 @@ function resolveRootWithinWindowsPathBudget(repoRoot: string, root: string, name
   throw new SodaError({
     sdMessage: `soda: sidequest path would exceed Windows MAX_PATH (${attempted}/${WINDOWS_MAX_PATH}): ${path.join(root, name)}`,
     hint: explicitRoot
-      ? `Use a shorter --root. The shortest automatic fallback would be ${fallback} (${fallbackLength}/${WINDOWS_MAX_PATH}).`
+      ? `Use a shorter -r. The shortest automatic fallback would be ${fallback} (${fallbackLength}/${WINDOWS_MAX_PATH}).`
       : `Use a shorter sidequest name or configure sidequest.root. The automatic fallback ${fallback} would still be ${fallbackLength}/${WINDOWS_MAX_PATH}.`,
   });
 }
@@ -506,7 +524,7 @@ async function startSidequest(
   if (fs.existsSync(sqPath)) {
     throw new SodaError({
       sdMessage: `soda: sidequest path already exists: ${sqPath}.`,
-      hint: "Remove it or choose another name / --root.",
+      hint: "Remove it or choose another name / -r.",
     });
   }
   fs.mkdirSync(root, { recursive: true });
@@ -558,7 +576,7 @@ async function startSidequest(
     } catch (err) {
       throw new SodaError({
         sdMessage: `soda: ${(err as Error).message}`,
-        hint: "Pass --metadata key=value (repeatable).",
+        hint: "Pass -m key=value (repeatable).",
       });
     }
     if (!validated.ok) {
@@ -922,35 +940,32 @@ function listSidequests(gctx: GlobalCtx, owner: string | undefined): ResultSet {
   return rs;
 }
 
-function parseRepeatableFlagValues(argv: string[], flag: string): string[] {
-  const values: string[] = [];
-  const equalsPrefix = `${flag}=`;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === flag) {
-      const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--")) {
-        values.push(next);
-        i += 1;
-      }
-      continue;
-    }
-    if (arg.startsWith(equalsPrefix)) {
-      values.push(arg.slice(equalsPrefix.length));
-    }
+function asStringList(value: string | string[] | undefined): string[] {
+  if (value === undefined) {
+    return [];
   }
-  return values;
+  return Array.isArray(value) ? value : [value];
 }
 
-async function updateSidequestMetadataCommand(gctx: GlobalCtx, name: string, argv: string[]): Promise<ResultSet> {
-  const setRaw = parseRepeatableFlagValues(argv, "--set");
-  const unsetKeys = parseRepeatableFlagValues(argv, "--unset");
-  const ifMatchRaw = parseRepeatableFlagValues(argv, "--if-match");
-  const clear = argv.includes("--clear");
+async function updateSidequestMetadataCommand(
+  gctx: GlobalCtx,
+  name: string,
+  cmdOpts: {
+    set?: string | string[];
+    unset?: string | string[];
+    ifMatch?: string | string[];
+    clear?: boolean;
+  },
+): Promise<ResultSet> {
+  // Matrix v5 public surface via commander: -p set, -u unset, -i if-match, -x clear.
+  const setRaw = asStringList(cmdOpts.set);
+  const unsetKeys = asStringList(cmdOpts.unset);
+  const ifMatchRaw = asStringList(cmdOpts.ifMatch);
+  const clear = Boolean(cmdOpts.clear);
   if (!clear && setRaw.length === 0 && unsetKeys.length === 0) {
     throw new SodaError({
-      sdMessage: "soda: 'sd sidequest metadata' needs -p, --unset, and/or --clear.",
-      hint: "Example: sd sidequest metadata <name> -p run.host=claude --if-match run.host=old",
+      sdMessage: "soda: 'sd sidequest metadata' needs -p, -u, and/or -x.",
+      hint: "Example: sd sidequest metadata <name> -p run.host=claude -i run.host=old",
     });
   }
 
@@ -977,7 +992,7 @@ async function updateSidequestMetadataCommand(gctx: GlobalCtx, name: string, arg
     }
     throw new SodaError({
       sdMessage: `soda: ${(err as Error).message}`,
-      hint: "Pass --set key=value / --if-match key=value.",
+      hint: "Pass -p key=value / -i key=value.",
     });
   }
 
@@ -1020,7 +1035,7 @@ async function updateSidequestMetadataCommand(gctx: GlobalCtx, name: string, arg
     throw new SodaError({
       sdMessage: `soda: ${failReason}.`,
       hint: casFailed
-        ? "Re-read metadata with 'sd sidequest list' and retry with matching --if-match values."
+        ? "Re-read metadata with 'sd sidequest list' and retry with matching -i values."
         : "Run 'sd sidequest list' to inspect sidequests.",
       ...(casFailed ? { code: "metadata-cas-failed" } : {}),
     });
@@ -1154,7 +1169,7 @@ function readTipHistory(entry: SidequestEntry): unknown[] {
 
 async function recoverSidequest(name: string, to: string | undefined, homeDir: string): Promise<StructuredResult> {
   if (!to) {
-    throw new SodaError({ sdMessage: "soda: sidequest recover requires --to <tip>." });
+    throw new SodaError({ sdMessage: "soda: sidequest recover requires -t <tip>." });
   }
   const entry = readGlobalSidequests(homeDir).sidequests[name];
   if (!entry) {

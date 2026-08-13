@@ -10,6 +10,11 @@ import { fileURLToPath } from "node:url";
 // at 8, 12,944 ms at 16, and 11,125 ms at 32; 32 is the measured fastest value.
 const FIXTURE_IO_CONCURRENCY = 32;
 
+// Kept in sync with opened-streaming-flatcost marks so prepare-tests can warm
+// the shared tiered fixture before the suite pays a cold 10k-file write.
+export const OPENED_FLATCOST_LOW_MARK = 2_000;
+export const OPENED_FLATCOST_HIGH_MARK = 10_000;
+
 async function forEachPooled<T>(items: readonly T[], worker: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
   const runners = Array.from({ length: Math.min(FIXTURE_IO_CONCURRENCY, items.length) }, async () => {
@@ -48,6 +53,9 @@ export class ChildCliHarness {
   // bundled CLI locates its install root by walking up from its own location.
   bundleDir = "";
   env: NodeJS.ProcessEnv = {};
+  // Junction/symlink fixture roots must be unlinked before recursive teardown.
+  // readdir({recursive}) follows them and would delete the shared cache.
+  private fixtureLinks: string[] = [];
 
   constructor(repoRoot = resolveRepoRoot()) {
     this.repoRoot = repoRoot;
@@ -59,13 +67,64 @@ export class ChildCliHarness {
     return harness;
   }
 
+  /**
+   * Materialize a harness from the cached seeded worktree/home templates
+   * (git seed commit + sd init already done) plus a copy of dist/bundle.
+   * Measured setup ~0.3s vs ~1.3s for create+buildBundle+seedCommit+adopt.
+   */
+  static createSeeded(repoRoot = resolveRepoRoot()): ChildCliHarness {
+    const harness = new ChildCliHarness(repoRoot);
+    harness.createFromSeededTemplate();
+    return harness;
+  }
+
   create(): this {
+    this.allocateTempRoots();
+    fs.writeFileSync(path.join(this.home, ".gitconfig-empty"), "", "utf8");
+    this.applyFixtureEnv();
+    execFileSync("git", ["init", "-q"], {
+      cwd: this.worktreeRoot,
+      env: this.env,
+      stdio: "pipe",
+      encoding: "utf8",
+    });
+    fs.appendFileSync(
+      path.join(this.worktreeRoot, ".git", "config"),
+      "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n" +
+        '[user]\n\temail = "fixture@soda.test"\n\tname = "soda fixture"\n',
+      "utf8",
+    );
+    return this;
+  }
+
+  createFromSeededTemplate(): this {
+    const templates = ensureSeededChildCliTemplates(this.repoRoot);
+    this.allocateTempRoots();
+    fs.cpSync(templates.worktree, this.worktreeRoot, { recursive: true });
+    fs.cpSync(templates.home, this.home, { recursive: true });
+    this.applyFixtureEnv();
+    this.buildBundle();
+    // meta.json records the template build path; rewrite to this worktree so
+    // doctor/path-sensitive callers see the live root. opened tolerates stale
+    // repoPath, but keeping it honest is cheap.
+    const metaPath = path.join(this.worktreeRoot, ".sd", "meta.json");
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { repoPath?: string };
+      meta.repoPath = this.worktreeRoot;
+      fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+    }
+    return this;
+  }
+
+  private allocateTempRoots(): void {
     this.worktreeRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-child-worktree-")));
     this.home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-child-home-")));
     const distRoot = path.join(this.repoRoot, "dist");
     fs.mkdirSync(distRoot, { recursive: true });
     this.bundleDir = fs.realpathSync(fs.mkdtempSync(path.join(distRoot, "child-bundle-")));
-    fs.writeFileSync(path.join(this.home, ".gitconfig-empty"), "", "utf8");
+  }
+
+  private applyFixtureEnv(): void {
     this.env = {
       ...process.env,
       HOME: this.home,
@@ -81,19 +140,6 @@ export class ChildCliHarness {
       GIT_COMMITTER_DATE: "2024-01-02T03:04:05+00:00",
     };
     delete this.env.NODE_OPTIONS;
-    execFileSync("git", ["init", "-q"], {
-      cwd: this.worktreeRoot,
-      env: this.env,
-      stdio: "pipe",
-      encoding: "utf8",
-    });
-    fs.appendFileSync(
-      path.join(this.worktreeRoot, ".git", "config"),
-      "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n" +
-        '[user]\n\temail = "fixture@soda.test"\n\tname = "soda fixture"\n',
-      "utf8",
-    );
-    return this;
   }
 
   buildBundle(): void {
@@ -235,6 +281,41 @@ export class ChildCliHarness {
     });
   }
 
+  /**
+   * Junction (Windows) or directory symlink (POSIX) a cached tiered untracked
+   * tree into the worktree. Layout: `<long>/low` has `lowCount` files and
+   * `<long>/extra` has `highCount - lowCount`. Unscoped `sd opened` sees
+   * highCount entries; `sd opened <long>/low` sees lowCount. Microbench: 10k
+   * pooled writes ~10s, junction attach ~4ms once the shared cache exists.
+   */
+  attachUntrackedTieredFixture(lowCount: number, highCount: number): {
+    highRel: string;
+    lowRel: string;
+  } {
+    if (!Number.isInteger(lowCount) || !Number.isInteger(highCount) || lowCount < 1 || highCount <= lowCount) {
+      throw new Error(`attachUntrackedTieredFixture expects 1 <= low < high (got low=${lowCount}, high=${highCount})`);
+    }
+    const templateRoot = ensureTieredUntrackedTemplate(this.repoRoot, lowCount, highCount);
+    const dest = this.untrackedFixtureDir();
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    try {
+      fs.lstatSync(dest);
+      fs.rmSync(dest, { recursive: true, force: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw err;
+      }
+    }
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    fs.symlinkSync(templateRoot, dest, linkType);
+    this.fixtureLinks.push(dest);
+    const highRel = path.basename(dest);
+    return {
+      highRel,
+      lowRel: path.join(highRel, "low"),
+    };
+  }
+
   /** Wipe on-disk soda state and re-init so a second measurement is cold. */
   resetSodaState(): void {
     fs.rmSync(path.join(this.worktreeRoot, ".sd"), { recursive: true, force: true });
@@ -242,12 +323,119 @@ export class ChildCliHarness {
   }
 
   async destroy(): Promise<void> {
+    for (const link of this.fixtureLinks.splice(0)) {
+      try {
+        fs.lstatSync(link);
+        fs.unlinkSync(link);
+      } catch {
+        // Already gone or not a link; recursive remove below still owns cleanup.
+      }
+    }
     await Promise.all([
       removeTreePooled(this.worktreeRoot),
       removeTreePooled(this.home),
       removeTreePooled(this.bundleDir),
     ]);
   }
+}
+
+/**
+ * Build-once tiered untracked fixture. Prefer repo `test-results/fixtures`
+ * (warmed by prepare-tests) and fall back to os.tmpdir. Concurrent creators
+ * race on the same marker path; the winner's tree is reused. Measured attach
+ * path is a junction/symlink, not a copy (~4ms vs ~10s write of 10k files).
+ */
+/**
+ * Build-once seeded worktree + home for ChildCliHarness.createSeeded.
+ * Worktree has seed.txt committed and `sd init` already applied; home has the
+ * matching isolated fixture env files. prepare-tests warms this pair.
+ */
+export function ensureSeededChildCliTemplates(repoRoot: string): {
+  worktree: string;
+  home: string;
+} {
+  const dir = path.join(repoRoot, "test-results", "fixtures", "childcli-seeded-v1");
+  const worktree = path.join(dir, "worktree");
+  const home = path.join(dir, "home");
+  const marker = path.join(dir, ".complete");
+  if (fs.existsSync(marker) && fs.existsSync(path.join(worktree, "seed.txt")) && fs.existsSync(path.join(worktree, ".sd"))) {
+    return { worktree, home };
+  }
+  const staging = `${dir}.building-${process.pid}-${Date.now()}`;
+  fs.rmSync(staging, { recursive: true, force: true });
+  const builder = new ChildCliHarness(repoRoot);
+  try {
+    builder.create();
+    builder.buildBundle();
+    fs.writeFileSync(path.join(builder.worktreeRoot, "seed.txt"), "seed\n", "utf8");
+    builder.seedCommit(["seed.txt"], "seed");
+    builder.adopt();
+    fs.mkdirSync(staging, { recursive: true });
+    fs.cpSync(builder.worktreeRoot, path.join(staging, "worktree"), { recursive: true });
+    fs.cpSync(builder.home, path.join(staging, "home"), { recursive: true });
+    fs.writeFileSync(path.join(staging, ".complete"), "seeded\n", "utf8");
+  } finally {
+    // Sync cleanup: this helper is called from prepare-tests and createSeeded.
+    for (const root of [builder.worktreeRoot, builder.home, builder.bundleDir]) {
+      if (root) {
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+      }
+    }
+  }
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    fs.renameSync(staging, dir);
+  } catch {
+    fs.rmSync(staging, { recursive: true, force: true });
+    if (!fs.existsSync(marker)) {
+      throw new Error(`failed to publish seeded child-cli templates at ${dir}`);
+    }
+  }
+  return { worktree, home };
+}
+
+export function ensureTieredUntrackedTemplate(
+  repoRoot: string,
+  lowCount: number = OPENED_FLATCOST_LOW_MARK,
+  highCount: number = OPENED_FLATCOST_HIGH_MARK,
+): string {
+  const name = `untracked-tiered-v1-${lowCount}-${highCount}`;
+  // Repo-local first so prepare-tests leaves a durable warm fixture for the suite.
+  // tmpdir is a secondary hit only when test-results was cleaned mid-session.
+  const preferred = path.join(repoRoot, "test-results", "fixtures", name);
+  const fallback = path.join(os.tmpdir(), "soda-childcli-fixtures", name);
+  for (const root of [preferred, fallback]) {
+    if (fs.existsSync(path.join(root, ".complete"))) {
+      return root;
+    }
+  }
+  const root = preferred;
+  const marker = path.join(root, ".complete");
+  const staging = `${root}.building-${process.pid}-${Date.now()}`;
+  fs.rmSync(staging, { recursive: true, force: true });
+  const lowDir = path.join(staging, "low");
+  const extraDir = path.join(staging, "extra");
+  fs.mkdirSync(lowDir, { recursive: true });
+  fs.mkdirSync(extraDir, { recursive: true });
+  for (let i = 0; i < lowCount; i += 1) {
+    fs.writeFileSync(path.join(lowDir, `file-${i.toString(36)}.txt`), `${i}\n`, "utf8");
+  }
+  for (let i = lowCount; i < highCount; i += 1) {
+    fs.writeFileSync(path.join(extraDir, `file-${i.toString(36)}.txt`), `${i}\n`, "utf8");
+  }
+  fs.writeFileSync(path.join(staging, ".complete"), `${lowCount}:${highCount}\n`, "utf8");
+  fs.mkdirSync(path.dirname(root), { recursive: true });
+  try {
+    fs.renameSync(staging, root);
+  } catch {
+    // Another process finished first; drop our staging tree and use theirs.
+    fs.rmSync(staging, { recursive: true, force: true });
+    if (!fs.existsSync(marker)) {
+      throw new Error(`failed to publish untracked tiered fixture at ${root}`);
+    }
+  }
+  return root;
 }
 
 // Unlinking the leaves through a pool first turns the recursive remove into a
