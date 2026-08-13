@@ -138,31 +138,30 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .file-edit-lock[data-edit-state="unlocked"]{border-color:#3fb950;background:rgba(63,185,80,.12);color:#3fb950}
 .file-edit-lock[data-edit-state="read-only"]{border-color:var(--muted);background:transparent;color:var(--muted);cursor:not-allowed}
 .dtbl{width:100%;table-layout:fixed;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;tab-size:4}
-.dtbl tr{border-bottom:1px solid rgba(48,54,61,.35)}
-.dtbl .ln{width:46px;text-align:right;padding:1px 8px;color:var(--muted);user-select:none;border-right:1px solid var(--border);vertical-align:top;white-space:nowrap}
-.dtbl .mk{width:16px;text-align:center;padding:1px 3px;user-select:none;vertical-align:top;white-space:nowrap}
+.dtbl .ln{width:46px;text-align:right;padding:1px 10px 1px 12px;color:var(--muted);user-select:none;vertical-align:top;white-space:nowrap}
+.dtbl .mk{width:0;max-width:0;padding:0;border:0;overflow:hidden;color:transparent;font-size:0;line-height:0;user-select:none;vertical-align:top}
 .dtbl .tx{padding:1px 10px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;vertical-align:top}
-.dtbl tr.add{background:var(--add)}.dtbl tr.del{background:var(--del)}
-.dtbl tr.add .mk{color:#3fb950}.dtbl tr.del .mk{color:#f85149}
+.dtbl tr.add{background:var(--add);box-shadow:inset 3px 0 0 #3fb950}
+.dtbl tr.del{background:var(--del);box-shadow:inset 3px 0 0 #f85149}
 .dtbl tr.add .tx,.dtbl tr.del .tx{outline:none;caret-color:var(--fg)}
 .dtbl tr[data-elided-context]{display:none}
 .dtbl tr[data-elided-context].show{display:table-row}
-.elide-row{background:rgba(88,166,255,.06);color:var(--muted);cursor:pointer}
-.elide-row:hover{background:rgba(88,166,255,.12);color:var(--accent)}
+.elide-row{background:#161b22;color:var(--muted);cursor:pointer}
+.elide-row:hover{background:#21262d;color:var(--accent)}
 .elide-row.hidden{display:none}
 .elide-row .tx{font-size:11px}
 .split-grid{border-top:1px solid var(--border);overflow-x:auto}
 .dtbl.split{table-layout:fixed}
 .dtbl.split col.c-ln{width:44px}
-.dtbl.split col.c-mk{width:16px}
+.dtbl.split col.c-mk{width:0}
 .dtbl.split col.c-gut{width:1px}
 .dtbl.split td.gut{padding:0;background:var(--border);border:none}
 .dtbl.split td.tx{width:auto;overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap}
 .dtbl.split td.half-empty{background:repeating-linear-gradient(45deg,transparent,transparent 6px,rgba(110,118,129,.05) 6px,rgba(110,118,129,.05) 12px)}
 .dtbl.split td.del{background:var(--del)}
 .dtbl.split td.add{background:var(--add)}
-.dtbl.split td.del.mk{color:#f85149}
-.dtbl.split td.add.mk{color:#3fb950}
+.dtbl.split td.ln.del{box-shadow:inset 3px 0 0 #f85149}
+.dtbl.split td.ln.add{box-shadow:inset 3px 0 0 #3fb950}
 .dtbl.split td.tx[contenteditable]{outline:none;white-space:pre-wrap}
 .tok-keyword{color:#ff7b72}
 .tok-string{color:#a5d6ff}
@@ -1960,7 +1959,7 @@ function buildElideRow(group,rows){
   var first=rows[0]&&rows[0].line?String(rows[0].line):'';
   var last=rows.length>1&&rows[rows.length-1].line?String(rows[rows.length-1].line):first;
   var ln=document.createElement('td');ln.className='ln';ln.textContent=first===last?first:first+'-'+last;
-  var mk=document.createElement('td');mk.className='mk';mk.textContent='...';
+  var mk=document.createElement('td');mk.className='mk';mk.setAttribute('aria-hidden','true');
   var tx=document.createElement('td');tx.className='tx';tx.textContent=formatUnmodifiedGapLabel(rows.length);
   tr.appendChild(ln);tr.appendChild(mk);tr.appendChild(tx);
   tr.addEventListener('click',function(){
@@ -1982,9 +1981,9 @@ function buildRow(row,f,lang,group,showBlame,blameEntry,blockSpan,isLead){
     tr.setAttribute('data-cl',String(f.cl||'default'));
     tr.setAttribute('data-work-line',String(row.workLine||row.line||1));
   }
-  var mark=t==='add'?'+':t==='del'?'-':' ';
+  // Hunk-style: change identity is row tint + left accent, not +/- glyphs.
   var ln=document.createElement('td');ln.className='ln';ln.textContent=String(row.line||'');
-  var mk=document.createElement('td');mk.className='mk';mk.textContent=mark;
+  var mk=document.createElement('td');mk.className='mk';mk.setAttribute('aria-hidden','true');
   var tx=document.createElement('td');tx.className='tx';
   if(chg&&isRecordEditUnlocked(f)){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
   appendHighlighted(tx,row.text,lang);
@@ -2176,7 +2175,7 @@ function appendSplitHalf(tr,row,kind,f,lang){
   if(kind==='del'){mk.classList.add('del');tx.classList.add('del');ln.classList.add('del');}
   else if(kind==='add'){mk.classList.add('add');tx.classList.add('add');ln.classList.add('add');}
   ln.textContent=String(row.line||'');
-  mk.textContent=kind==='del'?'-':kind==='add'?'+':' ';
+  mk.setAttribute('aria-hidden','true');
   if(kind!=='ctx'&&isRecordEditUnlocked(f)){tx.setAttribute('contenteditable','true');tx.setAttribute('spellcheck','false');}
   appendHighlighted(tx,row.text,lang);
   tr.appendChild(ln);tr.appendChild(mk);tr.appendChild(tx);

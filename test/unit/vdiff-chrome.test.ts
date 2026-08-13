@@ -141,6 +141,40 @@ describe("vdiff / sidebar header", () => {
     assert.match(html, /\.review-stream-file-section\{[^}]*background:var\(--bg\)/, "file cards do not leave gray empty cells");
   });
 
+  it("uses Hunk-style line chrome: left border, no +/-, gray unmodified gap, no row rules", () => {
+    const html = renderVdiffHtml(fileBundle());
+    // Change identity is color + left accent, not GitHub +/- glyphs.
+    assert.match(
+      html,
+      /\.dtbl tr\.add\{[^}]*box-shadow:inset[^}]*#3fb950|\.dtbl tr\.add\{[^}]*border-left:[^}]*#3fb950/,
+      "added lines paint a green left accent",
+    );
+    assert.match(
+      html,
+      /\.dtbl tr\.del\{[^}]*box-shadow:inset[^}]*#f85149|\.dtbl tr\.del\{[^}]*border-left:[^}]*#f85149/,
+      "deleted lines paint a red left accent",
+    );
+    assert.match(html, /\.dtbl \.mk\{[^}]*(?:width:0|display:none)/, "marker column is collapsed");
+    assert.doesNotMatch(
+      html,
+      /var mark=t==='add'\?'\+'/,
+      "unified builder does not emit + glyphs",
+    );
+    assert.doesNotMatch(
+      html,
+      /mk\.textContent=kind==='del'\?'-'/,
+      "split builder does not emit - glyphs",
+    );
+    // Collapsed unmodified gap reads as a solid gray band, not a blue wash.
+    assert.match(
+      html,
+      /\.elide-row\{[^}]*background:(?:#161b22|#21262d|var\(--surface\))/,
+      "unmodified gap uses raised gray",
+    );
+    // No hairline between every diff row.
+    assert.doesNotMatch(html, /\.dtbl tr\{[^}]*border-bottom:/, "diff rows have no per-line borders");
+  });
+
   it("hides synthetic stream CL badges and groups real CLs into named boxes", () => {
     const streamHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "extract-file-index", previewKind: "stream", previewStream: "extract-file-index" },
