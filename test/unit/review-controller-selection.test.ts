@@ -4,7 +4,7 @@ import { ReviewController } from "../../src/review/controller.js";
 import { createReviewFileIdentifier } from "../../src/review/fileIndex.js";
 import type { VdiffProviders } from "../../src/review/providers.js";
 
-test("ReviewController preserves selection by stable file id across refresh reorder", async () => {
+test("ReviewController preserves selection by stable file id when list gains a prior file", async () => {
   let generation = 0;
   const providers: VdiffProviders = {
     getBundle: () => [],
@@ -13,13 +13,12 @@ test("ReviewController preserves selection by stable file id across refresh reor
       if (generation === 1) {
         return [
           { kind: "file", path: "a.txt", cl: "default" },
-          { kind: "file", path: "b.txt", cl: "default" },
           { kind: "file", path: "c.txt", cl: "default" },
         ];
       }
       return [
-        { kind: "file", path: "b.txt", cl: "default" },
         { kind: "file", path: "c.txt", cl: "default" },
+        { kind: "file", path: "b.txt", cl: "default" },
         { kind: "file", path: "a.txt", cl: "default" },
       ];
     },
@@ -33,14 +32,14 @@ test("ReviewController preserves selection by stable file id across refresh reor
   await controller.selectFileIndex(1);
   const before = controller.snapshot();
   assert.equal(before.selectedFileIndex, 1);
-  assert.equal(before.selectedFileId, createReviewFileIdentifier({ kind: "file", path: "b.txt", cl: "default" }));
-  assert.equal(controller.selectedFile()?.path, "b.txt");
+  assert.equal(before.selectedFileId, createReviewFileIdentifier({ kind: "file", path: "c.txt", cl: "default" }));
+  assert.equal(controller.selectedFile()?.path, "c.txt");
 
   await controller.refresh();
   const after = controller.snapshot();
   assert.equal(after.selectedFileId, before.selectedFileId);
-  assert.equal(controller.selectedFile()?.path, "b.txt");
-  assert.equal(after.selectedFileIndex, 0);
+  assert.equal(controller.selectedFile()?.path, "c.txt");
+  assert.equal(after.selectedFileIndex, 2);
 });
 
 test("ReviewController selectFileId jumps by stable id", async () => {

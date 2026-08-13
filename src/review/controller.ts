@@ -1,4 +1,4 @@
-import { createReviewSelectableIdentifier } from "./fileIndex.js";
+import { createReviewSelectableIdentifier, getReviewFiles } from "./fileIndex.js";
 import { normalizeVdiffRecords } from "./normalize.js";
 import type { VdiffProviders, VdiffSource } from "./providers.js";
 import type { NormalizedVdiffRecord, VdiffRecord } from "./records.js";
@@ -136,11 +136,14 @@ export class ReviewController {
   }
 
   async selectFileIndex(fileIndex: number): Promise<void> {
-    const selectedFile = this.records.filter((record) => record.kind === "file")[fileIndex];
+    const selectedFile = getReviewFiles(this.records as VdiffRecord[])[fileIndex];
     if (!selectedFile) {
       return;
     }
-    const selectableIndex = this.selectableRecords().indexOf(selectedFile);
+    const selectableIndex = this.selectableRecords().findIndex(
+      (record) => createReviewSelectableIdentifier(record as VdiffRecord)
+        === createReviewSelectableIdentifier(selectedFile),
+    );
     if (selectableIndex < 0) {
       return;
     }
@@ -213,9 +216,11 @@ export class ReviewController {
   }
 
   private selectableRecords(): NormalizedVdiffRecord[] {
-    return this.records.filter((record) =>
-      record.kind === "file" || record.kind === "merge" || record.kind === "mergeChunk"
+    const files = getReviewFiles(this.records as VdiffRecord[]) as NormalizedVdiffRecord[];
+    const merges = this.records.filter(
+      (record) => record.kind === "merge" || record.kind === "mergeChunk",
     );
+    return [...files, ...merges];
   }
 
   private setSelectionByIndex(index: number): void {

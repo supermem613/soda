@@ -1,3 +1,4 @@
+import { createReviewFileIdentifier, getReviewFiles } from "../review/fileIndex.js";
 import type { NormalizedVdiffRecord, VdiffFileRecord } from "../review/records.js";
 
 export type FrameStyle =
@@ -45,6 +46,7 @@ export interface FrameSize {
   width: number;
   height: number;
   selectedFileIndex?: number;
+  selectedFileId?: string | null;
   status?: string;
   sources?: Array<{ id: string; label: string }>;
   scrollOffset?: number;
@@ -81,8 +83,14 @@ export function renderReviewFrame(
 ): ReviewFrame {
   const width = Math.max(1, Math.floor(size.width));
   const height = Math.max(4, Math.floor(size.height));
-  const files = records.filter((record): record is VdiffFileRecord => record.kind === "file");
-  const selectedIndex = Math.max(0, Math.min(files.length - 1, size.selectedFileIndex ?? 0));
+  const files = getReviewFiles(records) as VdiffFileRecord[];
+  let selectedIndex = Math.max(0, Math.min(files.length - 1, size.selectedFileIndex ?? 0));
+  if (size.selectedFileId) {
+    const byId = files.findIndex((file) => createReviewFileIdentifier(file) === size.selectedFileId);
+    if (byId >= 0) {
+      selectedIndex = byId;
+    }
+  }
   const selected = files[selectedIndex];
   const focus = size.focus ?? "files";
   const sidebarWidth = width >= 80 ? Math.min(32, Math.max(22, Math.floor(width * 0.27))) : 0;

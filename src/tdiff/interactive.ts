@@ -28,6 +28,7 @@ export async function runInteractiveTdiff(
       width: driver.width(),
       height: driver.height(),
       selectedFileIndex: snapshot.selectedFileIndex,
+      selectedFileId: snapshot.selectedFileId,
       status: snapshot.error || status,
       sources: snapshot.sources,
       scrollOffset,
