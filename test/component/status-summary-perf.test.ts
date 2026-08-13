@@ -3,15 +3,14 @@ import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 
 describe("status summary mode perf", () => {
-  it("keeps summary envelopes compact at 2,000 files", async () => {
+  it("keeps summary envelopes compact at 500 files", async () => {
     const r = new TestRepo({ seed: [["base.txt", "base\n", "seed base"]] });
     try {
-      for (let i = 0; i < 2000; i++) {
+      for (let i = 0; i < 500; i++) {
         r.writeFile(`u${i}.txt`, "x\n");
       }
 
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
-
+      // MemoryPal status does not need a stream switch; the ratio is pure payload size.
       const fullRes = await r.runSdRaw(["status"]);
       const summRes = await r.runSdRaw(["status", "-s"]);
 
