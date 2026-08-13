@@ -53,7 +53,7 @@
     },
     "test/contracts/revert/large-blob-restore-contract.test.ts": {
       "spawns": 1,
-      "pin": "FS SETUP 2MiB over 1MiB setMaxGitBuffer; residual cat-file --filters stream BOUNDARY"
+      "pin": "FS SETUP just-over 1MiB setMaxGitBuffer; residual cat-file --filters stream BOUNDARY; no status arm"
     },
     "test/contracts/git/interlock-push-contract.test.ts": {
       "spawns": 1,

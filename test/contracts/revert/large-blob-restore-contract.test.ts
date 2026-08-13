@@ -9,10 +9,12 @@ import { setMaxGitBuffer } from "../../../src/platform/proc.js";
 
 // The cap is lowered for the assertion rather than met with a 257MB blob. What
 // the contract pins is the branch taken when content exceeds the CONFIGURED
-// buffer, so a 2MiB blob against a 1MiB cap exercises the same over-buffer
-// restore path without 257MB allocate/hash/zlib/read-back on every run.
+// buffer, so a just-over-cap blob exercises the same over-buffer restore path
+// without multi-MiB allocate/hash/zlib/read-back on every run.
 const SYNC_BUFFER_LIMIT_BYTES = 1024 * 1024;
-const OVER_SYNC_BUFFER_BYTES = 2 * 1024 * 1024;
+// Measured: 64KiB over the 1MiB cap is enough to force the stream path; keep
+// headroom above the exact boundary without a full second mebibyte.
+const OVER_SYNC_BUFFER_BYTES = SYNC_BUFFER_LIMIT_BYTES + 64 * 1024;
 const LEAD_SENTINEL = 0x41;
 const TAIL_SENTINEL = 0x5a;
 
@@ -34,10 +36,13 @@ describe("sd revert large blob contract", () => {
       });
 
       nodeFs.rmSync(path.join(r.cwd, "big.bin"));
-
-      const status = await r.runSd(["status"]);
-      const statusData = JSON.parse(status.stdout);
-      assert.ok(statusData.data.summary.opened >= 1, `setup: status should report the deleted file as opened work: ${status.stdout}`);
+      // Deletion is enough SETUP for PRODUCT revert. Status-opened is the same
+      // dirty model covered elsewhere and only stacked exclusive wall here.
+      assert.equal(
+        nodeFs.existsSync(path.join(r.cwd, "big.bin")),
+        false,
+        "setup: oversize blob must be absent before revert",
+      );
 
       const rv = await r.runSd(["revert", "-a"]);
       assert.equal(rv.status, 0, `sd revert -a must exit 0: ${rv.stdout}${rv.stderr}`);

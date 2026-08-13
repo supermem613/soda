@@ -122,12 +122,13 @@ export async function runGuarded<T>(
  * directory doesn't trip up the lock acquisition.
  *
  * `opts.stale` overrides the staleness window and exists so tests can drive a
- * real compromise deterministically. Production callers use the default.
+ * real compromise deterministically. `opts.onCompromised` is a test observer
+ * fired after soda records the compromise; production callers omit both.
  */
 export async function withLock<T>(
   dir: string,
   fn: () => Promise<T>,
-  opts: { stale?: number } = {},
+  opts: { stale?: number; onCompromised?: (err: Error) => void } = {},
 ): Promise<T> {
   const { default: lockfile } = await import("proper-lockfile");
   ensureDir(dir);
@@ -148,6 +149,7 @@ export async function withLock<T>(
     // structured, retryable SodaError through the normal error funnel.
     onCompromised: (err: Error) => {
       compromise = err;
+      opts.onCompromised?.(err);
     },
     // Route lock IO through the active hostFs backend so lock files under a
     // memory-backed sandbox stay in memory. getHostFs() returns the concrete
