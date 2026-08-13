@@ -101,8 +101,8 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Manage shelf archives for pending changelists");
 
   shelf
-    .command("save <cl>")
-    .description("Save the opened files in a pending changelist as a shelf")
+    .command("save [cl]")
+    .description("Save the opened files in a pending changelist as a shelf (omitted cl: non-empty default, else sole non-empty CL)")
     .action(lazyAction(async () => {
       const { registerShelveSave } = await import("../commands/shelve.js");
       return registerShelveSave(globals) as CommandAction;
@@ -117,16 +117,16 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     }));
 
   shelf
-    .command("show <id>")
-    .description("Show the files in a shelf")
+    .command("show [id]")
+    .description("Show the files in a shelf (omitted id: sole shelf)")
     .action(lazyAction(async () => {
       const { registerShelveShow } = await import("../commands/shelve.js");
       return registerShelveShow(globals) as CommandAction;
     }));
 
   shelf
-    .command("restore <id>")
-    .description("Restore a shelf into a pending changelist")
+    .command("restore [id]")
+    .description("Restore a shelf into a pending changelist (omitted id: sole shelf)")
     .option("-c <cl>", "target changelist (default: default)")
     .addOption(createRouteOption("-k", "keep the shelf after restoring instead of consuming it", "keep"))
     .option("-f", "take shelved WIP whole-file instead of 3-way merging onto current HEAD")

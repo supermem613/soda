@@ -4,16 +4,17 @@ import { deleteShelf, readShelf, summarizeShelf, writeShelfArchive } from "../wo
 import { buildPendingArchive } from "../pack/pending.js";
 import { withLock } from "../workspace/locks.js";
 import { SodaError } from "../errors.js";
-import { DEFAULT_CL } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { listShelfEntries } from "../workspace/shelves-list.js";
 import { revertOpenedFiles } from "./revert.js";
 import { mintShelfId } from "../workspace/shelfId.js";
 import { manifestEntry, readManifest, removeManifestEntry, upsertManifestEntry } from "../workspace/shelfManifest.js";
 import { collectUnrestoredPaths } from "../workspace/shelfSaveVerify.js";
+import { resolvePendingClOperand, resolveShelfOperand } from "../workspace/resolveOperand.js";
+import { readPending } from "../workspace/pending.js";
 
 /**
- * `sd shelf save <cl>` — move a pending CL into a workspace DPK.
+ * `sd shelf save [cl]` — move a pending CL into a workspace DPK.
  *
  * Pack all opened files in the CL into <repo>/.sd/shelves/<id>.dpk, then consume
  * the source CL: the shelved working files are restored to their have-rev and
@@ -22,11 +23,16 @@ import { collectUnrestoredPaths } from "../workspace/shelfSaveVerify.js";
  * verified before the working tree is touched, so an archive-write failure
  * aborts without leaving the tree half-transformed. soda never writes to git
  * stash.
+ *
+ * When cl is omitted, resolve to the non-empty default CL, else the sole
+ * non-empty pending CL; refuse with candidates when that is ambiguous.
  */
 export function registerShelveSave(globals: SdGlobalOpts) {
-  return async (cl: string) => {
+  return async (cl?: string) => {
     return runCommand("shelf", globals, async (ctx) => {
-      const target = cl ?? DEFAULT_CL;
+      const pending = readPending(ctx.workspaceDir, ctx.wtName);
+      const resolved = resolvePendingClOperand(cl, pending, { commandHint: "sd shelf save" });
+      const target = resolved.cl;
       const rs = new ResultSet("shelf save");
       // Hold the WORKSPACE lock across the conflict read (inside buildPendingArchive)
       // AND the archive write, which streams file-backed entry bytes. Dropping it
@@ -70,6 +76,7 @@ export function registerShelveSave(globals: SdGlobalOpts) {
           { tag: "id", value: built.id },
           { tag: "sourceCl", value: target },
           { tag: "fileCount", value: built.b.records.length },
+          { tag: "inferred", value: resolved.inferred },
         ],
         `Change ${target} shelved as ${built.id} (${built.b.records.length} file(s)).`,
       );
@@ -100,22 +107,27 @@ export function registerShelveList(globals: SdGlobalOpts) {
 }
 
 export function registerShelveShow(globals: SdGlobalOpts) {
-  return async (id: string) => {
+  return async (id?: string) => {
     return runCommand("shelf", globals, async (ctx) => {
-      const shelf = await readShelf(ctx.workspaceDir, id);
+      const resolved = resolveShelfOperand(id, listShelfEntries(ctx.workspaceDir), {
+        commandHint: "sd shelf show",
+      });
+      const shelfId = resolved.id;
+      const shelf = await readShelf(ctx.workspaceDir, shelfId);
       if (!shelf) {
-        throw new SodaError({ sdMessage: `soda: no shelf ${id}.` });
+        throw new SodaError({ sdMessage: `soda: no shelf ${shelfId}.` });
       }
       const rs = new ResultSet("shelf show");
-      const meta = manifestEntry(ctx.workspaceDir, id);
+      const meta = manifestEntry(ctx.workspaceDir, shelfId);
       for (const file of shelf.files) {
         rs.addRecord(
           [
-            { tag: "id", value: id },
+            { tag: "id", value: shelfId },
             { tag: "sourceCl", value: meta?.sourceCl ?? "" },
             { tag: "path", value: depotToRepoRel(file.depotPath) },
             { tag: "action", value: file.action },
             { tag: "type", value: file.type },
+            { tag: "inferred", value: resolved.inferred },
           ],
           `${file.depotPath} - ${file.action}`,
         );
