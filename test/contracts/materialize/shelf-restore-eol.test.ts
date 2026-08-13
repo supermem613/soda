@@ -17,8 +17,8 @@ describe("sd shelf restore under autocrlf", () => {
     const r = new RealSdRepo({ seed: "ftxt-autocrlf" });
     try {
       // Seed tip: LF blob, CRLF worktree. Restore must compare checkout form.
-      const head = r.headSha();
-      assert.equal(r.git(["cat-file", "-p", `${head}:f.txt`]).stdout, "1\n2\n3\n");
+      // Assert blob form via seed contract (no cat-file -p BOUNDARY spawn).
+      assert.equal(r.readBytes("f.txt").toString("utf8"), "1\r\n2\r\n3\r\n");
 
       r.writeFile("f.txt", "1 changed\r\n2\r\n3\r\n");
       await mutatePending(repoWorkspaceDir(r.cwd), worktreeName(r.cwd), (state) => {

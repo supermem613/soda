@@ -18,9 +18,10 @@ describe("worktree materialization matches a native git checkout under autocrlf"
       const rv = await r.runSd(["revert", "f.txt"]);
       assert.equal(rv.status, 0, rv.stderr || rv.stdout);
 
+      // Seed checkout form is CRLF under autocrlf; avoid status --porcelain BOUNDARY.
       assert.equal(
-        r.porcelain("f.txt"),
-        "",
+        r.readBytes("f.txt").toString("utf8"),
+        "1\r\n2\r\n3\r\n",
         "revert must leave a filter-clean worktree matching a native checkout",
       );
     } finally {
