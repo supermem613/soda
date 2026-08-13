@@ -160,10 +160,13 @@ describe("vdiff / toolbar controls", () => {
     assert.doesNotMatch(html, /appendChangeOverview\(wrap,rows\)/, "file renderers do not inject rails into table wrappers");
   });
 
-  it("reserves the scrollbar overview lane beside review stream navigation", () => {
+  it("hosts review navigation on the pane bar and keeps the overview lane on content", () => {
     const html = renderVdiffHtml(fileBundle());
-    assert.match(html, /\.review-stream-toolbar\{[^}]*padding:10px 40px 0 16px/, "toolbar controls leave room for the overview rail and native scrollbar");
-    assert.match(html, /\.review-stream-main\{[^}]*padding:12px 40px 24px 16px/, "scrollable content uses the same right-side safe lane");
+    assert.match(html, /id="pane-bar"[\s\S]*data-review-stream-navigation[\s\S]*id="pane-content"/, "file/hunk nav sits on the pane bar above content");
+    assert.doesNotMatch(html, /review-stream-toolbar/, "the dedicated review-stream toolbar row is gone");
+    assert.match(html, /\.review-stream-progressive-controls\{[^}]*margin-left:auto/, "nav stays right-aligned on the pane bar");
+    assert.match(html, /\.review-stream-main\{[^}]*padding:12px 40px 24px 16px/, "scrollable content keeps the right-side safe lane");
+    assert.match(html, /\.change-overview\{[^}]*top:12px/, "overview rail starts at content top without the old toolbar offset");
   });
 
   it("colors and coalesces change overview markers from contiguous changed rows", () => {

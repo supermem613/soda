@@ -91,7 +91,7 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
     const jumpTargetId = buildReviewStreamJumpTargetId(file);
     return `<section id="${jumpTargetId}" class="review-stream-file-section" data-review-stream-jump-target data-review-stream-section-target data-review-stream-file-path="${path}" data-review-stream-file-cl="${cl}" data-review-stream-file-key="${fileKey}"><div class="review-stream-file-section-header" data-review-stream-file-header data-review-stream-file-action="${action}"><div class="review-stream-file-section-heading"><div class="review-stream-file-section-title">${fileName}</div><div class="review-stream-file-section-path">${path}</div>${pathContextMarkup}</div><div class="review-stream-file-section-meta">${contextControls}${statsMarkup}<div class="review-stream-file-section-action ${actionClass}" data-review-stream-file-action="${action}">${action}</div></div></div><div class="review-stream-placeholder" data-review-stream-hydration="deferred">Loading ${path}…</div></section>`;
   }).join("");
-  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-toolbar"><div class="review-stream-progressive-controls" data-review-stream-navigation><div class="review-stream-nav-pair" data-review-stream-file-nav><button class="review-stream-progress-btn" type="button" data-review-stream-prev-file aria-label="Previous file" title="Previous file">↑</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-file aria-label="Next file" title="Next file">↓</button></div><div class="review-stream-nav-pair" data-review-stream-hunk-nav><button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">←</button><button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">→</button></div></div></div><div class="review-stream-main">${sections}</div><div class="change-overview" data-change-overview="scrollbar"></div></div>`;
+  return `<div class="continuous-review-stream" data-review-stream><div class="review-stream-main">${sections}</div><div class="change-overview" data-change-overview="scrollbar"></div></div>`;
 }
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean; historyMode?: boolean; live?: boolean } | boolean): string {
@@ -335,8 +335,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .merge-result{border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .merge-result-head{padding:5px 10px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;font-weight:600}
 .continuous-review-stream{display:flex;flex-direction:column;height:100%;min-height:0}
-.review-stream-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 40px 0 16px}
-.review-stream-progressive-controls{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap;flex-shrink:0;color:var(--muted);font-size:11px}
+.review-stream-progressive-controls{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap;flex-shrink:0;margin-left:auto;color:var(--muted);font-size:11px}
 .review-stream-nav-pair{display:inline-flex;flex-shrink:0;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
 .review-stream-progress-btn{width:28px;height:24px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;box-sizing:border-box}
 .review-stream-progress-btn+.review-stream-progress-btn{border-left:1px solid var(--border)}
@@ -362,7 +361,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .review-stream-file-section-action.act-other{background:rgba(125,133,144,.2);color:var(--muted)}
 .review-stream-placeholder{color:var(--muted);font-size:12px;padding:6px 2px}
 .continuous-review-stream{position:relative}
-.change-overview{position:absolute;top:48px;right:5px;bottom:10px;width:8px;border-left:1px solid rgba(125,133,144,.35);pointer-events:none;z-index:2}
+.change-overview{position:absolute;top:12px;right:5px;bottom:10px;width:8px;border-left:1px solid rgba(125,133,144,.35);pointer-events:none;z-index:2}
 .change-overview-marker{position:absolute;left:2px;width:5px;min-height:3px;border-radius:3px;background:var(--accent)}
 .change-overview-marker.add{background:#3fb950}
 .change-overview-marker.del{background:#f85149}
@@ -407,6 +406,16 @@ ${historyColumnMarkup}${filesColOpen}<nav id="sidebar" data-review-stream-left-p
       <button id="blame-toggle" class="icon-btn blame-toggle" data-blame-toggle title="Toggle blame gutter" aria-label="Toggle blame gutter" aria-pressed="false" disabled>
         <svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M4 1.5a.5.5 0 0 0-.5.5v12a.5.5 0 0 0 1 0V8h7.5a.5.5 0 0 0 0-1H4.5V2a.5.5 0 0 0-.5-.5Zm8 4.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>
       </button>
+    </div>
+    <div class="review-stream-progressive-controls" data-review-stream-navigation>
+      <div class="review-stream-nav-pair" data-review-stream-file-nav>
+        <button class="review-stream-progress-btn" type="button" data-review-stream-prev-file aria-label="Previous file" title="Previous file">↑</button>
+        <button class="review-stream-progress-btn" type="button" data-review-stream-next-file aria-label="Next file" title="Next file">↓</button>
+      </div>
+      <div class="review-stream-nav-pair" data-review-stream-hunk-nav>
+        <button class="review-stream-progress-btn" type="button" data-review-stream-prev-hunk aria-label="Previous hunk" title="Previous hunk">←</button>
+        <button class="review-stream-progress-btn" type="button" data-review-stream-next-hunk aria-label="Next hunk" title="Next hunk">→</button>
+      </div>
     </div>
   </div>
   <div id="pane-content">${reviewStreamMarkup}</div>
@@ -852,23 +861,6 @@ function renderReviewStream(){
   var wrap=document.createElement('div');
   wrap.className='continuous-review-stream';
   wrap.setAttribute('data-review-stream','');
-  var toolbar=document.createElement('div');
-  toolbar.className='review-stream-toolbar';
-  var progress=document.createElement('div');
-  progress.className='review-stream-progressive-controls';
-  progress.setAttribute('data-review-stream-navigation','');
-  var fileNav=document.createElement('div');
-  fileNav.className='review-stream-nav-pair';
-  fileNav.setAttribute('data-review-stream-file-nav','');
-  fileNav.appendChild(reviewNavButton('data-review-stream-prev-file','Previous file','↑',function(){navigateReviewStreamFile(-1);}));
-  fileNav.appendChild(reviewNavButton('data-review-stream-next-file','Next file','↓',function(){navigateReviewStreamFile(1);}));
-  var hunkNav=document.createElement('div');
-  hunkNav.className='review-stream-nav-pair';
-  hunkNav.setAttribute('data-review-stream-hunk-nav','');
-  hunkNav.appendChild(reviewNavButton('data-review-stream-prev-hunk','Previous hunk','←',function(){navigateReviewStreamHunk(-1);}));
-  hunkNav.appendChild(reviewNavButton('data-review-stream-next-hunk','Next hunk','→',function(){navigateReviewStreamHunk(1);}));
-  progress.appendChild(fileNav);progress.appendChild(hunkNav);
-  toolbar.appendChild(progress);
   var main=document.createElement('div');
   main.className='review-stream-main';
   for(var j=0;j<files.length;j++){
@@ -955,7 +947,7 @@ function renderReviewStream(){
   var overview=document.createElement('div');
   overview.className='change-overview';
   overview.setAttribute('data-change-overview','scrollbar');
-  wrap.appendChild(toolbar);wrap.appendChild(main);
+  wrap.appendChild(main);
   wrap.appendChild(overview);
   content.appendChild(wrap);
   applyCtxVisibility();
@@ -1256,16 +1248,18 @@ function showFile(f,link){
   updateReviewCompleteness();
 }
 
-function reviewNavButton(attr,label,text,handler){
-  var btn=document.createElement('button');
-  btn.className='review-stream-progress-btn';
-  btn.type='button';
-  btn.setAttribute(attr,'');
-  btn.setAttribute('aria-label',label);
-  btn.title=label;
-  btn.textContent=text;
-  btn.addEventListener('click',handler);
-  return btn;
+function bindReviewStreamNavigation(){
+  var root=document.querySelector('[data-review-stream-navigation]');
+  if(!root||root.getAttribute('data-review-stream-nav-bound')==='1')return;
+  root.setAttribute('data-review-stream-nav-bound','1');
+  var prevFile=root.querySelector('[data-review-stream-prev-file]');
+  var nextFile=root.querySelector('[data-review-stream-next-file]');
+  var prevHunk=root.querySelector('[data-review-stream-prev-hunk]');
+  var nextHunk=root.querySelector('[data-review-stream-next-hunk]');
+  if(prevFile)prevFile.addEventListener('click',function(){navigateReviewStreamFile(-1);});
+  if(nextFile)nextFile.addEventListener('click',function(){navigateReviewStreamFile(1);});
+  if(prevHunk)prevHunk.addEventListener('click',function(){navigateReviewStreamHunk(-1);});
+  if(nextHunk)nextHunk.addEventListener('click',function(){navigateReviewStreamHunk(1);});
 }
 
 function renderFileContextControls(f){
@@ -2337,6 +2331,8 @@ if(blameToggleEl){
     if(activeFile&&!activeMergePath){renderReviewStream();}
   });
 }
+
+bindReviewStreamNavigation();
 
 document.getElementById('refresh-data').addEventListener('click',function(){
   refreshData(false);
