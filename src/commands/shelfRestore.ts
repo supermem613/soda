@@ -17,9 +17,12 @@ import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import { depotToWorkspace } from "../domain/depotPath.js";
 import type { CarryConflict, PendingChangelist, PendingChangelistBlock, SdGlobalOpts } from "../domain/types.js";
+import { listShelfEntries } from "../workspace/shelves-list.js";
+import { resolveShelfOperand } from "../workspace/resolveOperand.js";
 
 /**
- * sd shelf restore <id> [-c <target-cl>] [-k] [-n] [-d <text>] [-f] — restore a shelf by id.
+ * sd shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f] — restore a shelf by id.
+ * When id is omitted and exactly one shelf exists, that shelf is used.
  *
  * Reads <repo>/.sd/shelves/<id>.dpk and 3-way merges each shelved file onto the
  * current HEAD (base=orig at save, ours=shelved WIP, theirs=current HEAD), then
@@ -41,7 +44,7 @@ import type { CarryConflict, PendingChangelist, PendingChangelistBlock, SdGlobal
  */
 export function registerShelfRestore(globals: SdGlobalOpts) {
   return async (
-    id: string,
+    id: string | undefined,
     cmdOpts: { c?: string; keep?: boolean; f?: boolean; dryRun?: boolean; explain?: string },
   ) => {
     const dryRun = cmdOpts.dryRun === true;
@@ -51,10 +54,10 @@ export function registerShelfRestore(globals: SdGlobalOpts) {
       if (cmdOpts.explain !== undefined && !dryRun) {
         throw new SodaError({ sdMessage: "soda: -d <text> requires -n." });
       }
-      if (!id) {
-        throw new SodaError({ sdMessage: "soda: a shelf id is required." });
-      }
-      const src = id;
+      const resolved = resolveShelfOperand(id, listShelfEntries(ctx.workspaceDir), {
+        commandHint: "sd shelf restore",
+      });
+      const src = resolved.id;
       const dst = cmdOpts.c ?? DEFAULT_CL;
       if (!isValidPendingClName(dst)) {
         throw invalidPendingClName(dst);
@@ -151,6 +154,7 @@ export function registerShelfRestore(globals: SdGlobalOpts) {
             force,
             id: src,
             cl: dst,
+            inferred: resolved.inferred,
             fileCount: steps.length,
             paths: steps.map((s) => depotToRepoRel(s.f.depotPath)),
             plan: steps.map((s) => ({
@@ -225,6 +229,8 @@ export function registerShelfRestore(globals: SdGlobalOpts) {
               { tag: "path", value: depotToRepoRel(f.depotPath) },
               { tag: "action", value: action },
               { tag: "cl", value: dst },
+              { tag: "id", value: src },
+              { tag: "inferred", value: resolved.inferred },
             ],
             `${f.depotPath} - restored from shelf into change ${dst}`,
           );

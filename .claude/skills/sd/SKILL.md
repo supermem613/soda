@@ -126,7 +126,7 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git fetch` (update remote-tracking refs only) | `sd pull -e` |
 | `git push` (publish) | `sd push` |
 | `git pull && git push` (sync a shared branch) | `sd sync` |
-| `git stash` / `stash pop` | `sd shelf save <cl>` / `sd shelf restore <id>` |
+| `git stash` / `stash pop` | `sd shelf save [cl]` / `sd shelf restore [id]` |
 | `git clean -fd` (remove untracked files) | `sd clean` (recovery `.dpk` written first; run `sd clean -n` to preview) |
 | `git clean -fdx` (also remove ignored files) | `sd clean -x` |
 | `git log` | `sd history` |
@@ -236,20 +236,30 @@ by an immutable shelf id (`s-…`) that `shelf save` prints.
 sd opened
 # One-way: archives the change, restores the working tree, drains the CL, and
 # prints the new shelf id. No manual revert needed.
+# Omitted cl uses the non-empty default CL, else the sole non-empty pending CL.
+sd shelf save
+# Or pass an explicit CL when more than one non-empty pending CL exists:
 sd shelf save local-serial-runner
 
 # Do the interruption work, then restore the shelf by id when ready. Restore
 # pops the shelf by default; pass --keep to apply without consuming it.
+# Omitted id uses the sole shelf when exactly one exists.
 sd shelf list
+sd shelf restore
+# Or pass an explicit id when multiple shelves exist:
 sd shelf restore s-3k9q2x7t0p
 ```
 
 `shelf save` is a one-way transform: it writes the shelf, restores the working
 tree to have-rev, and drains the pending CL, so nothing is left behind and the
-CL is no longer open. Run it once per changelist shown by `sd opened`. Address a
-shelf by the id from `sd shelf save` or `sd shelf list`; the source change name
-is kept only as descriptive metadata. Use `sd shelf show <id>` to inspect a
-shelf and `sd shelf delete <id>` to discard one without restoring.
+CL is no longer open. Run it once per changelist shown by `sd opened`. When `cl`
+is omitted, soda uses the non-empty default CL, else the sole non-empty pending
+CL, and refuses with candidates when that is ambiguous. Address a shelf by the
+id from `sd shelf save` or `sd shelf list`; the source change name is kept only
+as descriptive metadata. When `id` is omitted on `shelf restore` or
+`shelf show`, soda uses the sole shelf and refuses when zero or many shelves
+exist. Use `sd shelf show [id]` to inspect a shelf and `sd shelf delete <id>`
+to discard one without restoring (`delete` always needs an explicit id).
 
 ## Performance breakdown
 
