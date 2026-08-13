@@ -4,6 +4,8 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { resolveGitDir } from "../../../src/git/head.js";
+import { writeFullIndexViaFs } from "../../../src/git/indexWrite.js";
 import { lookupBlobAt } from "../../../src/git/plumbing.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
@@ -12,6 +14,22 @@ import { RealSdRepo } from "../../support/realSdRepo.js";
 // worktree that differs from HEAD only in raw bytes but hashes back to the
 // committed blob is clean. Finish propagates the committed blob, never raw
 // worktree bytes. Production PAL so autocrlf filters are live.
+
+/** Point a linked sidequest worktree at tip without `reset --hard` (SETUP spawn). */
+function placeSidequestAtTip(
+  sqPath: string,
+  tipCommit: string,
+  tipBlob: string,
+): void {
+  const gitDir = resolveGitDir(sqPath);
+  // Detached HEAD at tip; index+worktree only need conf.txt for this seed.
+  nodeFs.writeFileSync(path.join(gitDir, "HEAD"), `${tipCommit}\n`);
+  nodeFs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\nkeep\n");
+  const written = writeFullIndexViaFs(sqPath, [
+    { mode: 0o100644, oidHex: tipBlob, path: "conf.txt" },
+  ]);
+  assert.ok(written && written.status === 0, "FS index write for tip conf.txt");
+}
 
 describe("sd sidequest finish propagates committed blobs, tolerating worktree drift", () => {
   it("folds the committed tip blob even when the sidequest worktree has spurious EOL drift", async () => {
@@ -24,23 +42,12 @@ describe("sd sidequest finish propagates committed blobs, tolerating worktree dr
       assert.equal(start.status, 0, start.stderr || start.stdout);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
-      // Point stream tip + worktree at the prebuilt sidequest commit (objects in seed).
-      // FS for the stream ref; one reset places the worktree on that tip (cheaper
-      // than add+commit SETUP). FS HEAD+index placement was tried and raised
-      // finish PRODUCT spawns (24→29); keep the single reset --hard.
+      // Stream tip + worktree at prebuilt tip via FS only (no reset --hard SETUP).
+      // Earlier product-side FS place raised finish PRODUCT spawns; this is SETUP.
       const streamRef = path.join(r.cwd, ".git", "refs", "sd", "streams", "feat");
       nodeFs.mkdirSync(path.dirname(streamRef), { recursive: true });
       nodeFs.writeFileSync(streamRef, `${meta.tipCommit}\n`);
-      const emptyHooks = nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-empty-hooks-"));
-      const reset = r.gitIn(sqPath, [
-        "-c",
-        `core.hooksPath=${emptyHooks}`,
-        "reset",
-        "--hard",
-        meta.tipCommit,
-      ]);
-      assert.equal(reset.status, 0, reset.stderr || reset.stdout);
-      nodeFs.rmSync(emptyHooks, { recursive: true, force: true });
+      placeSidequestAtTip(sqPath, meta.tipCommit, meta.tipBlob);
 
       // LF worktree bytes for the tip path: status sees dirty; clean hash == tip blob.
       nodeFs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\nkeep\n");
