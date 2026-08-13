@@ -26,7 +26,7 @@ const REQUIRED_COMMANDS = [
   "diff",
   "materialize",
   "chunk",
-  "reopen",
+  "assign",
   "revert",
   "submit",
 ];
@@ -538,11 +538,11 @@ class SodaRepository implements vscode.Disposable {
     }
 
     try {
-      await this.client.data(["reopen", "-c", target, record.path]);
+      await this.client.data(["assign", "-c", target, record.path]);
       this.pendingChangelists.delete(target);
       await this.refresh();
     } catch (error) {
-      void vscode.window.showErrorMessage(`soda reopen failed: ${errorToMessage(error)}`);
+      void vscode.window.showErrorMessage(`soda assign failed: ${errorToMessage(error)}`);
     }
   }
 
