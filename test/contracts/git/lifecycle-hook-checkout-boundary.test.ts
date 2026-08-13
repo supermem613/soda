@@ -69,6 +69,56 @@ function buildHookErrorBody(markerPath: string): string {
 }
 
 /**
+ * Plant a named stream at the plain-seed tip without `sd stream` (SETUP).
+ * Mirrors post-create on-disk shape: streams.json, refs/sd/streams/<name>,
+ * detached HEAD at the fork tip, and worktrees/main/state.json.
+ */
+function plantStreamAtPlainTip(repo: RealSdRepo, streamName: string): string {
+  const mainOid = nodeFs.readFileSync(path.join(repo.cwd, ".git", "refs", "heads", "main"), "utf8").trim();
+  assert.match(mainOid, /^[0-9a-f]{40}$/, "setup: plain seed must expose main tip");
+  const streamsPath = path.join(repo.cwd, ".sd", "streams.json");
+  nodeFs.writeFileSync(
+    streamsPath,
+    `${JSON.stringify(
+      {
+        schemaVersion: 4,
+        streams: {
+          default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" },
+          [streamName]: {
+            name: streamName,
+            createdAt: "1970-01-01T00:00:00.000Z",
+            tip: mainOid,
+          },
+        },
+        current: { main: streamName },
+        defaultBranch: "main",
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const streamRefDir = path.join(repo.cwd, ".git", "refs", "sd", "streams");
+  nodeFs.mkdirSync(streamRefDir, { recursive: true });
+  nodeFs.writeFileSync(path.join(streamRefDir, streamName), `${mainOid}\n`);
+  nodeFs.writeFileSync(path.join(repo.cwd, ".git", "HEAD"), `${mainOid}\n`);
+  const wtDir = path.join(repo.cwd, ".sd", "worktrees", "main");
+  nodeFs.mkdirSync(path.join(wtDir, "carry-guard"), { recursive: true });
+  nodeFs.writeFileSync(
+    path.join(wtDir, "state.json"),
+    `${JSON.stringify(
+      {
+        version: 1,
+        lastKnownHEAD: mainOid,
+        lastReconcileAt: "1970-01-01T00:00:00.000Z",
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  return mainOid;
+}
+
+/**
  * Advance the current stream by one prebuilt commit without `sd submit` or git.
  *
  * Objects/index/stream.txt come from hook-checkout-stream-seed. Stream metadata
@@ -145,11 +195,10 @@ describe("lifecycle hook checkout boundary", () => {
       const initialHead = fixture.repo.headSha();
       assert.ok(initialHead, "setup: the fixture repo must have a current HEAD before creating the stream");
 
-      const createStream = await fixture.repo.runSd(["stream", "alpha"]);
-      assert.equal(createStream.status, 0, `setup: creating a new stream must succeed: ${combineOutput(createStream)}`);
-
-      const streamHeadAfterCreate = fixture.repo.headSha();
-      assert.equal(streamHeadAfterCreate, initialHead, "setup: creating a new stream should fork from the current commit");
+      // SETUP: plant stream alpha at the plain tip — no sd stream create (saves ~1.4s).
+      const plantedTip = plantStreamAtPlainTip(fixture.repo, "alpha");
+      assert.equal(plantedTip, initialHead, "setup: planted stream must fork from the current commit");
+      assert.equal(fixture.repo.headSha(), initialHead, "setup: plant keeps HEAD at the fork tip");
 
       await createStreamCommit(fixture.repo, "alpha");
 

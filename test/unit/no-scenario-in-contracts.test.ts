@@ -46,10 +46,6 @@ const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
     count: 6,
     reason: "On a case-insensitive filesystem, real git can track two paths that differ only by case and leave the worktree permanently dirty. Status must report the collision without auto-open, doctor must flag it read-only even under fix, and only explicit `sd revert <path> -f` may rewrite HEAD. Bare revert and bulk `sd revert -a` must fail or no-op. MemoryPal cannot host a real case-folding filesystem collision. The six sd calls are the minimum product surface on one shared fixture: status, doctor, doctor fix, bare refuse, bulk refuse, and -f resolve.",
   },
-  "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-    count: 3,
-    reason: "Real sh.exe post-checkout hook processes run on moving stream switches. MemoryPal cannot execute a real hook process. The three sd calls are the minimum product surface on one fixture and one stream: create stream, nonzero-exit switch back to default, and success-exit switch to the stream. SETUP adopts via initializeOrAdopt (no sd init). Stream tip advance is FS-only.",
-  }
 };
 
 // DEBT: scenario execution that has not been migrated yet. This is the burndown
