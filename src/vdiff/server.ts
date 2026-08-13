@@ -2,6 +2,7 @@ import http from "node:http";
 import { randomBytes } from "node:crypto";
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
+import { createReviewFsWatch, type ReviewFsWatchHandle } from "../review/fsWatch.js";
 import { renderVdiffHtml, type VdiffRecord, type VdiffSource } from "./html.js";
 import { createPerfSink, type PerfRecorder } from "../platform/perf.js";
 
@@ -102,6 +103,13 @@ export interface VdiffServerOptions {
   // commit-history rail. Off by default so ordinary single-diff sessions keep
   // the original two-pane layout.
   historyMode?: boolean;
+  // Runtime-owned Live watch roots (usually the repo working tree). When set,
+  // the server debounces FS events and bumps liveRevision so clients can poll
+  // /data for generation-safe reload without owning the watcher themselves.
+  watchRoots?: string[];
+  // When true, the browser enables Live on first paint. Use only for mutable
+  // pending working-set views — not stream/commit read-only previews.
+  liveDefault?: boolean;
 }
 
 const DEFAULT_IDLE_GRACE_MS = 90_000;
@@ -124,10 +132,20 @@ export async function startVdiffServer(
   let armed = false;
   let lastSeen = Date.now();
   let watchdog: NodeJS.Timeout | undefined;
+  let liveRevision = 0;
+  let fsWatch: ReviewFsWatchHandle | undefined;
   const markActivity = (): void => {
     armed = true;
     lastSeen = Date.now();
   };
+  if (options?.watchRoots?.length) {
+    fsWatch = createReviewFsWatch({
+      roots: options.watchRoots,
+      onChange() {
+        liveRevision += 1;
+      },
+    });
+  }
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -140,6 +158,7 @@ export async function startVdiffServer(
       const isKnownPath =
         requestUrl.pathname === "/" ||
         requestUrl.pathname === "/data" ||
+        requestUrl.pathname === "/live" ||
         requestUrl.pathname === "/file" ||
         requestUrl.pathname === "/action" ||
         requestUrl.pathname === "/blame" ||
@@ -243,12 +262,26 @@ export async function startVdiffServer(
         writeJson(res, 200, { ok: true, data: records });
         return;
       }
+      if (requestUrl.pathname === "/live") {
+        // Cheap revision probe for Live poll. Does not recompute the bundle.
+        writeJson(res, 200, {
+          ok: true,
+          liveRevision,
+          watching: Boolean(fsWatch),
+        });
+        return;
+      }
       if (requestUrl.pathname === "/data") {
         if (perf) {
           perf.startSpan("server:/data");
         }
         try {
-          writeJson(res, 200, { ok: true, data: await getRecords() });
+          writeJson(res, 200, {
+            ok: true,
+            data: await getRecords(),
+            liveRevision,
+            watching: Boolean(fsWatch),
+          });
         } finally {
           if (perf) {
             perf.endSpan("server:/data");
@@ -370,7 +403,12 @@ export async function startVdiffServer(
           perf.startSpan("server:root");
         }
         try {
-          writeHtml(res, renderVdiffHtml([], undefined, { perfEnabled: perfEnabled, historyMode: Boolean(options?.historyMode), live: true }));
+          writeHtml(res, renderVdiffHtml([], undefined, {
+            perfEnabled: perfEnabled,
+            historyMode: Boolean(options?.historyMode),
+            live: true,
+            liveDefault: Boolean(options?.liveDefault),
+          }));
         } finally {
           if (perf) {
             perf.endSpan("server:root");
@@ -382,7 +420,12 @@ export async function startVdiffServer(
         perf.startSpan("server:root");
       }
       try {
-        writeHtml(res, renderVdiffHtml(await getRecords(), undefined, { perfEnabled: perfEnabled, historyMode: Boolean(options?.historyMode), live: true }));
+        writeHtml(res, renderVdiffHtml(await getRecords(), undefined, {
+          perfEnabled: perfEnabled,
+          historyMode: Boolean(options?.historyMode),
+          live: true,
+          liveDefault: Boolean(options?.liveDefault),
+        }));
       } finally {
         if (perf) {
           perf.endSpan("server:root");
@@ -422,6 +465,8 @@ export async function startVdiffServer(
     url: `http://${host}:${port}/?token=${token}`,
     close: () => {
       stopWatchdog();
+      fsWatch?.close();
+      fsWatch = undefined;
       return close(server);
     },
   };

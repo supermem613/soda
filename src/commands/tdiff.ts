@@ -86,7 +86,9 @@ export function registerTdiff(globals: SdGlobalOpts) {
               return handleVdiffAction(ctx, action, providers.getManifest);
             },
           );
-          await runInteractiveTdiff(controller, createTerminalKitDriver());
+          await runInteractiveTdiff(controller, createTerminalKitDriver(), {
+            watchRoots: [ctx.repoRoot],
+          });
           return undefined;
         }
         return presentTdiffRecords(await providers.getBundle(), {

@@ -1,5 +1,16 @@
 # Test performance
 
+## Review file-nav microbench
+
+Large-review shared nav cost (200–2000 files) is measured by
+`scripts/bench-review-file-nav.ts` and guarded by
+`test/unit/review-file-nav-latency.test.ts`. Refresh the committed baseline
+after intentional index/nav changes:
+
+```bash
+node --import tsx scripts/bench-review-file-nav.ts --json --baseline-out test/fixtures/review/file-nav-latency-baseline.json
+```
+
 ## Gate
 
 `npm run ci` is the only full gate.

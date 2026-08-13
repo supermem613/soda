@@ -726,7 +726,9 @@ async function buildStreamPreviewDiffTargets(
       workspacePath: item.repoRel,
       action: item.action,
       type: item.type,
-      change: streamName === DEFAULT_STREAM ? "default" : streamName,
+      // Stream identity is meta.previewStream / meta.stream. Reusing the stream
+      // name as cl made every whole-stream file look like a pending changelist.
+      change: DEFAULT_CL,
     };
     if ("oldBlob" in item && Buffer.isBuffer(item.oldBlob)) {
       target.baseBlob = item.oldBlob;
@@ -820,13 +822,12 @@ async function shouldOverlayPendingForStream(ctx: SdContext, streamName: string,
 
 function overlayPendingStreamTargets(
   ctx: SdContext,
-  streamName: string,
+  _streamName: string,
   baseTree: string,
   diffTargets: Map<string, ClDiffTarget>,
 ): void {
   const pending = readPending(ctx.workspaceDir, ctx.wtName);
-  const change = streamName === DEFAULT_STREAM ? "default" : streamName;
-  for (const [, ch] of orderedChangelists(pending.changelists)) {
+  for (const [cl, ch] of orderedChangelists(pending.changelists)) {
     for (const f of ch.files) {
       const repoRel = depotToRepoRel(f.depotPath);
       const baseBlob = readTreeBlob(ctx.repoRoot, baseTree, repoRel);
@@ -848,7 +849,8 @@ function overlayPendingStreamTargets(
         type: f.type,
         baseBlob: baseBlob ?? undefined,
         targetBlob: targetBlob ?? undefined,
-        change,
+        // Keep the real pending CL so multi-CL chrome can group files.
+        change: cl || DEFAULT_CL,
       });
     }
   }

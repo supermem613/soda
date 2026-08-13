@@ -188,8 +188,10 @@ describe("diff / stream preview", () => {
         const out = await runCliInProcess(sqPath, ["vdiff", ".", "-o", outFile], r.home);
         assert.equal(out.status, 0, out.stderr || out.stdout);
         const html = fs.readFileSync(outFile, "utf8");
-        assert.match(html, /Resolved source/i);
-        assert.match(html, /stream: feature/i);
+        assert.match(html, /"previewKind":"stream"/);
+        assert.match(html, /"previewStream":"feature"/);
+        assert.match(html, /s\.textContent='stream '\+stream/);
+        assert.match(html, /Read-only preview/);
         assert.match(html, /f\.txt/i);
         assert.match(html, /feature/i);
       } finally {
@@ -211,7 +213,8 @@ describe("diff / stream preview", () => {
         const out = await runCliInProcess(sqPath, ["vdiff", "-s", ".", "-o", outFile], r.home);
         assert.equal(out.status, 0, out.stderr || out.stdout);
         const html = fs.readFileSync(outFile, "utf8");
-        assert.match(html, /stream: feature/i);
+        assert.match(html, /"previewStream":"feature"/);
+        assert.match(html, /s\.textContent='stream '\+stream/);
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }
@@ -231,8 +234,9 @@ describe("diff / stream preview", () => {
         const out = await runCliInProcess(sqPath, ["vdiff", "feature", "-o", outFile], r.home);
         assert.equal(out.status, 0, out.stderr || out.stdout);
         const html = fs.readFileSync(outFile, "utf8");
-        assert.match(html, /Resolved source/i);
-        assert.match(html, /stream: feature/i);
+        assert.match(html, /"previewKind":"stream"/);
+        assert.match(html, /"previewStream":"feature"/);
+        assert.match(html, /s\.textContent='stream '\+stream/);
         assert.match(html, /f\.txt/i);
         assert.match(html, /feature/i);
       } finally {
@@ -331,7 +335,7 @@ describe("diff / stream preview", () => {
       assert.equal(file.kind, "file", "stream preview includes file records");
       assert.equal(file.path, "f.txt", "file record tracks the changed path");
       assert.equal(file.action, "edit", "stream preview records an edit");
-      assert.equal(file.cl, "feature", "stream preview tags the file with the stream name");
+      assert.equal(file.cl, "default", "stream preview history uses default CL; stream identity lives on meta");
       assert.equal(file.readOnly, true, "stream preview records are read-only");
       assert.equal(file.oldPath, "f.txt", "oldPath stays canonical");
       assert.equal(file.newPath, "f.txt", "newPath stays canonical");
@@ -369,7 +373,7 @@ describe("diff / stream preview", () => {
       assert.equal(metaRecord(data).previewKind, "stream", "stream previews carry mode metadata");
       assert.equal(metaRecord(data).previewStream, "feature", "stream previews carry the resolved target stream");
       assert.equal(edited.readOnly, true, "pending overlay remains a read-only preview");
-      assert.equal(edited.cl, "feature", "current-stream shorthand resolves to the active stream name");
+      assert.equal(edited.cl, "default", "pending overlay keeps the real pending CL, not the stream name");
       assert.equal(edited.action, "edit", "pending edit is merged into the stream file record");
       assert.match(edited.diff ?? "", /-base/, "pending edit remains anchored to the stream creation base");
       assert.match(edited.diff ?? "", /\+pending/, "pending edit replaces the committed stream tip in the aggregate preview");
@@ -414,7 +418,7 @@ describe("diff / stream preview", () => {
 
       const own = fileRecord(data, "own.txt");
       assert.equal(own.action, "add", "the sidequest's own change is reported");
-      assert.equal(own.cl, "feat", "the own change is tagged with the stream name");
+      assert.equal(own.cl, "default", "committed stream history uses default CL; stream identity lives on meta");
 
       const mainRecord = data.find((d) => d.kind === "file" && d.path === "main.txt");
       assert.equal(mainRecord, undefined, "origin content merged in by refresh is not shown as a stream change");
@@ -445,8 +449,9 @@ describe("diff / stream preview", () => {
       assert.match(html, /data-sd-vdiff-data/);
       assert.match(html, /"kind":"meta"/);
       assert.match(html, /"previewKind":"stream"/);
-      assert.match(html, /Whole-stream preview/);
-      assert.match(html, /Whole stream/);
+      assert.match(html, /Read-only preview/);
+      assert.match(html, /Whole stream from base to tip/);
+      assert.match(html, /sectionTitle\.textContent='Files'/);
       assert.match(html, /"kind":"file"/);
       assert.match(html, /"readOnly":true/);
       assert.match(html, /"path":"f.txt"/);

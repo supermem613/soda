@@ -6,13 +6,25 @@ a second account elsewhere.
 
 ## Renderer-neutral modules
 
-The renderer-neutral seam has three modules:
+The renderer-neutral seam has these modules:
 
 - `src/review/records.ts` contains the discriminated record union and classifier.
 - `src/review/normalize.ts` contains `normalizeVdiffRecords`, the single
   normalization pipeline.
 - `src/review/providers.ts` contains `createVdiffProviders`, the provider
   contract.
+- `src/review/fileIndex.ts` contains the dual-consumer file identity/index
+- `src/review/fileNav.ts` contains shared file search, completeness labels, and selection stepping
+  (stable ids, path+cl ordering, stats, completeness counts) used by both
+  `sd tdiff` and `sd vdiff`.
+- `src/review/fileTree.ts` projects the shared index into a path tree (dir rollups,
+  filter-with-prune, flatten for expand/collapse) while leaves keep CL metadata.
+- `src/review/liveSession.ts` owns dual-consumer Live phase state
+  (`off`/`live`/`refreshing`/`stale`/`error`) and generation counters.
+- `src/review/fsWatch.ts` debounces multi-root filesystem watch for runtime-owned
+  Live reload (server and tdiff process), not browser-owned watchers.
+- `src/review/controller.ts` owns selection, refresh generation, and prefetch
+  for both renderers.
 
 `src/vdiff/providerOperations.ts` is the single repository-bound adapter that
 constructs the provider operations bag. It is not part of the renderer-neutral
@@ -79,11 +91,54 @@ The deprecated, non-functional `sd vdiff --bundle` alias was removed; use
 | Browser pane layout | browser-only | Browser resizing and persisted browser layout have no terminal equivalent. |
 
 `ReviewController` owns provider refresh, source switching, generation tracking,
-stale-load rejection, selected-record state, prefetch, and action refresh for
-both renderers. Browser and terminal code are views over that state.
+stale-load rejection, selected-record state (stable `selectedFileId` plus
+index), prefetch, and action refresh for both renderers. Selection survives
+refresh and mutation when the same selectable id remains present.
+`selectFileId` and `createReviewSelectableIdentifier` are the dual-consumer
+entry points; numeric `selectedFileIndex` stays for layout. Browser and
+terminal code are views over that state.
 
 ## Placement status
 
 The renderer-neutral modules live under `src/review/`. Browser and terminal
 renderers both depend on this directory; renderer-specific code remains under
 `src/vdiff/` and `src/tdiff/`.
+
+## Large-review nav latency (gate for tree / Live)
+
+Shared index and file-nav cost is measured before hierarchical tree or Live work:
+
+```bash
+node --import tsx scripts/bench-review-file-nav.ts --json
+```
+
+Committed baseline: `test/fixtures/review/file-nav-latency-baseline.json`.
+CI ceilings: `test/fixtures/review/file-nav-latency-budgets.json`.
+
+Measured on win32 / Node v24 (median of 25 iters after 5 warmup), 2000 files:
+
+| Op | Median ms |
+| --- | ---: |
+| `buildReviewFileIndex` | 4.45 |
+| `filterReviewFileIndex` (hit) | 0.42 |
+| full j/k wrap via `stepReviewFileSelection` | 0.03 |
+
+Finding: dual-consumer file identity and B-minus filter/step stay well under
+interactive budgets through 2000 files. Tree and Live must not treat shared
+index/nav as the bottleneck; measure DOM/stream/runtime cost separately when
+those slices land.
+
+## Live / watch ownership
+
+Live reload is runtime-owned:
+
+- `createReviewFsWatch` runs in the vdiff server (`watchRoots`, usually
+  `repoRoot`) and in interactive tdiff. Debounce default is 150ms (measured for
+  editor atomic-save bursts).
+- `/data` returns `liveRevision` + `watching` so the browser polls a generation
+  instead of owning an FS watcher.
+- `createReviewLiveSession` drives explicit Live / refreshing / stale / error
+  chrome for both surfaces. vdiff: Live toggle + status chip; tdiff: `L` toggle,
+  `u` manual reload, status line via `formatReviewLiveStatus`.
+- Refresh stays generation-safe through `ReviewController.refresh` and vdiff
+  `setData({ preserveActive: true })` (selection + pane scroll).

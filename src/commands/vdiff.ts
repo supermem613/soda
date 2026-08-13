@@ -399,6 +399,11 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // exported snapshots stay two-pane.
         const liveExtras: Partial<VdiffServerOptions> = {
           layoutDir: path.join(ctx.workspaceDir, "vdiff"),
+          // Runtime-owned Live: watch the working tree, not the browser.
+          watchRoots: [ctx.repoRoot],
+          // Auto-Live only for the mutable working set. Stream and commit
+          // previews stay manual so a frozen review does not thrash.
+          liveDefault: !activeDiffOptions.stream && !committedPreviewMode,
           ...(ellipsisAlias
             ? {
               historyMode: true,
