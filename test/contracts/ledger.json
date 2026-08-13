@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-08-13T17:20:18.665Z",
-  "laneSpawns": 49,
+  "measuredOn": "2026-08-13T17:27:39.105Z",
+  "laneSpawns": 47,
   "files": {
     "test/contracts/git/diff-noindex-parity.test.ts": {
       "spawns": 12,
@@ -12,8 +12,8 @@
       "pin": "PRODUCT sd diff only; path-matched drivers via materialization; no raw no-index arms"
     },
     "test/contracts/git/sparse-contract.test.ts": {
-      "spawns": 3,
-      "pin": "real sparse-cone skip-worktree; dirty+commit -am+show; no separate add"
+      "spawns": 2,
+      "pin": "real sparse-cone skip-worktree; dirty+commit -am; no show name-only DUP"
     },
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "spawns": 4,
@@ -36,8 +36,8 @@
       "pin": "heal phantoms before merge --ff-only; residual push/fetch/one merge"
     },
     "test/contracts/memorypal/eol-filter-parity.test.ts": {
-      "spawns": 2,
-      "pin": "MemoryPal calibration; FS seed commit; residual cat-file+check-attr; fixture smudge"
+      "spawns": 1,
+      "pin": "MemoryPal calibration; FS seed; residual cat-file clean; fixture attrs+smudge"
     },
     "test/contracts/git/interlock-uninit-contract.test.ts": {
       "spawns": 2,
