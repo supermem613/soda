@@ -67,6 +67,8 @@ interface DoctorRecord {
 
 export interface DoctorOptions {
   fix?: boolean;
+  /** When set, run only these check names and skip stream diagnostics. Test/support use. */
+  only?: readonly string[];
 }
 
 function describeStructureIssues(issues: AuditIssue[]): string {
@@ -2016,7 +2018,10 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
 
   let results: CheckResult[];
   try {
-    results = [...await runStreamDiagnostics(globals, fix), ...await runChecks(globals, fix, onProgress)];
+    // `only` is the unit/support path: skip stream diagnostics and unselected checks.
+    results = opts.only?.length
+      ? await runChecks(globals, fix, onProgress, opts.only)
+      : [...await runStreamDiagnostics(globals, fix), ...await runChecks(globals, fix, onProgress)];
   } finally {
     renderer.done();
   }

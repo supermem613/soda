@@ -125,7 +125,7 @@ describe("doctor", () => {
 
         const { doctorCommand } = await import("../../src/commands/doctor.js");
         const capture = createHost(home);
-        await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
+        await doctorCommand({ fix: false, only: ["repo-sd-structure", "profile-sd-structure"] }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
         assert.equal(out.ok, true);
         assert.equal(capture.exitCode(), 1);
@@ -171,7 +171,7 @@ describe("doctor", () => {
 
         const { doctorCommand } = await import("../../src/commands/doctor.js");
         const capture = createHost(home);
-        await doctorCommand({ fix: true }, { workingDir: repo, host: capture.host });
+        await doctorCommand({ fix: true, only: ["repo-sd-structure", "profile-sd-structure"] }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
         assert.equal(out.ok, true);
 
@@ -239,7 +239,7 @@ describe("doctor", () => {
 
         const { doctorCommand } = await import("../../src/commands/doctor.js");
         const capture = createHost(home);
-        await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
+        await doctorCommand({ fix: false, only: ["sidequest-root"] }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
 
         const ownIssue = out.data.find((record) => record.name === "sidequest-root" && record.path === ownHusk);
@@ -297,7 +297,7 @@ describe("doctor", () => {
 
         const { doctorCommand } = await import("../../src/commands/doctor.js");
         const capture = createHost(home);
-        await doctorCommand({ fix: true }, { workingDir: repo, host: capture.host });
+        await doctorCommand({ fix: true, only: ["sidequest-root"] }, { workingDir: repo, host: capture.host });
 
         assert.equal(fs.existsSync(ownHusk), false, "this repo's husk is reclaimed");
         assert.equal(fs.existsSync(otherHusk), true, "another repo's husk is left intact");
@@ -352,7 +352,7 @@ describe("doctor", () => {
 
         const { doctorCommand } = await import("../../src/commands/doctor.js");
         const capture = createHost(home);
-        await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
+        await doctorCommand({ fix: false, only: ["semantic-recovery"] }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
 
         const record = out.data.find((r) => r.name === "semantic-recovery" && r.path === ghostPath);
@@ -410,7 +410,7 @@ describe("doctor", () => {
 
         const { doctorCommand } = await import("../../src/commands/doctor.js");
         const capture = createHost(home);
-        await doctorCommand({ fix: true }, { workingDir: repo, host: capture.host });
+        await doctorCommand({ fix: true, only: ["repo-sd-structure"] }, { workingDir: repo, host: capture.host });
 
         assert.equal(fs.existsSync(legacyPath), false);
         assert.equal(fs.existsSync(path.join(workspaceDir, "journal", "undo", "snapshots")), false);
@@ -571,3 +571,4 @@ describe("doctor", () => {
     });
   });
 });
+
