@@ -13,14 +13,17 @@ import { worktreeName } from "../../../src/git/head.js";
 // off and cannot exercise git's EOL/clean-smudge filters, which is the whole
 // point of this guard.
 
-describe("sd shelf restore under autocrlf", () => {
-  it("restores onto a pristine worktree file whose checkout form differs from the committed blob", async () => {
+// Full shelf restore under autocrlf is owned by
+// test/component/shelf-restore-eol-scenario.test.ts. This contract only pins
+// the real-git save path: after save, the worktree is pristine checkout form
+// while the committed blob stays LF-normalized.
+describe("sd shelf save under autocrlf", () => {
+  it("after save, worktree matches checkout form while the committed blob stays LF", async () => {
     const r = new RealSdRepo({ seed: "plain" });
     writeLocalAutocrlf(r.cwd, "true");
     try {
       // autocrlf=true stores an LF blob while the correct working-tree form is
-      // CRLF. The restore guard must compare the workspace against the checkout
-      // form, not the raw blob, or every clean text file looks locally edited.
+      // CRLF. Save must leave the worktree in checkout form, not raw blob bytes.
       const head = r.commit("f.txt", "line1\r\nline2\r\n", "seed");
       assert.equal(r.git(["cat-file", "-p", `${head}:f.txt`]).stdout, "line1\nline2\n");
 
@@ -40,7 +43,7 @@ describe("sd shelf restore under autocrlf", () => {
       });
 
       const save = await r.runSd(["shelf", "save", "wip-1"]);
-      assert.equal(save.status, 0, `setup: sd shelf save: ${save.stderr || save.stdout}`);
+      assert.equal(save.status, 0, `sd shelf save: ${save.stderr || save.stdout}`);
       assert.equal(r.readBytes("f.txt").toString("utf8"), "line1\r\nline2\r\n");
     } finally {
       r.destroy();

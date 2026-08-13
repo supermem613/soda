@@ -374,14 +374,19 @@ describe("test runner", () => {
     assert.equal(routing.palFor("test/unit/sidequest-setup.test.ts"), "memory");
   });
  
-  it("excludes platform-incompatible files before CI scheduling", () => {
+  it("keeps candidates when platform excludes are empty", () => {
+    // pal-manifest platformExcludes is empty while no interop lane remains on disk.
     const files = filterRunnableFiles(
       ["test/interop/posix-exec-bit.test.js", "test/interop/doctor-production.test.js", "test/unit/test-runner.test.js"],
       { mode: "ci", precompiled: true },
       "win32",
     );
- 
-    assert.deepEqual(files, ["test/interop/doctor-production.test.js", "test/unit/test-runner.test.js"]);
+
+    assert.deepEqual(files, [
+      "test/interop/posix-exec-bit.test.js",
+      "test/interop/doctor-production.test.js",
+      "test/unit/test-runner.test.js",
+    ]);
   });
 
   it("fails unknown options through the parser", async () => {

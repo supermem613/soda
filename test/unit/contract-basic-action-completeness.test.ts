@@ -2,7 +2,20 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type { ContractManifestContract } from "../contracts/dsl/manifest.js";
 
-describe("test/unit/contract-basic-a-action-completeness.test.ts", () => {
+// One table replaces three sliced completeness files that rebuilt the same map.
+const BASIC_IDS = [
+  "basic-blame",
+  "basic-conflict",
+  "basic-exec-bit",
+  "basic-merge-revert",
+  "basic-minimal",
+  "basic-side-effect",
+  "basic-staged-diff",
+  "basic-status-tracked-file",
+  "basic-phantom",
+] as const;
+
+describe("basic contract action completeness", () => {
   it("relocated contracts keep frozen step tuples", async () => {
     const cards = await import("../contracts/git/basic-contract-cards.js");
     const byId: Record<string, ContractManifestContract> = {
@@ -16,10 +29,11 @@ describe("test/unit/contract-basic-a-action-completeness.test.ts", () => {
       "basic-status-tracked-file": cards.basicStatusTrackedFileContract,
       "basic-phantom": cards.basicPhantomContract,
     };
-    const ids: string[] = ["basic-blame", "basic-conflict", "basic-exec-bit", "basic-merge-revert"];
-    for (const id of ids) {
+
+    for (const id of BASIC_IDS) {
       const contract = byId[id];
       assert.ok(contract, id + " missing");
+      assert.equal(contract.id, id);
       for (const step of contract.steps) {
         assert.equal(typeof step.id, "string");
         assert.equal(typeof step.category, "string");

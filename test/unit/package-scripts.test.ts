@@ -22,6 +22,16 @@ describe("package scripts", () => {
     assert.match(ci, /--precompiled(?:\s|$)/);
   });
 
+  it("keeps GitHub Actions on the npm run ci ship gate", () => {
+    // Guards the historic main failure where package.json moved `npm test` to
+    // the source runner while .github/workflows/ci.yml still ran `npm run test`
+    // on Node 22 Windows and crashed before any suite file executed.
+    const workflow = fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
+    assert.match(workflow, /^\s*-\s*run:\s*npm run ci\s*$/m);
+    assert.doesNotMatch(workflow, /^\s*-\s*run:\s*npm run test\s*$/m);
+    assert.doesNotMatch(workflow, /^\s*-\s*run:\s*npm run build\s*$/m);
+  });
+
   it("uses the source runner for the main test script", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;

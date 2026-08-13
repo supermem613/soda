@@ -577,8 +577,10 @@ function runFileInProcess(file, opts, env) {
       ...env,
       [DESCENDANT_GIT_TRACE_ENV]: tracePath,
     };
-    // NODE_OPTIONS --import is not reliable for eval workers on Node 22 Windows.
-    // Pass the loader on execArgv so source fixtures always get tsx transforms.
+    // Node 22 worker threads do not apply execArgv --import to nested TypeScript
+    // resolution the same way the main thread does. Source workers must also
+    // register tsx/esm/api inside the worker before importing .ts fixtures.
+    // Keep execArgv --import as a secondary path on Node versions where it works.
     const workerExecArgv = opts.precompiled
       ? [...process.execArgv]
       : [...process.execArgv.filter((arg) => arg !== "--import" && !/tsx[/\\]dist[/\\]loader\.mjs$/i.test(arg)), "--import", resolveTsxLoaderUrl()];
@@ -622,6 +624,10 @@ if (workerData.env && Object.prototype.hasOwnProperty.call(workerData.env, "SODA
  process.env.SODA_TEST_PAL = workerData.env.SODA_TEST_PAL;
 }
 
+if (!workerData.precompiled) {
+ const { register } = await import("tsx/esm/api");
+ register();
+}
 const backendModule = await import(workerData.backendInstallerUrl);
 backendModule.installRunnerGitBackend(workerData.pal);
  
@@ -743,6 +749,7 @@ reporter.on("end", () => {
           backendInstallerUrl: resolveBackendInstallerUrl(process.cwd()),
           env,
           pal: env.SODA_TEST_PAL,
+          precompiled: Boolean(opts.precompiled),
         },
       },
     );
