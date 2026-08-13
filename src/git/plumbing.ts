@@ -7,6 +7,7 @@ import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
 import { readIndexPathBlobs } from "./indexRead.js";
+import { buildTree } from "../merge/mergeCommits.js";
 import { readLoose, writeLoose } from "./objectdb.js";
 import { hashBlob } from "./objects.js";
 
@@ -917,30 +918,10 @@ export function statusBranchV2ZViaFs(cwd: string): GitResult | null {
  * `fromRef` regardless of any drift in the live index. Returns the tree sha.
  */
 export function treeDroppingIndexEntry(repoRoot: string, fromRef: string, dropPath: string): string {
+  // Same delete-edit shape as mergeCommits.buildTree: FS path seeds fromRef and
+  // drops dropPath without scratch-index git when objects are loose.
   const scratchIndex = path.join(repoRoot, ".git", `sd-collision-${process.pid}-${Date.now()}.index`);
-  if (fs.existsSync(scratchIndex)) {
-    fs.rmSync(scratchIndex, { force: true });
-  }
-  const env = { ...process.env, GIT_INDEX_FILE: scratchIndex };
-  try {
-    const rt = git(["read-tree", fromRef], { cwd: repoRoot, env });
-    if (rt.status !== 0) {
-      throw new Error(`git read-tree ${fromRef} failed: ${rt.stderr.trim()}`);
-    }
-    const rm = git(["update-index", "--force-remove", "--", dropPath], { cwd: repoRoot, env });
-    if (rm.status !== 0) {
-      throw new Error(`git update-index --force-remove ${dropPath} failed: ${rm.stderr.trim()}`);
-    }
-    const wt = git(["write-tree"], { cwd: repoRoot, env });
-    if (wt.status !== 0) {
-      throw new Error(`git write-tree failed: ${wt.stderr.trim()}`);
-    }
-    return wt.stdout.trim();
-  } finally {
-    if (fs.existsSync(scratchIndex)) {
-      fs.rmSync(scratchIndex, { force: true });
-    }
-  }
+  return buildTree(repoRoot, fromRef, [{ path: dropPath, entry: null }], scratchIndex);
 }
 
 /**
