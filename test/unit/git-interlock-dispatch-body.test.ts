@@ -77,10 +77,8 @@ function runAllArms(opts: {
     "blocked_status=$?",
     "printf 'blocked=%s" + nl + "' \"$blocked_status\"",
     "if [ -f " + shQuote(opts.priorLogPath) + " ]; then printf 'blocked_prior=1" + nl + "'; else printf 'blocked_prior=0" + nl + "'; fi",
-    // Arm 2/3: allow via env so the probe stays a native git binary without repo init.
-    "export GIT_CONFIG_COUNT=1",
-    "export GIT_CONFIG_KEY_0=soda.gitInterlock.allow",
-    "export GIT_CONFIG_VALUE_0=true",
+    // Arm 2/3: product trusted path sets SODA_GIT_INTERLOCK_ALLOW (no git spawn).
+    "export SODA_GIT_INTERLOCK_ALLOW=1",
     "cp " + shQuote(opts.priorHookPath) + " " + shQuote(opts.defaultPriorPath),
     "printf 'allowed-payload' | " + shQuote(opts.hookPath) + " gamma delta",
     "delegated_status=$?",

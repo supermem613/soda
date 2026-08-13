@@ -421,6 +421,9 @@ function trustedGitPrefix(cwd: string): string[] {
 function trustedGitEnvFor(configuredHooksPath: string | null, env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const resolvedEnv = env ? { ...process.env, ...env } : { ...process.env };
   if (configuredHooksPath) {
+    // Managed hook bodies read SODA_GIT_INTERLOCK_ALLOW first so the allow
+    // path skips a nested `git config` spawn on every trusted git call.
+    resolvedEnv.SODA_GIT_INTERLOCK_ALLOW = "1";
     resolvedEnv.GIT_CONFIG_COUNT = "1";
     resolvedEnv.GIT_CONFIG_KEY_0 = "soda.gitInterlock.allow";
     resolvedEnv.GIT_CONFIG_VALUE_0 = "true";

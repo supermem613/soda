@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { ensureRepoIdentity } from "../../src/workspace/repoIdentity.js";
 import { testGitBackend } from "../support/testBackend.js";
+import { doctorCommand, runChecks } from "../../src/commands/doctor.js";
 
 function createDoctorFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-doctor-unit-"));
@@ -48,7 +49,6 @@ async function withDoctorRunner<T>(fn: () => Promise<T>): Promise<T> {
 describe("doctor", () => {
 
   it("workspace-fs-parity reports missing exclude and doctor fix restores it", async () => {
-    const { runChecks } = await import("../../src/commands/doctor.js");
     const { dir, repo, home } = createDoctorFixture();
     try {
       fs.mkdirSync(path.join(repo, ".sd"), { recursive: true });
@@ -63,12 +63,12 @@ describe("doctor", () => {
         exitCode: () => 0,
         homeDir: () => home,
       };
-      const before = await runChecks({ workingDir: repo, host }, false);
+      const before = await runChecks({ workingDir: repo, host }, false, { only: ["workspace-fs-parity"] });
       const bad = before.find((c) => c.name === "workspace-fs-parity");
       assert.ok(bad, "workspace-fs-parity check is present");
       assert.equal(bad!.ok, false, "missing exclude must fail the check");
 
-      const after = await runChecks({ workingDir: repo, host }, true);
+      const after = await runChecks({ workingDir: repo, host }, true, { only: ["workspace-fs-parity"] });
       const fixed = after.find((c) => c.name === "workspace-fs-parity");
       assert.ok(fixed);
       assert.equal(fixed!.ok, true, "fix restores exclude");
@@ -79,12 +79,10 @@ describe("doctor", () => {
     }
   });
   it("imports without error", async () => {
-    const mod = await import("../../src/commands/doctor.js");
-    assert.equal(typeof mod.doctorCommand, "function");
+    assert.equal(typeof doctorCommand, "function");
   });
 
   it("the node check passes on a supported Node (>=22, matching package.json engines)", async () => {
-    const { runChecks } = await import("../../src/commands/doctor.js");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-doctor-unit-"));
     try {
       const node = (await runChecks({
@@ -99,7 +97,7 @@ describe("doctor", () => {
           exitCode: () => 0,
           homeDir: () => dir,
         },
-      }, false)).find((c) => c.name === "node");
+      }, false, { only: ["node"] })).find((c) => c.name === "node");
       assert.ok(node, "node check present");
       assert.equal(node!.ok, true, `node check must pass on the running supported Node ${process.versions.node}`);
     } finally {
@@ -121,10 +119,7 @@ describe("doctor", () => {
         const profileVdiffPath = path.join(home, ".sd", "vdiff");
         const repoVdiffPath = path.join(repo, ".sd", "vdiff");
         fs.mkdirSync(path.join(profileVdiffPath, "browser-profile"), { recursive: true });
-        fs.mkdirSync(repoVdiffPath, { recursive: true });
-
-        const { doctorCommand } = await import("../../src/commands/doctor.js");
-        const capture = createHost(home);
+        fs.mkdirSync(repoVdiffPath, { recursive: true });        const capture = createHost(home);
         await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
         assert.equal(out.ok, true);
@@ -167,10 +162,7 @@ describe("doctor", () => {
         const profileVdiffPath = path.join(home, ".sd", "vdiff");
         const repoVdiffPath = path.join(repo, ".sd", "vdiff");
         fs.mkdirSync(path.join(profileVdiffPath, "browser-profile"), { recursive: true });
-        fs.mkdirSync(repoVdiffPath, { recursive: true });
-
-        const { doctorCommand } = await import("../../src/commands/doctor.js");
-        const capture = createHost(home);
+        fs.mkdirSync(repoVdiffPath, { recursive: true });        const capture = createHost(home);
         await doctorCommand({ fix: true }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
         assert.equal(out.ok, true);
@@ -235,10 +227,7 @@ describe("doctor", () => {
             },
           }),
           "utf8",
-        );
-
-        const { doctorCommand } = await import("../../src/commands/doctor.js");
-        const capture = createHost(home);
+        );        const capture = createHost(home);
         await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
 
@@ -293,10 +282,7 @@ describe("doctor", () => {
             },
           }),
           "utf8",
-        );
-
-        const { doctorCommand } = await import("../../src/commands/doctor.js");
-        const capture = createHost(home);
+        );        const capture = createHost(home);
         await doctorCommand({ fix: true }, { workingDir: repo, host: capture.host });
 
         assert.equal(fs.existsSync(ownHusk), false, "this repo's husk is reclaimed");
@@ -348,10 +334,7 @@ describe("doctor", () => {
             },
           }),
           "utf8",
-        );
-
-        const { doctorCommand } = await import("../../src/commands/doctor.js");
-        const capture = createHost(home);
+        );        const capture = createHost(home);
         await doctorCommand({ fix: false }, { workingDir: repo, host: capture.host });
         const out = capture.readJson();
 
@@ -376,17 +359,15 @@ describe("doctor", () => {
         // A soda workspace that predates the identity schema: `.sd` exists but
         // carries no repo-id.
         fs.mkdirSync(path.join(repo, ".sd"), { recursive: true });
-        const idFile = path.join(repo, ".sd", "repo-id");
-        const { runChecks } = await import("../../src/commands/doctor.js");
-        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+        const idFile = path.join(repo, ".sd", "repo-id");        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
-        const before = await runChecks(globals, false);
+        const before = await runChecks(globals, false, { only: ["repo-identity"] });
         const beforeCheck = before.find((c) => c.name === "repo-identity");
         assert.ok(beforeCheck, "a repo-identity check is reported");
         assert.equal(beforeCheck!.ok, false, "a missing repo identity is detected");
         assert.ok(!fs.existsSync(idFile), "repo-id is not created without fix");
 
-        const after = await runChecks(globals, true);
+        const after = await runChecks(globals, true, { only: ["repo-identity"] });
         const afterCheck = after.find((c) => c.name === "repo-identity");
         assert.ok(afterCheck, "a repo-identity check is reported after fix");
         assert.equal(afterCheck!.ok, true, "fix initializes the repo identity");
@@ -406,10 +387,7 @@ describe("doctor", () => {
         const workspaceDir = path.join(repo, ".sd");
         const legacyPath = path.join(workspaceDir, "blackbox");
         fs.mkdirSync(legacyPath, { recursive: true });
-        fs.writeFileSync(path.join(legacyPath, "legacy.txt"), "legacy", "utf8");
-
-        const { doctorCommand } = await import("../../src/commands/doctor.js");
-        const capture = createHost(home);
+        fs.writeFileSync(path.join(legacyPath, "legacy.txt"), "legacy", "utf8");        const capture = createHost(home);
         await doctorCommand({ fix: true }, { workingDir: repo, host: capture.host });
 
         assert.equal(fs.existsSync(legacyPath), false);
@@ -459,17 +437,14 @@ describe("doctor", () => {
             },
           }),
           "utf8",
-        );
+        );        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
-        const { runChecks } = await import("../../src/commands/doctor.js");
-        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
-
-        const before = await runChecks(globals, false);
+        const before = await runChecks(globals, false, { only: ["sidequest-identity"] });
         const beforeCheck = before.find((c) => c.name === "sidequest-identity");
         assert.ok(beforeCheck, "a sidequest-identity check is reported");
         assert.equal(beforeCheck!.ok, false, "an active sidequest missing its repo identity is detected");
 
-        const after = await runChecks(globals, true);
+        const after = await runChecks(globals, true, { only: ["sidequest-identity"] });
         const afterCheck = after.find((c) => c.name === "sidequest-identity");
         assert.ok(afterCheck, "a sidequest-identity check is reported after fix");
         assert.equal(afterCheck!.ok, true, "fix backfills the missing repo identity");
@@ -497,12 +472,9 @@ describe("doctor", () => {
         fs.mkdirSync(perfDir, { recursive: true });
         fs.mkdirSync(devDir, { recursive: true });
         fs.writeFileSync(path.join(perfDir, "2026-01-01T00-00-00-000Z-status-x.json"), "{}", "utf8");
-        fs.writeFileSync(path.join(devDir, "perf.json"), JSON.stringify({ enabled: true }), "utf8");
+        fs.writeFileSync(path.join(devDir, "perf.json"), JSON.stringify({ enabled: true }), "utf8");        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
-        const { runChecks } = await import("../../src/commands/doctor.js");
-        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
-
-        const before = await runChecks(globals, false);
+        const before = await runChecks(globals, false, { only: ["repo-sd-structure"] });
         const structure = before.find((c) => c.name === "repo-sd-structure");
         assert.ok(structure, "a repo-sd-structure check is reported");
         assert.equal(structure!.ok, true, "perf and dev are canonical, so the repo .sd layout is healthy");
@@ -524,12 +496,9 @@ describe("doctor", () => {
         fs.mkdirSync(perfDir, { recursive: true });
         for (let i = 1; i <= 25; i += 1) {
           fs.writeFileSync(path.join(perfDir, `report-${String(i).padStart(4, "0")}.json`), "{}", "utf8");
-        }
+        }        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
-        const { runChecks } = await import("../../src/commands/doctor.js");
-        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
-
-        const before = await runChecks(globals, false);
+        const before = await runChecks(globals, false, { only: ["perf-reports"] });
         const check = before.find((c) => c.name === "perf-reports");
         assert.ok(check, "a perf-reports check is reported");
         assert.equal(check!.ok, false, "25 reports exceed the retention window of 20");
@@ -551,12 +520,9 @@ describe("doctor", () => {
         fs.mkdirSync(perfDir, { recursive: true });
         for (let i = 1; i <= 25; i += 1) {
           fs.writeFileSync(path.join(perfDir, `report-${String(i).padStart(4, "0")}.json`), "{}", "utf8");
-        }
+        }        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
-        const { runChecks } = await import("../../src/commands/doctor.js");
-        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
-
-        const after = await runChecks(globals, true);
+        const after = await runChecks(globals, true, { only: ["perf-reports"] });
         const check = after.find((c) => c.name === "perf-reports");
         assert.ok(check, "a perf-reports check is reported after fix");
         assert.equal(check!.ok, true, "fix prunes down to within the retention window");

@@ -903,35 +903,91 @@ async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean):
   };
 }
 
+export type RunChecksOptions = {
+  /**
+   * Unit-test filter: run only these check names. Production doctorCommand
+   * never passes this; full suite remains the default.
+   */
+  only?: readonly string[];
+  /** Live undo-hygiene progress for doctorCommand's stderr spinner. */
+  onProgress?: (update: UndoHygieneProgress) => void;
+};
+
 export async function runChecks(
   globals: SdGlobalOpts,
   fix: boolean,
-  onProgress?: (update: UndoHygieneProgress) => void,
+  options?: RunChecksOptions,
 ): Promise<CheckResult[]> {
-  const checks = [
-    checkNode(),
-    await checkProfileSdStructure(globals, fix),
-    await checkRepoSdStructure(globals, fix),
-    await checkRegisteredTempResidue(globals, fix),
-    await checkUndoHygiene(globals, fix, onProgress),
-    await checkPersistentStateSchemas(globals, fix),
-    await checkRepoMeta(globals, fix),
-    await checkRepoIdentity(globals, fix),
-    await checkWorkspaceFsParity(globals, fix),
-    await checkSidequestIdentity(globals, fix),
-    await checkSidequestMetadata(globals, fix),
-    await checkSidequestIntegrity(globals, fix),
-    await checkWorktreeLedgers(globals, fix),
-    await checkSidequestRoot(globals, fix),
-    await checkPerfReports(globals, fix),
-    await checkStaleOpened(globals, fix),
-    await checkMissingWorkspaceOpened(globals, fix),
-    await checkPhantomDirty(globals, fix),
-    await checkCaseCollision(globals, fix),
-    await checkGitInterlock(globals, fix),
-    await checkSemanticRecovery(globals, fix),
-    await checkOversizedPublishRange(globals),
-  ];
+  const only = options?.only ? new Set(options.only) : null;
+  const onProgress = options?.onProgress;
+  const want = (name: string): boolean => only === null || only.has(name);
+  const checks: CheckResult[] = [];
+  if (want("node")) {
+    checks.push(checkNode());
+  }
+  if (want("profile-sd-structure")) {
+    checks.push(await checkProfileSdStructure(globals, fix));
+  }
+  if (want("repo-sd-structure")) {
+    checks.push(await checkRepoSdStructure(globals, fix));
+  }
+  if (want("registered-temp-residue")) {
+    checks.push(await checkRegisteredTempResidue(globals, fix));
+  }
+  if (want("undo-hygiene")) {
+    checks.push(await checkUndoHygiene(globals, fix, onProgress));
+  }
+  if (want("persistent-state-schema")) {
+    checks.push(await checkPersistentStateSchemas(globals, fix));
+  }
+  if (want("repo-meta")) {
+    checks.push(await checkRepoMeta(globals, fix));
+  }
+  if (want("repo-identity")) {
+    checks.push(await checkRepoIdentity(globals, fix));
+  }
+  if (want("workspace-fs-parity")) {
+    checks.push(await checkWorkspaceFsParity(globals, fix));
+  }
+  if (want("sidequest-identity")) {
+    checks.push(await checkSidequestIdentity(globals, fix));
+  }
+  if (want("sidequest-metadata")) {
+    checks.push(await checkSidequestMetadata(globals, fix));
+  }
+  if (want("sidequest-integrity")) {
+    checks.push(await checkSidequestIntegrity(globals, fix));
+  }
+  if (want("worktree-ledger")) {
+    checks.push(await checkWorktreeLedgers(globals, fix));
+  }
+  if (want("sidequest-root")) {
+    checks.push(await checkSidequestRoot(globals, fix));
+  }
+  if (want("perf-reports")) {
+    checks.push(await checkPerfReports(globals, fix));
+  }
+  if (want("stale-opened")) {
+    checks.push(await checkStaleOpened(globals, fix));
+  }
+  if (want("missing-workspace-opened")) {
+    checks.push(await checkMissingWorkspaceOpened(globals, fix));
+  }
+  if (want("phantom-dirty")) {
+    checks.push(await checkPhantomDirty(globals, fix));
+  }
+  if (want("case-collision")) {
+    checks.push(await checkCaseCollision(globals, fix));
+  }
+  if (want("git-interlock")) {
+    checks.push(await checkGitInterlock(globals, fix));
+  }
+  if (want("semantic-recovery")) {
+    checks.push(await checkSemanticRecovery(globals, fix));
+  }
+  if (want("oversized-publish-range")) {
+    checks.push(await checkOversizedPublishRange(globals));
+  }
   return checks;
 }
 
@@ -1999,7 +2055,7 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
 
   let results: CheckResult[];
   try {
-    results = [...await runStreamDiagnostics(globals, fix), ...await runChecks(globals, fix, onProgress)];
+    results = [...await runStreamDiagnostics(globals, fix), ...await runChecks(globals, fix, { onProgress })];
   } finally {
     renderer.done();
   }

@@ -6,7 +6,6 @@ import path from "node:path";
 
 import { lookupBlobAt } from "../../../src/git/plumbing.js";
 import { ensureRepoIdentity, repoIdentity } from "../../../src/workspace/repoIdentity.js";
-import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { materializeLinkedWorktreeAtCommitViaFs } from "../git/plain-seed.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
@@ -61,7 +60,7 @@ async function plantActiveFinishBlobSidequest(
   const sqPath = path.join(externalRoot, name);
 
   await withRepoHomeEnv(repo, async () => {
-    await initializeOrAdopt(repo.cwd);
+    await repo.adopt();
     ensureRepoIdentity(repo.cwd);
     const baseSha = repo.headSha();
 

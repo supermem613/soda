@@ -8,7 +8,6 @@ import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMet
 import { readRecords } from "../../../src/journal/log.js";
 import { journalDir } from "../../../src/journal/paths.js";
 import type { JournalEndRecord } from "../../../src/journal/types.js";
-import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import {
   materializeHookAdvanceBare,
@@ -106,10 +105,9 @@ async function createHookBoundaryFixture(): Promise<HookBoundaryFixture> {
     const advances = materializeHookAdvanceBare(remoteDir);
     writeOriginRemote(repo.cwd, remoteDir);
 
-    // Adopt without runSd so setup does not spend the residual runSd budget.
-    // RealSdRepo.runSd still auto-adopts on first call; this only makes the
-    // workspace available early enough to plant interlock metadata and hooks.
-    await initializeOrAdopt(repo.cwd);
+    // Adopt once via RealSdRepo so the first PRODUCT pull does not pay a second
+    // initializeOrAdopt. Workspace must exist before planting interlock/hooks.
+    await repo.adopt();
 
     const workspaceDir = repoWorkspaceDir(repo.cwd);
     const interlockRecord = buildGitInterlockProvenanceRecord({

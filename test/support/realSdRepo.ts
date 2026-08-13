@@ -257,6 +257,38 @@ export class RealSdRepo {
     return this.git(["status", "--porcelain", "--", rel]).stdout.trim();
   }
 
+  /**
+   * Adopt under the fixture env and mark adopted so later runSd skips a second
+   * initializeOrAdopt. Fixtures that plant workspace state before the first
+   * PRODUCT call must use this instead of bare initializeOrAdopt(this.cwd).
+   */
+  async adopt(): Promise<void> {
+    if (this.adopted) {
+      return;
+    }
+    const saved = new Map<string, string | undefined>();
+    for (const [k, v] of Object.entries(this.env)) {
+      saved.set(k, process.env[k]);
+      if (v === undefined) {
+        delete process.env[k];
+      } else {
+        process.env[k] = v;
+      }
+    }
+    try {
+      await initializeOrAdopt(this.cwd);
+      this.adopted = true;
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) {
+          delete process.env[k];
+        } else {
+          process.env[k] = v;
+        }
+      }
+    }
+  }
+
   /** Run the sd CLI in-process against the fixture repo. */
   async runSd(args: string[]): Promise<RealSdResult> {
     return this.runSdIn(this.cwd, args);

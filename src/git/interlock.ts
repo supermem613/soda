@@ -119,7 +119,9 @@ export function hookBody(blockedVerb: string, guidance: string): string {
     "  exit 1",
     "fi",
     "",
-    "if [ \"$(git config --bool --get soda.gitInterlock.allow 2>/dev/null)\" = \"true\" ]; then",
+    // Prefer the soda-injected env slot (zero git spawn). Fall back to git config
+    // for developer allow markers written only into the repo config.
+    "if [ \"${SODA_GIT_INTERLOCK_ALLOW-}\" = \"1\" ] || [ \"$(git config --bool --get soda.gitInterlock.allow 2>/dev/null)\" = \"true\" ]; then",
     "  if [ -f \"$prior_hook_path\" ]; then",
     "    : > \"$guard_path\"",
     "    \"$prior_hook_path\" \"$@\"",
