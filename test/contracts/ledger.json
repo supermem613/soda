@@ -1,11 +1,11 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-08-13T19:24:21.539Z",
-  "laneSpawns": 43,
+  "laneSpawns": 34,
   "files": {
     "test/contracts/git/diff-noindex-parity.test.ts": {
-      "spawns": 12,
-      "pin": "unique real-git BOUNDARY arms only; golden unit owns bulk"
+      "spawns": 3,
+      "pin": "three live canaries (heading-cap, binary, directory); unit goldens own bulk"
     },
     "test/contracts/diff/gitattributes-drivers.test.ts": {
       "spawns": 2,
