@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-08-13T01:44:41.394Z",
-  "laneSpawns": 116,
+  "measuredOn": "2026-08-13T01:51:02.154Z",
+  "laneSpawns": 113,
   "files": {
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
       "spawns": 5,
@@ -20,8 +20,8 @@
       "pin": "case-fold; FS treeDrop + FS resetIndexToRef DIRC"
     },
     "test/contracts/materialize/pack-facet-form.test.ts": {
-      "spawns": 5,
-      "pin": "pack facet; FS filters via simple text/eol attrs"
+      "spawns": 3,
+      "pin": "pack facet; FS show HEAD:path + simple text/eol filters"
     },
     "test/contracts/git/diff-noindex-parity.test.ts": {
       "spawns": 12,
@@ -32,8 +32,8 @@
       "pin": "lifecycle hooks; zero-git hook-advance bare + FS second advance"
     },
     "test/contracts/materialize/shelf-restore-eol.test.ts": {
-      "spawns": 5,
-      "pin": "shelf restore; FS cat-file --filters via simple text/eol attrs"
+      "spawns": 4,
+      "pin": "shelf restore; FS show HEAD:path + simple text/eol filters"
     },
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "spawns": 5,
