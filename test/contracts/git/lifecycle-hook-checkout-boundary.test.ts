@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 
 import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
+import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { mutateStreams } from "../../../src/workspace/streams.js";
 import { applyHookCheckoutStreamTip } from "./plain-seed.js";
@@ -97,8 +98,9 @@ async function createHookBoundaryFixture(options: { hookBody?: string | ((marker
   const repo = new RealSdRepo({ seed: "plain" });
 
   try {
-    const init = await repo.runSd(["init"]);
-    assert.equal(init.status, 0, `setup: sd init must succeed: ${combineOutput(init)}`);
+    // Adopt without runSd init — plain seed is already a git repo; sd init would
+    // re-run git init SETUP for no contract gain.
+    await initializeOrAdopt(repo.cwd);
 
     const workspaceDir = repoWorkspaceDir(repo.cwd);
     const interlockRecord = buildGitInterlockProvenanceRecord({
