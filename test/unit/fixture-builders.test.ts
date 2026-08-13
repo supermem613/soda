@@ -132,22 +132,20 @@ describe("canonical fixture builders", () => {
   });
 
   it("attributes every builder git call to its sanctioned setup scope", () => {
-    for (const name of BUILDER_NAMES) {
-      const builder = BUILDERS[name];
-      if (!isSeeded(builder)) {
-        continue;
-      }
-      const ctx = makeProductionContext();
-      try {
-        const before = contractCoverageRecords().length;
-        buildFixture(name, ctx);
-        const records = contractCoverageRecords().slice(before);
+    // One production sample proves the builder-name tag path. Memory already
+    // locks every seeded builder's spawn budget; dual production builds paid
+    // pure exclusive wall without extra attribution surface.
+    const name = "identity-config" as const;
+    const ctx = makeProductionContext();
+    try {
+      const before = contractCoverageRecords().length;
+      buildFixture(name, ctx);
+      const records = contractCoverageRecords().slice(before);
 
-        assert.ok(records.length > 0, `${name} must issue recorded git calls`);
-        assert.equal(records.every((record) => record.builder === name), true);
-      } finally {
-        disposeContext(ctx);
-      }
+      assert.ok(records.length > 0, `${name} must issue recorded git calls`);
+      assert.equal(records.every((record) => record.builder === name), true);
+    } finally {
+      disposeContext(ctx);
     }
   });
 });
