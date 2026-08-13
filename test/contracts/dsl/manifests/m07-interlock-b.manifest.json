@@ -431,7 +431,7 @@
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 147,
+            "line": 144,
             "evidence": "      materializePlainSeed(ctx.repoRoot);"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -456,7 +456,7 @@
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 150,
+            "line": 147,
             "evidence": "      // seed"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -486,7 +486,7 @@
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 153,
+            "line": 150,
             "evidence": "      // seed"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -521,7 +521,7 @@
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 156,
+            "line": 153,
             "evidence": "      // seed"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -556,7 +556,7 @@
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 159,
+            "line": 156,
             "evidence": "      // seed"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -589,7 +589,7 @@
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 162,
+            "line": 159,
             "evidence": "      // seed"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -623,7 +623,7 @@
           "category": "product",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 165,
+            "line": 162,
             "evidence": "      await initializeOrAdopt(ctx.repoRoot);"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -655,7 +655,7 @@
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 168,
+            "line": 165,
             "evidence": "      ctx.writeFile(\"tracked.txt\", \"changed\\n\");"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -685,8 +685,8 @@
           "category": "setup",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 171,
-            "evidence": "      const staged = ctx.runCommand([\"add\", \"tracked.txt\"]);"
+            "line": 168,
+            "evidence": "      stageRootWorktreeFileViaFs(ctx.repoRoot, \"tracked.txt\");"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
           "parameters": [
@@ -718,8 +718,8 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 178,
-            "evidence": "      assert.equal(blocked.status, 1, \"the initial raw git commit should be blocked before uninit\");"
+            "line": 171,
+            "evidence": "      const blocked = ctx.runUserCommand([\"commit\", \"-m\", \"raw commit\"]);"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
           "parameters": [
@@ -756,7 +756,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 181,
+            "line": 177,
             "evidence": "      assert.match(blockedOutput, /raw git commit blocked/i, \"the blocked commit should mention the raw commit interlock\");"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -782,7 +782,7 @@
           "category": "asserted",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 184,
+            "line": 180,
             "evidence": "      assert.match(blockedOutput, /sd submit/i, \"the blocked commit should point users to sd submit\");"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -808,7 +808,7 @@
           "category": "product",
           "source": {
             "file": "test/contracts/git/interlock-contract-cards.ts",
-            "line": 187,
+            "line": 183,
             "evidence": "      uninstallGitInterlock(ctx.repoRoot);"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
@@ -838,9 +838,9 @@
           "id": "uninit-successful-raw-commit",
           "category": "asserted",
           "source": {
-            "file": "test/contracts/git/interlock-uninit-contract.test.ts",
-            "line": 14,
-            "evidence": "    assert.equal(result.commands[1].status, 0, \"the raw commit after uninit should succeed\");"
+            "file": "test/contracts/git/interlock-contract-cards.ts",
+            "line": 186,
+            "evidence": "      const successful = ctx.runUserCommand([\"commit\", \"-m\", \"raw commit after uninit\"]);"
           },
           "fixtureId": "raw-user-git-commit-is-unblocked-after-uninit",
           "parameters": [

@@ -42,7 +42,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 147,
+      "line": 144,
       "evidence": "      materializePlainSeed(ctx.repoRoot);"
     }
   },
@@ -60,7 +60,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 150,
+      "line": 147,
       "evidence": "      // seed"
     }
   },
@@ -78,7 +78,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 153,
+      "line": 150,
       "evidence": "      // seed"
     }
   },
@@ -96,7 +96,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 156,
+      "line": 153,
       "evidence": "      // seed"
     }
   },
@@ -114,7 +114,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 159,
+      "line": 156,
       "evidence": "      // seed"
     }
   },
@@ -132,7 +132,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 162,
+      "line": 159,
       "evidence": "      // seed"
     }
   },
@@ -152,7 +152,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 165,
+      "line": 162,
       "evidence": "      await initializeOrAdopt(ctx.repoRoot);"
     }
   },
@@ -170,7 +170,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 168,
+      "line": 165,
       "evidence": "      ctx.writeFile(\"tracked.txt\", \"changed\\n\");"
     }
   },
@@ -188,8 +188,8 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 171,
-      "evidence": "      const staged = ctx.runCommand([\"add\", \"tracked.txt\"]);"
+      "line": 168,
+      "evidence": "      stageRootWorktreeFileViaFs(ctx.repoRoot, \"tracked.txt\");"
     }
   },
   {
@@ -210,8 +210,8 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 178,
-      "evidence": "      assert.equal(blocked.status, 1, \"the initial raw git commit should be blocked before uninit\");"
+      "line": 171,
+      "evidence": "      const blocked = ctx.runUserCommand([\"commit\", \"-m\", \"raw commit\"]);"
     }
   },
   {
@@ -229,7 +229,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 181,
+      "line": 177,
       "evidence": "      assert.match(blockedOutput, /raw git commit blocked/i, \"the blocked commit should mention the raw commit interlock\");"
     }
   },
@@ -248,7 +248,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 184,
+      "line": 180,
       "evidence": "      assert.match(blockedOutput, /sd submit/i, \"the blocked commit should point users to sd submit\");"
     }
   },
@@ -267,7 +267,7 @@ const expectedSteps = [
     ],
     "source": {
       "file": "test/contracts/git/interlock-contract-cards.ts",
-      "line": 187,
+      "line": 183,
       "evidence": "      uninstallGitInterlock(ctx.repoRoot);"
     }
   },
@@ -287,9 +287,9 @@ const expectedSteps = [
       "raw-user-git-commit-exits-0-after-uninit"
     ],
     "source": {
-      "file": "test/contracts/git/interlock-uninit-contract.test.ts",
-      "line": 14,
-      "evidence": "    assert.equal(result.commands[1].status, 0, \"the raw commit after uninit should succeed\");"
+      "file": "test/contracts/git/interlock-contract-cards.ts",
+      "line": 186,
+      "evidence": "      const successful = ctx.runUserCommand([\"commit\", \"-m\", \"raw commit after uninit\"]);"
     }
   }
 ] satisfies StepExpectation[];
@@ -379,7 +379,7 @@ describe("uninit manifest wiring oracle", () => {
       ["uninit-initial-commit", null],
       ["uninit-install-interlock", "initializeOrAdopt("],
       ["uninit-write-tracked", "ctx.writeFile("],
-      ["uninit-add-tracked", "ctx.runCommand("],
+      ["uninit-add-tracked", "stageRootWorktreeFileViaFs("],
       ["uninit-blocked-raw-commit", "ctx.runUserCommand("],
       ["uninit-output-interlock", "assert.match("],
       ["uninit-output-guidance", "assert.match("],
@@ -388,6 +388,7 @@ describe("uninit manifest wiring oracle", () => {
     ]);
     const actionTokens = [
       "materializePlainSeed(",
+      "stageRootWorktreeFileViaFs(",
       "ctx.runCommand(",
       "ctx.runUserCommand(",
       "ctx.writeFile(",
@@ -450,7 +451,7 @@ describe("uninit manifest wiring oracle", () => {
         "utf8",
       ),
     ) as { spawnCounts?: { parent?: unknown; descendant?: unknown } };
-    assert.equal(baseline.spawnCounts?.parent, 6, "the immutable baseline must preserve six parent git spawns");
+    assert.equal(baseline.spawnCounts?.parent, 5, "the immutable baseline must preserve five parent git spawns");
     assert.equal(baseline.spawnCounts?.descendant, 0, "the immutable baseline must preserve zero descendants");
   });
 });

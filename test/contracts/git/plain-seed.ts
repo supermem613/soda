@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { writeFullIndexViaFs } from "../../../src/git/indexWrite.js";
+import { applyIndexInfoViaFs, writeFullIndexViaFs } from "../../../src/git/indexWrite.js";
 import { readLoose, readRef, writeLoose } from "../../../src/git/objectdb.js";
 import { buildCommit, buildTree, hashBlob, type TreeEntry } from "../../../src/git/objects.js";
 
@@ -351,6 +351,24 @@ function resolveBranchTip(repoRoot: string): { gitDir: string; branchRef: string
     throw new Error(`missing tip for ${branchRef}`);
   }
   return { gitDir, branchRef, parent };
+}
+
+/**
+ * Zero-git SETUP: hash one root worktree file and stage it into the live index.
+ * Parent index may already hold other paths; only this path is upserted.
+ */
+export function stageRootWorktreeFileViaFs(repoRoot: string, relPath: string): void {
+  if (!relPath || relPath.includes("/") || relPath.includes("\\") || relPath.includes("\0")) {
+    throw new Error(`stageRootWorktreeFileViaFs supports root paths only: ${relPath}`);
+  }
+  const gitDir = path.join(repoRoot, ".git");
+  const bytes = fs.readFileSync(path.join(repoRoot, relPath));
+  const oid = hashBlob(bytes);
+  writeLoose(gitDir, oid, "blob", bytes);
+  const applied = applyIndexInfoViaFs(repoRoot, `100644 ${oid}\t${relPath}\n`);
+  if (!applied || applied.status !== 0) {
+    throw new Error(`stageRootWorktreeFileViaFs failed for ${relPath}`);
+  }
 }
 
 /** Rewrite live index from the current branch tip tree (flat trees only). */

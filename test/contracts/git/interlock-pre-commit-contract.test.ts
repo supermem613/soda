@@ -12,8 +12,7 @@ describe("git interlock contracts", () => {
       preCommitHookContract,
       preCommitHookHandlers,
     );
-    assert.equal(result.commands.length, 2, "the hook card should stage and attempt the blocked commit");
-    assert.equal(result.commands[0].status, 0, "the hook card should stage the modified file");
-    assert.equal(result.commands[1].status, 1, "the hook card should observe the blocked commit");
+    assert.equal(result.commands.length, 1, "the hook card should attempt the blocked commit after FS stage");
+    assert.equal(result.commands[0].status, 1, "the hook card should observe the blocked commit");
   });
 });
