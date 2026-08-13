@@ -300,8 +300,14 @@ The VS Code extension's contract parsing lives in `src/vscodeCore/index.ts`.
 `extensions/vscode/src/extension.ts` owns only VS Code UI wiring and imports the
 generated adapter.
 
-The extension can be validated without launching VS Code:
-`node test/run.mjs test/component/vscode-extension-build.test.ts test/unit/vscode-core.test.ts --fail-fast`.
+The extension can be validated without launching VS Code. Prefer the precompiled
+runner after a one-time compile:
+
+```text
+npm run prepare-tests
+node test-results/compiled/test/run.mjs --precompiled --fail-fast test/component/vscode-extension-build.test.ts test/unit/vscode-core.test.ts
+```
+
 The component guard checks that the generated adapter is current and that the
 extension package typechecks.
 
