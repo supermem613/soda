@@ -1,0 +1,13 @@
+{
+  "description": "CI ceilings for shared review file-nav microbench. Measured on win32/node v24: 2000-file build ~4.5ms, filterHit ~0.4ms. Ceilings leave headroom for CI noise while still catching O(n^2) regressions.",
+  "requiredSizes": [200, 500, 1000, 2000],
+  "ceilingsMs": {
+    "2000": {
+      "buildIndexMs": 50,
+      "filterEmptyMs": 5,
+      "filterHitMs": 10,
+      "filterMissMs": 10,
+      "stepWrapMs": 25
+    }
+  }
+}

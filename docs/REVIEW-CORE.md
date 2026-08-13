@@ -97,3 +97,27 @@ terminal code are views over that state.
 The renderer-neutral modules live under `src/review/`. Browser and terminal
 renderers both depend on this directory; renderer-specific code remains under
 `src/vdiff/` and `src/tdiff/`.
+
+## Large-review nav latency (gate for tree / Live)
+
+Shared index and file-nav cost is measured before hierarchical tree or Live work:
+
+```bash
+node --import tsx scripts/bench-review-file-nav.ts --json
+```
+
+Committed baseline: `test/fixtures/review/file-nav-latency-baseline.json`.
+CI ceilings: `test/fixtures/review/file-nav-latency-budgets.json`.
+
+Measured on win32 / Node v24 (median of 25 iters after 5 warmup), 2000 files:
+
+| Op | Median ms |
+| --- | ---: |
+| `buildReviewFileIndex` | 4.45 |
+| `filterReviewFileIndex` (hit) | 0.42 |
+| full j/k wrap via `stepReviewFileSelection` | 0.03 |
+
+Finding: dual-consumer file identity and B-minus filter/step stay well under
+interactive budgets through 2000 files. Tree and Live must not treat shared
+index/nav as the bottleneck; measure DOM/stream/runtime cost separately when
+those slices land.

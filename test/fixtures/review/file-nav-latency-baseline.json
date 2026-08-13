@@ -1,0 +1,44 @@
+{
+  "measuredAt": "2026-08-13T14:11:43.744Z",
+  "iterations": 25,
+  "warmup": 5,
+  "host": {
+    "platform": "win32",
+    "arch": "x64",
+    "node": "v24.19.0"
+  },
+  "sizes": [
+    {
+      "files": 200,
+      "buildIndexMs": 0.517,
+      "filterEmptyMs": 0.0134,
+      "filterHitMs": 0.1589,
+      "filterMissMs": 0.1091,
+      "stepWrapMs": 0.007
+    },
+    {
+      "files": 500,
+      "buildIndexMs": 0.8035,
+      "filterEmptyMs": 0.0097,
+      "filterHitMs": 0.1537,
+      "filterMissMs": 0.1739,
+      "stepWrapMs": 0.0122
+    },
+    {
+      "files": 1000,
+      "buildIndexMs": 3.1362,
+      "filterEmptyMs": 0.0195,
+      "filterHitMs": 0.2619,
+      "filterMissMs": 0.1769,
+      "stepWrapMs": 0.0159
+    },
+    {
+      "files": 2000,
+      "buildIndexMs": 4.4478,
+      "filterEmptyMs": 0.0385,
+      "filterHitMs": 0.4213,
+      "filterMissMs": 0.4756,
+      "stepWrapMs": 0.0318
+    }
+  ]
+}
