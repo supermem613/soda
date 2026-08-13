@@ -1,3 +1,4 @@
+import { createReviewSelectableIdentifier } from "./fileIndex.js";
 import { normalizeVdiffRecords } from "./normalize.js";
 import type { VdiffProviders, VdiffSource } from "./providers.js";
 import type { NormalizedVdiffRecord, VdiffRecord } from "./records.js";
@@ -7,6 +8,7 @@ export interface ReviewSnapshot {
   records: NormalizedVdiffRecord[];
   sources: VdiffSource[];
   selectedFileIndex: number;
+  selectedFileId: string | null;
   loading: boolean;
   error?: string;
 }
@@ -19,6 +21,7 @@ export class ReviewController {
   private records: NormalizedVdiffRecord[] = [];
   private sources: VdiffSource[] = [];
   private selectedFileIndex = 0;
+  private selectedFileId: string | null = null;
   private loading = false;
   private error: string | undefined;
   private detailRequest = 0;
@@ -35,6 +38,7 @@ export class ReviewController {
       records: this.records,
       sources: this.sources,
       selectedFileIndex: this.selectedFileIndex,
+      selectedFileId: this.selectedFileId,
       loading: this.loading,
       ...(this.error ? { error: this.error } : {}),
     };
@@ -59,7 +63,7 @@ export class ReviewController {
         return;
       }
       this.records = records;
-      this.clampSelection();
+      this.reconcileSelection();
       this.emit();
       this.prefetchSelectedFileInBackground();
     } catch (err) {
@@ -95,7 +99,7 @@ export class ReviewController {
       const records = await this.providers.getSource(id);
       if (generation === this.generation) {
         this.records = normalizeVdiffRecords(records);
-        this.selectedFileIndex = 0;
+        this.setSelectionByIndex(0);
         await this.prefetchSelectedFile(generation);
       }
     } finally {
@@ -114,7 +118,7 @@ export class ReviewController {
     const records = await this.actionHandler(action);
     if (generation === this.generation) {
       this.records = normalizeVdiffRecords(records);
-      this.clampSelection();
+      this.reconcileSelection();
       this.emit();
       this.prefetchSelectedFileInBackground();
     }
@@ -123,10 +127,10 @@ export class ReviewController {
   async selectNextFile(delta: number): Promise<void> {
     const records = this.selectableRecords();
     if (records.length === 0) {
-      this.selectedFileIndex = 0;
+      this.setSelectionByIndex(0);
       return;
     }
-    this.selectedFileIndex = Math.max(0, Math.min(records.length - 1, this.selectedFileIndex + delta));
+    this.setSelectionByIndex(this.selectedFileIndex + delta);
     this.emit();
     this.prefetchSelectedFileInBackground();
   }
@@ -140,7 +144,19 @@ export class ReviewController {
     if (selectableIndex < 0) {
       return;
     }
-    this.selectedFileIndex = selectableIndex;
+    this.setSelectionByIndex(selectableIndex);
+    this.emit();
+    this.prefetchSelectedFileInBackground();
+  }
+
+  async selectFileId(fileId: string): Promise<void> {
+    const selectableIndex = this.selectableRecords().findIndex(
+      (record) => createReviewSelectableIdentifier(record as VdiffRecord) === fileId,
+    );
+    if (selectableIndex < 0) {
+      return;
+    }
+    this.setSelectionByIndex(selectableIndex);
     this.emit();
     this.prefetchSelectedFileInBackground();
   }
@@ -202,8 +218,36 @@ export class ReviewController {
     );
   }
 
-  private clampSelection(): void {
-    this.selectedFileIndex = Math.min(this.selectedFileIndex, Math.max(0, this.selectableRecords().length - 1));
+  private setSelectionByIndex(index: number): void {
+    const selectable = this.selectableRecords();
+    if (selectable.length === 0) {
+      this.selectedFileIndex = 0;
+      this.selectedFileId = null;
+      return;
+    }
+    this.selectedFileIndex = Math.max(0, Math.min(selectable.length - 1, index));
+    this.selectedFileId = createReviewSelectableIdentifier(
+      selectable[this.selectedFileIndex] as VdiffRecord,
+    );
+  }
+
+  private reconcileSelection(): void {
+    const selectable = this.selectableRecords();
+    if (selectable.length === 0) {
+      this.selectedFileIndex = 0;
+      this.selectedFileId = null;
+      return;
+    }
+    if (this.selectedFileId) {
+      const byId = selectable.findIndex(
+        (record) => createReviewSelectableIdentifier(record as VdiffRecord) === this.selectedFileId,
+      );
+      if (byId >= 0) {
+        this.selectedFileIndex = byId;
+        return;
+      }
+    }
+    this.setSelectionByIndex(this.selectedFileIndex);
   }
 
   private emit(): void {

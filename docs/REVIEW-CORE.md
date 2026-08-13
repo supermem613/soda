@@ -84,8 +84,12 @@ The deprecated, non-functional `sd vdiff --bundle` alias was removed; use
 | Browser pane layout | browser-only | Browser resizing and persisted browser layout have no terminal equivalent. |
 
 `ReviewController` owns provider refresh, source switching, generation tracking,
-stale-load rejection, selected-record state, prefetch, and action refresh for
-both renderers. Browser and terminal code are views over that state.
+stale-load rejection, selected-record state (stable `selectedFileId` plus
+index), prefetch, and action refresh for both renderers. Selection survives
+refresh and mutation when the same selectable id remains present.
+`selectFileId` and `createReviewSelectableIdentifier` are the dual-consumer
+entry points; numeric `selectedFileIndex` stays for layout. Browser and
+terminal code are views over that state.
 
 ## Placement status
 

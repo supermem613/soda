@@ -106,6 +106,25 @@ export function createReviewFileIdentifier(file: VdiffRecord): string {
   return getReviewFileCl(file) + String.fromCharCode(10) + getReviewFilePath(file);
 }
 
+/** Stable id for any controller-selectable record (file, merge, mergeChunk). */
+export function createReviewSelectableIdentifier(record: VdiffRecord): string {
+  const kind = String(record.kind ?? "");
+  const nl = String.fromCharCode(10);
+  if (kind === "file") {
+    return createReviewFileIdentifier(record);
+  }
+  if (kind === "mergeChunk") {
+    const ordinal = typeof record.ordinal === "number"
+      ? String(record.ordinal)
+      : String(record.chunk ?? "");
+    return ["mergeChunk", getReviewFilePath(record), ordinal].join(nl);
+  }
+  if (kind === "merge") {
+    return ["merge", getReviewFilePath(record)].join(nl);
+  }
+  return [kind, getReviewFilePath(record)].join(nl);
+}
+
 export function buildReviewFileIndex(bundle: readonly VdiffRecord[]): ReviewFileIndex {
   const files = getReviewFiles(bundle).map((file) => ({
     id: createReviewFileIdentifier(file),
