@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { realRunCheck, requireGitBackend, type CommandResult } from "../../../src/platform/proc.js";
+import { materializePlainSeed } from "../git/plain-seed.js";
 import { removeTempDir } from "../../support/temp.js";
 
 function repoRoot(): string {
@@ -22,13 +23,9 @@ export class VdiffContractRepo {
   constructor() {
     this.cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-contract-cwd-")));
     this.home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-contract-home-")));
-    const init = requireGitBackend().init?.(this.cwd, { cwd: this.cwd })
-      ?? { status: requireGitBackend().run(["init"], { cwd: this.cwd }).status, stdout: "", stderr: "" };
-    if (init.status !== 0) {
-      throw new Error(`git init failed: ${init.stderr || init.stdout}`);
-    }
-    this.runGit(["config", "--local", "user.email", "contract@example.invalid"]);
-    this.runGit(["config", "--local", "user.name", "Contract"]);
+    fs.writeFileSync(path.join(this.home, ".gitconfig-empty"), "");
+    // Zero-git SETUP: plain tip already has identity + a committed worktree.
+    materializePlainSeed(this.cwd);
   }
 
   writeFile(relativePath: string, content: string): void {

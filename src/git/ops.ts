@@ -19,9 +19,12 @@ import {
   statusPorcelainV1ZViaFs,
   type GitResult,
 } from "./plumbing.js";
+import { bootstrapConfigEntry } from "./configCache.js";
 import { mainGitDir } from "./head.js";
-import { readLoose } from "./objectdb.js";
+import { readLoose, readRef, writeLoose } from "./objectdb.js";
+import { buildCommit, type CommitIdentity } from "./objects.js";
 import { requireGitBackend } from "../platform/proc.js";
+import { applyIndexInfoViaFs } from "./indexWrite.js";
 
 import { fs } from "../platform/hostFs.js";
 
@@ -92,6 +95,14 @@ export function updateIndexForceRemovePathspec(repoRel: string, opts: IndexOpts)
 }
 
 export function updateIndexInfo(indexInfo: string, opts: IndexOpts): GitResult {
+  // Scratch indexes (GIT_INDEX_FILE) stay on real git. The user worktree index
+  // refresh path is the hot PRODUCT spawn on finish/heal.
+  if (!opts.env || opts.env.GIT_INDEX_FILE === undefined) {
+    const viaFs = applyIndexInfoViaFs(opts.cwd, indexInfo);
+    if (viaFs) {
+      return viaFs;
+    }
+  }
   return git(["update-index", "--index-info"], { cwd: opts.cwd, env: opts.env, stdin: indexInfo });
 }
 
@@ -100,11 +111,139 @@ export function writeTree(opts: IndexOpts): GitResult {
 }
 
 export function commitTree(extraArgs: string[], tree: string, message: string, parents: string[], opts: IndexOpts): GitResult {
+  const viaFs = commitTreeViaFs(extraArgs, tree, message, parents, opts);
+  if (viaFs) {
+    return viaFs;
+  }
   const args = [...extraArgs, "commit-tree", tree, "-m", message];
   for (const p of parents) {
     args.push("-p", p);
   }
   return git(args, opts);
+}
+
+/**
+ * Write a commit object loose when identity is fully known from -c overrides,
+ * env, or local config. Matches git commit-tree -m (complete trailing newline).
+ * MemoryPal and incomplete identity fall through.
+ */
+function commitTreeViaFs(
+  extraArgs: string[],
+  tree: string,
+  message: string,
+  parents: string[],
+  opts: IndexOpts,
+): GitResult | null {
+  if (requireGitBackend().hasRepo?.(opts.cwd) === true) {
+    return null;
+  }
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(tree)) {
+    return null;
+  }
+  for (const p of parents) {
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(p)) {
+      return null;
+    }
+  }
+  try {
+    const overrides = parseGitConfigOverrides(extraArgs);
+    const env = opts.env ?? process.env;
+    const author = resolveCommitIdentity("AUTHOR", overrides, env, opts.cwd);
+    const committer = resolveCommitIdentity("COMMITTER", overrides, env, opts.cwd);
+    if (!author || !committer) {
+      return null;
+    }
+    let msg = message;
+    if (!msg.endsWith("\n")) {
+      msg += "\n";
+    }
+    const { oid, body } = buildCommit({
+      tree: tree.toLowerCase(),
+      parents: parents.map((p) => p.toLowerCase()),
+      author,
+      committer,
+      message: msg,
+    });
+    writeLoose(mainGitDir(opts.cwd), oid, "commit", body);
+    return { status: 0, stdout: `${oid}\n`, stderr: "" };
+  } catch {
+    return null;
+  }
+}
+
+function parseGitConfigOverrides(extraArgs: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (let i = 0; i < extraArgs.length; i += 1) {
+    if (extraArgs[i] !== "-c" || i + 1 >= extraArgs.length) {
+      continue;
+    }
+    i += 1;
+    const spec = extraArgs[i]!;
+    const eq = spec.indexOf("=");
+    if (eq <= 0) {
+      continue;
+    }
+    out.set(spec.slice(0, eq).trim().toLowerCase(), spec.slice(eq + 1));
+  }
+  return out;
+}
+
+function resolveCommitIdentity(
+  role: "AUTHOR" | "COMMITTER",
+  overrides: Map<string, string>,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): CommitIdentity | null {
+  const nameEnv = role === "AUTHOR" ? "GIT_AUTHOR_NAME" : "GIT_COMMITTER_NAME";
+  const emailEnv = role === "AUTHOR" ? "GIT_AUTHOR_EMAIL" : "GIT_COMMITTER_EMAIL";
+  const dateEnv = role === "AUTHOR" ? "GIT_AUTHOR_DATE" : "GIT_COMMITTER_DATE";
+  const name =
+    (env[nameEnv] && env[nameEnv]!.trim()) ||
+    overrides.get("user.name") ||
+    bootstrapConfigEntry(cwd, "user.name")?.value?.trim() ||
+    "";
+  const email =
+    (env[emailEnv] && env[emailEnv]!.trim()) ||
+    overrides.get("user.email") ||
+    bootstrapConfigEntry(cwd, "user.email")?.value?.trim() ||
+    "";
+  if (!name || !email) {
+    return null;
+  }
+  const stamped = parseGitDateEnv(env[dateEnv]);
+  return { name, email, when: stamped.when, tz: stamped.tz };
+}
+
+function parseGitDateEnv(raw: string | undefined): { when: number; tz: string } {
+  const now = new Date();
+  const localTz = formatGitTz(now);
+  if (!raw || raw.trim() === "") {
+    return { when: Math.floor(now.getTime() / 1000), tz: localTz };
+  }
+  const trimmed = raw.trim();
+  // "<unix> <±HHMM>" — git's internal format
+  const internal = trimmed.match(/^(\d+)\s+([+-]\d{4})$/);
+  if (internal) {
+    return { when: Number(internal[1]), tz: internal[2]! };
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return { when: Number(trimmed), tz: localTz };
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isNaN(parsed)) {
+    const d = new Date(parsed);
+    return { when: Math.floor(d.getTime() / 1000), tz: formatGitTz(d) };
+  }
+  return { when: Math.floor(now.getTime() / 1000), tz: localTz };
+}
+
+function formatGitTz(d: Date): string {
+  const offsetMin = -d.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? "+" : "-";
+  const abs = Math.abs(offsetMin);
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  const mm = String(abs % 60).padStart(2, "0");
+  return `${sign}${hh}${mm}`;
 }
 
 export function updateRef(ref: string, sha: string, cwd: string): GitResult {
@@ -120,11 +259,46 @@ export function remoteBranchesContaining(sha: string, cwd: string): GitResult {
 }
 
 export function deleteRef(ref: string, cwd: string, expectedOld?: string): GitResult {
+  const viaFs = deleteRefViaFs(ref, cwd, expectedOld);
+  if (viaFs) {
+    return viaFs;
+  }
   const args = ["update-ref", "-d", ref];
   if (expectedOld) {
     args.push(expectedOld);
   }
   return git(args, { cwd });
+}
+
+/**
+ * Delete a loose ref with optional CAS on the prior tip. Packed-only refs and
+ * MemoryPal fall through to git.
+ */
+function deleteRefViaFs(ref: string, cwd: string, expectedOld?: string): GitResult | null {
+  if (requireGitBackend().hasRepo?.(cwd) === true) {
+    return null;
+  }
+  try {
+    const gitDir = mainGitDir(cwd);
+    const cur = readRef(gitDir, ref);
+    if (cur === null) {
+      // Match git update-ref -d: missing ref is an error when CAS expected,
+      // and also when deleting without expected (git exits nonzero).
+      return { status: 1, stdout: "", stderr: `error: cannot lock ref '${ref}': unable to resolve reference '${ref}'` };
+    }
+    if (expectedOld !== undefined && expectedOld.length > 0 && cur.toLowerCase() !== expectedOld.toLowerCase()) {
+      return {
+        status: 1,
+        stdout: "",
+        stderr: `fatal: cannot lock ref '${ref}': is at ${cur} but expected ${expectedOld}`,
+      };
+    }
+    const refPath = join(gitDir, ...ref.split("/"));
+    fs.rmSync(refPath, { force: true });
+    return { status: 0, stdout: "", stderr: "" };
+  } catch {
+    return null;
+  }
 }
 
 export function checkout(target: string, cwd: string): GitResult {
@@ -367,7 +541,14 @@ export function lsTreeRecursiveZ(ref: string, cwd: string): GitResult {
 }
 
 export function lsTreePath(commit: string, repoRel: string, cwd: string): GitResult {
-  return git(["ls-tree", commit, "--", repoRel], { cwd });
+  // Same loose-object FS path as the batched form (MemoryPal still falls through).
+  // Callers parse one `mode type oid\\tpath` line; normalize -z output to that shape.
+  const z = lsTreeInfoZBatched(commit, [repoRel], cwd);
+  if (z.status !== 0) {
+    return z;
+  }
+  const entry = z.stdout.split("\0").find((e) => e.length > 0) ?? "";
+  return { status: 0, stdout: entry.length > 0 ? `${entry}\n` : "", stderr: z.stderr };
 }
 
 export function lsTreeInfoZ(commit: string, paths: string[], cwd: string): GitResult {

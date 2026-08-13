@@ -1,10 +1,8 @@
-import { fs } from "../platform/hostFs.js";
 import {
   git,
   gitAsync,
   catBlob,
   blobSize,
-  hashObjectStdin,
   lsTreeRecursiveZCached,
   revParse,
   resolveCommit,
@@ -12,6 +10,8 @@ import {
   revListCount,
 } from "./plumbing.js";
 import { mergeTips } from "../merge/mergeTips.js";
+import { buildTree } from "../merge/mergeCommits.js";
+import { commitTree } from "./ops.js";
 import type { ProgressEvent } from "../cli/progress.js";
 
 /**
@@ -745,49 +745,20 @@ interface BuildMergedArgs {
 
 function buildMerged(plan: ReconcilePlan, args: BuildMergedArgs): string {
   const { theirs, ours, branch, upstreamLabel, scratchIndex, cwd, label } = args;
-  if (fs.existsSync(scratchIndex)) {
-    fs.rmSync(scratchIndex, { force: true });
-  }
-  const env = { ...process.env, GIT_INDEX_FILE: scratchIndex };
-
-  const rt = git(["read-tree", theirs], { cwd, env });
-  if (rt.status !== 0) {
-    throw new Error(`git read-tree ${theirs} failed: ${rt.stderr.trim()}`);
-  }
-
+  // Same edit shape as mergeCommits.buildTree: FS path seeds theirs and overlays
+  // ours-only + unioned blobs without scratch-index git when objects are loose.
+  const edits: Array<
+    { path: string; entry: { mode: string; sha: string } | null } | { path: string; mode: string; bytes: Buffer }
+  > = [];
   for (const a of plan.applyOurs) {
-    const args =
-      a.entry === null
-        ? ["update-index", "--force-remove", "--", a.path]
-        : ["update-index", "--add", "--cacheinfo", `${a.entry.mode},${a.entry.sha},${a.path}`];
-    const u = git(args, { cwd, env });
-    if (u.status !== 0) {
-      throw new Error(`git update-index failed for ${a.path}: ${u.stderr.trim()}`);
-    }
+    edits.push({ path: a.path, entry: a.entry });
   }
-
   for (const un of plan.unioned) {
-    // Union bytes are composed from stored blobs, so they are already in Git's clean form.
-    const blob = hashObjectStdin(un.content, cwd);
-    const u = git(["update-index", "--add", "--cacheinfo", `${un.mode},${blob},${un.path}`], {
-      cwd,
-      env,
-    });
-    if (u.status !== 0) {
-      throw new Error(`git update-index failed for ${un.path}: ${u.stderr.trim()}`);
-    }
+    edits.push({ path: un.path, mode: un.mode, bytes: un.content });
   }
-
-  const wt = git(["write-tree"], { cwd, env });
-  if (wt.status !== 0) {
-    throw new Error(`git write-tree failed: ${wt.stderr.trim()}`);
-  }
-  const tree = wt.stdout.trim();
-
-  const ct = git(
-    ["commit-tree", tree, "-p", theirs, "-p", ours, "-m", `sd ${label}: reconcile ${branch} with ${upstreamLabel}`],
-    { cwd },
-  );
+  const tree = buildTree(cwd, theirs, edits, scratchIndex);
+  const message = `sd ${label}: reconcile ${branch} with ${upstreamLabel}`;
+  const ct = commitTree([], tree, message, [theirs, ours], { cwd });
   if (ct.status !== 0) {
     throw new Error(`git commit-tree failed: ${ct.stderr.trim()}`);
   }

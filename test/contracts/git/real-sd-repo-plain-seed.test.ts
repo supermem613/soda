@@ -56,6 +56,21 @@ describe("RealSdRepo plain seed", () => {
   });
 
   
+  it("materializes ftxt-autocrlf tip without spawning git", () => {
+    const before = runnerGitSpawnCount();
+    const r = new RealSdRepo({ seed: "ftxt-autocrlf" });
+    try {
+      const after = runnerGitSpawnCount();
+      assert.equal(after, before, "ftxt-autocrlf seed must not spawn git during construct");
+      const conf = nodeFs.readFileSync(path.join(r.cwd, "f.txt"));
+      assert.ok(conf.equals(Buffer.from("1\r\n2\r\n3\r\n", "utf8")), "f.txt must keep CRLF worktree bytes");
+      const config = nodeFs.readFileSync(path.join(r.cwd, ".git", "config"), "utf8");
+      assert.match(config, /autocrlf\s*=\s*true/);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("materializes case-collision tip without spawning git", () => {
     const before = runnerGitSpawnCount();
     const r = new RealSdRepo({ seed: "case-collision" });
