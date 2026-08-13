@@ -352,11 +352,11 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .file-edit-lock[data-edit-state="locked"]{border-color:#d29922;background:rgba(210,153,34,.12);color:#d29922}
 .file-edit-lock[data-edit-state="unlocked"]{border-color:#3fb950;background:rgba(63,185,80,.12);color:#3fb950}
 .file-edit-lock[data-edit-state="read-only"]{border-color:var(--muted);background:transparent;color:var(--muted);cursor:not-allowed}
-.dtbl{width:100%;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;tab-size:4}
+.dtbl{width:100%;table-layout:fixed;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;tab-size:4}
 .dtbl tr{border-bottom:1px solid rgba(48,54,61,.35)}
-.dtbl .ln{width:46px;text-align:right;padding:1px 8px;color:var(--muted);user-select:none;border-right:1px solid var(--border);vertical-align:top}
-.dtbl .mk{width:16px;text-align:center;padding:1px 3px;user-select:none;vertical-align:top}
-.dtbl .tx{padding:1px 10px;white-space:pre;vertical-align:top}
+.dtbl .ln{width:46px;text-align:right;padding:1px 8px;color:var(--muted);user-select:none;border-right:1px solid var(--border);vertical-align:top;white-space:nowrap}
+.dtbl .mk{width:16px;text-align:center;padding:1px 3px;user-select:none;vertical-align:top;white-space:nowrap}
+.dtbl .tx{padding:1px 10px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;vertical-align:top}
 .dtbl tr.add{background:var(--add)}.dtbl tr.del{background:var(--del)}
 .dtbl tr.add .mk{color:#3fb950}.dtbl tr.del .mk{color:#f85149}
 .dtbl tr.add .tx,.dtbl tr.del .tx{outline:none;caret-color:var(--fg)}
@@ -372,7 +372,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .dtbl.split col.c-mk{width:16px}
 .dtbl.split col.c-gut{width:1px}
 .dtbl.split td.gut{padding:0;background:var(--border);border:none}
-.dtbl.split td.tx{width:auto;overflow:hidden;text-overflow:ellipsis}
+.dtbl.split td.tx{width:auto;overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap}
 .dtbl.split td.half-empty{background:repeating-linear-gradient(45deg,transparent,transparent 6px,rgba(110,118,129,.05) 6px,rgba(110,118,129,.05) 12px)}
 .dtbl.split td.del{background:var(--del)}
 .dtbl.split td.add{background:var(--add)}

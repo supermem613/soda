@@ -117,6 +117,17 @@ describe("vdiff / sidebar header", () => {
     assert.match(html, /\.review-stream-file-section-heading\{[^}]*flex-direction:row|\.review-stream-file-section-title-line\{[^}]*display:flex/, "header layout is single-row");
   });
 
+  it("soft-wraps long diff text instead of clipping at the card edge", () => {
+    const html = renderVdiffHtml(fileBundle());
+    // Unified (and split body) cells must wrap long preformatted text so the
+    // file card never hard-clips mid-token at the pane edge.
+    assert.match(html, /\.dtbl\{[^}]*table-layout:fixed/, "diff tables stay within the card width");
+    assert.match(html, /\.dtbl \.tx\{[^}]*white-space:pre-wrap/, "diff text soft-wraps while keeping spaces");
+    assert.match(html, /\.dtbl \.tx\{[^}]*overflow-wrap:anywhere|\.dtbl \.tx\{[^}]*word-break:break-word/, "long unbreakable tokens wrap inside the cell");
+    assert.doesNotMatch(html, /\.dtbl \.tx\{[^}]*white-space:pre[;}]/, "no non-wrapping pre mode on body cells");
+    assert.doesNotMatch(html, /\.dtbl\.split td\.tx\{[^}]*text-overflow:ellipsis/, "split mode does not hide overflow behind ellipsis");
+  });
+
   it("hides synthetic stream CL badges and groups real CLs into named boxes", () => {
     const streamHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "extract-file-index", previewKind: "stream", previewStream: "extract-file-index" },
