@@ -14,6 +14,7 @@ The renderer-neutral seam has these modules:
 - `src/review/providers.ts` contains `createVdiffProviders`, the provider
   contract.
 - `src/review/fileIndex.ts` contains the dual-consumer file identity/index
+- `src/review/fileNav.ts` contains shared file search, completeness labels, and selection stepping
   (stable ids, path+cl ordering, stats, completeness counts) used by both
   `sd tdiff` and `sd vdiff`.
 - `src/review/controller.ts` owns selection, refresh generation, and prefetch

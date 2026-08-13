@@ -1,4 +1,5 @@
 import { createReviewFileIdentifier, getReviewFiles } from "../review/fileIndex.js";
+import { formatReviewFileCompleteness } from "../review/fileNav.js";
 import type { NormalizedVdiffRecord, VdiffFileRecord } from "../review/records.js";
 
 export type FrameStyle =
@@ -193,7 +194,7 @@ function headerRow(
   const head = meta && "head" in meta ? sanitizeTerminalText(meta.head) : "";
   const title = " SODA REVIEW ";
   const source = head ? `HEAD ${head.slice(0, 12)}` : "WORKTREE";
-  const position = fileCount ? `FILE ${selectedIndex + 1}/${fileCount}` : "NO FILES";
+  const position = formatReviewFileCompleteness(selectedIndex + 1, fileCount, "short");
   const text = `${title}  ${source}  ${position}`;
   return [{ text: fit(text, width), style: "header" }];
 }

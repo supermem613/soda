@@ -190,6 +190,11 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 .cl-file:hover,.cl-file.active,.cl-file.selected{background:var(--sel)}
 .cl-file.active{color:var(--accent)}
 .cl-file.selected:not(.active){box-shadow:inset 2px 0 0 var(--muted)}
+.cl-file.file-filter-hidden{display:none}
+#file-search-wrap{padding:8px 12px 6px;border-bottom:1px solid var(--border);flex-shrink:0;display:flex;flex-direction:column;gap:6px}
+#file-search{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);padding:6px 8px;font:12px/1.3 ui-sans-serif,system-ui,sans-serif}
+#file-search:focus{outline:1px solid var(--accent);outline-offset:0}
+#ws-completeness{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
 .file-action{display:inline-flex;align-items:center;justify-content:center;height:16px;border-radius:4px;font-size:9px;font-weight:700;letter-spacing:.04em;color:var(--bg)}
 .file-row-meta{display:flex;flex-direction:column;min-width:0;gap:1px}
 .file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
@@ -342,6 +347,10 @@ ${historyColumnMarkup}${filesColOpen}<nav id="sidebar" data-review-stream-left-p
   <div id="ws-source" class="ws-source" data-ws-source${sourceMarkup ? "" : " hidden"}>${sourceMarkup}</div>
     <div id="ws-mode" class="ws-mode" data-ws-mode hidden></div>
   </div>
+  <div id="file-search-wrap" data-file-search-wrap>
+    <input id="file-search" data-file-search type="search" placeholder="Search files" autocomplete="off" spellcheck="false" aria-label="Search files" />
+    <div id="ws-completeness" data-review-completeness></div>
+  </div>
   <div id="cl-list">
     <div id="cl-section-title" class="cl-section-head">Changelists</div>
     ${sidebarMarkup}
@@ -389,6 +398,7 @@ var reviewScrollSyncPending=false;
 var editLocks={};
 var expandedContextGroups={};
 var selectedFileKeys={};
+var fileFilterQuery="";
 var dataSignature='';
 var refreshInFlight=false;
 var loadingIndicatorDepth=0;
@@ -702,6 +712,8 @@ function renderSidebar(){
     clFilesEl.appendChild(g);
   });
   renderConflictSection();
+  applyFileFilter();
+  updateReviewCompleteness();
 }
 
 function renderReviewStream(){
@@ -973,6 +985,87 @@ function syncFileSelectionClasses(){
   }
 }
 
+function normalizeFileQuery(query){
+  return String(query||"").trim().toLowerCase();
+}
+
+function fileMatchesQuery(file,query){
+  var needle=normalizeFileQuery(query);
+  if(!needle)return true;
+  var haystacks=[
+    String(file&&file.path||""),
+    reviewStreamFileName(file&&file.path||""),
+    reviewStreamFilePathContext(file&&file.path||""),
+    String(file&&file.cl||"default"),
+    String(file&&file.action||""),
+    fileKey(file||{})
+  ];
+  for(var i=0;i<haystacks.length;i++){
+    if(haystacks[i].toLowerCase().indexOf(needle)>=0)return true;
+  }
+  return false;
+}
+
+function formatReviewCompleteness(position,total){
+  var safeTotal=Math.max(0,Math.floor(total||0));
+  if(safeTotal<=0)return "0 of 0 changed files";
+  var safePosition=Math.min(safeTotal,Math.max(1,Math.floor(position||1)));
+  return safePosition+" of "+safeTotal+" changed files";
+}
+
+function formatUnmodifiedGapLabel(count){
+  var safe=Math.max(0,Math.floor(count||0));
+  return safe+" unmodified line"+(safe===1?"":"s");
+}
+
+function stepFileSelection(index,total,delta){
+  var safeTotal=Math.max(0,Math.floor(total||0));
+  if(safeTotal<=0)return 0;
+  var start=Math.floor(index||0);
+  var step=Math.floor(delta||0);
+  return ((start+step)%safeTotal+safeTotal)%safeTotal;
+}
+
+function visibleFilesForNav(){
+  if(!normalizeFileQuery(fileFilterQuery))return files.slice();
+  return files.filter(function(f){return fileMatchesQuery(f,fileFilterQuery);});
+}
+
+function applyFileFilter(){
+  var nodes=clFilesEl?clFilesEl.querySelectorAll(".cl-file"):[];
+  for(var i=0;i<nodes.length;i++){
+    var f=fileFromElement(nodes[i]);
+    if(f&&fileMatchesQuery(f,fileFilterQuery))nodes[i].classList.remove("file-filter-hidden");
+    else nodes[i].classList.add("file-filter-hidden");
+  }
+  var groups=clFilesEl?clFilesEl.children:[];
+  for(var g=0;g<groups.length;g++){
+    var group=groups[g];
+    var any=group.querySelector&&group.querySelector(".cl-file:not(.file-filter-hidden)");
+    group.style.display=any?"":"none";
+  }
+}
+
+function updateReviewCompleteness(){
+  var el=document.getElementById("ws-completeness");
+  if(!el)return;
+  var visible=visibleFilesForNav();
+  var pos=0;
+  if(activeFile){
+    var key=fileKey(activeFile);
+    for(var i=0;i<visible.length;i++){
+      if(fileKey(visible[i])===key){pos=i+1;break;}
+    }
+  }
+  if(!pos&&visible.length)pos=1;
+  var total=files.length;
+  var label=formatReviewCompleteness(pos,total);
+  if(normalizeFileQuery(fileFilterQuery)&&visible.length!==total){
+    label=label+" · showing "+visible.length;
+  }
+  el.textContent=label;
+}
+
 function selectedFiles(){
   return files.filter(function(f){return selectedFileKeys[fileKey(f)];});
 }
@@ -1046,6 +1139,7 @@ function showFile(f,link){
   renderReviewStream();
   var section=document.getElementById('review-stream-'+encodeURIComponent(String(f.cl||'default'))+'-'+encodeURIComponent(String(f.path||'')));
   if(section)scrollReviewStreamTo(section,'start');
+  updateReviewCompleteness();
 }
 
 function reviewNavButton(attr,label,text,handler){
@@ -1089,19 +1183,21 @@ function fileContextButton(key,mode,label,active){
 }
 
 function navigateReviewStreamFile(delta){
-  if(!files.length)return;
+  var navFiles=visibleFilesForNav();
+  if(!navFiles.length)return;
   var idx=-1;
   if(activeFile){
     var activeKey=fileKey(activeFile);
-    for(var i=0;i<files.length;i++){
-      if(fileKey(files[i])===activeKey){idx=i;break;}
+    for(var i=0;i<navFiles.length;i++){
+      if(fileKey(navFiles[i])===activeKey){idx=i;break;}
     }
   }
-  var nextIndex=idx<0?(delta>0?0:files.length-1):(idx+delta+files.length)%files.length;
-  var nextFile=files[nextIndex];
+  var nextIndex=idx<0?(delta>0?0:navFiles.length-1):stepFileSelection(idx,navFiles.length,delta);
+  var nextFile=navFiles[nextIndex];
   var link=findFileLink(nextFile);
   selectOnlyFile(nextFile,link);
   jumpToReviewStreamFile(nextFile,link);
+  updateReviewCompleteness();
 }
 
 function navigateReviewStreamHunk(delta){
@@ -1825,7 +1921,7 @@ function buildElideRow(group,rows){
   var last=rows.length>1&&rows[rows.length-1].line?String(rows[rows.length-1].line):first;
   var ln=document.createElement('td');ln.className='ln';ln.textContent=first===last?first:first+'-'+last;
   var mk=document.createElement('td');mk.className='mk';mk.textContent='...';
-  var tx=document.createElement('td');tx.className='tx';tx.textContent='Show '+rows.length+' unchanged line'+(rows.length!==1?'s':'');
+  var tx=document.createElement('td');tx.className='tx';tx.textContent=formatUnmodifiedGapLabel(rows.length);
   tr.appendChild(ln);tr.appendChild(mk);tr.appendChild(tx);
   tr.addEventListener('click',function(){
     expandedContextGroups[group]=true;
@@ -2468,7 +2564,43 @@ function appendMenuItems(parent,items){
   }
 }
 document.addEventListener('click',function(){ctx.style.display='none';});
-document.addEventListener('keydown',function(e){if(e.key==='Escape')ctx.style.display='none';});
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'){
+    ctx.style.display='none';
+    var searchEl=document.getElementById('file-search');
+    if(searchEl&&document.activeElement===searchEl&&fileFilterQuery){
+      fileFilterQuery='';
+      searchEl.value='';
+      applyFileFilter();
+      updateReviewCompleteness();
+      e.preventDefault();
+    }
+    return;
+  }
+  var tag=e.target&&e.target.tagName?String(e.target.tagName).toLowerCase():'';
+  if(tag==='input'||tag==='textarea'||(e.target&&e.target.isContentEditable)){
+    if(e.key==='/'&&tag!=='input'&&tag!=='textarea'){/* keep */}
+    else return;
+  }
+  if(e.key==='/'&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
+    var focusSearch=document.getElementById('file-search');
+    if(focusSearch){focusSearch.focus();focusSearch.select();e.preventDefault();}
+    return;
+  }
+  if(e.key==='j'||e.key==='J'){navigateReviewStreamFile(1);e.preventDefault();return;}
+  if(e.key==='k'||e.key==='K'){navigateReviewStreamFile(-1);e.preventDefault();return;}
+  if(e.key==='n'||e.key==='ArrowDown'&&e.altKey){navigateReviewStreamHunk(1);e.preventDefault();return;}
+  if(e.key==='p'||e.key==='ArrowUp'&&e.altKey){navigateReviewStreamHunk(-1);e.preventDefault();return;}
+});
+(function bindFileSearch(){
+  var searchEl=document.getElementById('file-search');
+  if(!searchEl)return;
+  searchEl.addEventListener('input',function(){
+    fileFilterQuery=String(searchEl.value||'');
+    applyFileFilter();
+    updateReviewCompleteness();
+  });
+})();
 
 function copy(t){if(navigator.clipboard)navigator.clipboard.writeText(t).catch(function(){});}
 function copyGenerated(t){if(!t)return;copy(t);toast('Copied');}
