@@ -5,15 +5,22 @@ import { strict as assert } from "node:assert";
 
 import { RealSdRepo } from "../../support/realSdRepo.js";
 import { commitRootWorktreeFileOntoHeadViaFs } from "../git/plain-seed.js";
+import { setMaxGitBuffer } from "../../../src/platform/proc.js";
 
-const OVER_SYNC_BUFFER_BYTES = 257 * 1024 * 1024;
+// The cap is lowered for the assertion rather than met with a 257MB blob. What
+// the contract pins is the branch taken when content exceeds the CONFIGURED
+// buffer, so a 2MiB blob against a 1MiB cap exercises the same over-buffer
+// restore path without 257MB allocate/hash/zlib/read-back on every run.
+const SYNC_BUFFER_LIMIT_BYTES = 1024 * 1024;
+const OVER_SYNC_BUFFER_BYTES = 2 * 1024 * 1024;
 const LEAD_SENTINEL = 0x41;
 const TAIL_SENTINEL = 0x5a;
 
 describe("sd revert large blob contract", () => {
   it("restores a committed file larger than the sync git buffer cap", async () => {
-    // Plain seed supplies a committed tip; the large blob is the only SETUP commit.
+    // Plain seed supplies a committed tip; the oversize blob is the only SETUP commit.
     const r = new RealSdRepo({ seed: "plain" });
+    setMaxGitBuffer(SYNC_BUFFER_LIMIT_BYTES);
     try {
       const buf = Buffer.alloc(OVER_SYNC_BUFFER_BYTES, 0x61);
       buf[0] = LEAD_SENTINEL;
@@ -52,6 +59,7 @@ describe("sd revert large blob contract", () => {
         }
       }
     } finally {
+      setMaxGitBuffer();
       r.destroy();
     }
   });
