@@ -35,6 +35,12 @@ import {
 import { applyVdiffSourceMeta, createVdiffProviderOperations, resultSetToRecords, startPerfMilestone } from "../vdiff/providerOperations.js";
 import { createVdiffProviders, type VdiffProviders } from "../review/providers.js";
 import { ReviewController } from "../review/controller.js";
+import {
+  tryBindReviewSession,
+  tryDisposeBoundReviewSession,
+  tryRefreshReviewSessionStructure,
+  type BoundReviewSession,
+} from "../review/sessionLifecycle.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
@@ -532,19 +538,43 @@ async function serveProgressive(
   };
 
   const finishServer = startPerfMilestone(perf, "server", { mode: "progressive" });
+  let boundSession: BoundReviewSession | null = null;
+  const disposeBound = (): void => {
+    tryDisposeBoundReviewSession(boundSession);
+    boundSession = null;
+  };
   const server = await startVdiffServer(seededGetBundle, handleAction, {
-    onIdleClose: () => process.exit(0),
+    onIdleClose: () => {
+      disposeBound();
+      process.exit(0);
+    },
     shellFirst: true,
     getFile,
     getBlame,
     perf,
     ...extra,
   });
-  installShutdown(server);
+  installShutdown(server, disposeBound);
 
   const sessionId = `vdiff-worker-${process.pid}`;
   const diagnostics = createWorkerDiagnosticPaths(sessionId, diagnosticsDir);
   try {
+    const startedAt = new Date().toISOString();
+    boundSession = tryBindReviewSession({
+      sessionId,
+      surface: "vdiff",
+      cwd: diagnosticsDir,
+      runtime: {
+        kind: "vdiff-worker",
+        pid: process.pid,
+        url: server.url,
+        startedAt,
+        heartbeatAt: startedAt,
+      },
+    });
+    void computeFirst().then((records) => {
+      tryRefreshReviewSessionStructure(boundSession, records);
+    });
     const readiness: VdiffWorkerReadiness | undefined = readyChannel
       ? {
         ok: true,
@@ -555,9 +585,12 @@ async function serveProgressive(
         mode: "worker",
         window: noWindow ? "skipped" : "launching",
         logPath: diagnostics.logPath,
+        // Diagnostic readiness file stays a loose JSON path. The unified agent
+        // session lives under .sd/review/sessions and is listed by sd review.
         sessionPath: diagnostics.sessionPath,
-        startedAt: new Date().toISOString(),
-        readyAt: new Date().toISOString(),
+        startedAt,
+        readyAt: startedAt,
+        cwd: diagnosticsDir,
       }
       : undefined;
     if (readiness) {
@@ -578,13 +611,27 @@ async function serveProgressive(
       try {
         const windowLaunch = await launchVdiffWindow(server.url);
         await computeFirst();
-        const rs = windowResult(server.url, windowLaunch);
+        const rs = windowResult(server.url, windowLaunch, undefined, {
+          ok: true,
+          sessionId,
+          workerPid: process.pid,
+          url: server.url,
+          mode: "launch",
+          window: windowLaunch.ok ? "launched" : "unavailable",
+          logPath: diagnostics.logPath,
+          sessionPath: diagnostics.sessionPath,
+          startedAt,
+          readyAt: new Date().toISOString(),
+          launcher: windowLaunch.launcher,
+          browserPid: windowLaunch.pid,
+          cwd: diagnosticsDir,
+        }, boundSession?.sessionDir);
         return rs;
       } finally {
         finishWindow?.();
       }
     }
-    const rs = windowResult(server.url, { ok: false }, undefined, readiness);
+    const rs = windowResult(server.url, { ok: false }, undefined, readiness, boundSession?.sessionDir);
     return rs;
   } finally {
     finishServer?.();
@@ -634,13 +681,23 @@ async function serveLegacy(
 // Lifetime is gated on the page heartbeat (server self-close) and Ctrl+C, never
 // on the spawned browser child: a shared persistent profile can hand the URL to
 // a running browser and let our child exit at once.
-function installShutdown(server: { close: () => Promise<void> }): void {
+function installShutdown(
+  server: { close: () => Promise<void> },
+  onShutdown?: () => void,
+): void {
   process.once("SIGINT", () => {
+    onShutdown?.();
     void server.close().finally(() => process.exit(0));
   });
 }
 
-function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount?: number | null, readiness?: VdiffWorkerReadiness | null): ResultSet {
+function windowResult(
+  url: string,
+  windowLaunch: VdiffWindowLaunch,
+  recordCount?: number | null,
+  readiness?: VdiffWorkerReadiness | null,
+  reviewSessionDir?: string | null,
+): ResultSet {
   const rs = new ResultSet("vdiff");
   const resolvedWindow = readiness?.window ?? (windowLaunch.ok ? "launched" : "unavailable");
   const resolvedLauncher = readiness?.launcher ?? windowLaunch.launcher;
@@ -656,6 +713,7 @@ function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount?
       ...(typeof readiness?.workerPid === "number" ? [{ tag: "workerPid", value: readiness.workerPid }] : []),
       ...(readiness?.logPath ? [{ tag: "logPath", value: readiness.logPath }] : []),
       ...(readiness?.sessionPath ? [{ tag: "sessionPath", value: readiness.sessionPath }] : []),
+      ...(reviewSessionDir ? [{ tag: "reviewSessionDir", value: reviewSessionDir }] : []),
     ],
     windowMessage(url, windowLaunch, readiness),
   );

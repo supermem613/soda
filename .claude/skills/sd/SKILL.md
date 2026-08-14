@@ -57,6 +57,36 @@ equivalent; skills keep it as git in both modes.
 through it. Run it with `node --test scripts/vcs-mode.test.mjs` from this skill
 directory.
 
+## Review control plane (`sd review`)
+
+Human review UIs stay on their launchers:
+
+- `sd vdiff` opens the browser review surface (detached worker + loopback HTTP).
+- `sd tdiff` opens the terminal review surface.
+
+Agents must not launch those UIs just to inspect a review. Use the agent control
+plane instead:
+
+```
+sd review list
+sd review show <sessionId>
+sd review show <sessionId> -f <path-or-id>
+```
+
+Sessions live under `.sd/review/sessions/<id>/` (manifest, journal, structure,
+runtime). Structure is the default projection; full patch bodies are not loaded
+by default (`-p` is reserved and currently reports not available). Output is the
+normal soda JSON envelope with `command: "review"`.
+
+Lifecycle:
+
+1. A live `vdiff`/`tdiff` runtime registers the session when a soda workspace exists.
+2. Clean exit disposes the session (delete when no open tasks; suspend when open tasks remain).
+3. Crashes leave residue for doctor: `sd doctor` reports `review-sessions`; `sd doctor fix` reclaims dead or malformed sessions and never kills a live pid or deletes an open-task journal.
+
+Later claim/inbox verbs will build on the same session artifact. Do not invent a
+second session store under loose `.sd-vdiff-*` diagnostic files.
+
 ## Diagnostic bundle workflow
 
 When an `sd` command fails or behaves unexpectedly, run `sd report create`, read the returned zip path, then run `sd report inspect <zip>` and use that JSON summary before root-causing or escalating.

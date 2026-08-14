@@ -246,13 +246,167 @@ export function listReviewSessions(input: ListReviewSessionsInput): ReviewSessio
     if (!entry.isDirectory()) {
       continue;
     }
-    const snap = readReviewSession(input.workspaceDir, entry.name, isAlive);
-    if (snap) {
-      out.push(snap);
+    try {
+      const snap = readReviewSession(input.workspaceDir, entry.name, isAlive);
+      if (snap) {
+        out.push(snap);
+      }
+    } catch {
+      // Malformed session dirs are doctor reclaim territory, not list failures.
     }
   }
   out.sort((a, b) => a.sessionId.localeCompare(b.sessionId));
   return out;
+}
+
+export type ReviewSessionReclaimAction =
+  | "keep-live"
+  | "keep-suspended"
+  | "dispose-dead"
+  | "remove-malformed";
+
+export interface ReviewSessionReclaimItem {
+  sessionId: string;
+  path: string;
+  action: ReviewSessionReclaimAction;
+  detail: string;
+  openTaskCount?: number;
+  alive?: boolean;
+}
+
+export interface ReviewSessionReclaimScan {
+  items: ReviewSessionReclaimItem[];
+  liveCount: number;
+  suspendedCount: number;
+  deadCount: number;
+  malformedCount: number;
+}
+
+export interface ReviewSessionReclaimResult extends ReviewSessionReclaimScan {
+  removed: string[];
+  suspendedIds: string[];
+  failed: string[];
+}
+
+/**
+ * Classify unified review sessions for doctor. Never treats a live pid as reclaimable.
+ */
+export function scanReviewSessionsForReclaim(input: {
+  workspaceDir: string;
+  isProcessAlive?: (pid: number) => boolean;
+}): ReviewSessionReclaimScan {
+  const root = reviewSessionsRoot(input.workspaceDir);
+  const items: ReviewSessionReclaimItem[] = [];
+  if (!fs.existsSync(root)) {
+    return { items, liveCount: 0, suspendedCount: 0, deadCount: 0, malformedCount: 0 };
+  }
+  const isAlive = input.isProcessAlive ?? defaultIsProcessAlive;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    const dir = path.join(root, entry.name);
+    try {
+      const snap = readReviewSession(input.workspaceDir, entry.name, isAlive);
+      if (!snap) {
+        items.push({
+          sessionId: entry.name,
+          path: dir,
+          action: "remove-malformed",
+          detail: "session directory is missing a readable manifest",
+        });
+        continue;
+      }
+      if (snap.alive) {
+        items.push({
+          sessionId: snap.sessionId,
+          path: dir,
+          action: "keep-live",
+          detail: `runtime pid ${snap.runtime?.pid ?? "?"} is alive`,
+          openTaskCount: snap.manifest.openTaskCount,
+          alive: true,
+        });
+        continue;
+      }
+      if (snap.manifest.openTaskCount > 0 && !snap.runtime) {
+        items.push({
+          sessionId: snap.sessionId,
+          path: dir,
+          action: "keep-suspended",
+          detail: `suspended with ${snap.manifest.openTaskCount} open task(s)`,
+          openTaskCount: snap.manifest.openTaskCount,
+          alive: false,
+        });
+        continue;
+      }
+      items.push({
+        sessionId: snap.sessionId,
+        path: dir,
+        action: "dispose-dead",
+        detail: snap.runtime
+          ? `runtime pid ${snap.runtime.pid} is dead`
+          : "no live runtime and no open tasks to preserve",
+        openTaskCount: snap.manifest.openTaskCount,
+        alive: false,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      items.push({
+        sessionId: entry.name,
+        path: dir,
+        action: "remove-malformed",
+        detail: message,
+      });
+    }
+  }
+  items.sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+  return {
+    items,
+    liveCount: items.filter((item) => item.action === "keep-live").length,
+    suspendedCount: items.filter((item) => item.action === "keep-suspended").length,
+    deadCount: items.filter((item) => item.action === "dispose-dead").length,
+    malformedCount: items.filter((item) => item.action === "remove-malformed").length,
+  };
+}
+
+export function reclaimReviewSessions(input: {
+  workspaceDir: string;
+  fix: boolean;
+  isProcessAlive?: (pid: number) => boolean;
+  now?: () => Date;
+}): ReviewSessionReclaimResult {
+  const scan = scanReviewSessionsForReclaim(input);
+  const removed: string[] = [];
+  const suspendedIds: string[] = [];
+  const failed: string[] = [];
+  if (!input.fix) {
+    return { ...scan, removed, suspendedIds, failed };
+  }
+  for (const item of scan.items) {
+    if (item.action === "keep-live" || item.action === "keep-suspended") {
+      continue;
+    }
+    try {
+      if (item.action === "remove-malformed") {
+        fs.rmSync(item.path, { recursive: true, force: true });
+        removed.push(item.sessionId);
+        continue;
+      }
+      const outcome = disposeReviewSession({
+        workspaceDir: input.workspaceDir,
+        sessionId: item.sessionId,
+        now: input.now,
+      });
+      if (outcome.outcome === "deleted" || outcome.outcome === "missing") {
+        removed.push(item.sessionId);
+      } else if (outcome.outcome === "suspended") {
+        suspendedIds.push(item.sessionId);
+      }
+    } catch {
+      failed.push(item.sessionId);
+    }
+  }
+  return { ...scan, removed, suspendedIds, failed };
 }
 
 export function disposeReviewSession(input: DisposeReviewSessionInput): DisposeReviewSessionOutcome {

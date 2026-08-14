@@ -10,8 +10,10 @@ import {
   disposeReviewSession,
   listReviewSessions,
   readReviewSession,
+  reclaimReviewSessions,
   reviewSessionDir,
   reviewSessionsRoot,
+  scanReviewSessionsForReclaim,
   updateReviewSessionRuntime,
   type ReviewSessionManifest,
 } from "../../src/review/sessionStore.js";
@@ -224,6 +226,79 @@ test("readReviewSession returns null for unknown id and rejects wrong schema lou
       () => readReviewSession(workspaceDir, "bad-schema"),
       /schemaVersion/,
     );
+  } finally {
+    removeTempDir(repoRoot);
+  }
+});
+
+test("doctor reclaim deletes dead sessions, keeps live and suspended open-task journals", () => {
+  const repoRoot = makeWorkspace();
+  const workspaceDir = path.join(repoRoot, ".sd");
+  try {
+    createReviewSession({
+      workspaceDir,
+      repoRoot,
+      sessionId: "live-keep",
+      surface: "vdiff",
+      cwd: repoRoot,
+    });
+    updateReviewSessionRuntime({
+      workspaceDir,
+      sessionId: "live-keep",
+      runtime: {
+        kind: "vdiff-worker",
+        pid: process.pid,
+        startedAt: "2026-08-14T03:00:00.000Z",
+        heartbeatAt: "2026-08-14T03:00:00.000Z",
+      },
+    });
+
+    createReviewSession({
+      workspaceDir,
+      repoRoot,
+      sessionId: "dead-delete",
+      surface: "vdiff",
+      cwd: repoRoot,
+    });
+    updateReviewSessionRuntime({
+      workspaceDir,
+      sessionId: "dead-delete",
+      runtime: {
+        kind: "vdiff-worker",
+        pid: 999_901,
+        startedAt: "2026-08-14T03:00:00.000Z",
+        heartbeatAt: "2026-08-14T03:00:00.000Z",
+      },
+    });
+
+    createReviewSession({
+      workspaceDir,
+      repoRoot,
+      sessionId: "open-tasks",
+      surface: "tdiff",
+      cwd: repoRoot,
+      openTaskCount: 1,
+    });
+    disposeReviewSession({ workspaceDir, sessionId: "open-tasks" });
+
+    const badDir = reviewSessionDir(workspaceDir, "broken");
+    fs.mkdirSync(badDir, { recursive: true });
+    fs.writeFileSync(path.join(badDir, "manifest.json"), "{not-json\n", "utf8");
+
+    const isProcessAlive = (pid: number): boolean => pid === process.pid;
+    const scan = scanReviewSessionsForReclaim({ workspaceDir, isProcessAlive });
+    assert.equal(scan.liveCount, 1);
+    assert.equal(scan.suspendedCount, 1);
+    assert.equal(scan.deadCount, 1);
+    assert.equal(scan.malformedCount, 1);
+
+    const fixed = reclaimReviewSessions({ workspaceDir, fix: true, isProcessAlive });
+    assert.ok(fixed.removed.includes("dead-delete"));
+    assert.ok(fixed.removed.includes("broken"));
+    assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "live-keep")), true);
+    assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "open-tasks")), true);
+    assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "dead-delete")), false);
+    assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "broken")), false);
   } finally {
     removeTempDir(repoRoot);
   }

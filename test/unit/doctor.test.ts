@@ -120,6 +120,81 @@ describe("doctor", () => {
     }
   });
 
+  it("review-sessions doctor fix reclaims dead sessions and keeps live ones", async () => {
+    const { runChecks } = await import("../../src/commands/doctor.js");
+    const {
+      createReviewSession,
+      updateReviewSessionRuntime,
+      reviewSessionDir,
+    } = await import("../../src/review/sessionStore.js");
+    const { dir, repo, home } = createDoctorFixture();
+    try {
+      const workspaceDir = path.join(repo, ".sd");
+      fs.mkdirSync(workspaceDir, { recursive: true });
+      fs.writeFileSync(path.join(workspaceDir, "repo-id"), "00000000-0000-4000-8000-000000000099\n", "utf8");
+      fs.writeFileSync(path.join(workspaceDir, "meta.json"), `${JSON.stringify({ version: 1 })}\n`, "utf8");
+
+      createReviewSession({
+        workspaceDir,
+        repoRoot: repo,
+        sessionId: "dead-sess",
+        surface: "vdiff",
+        cwd: repo,
+      });
+      updateReviewSessionRuntime({
+        workspaceDir,
+        sessionId: "dead-sess",
+        runtime: {
+          kind: "vdiff-worker",
+          pid: 999_777,
+          startedAt: "2026-08-14T04:00:00.000Z",
+          heartbeatAt: "2026-08-14T04:00:00.000Z",
+        },
+      });
+      createReviewSession({
+        workspaceDir,
+        repoRoot: repo,
+        sessionId: "live-sess",
+        surface: "tdiff",
+        cwd: repo,
+      });
+      updateReviewSessionRuntime({
+        workspaceDir,
+        sessionId: "live-sess",
+        runtime: {
+          kind: "tdiff-process",
+          pid: process.pid,
+          startedAt: "2026-08-14T04:00:00.000Z",
+          heartbeatAt: "2026-08-14T04:00:00.000Z",
+        },
+      });
+
+      const host = {
+        out: () => {},
+        err: () => {},
+        setExitCode: () => {},
+        exit: (code: number) => {
+          throw new Error(`unexpected exit ${code}`);
+        },
+        exitCode: () => 0,
+        homeDir: () => home,
+      };
+      const before = await runChecks({ workingDir: repo, host }, false, undefined, ["review-sessions"]);
+      const bad = before.find((c) => c.name === "review-sessions");
+      assert.ok(bad);
+      assert.equal(bad!.ok, false);
+
+      const after = await runChecks({ workingDir: repo, host }, true, undefined, ["review-sessions"]);
+      const fixed = after.find((c) => c.name === "review-sessions");
+      assert.ok(fixed);
+      assert.equal(fixed!.ok, true);
+      assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "dead-sess")), false);
+      assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "live-sess")), true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("emits one actionable JSON record per .sd structure issue", async () => {
     const { dir, repo, home } = createDoctorFixture();
     await withDoctorRunner(async () => {

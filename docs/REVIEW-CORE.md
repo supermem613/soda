@@ -26,8 +26,10 @@ The renderer-neutral seam has these modules:
 - `src/review/controller.ts` owns selection, refresh generation, and prefetch
   for both renderers.
 - `src/review/sessionStore.ts` owns the unified durable review-session artifact
-  under `.sd/review/sessions/<id>/` (manifest, journal, runtime, logs) shared by
-  `sd vdiff`, `sd tdiff`, and the agent-facing `sd review` control plane.
+  under `.sd/review/sessions/<id>/` (manifest, journal, runtime, logs, structure)
+  shared by `sd vdiff`, `sd tdiff`, and the agent-facing `sd review` control
+  plane. Launchers bind through `src/review/sessionLifecycle.ts`. Doctor reclaim
+  is the `review-sessions` check (`sd doctor` / `sd doctor fix`).
 
 `src/vdiff/providerOperations.ts` is the single repository-bound adapter that
 constructs the provider operations bag. It is not part of the renderer-neutral

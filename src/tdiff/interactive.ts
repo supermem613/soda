@@ -5,6 +5,12 @@ import {
 } from "../review/liveSession.js";
 import { ReviewController } from "../review/controller.js";
 import {
+  tryBindReviewSession,
+  tryDisposeBoundReviewSession,
+  tryRefreshReviewSessionStructure,
+  type BoundReviewSession,
+} from "../review/sessionLifecycle.js";
+import {
   buildTdiffAction,
   tdiffActionRequiresConfirmation,
   type TdiffActionInput,
@@ -24,6 +30,9 @@ const TDIFF_LIVE_POLL_MS = 1000;
 
 export interface RunInteractiveTdiffOptions {
   watchRoots?: string[];
+  /** Repo root used to bind the unified review session when a soda workspace exists. */
+  repoRoot?: string;
+  cwd?: string;
 }
 
 export async function runInteractiveTdiff(
@@ -39,6 +48,21 @@ export async function runInteractiveTdiff(
   let pendingWatchReload = false;
   const liveSession = createReviewLiveSession();
   let fsWatch: ReviewFsWatchHandle | undefined;
+  let boundSession: BoundReviewSession | null = null;
+  const sessionId = `tdiff-${process.pid}`;
+  const startedAt = new Date().toISOString();
+  boundSession = tryBindReviewSession({
+    sessionId,
+    surface: "tdiff",
+    cwd: options?.cwd ?? process.cwd(),
+    repoRootHint: options?.repoRoot,
+    runtime: {
+      kind: "tdiff-process",
+      pid: process.pid,
+      startedAt,
+      heartbeatAt: startedAt,
+    },
+  });
 
   const draw = (): void => {
     const snapshot = controller.snapshot();
@@ -71,6 +95,7 @@ export async function runInteractiveTdiff(
       } else {
         liveSession.endRefreshOk();
         status = silent ? "live updated" : "reloaded";
+        tryRefreshReviewSessionStructure(boundSession, snapshot.records);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -100,6 +125,7 @@ export async function runInteractiveTdiff(
     try {
       await Promise.all([controller.refresh(), controller.loadSources()]);
       status = "ready";
+      tryRefreshReviewSessionStructure(boundSession, controller.snapshot().records);
       draw();
       while (true) {
         const command = await nextInteractiveCommand(driver, liveSession.snapshot().enabled);
@@ -233,6 +259,8 @@ export async function runInteractiveTdiff(
       unsubscribeLive();
       unsubscribe();
       fsWatch?.close();
+      tryDisposeBoundReviewSession(boundSession);
+      boundSession = null;
     }
   });
 }
