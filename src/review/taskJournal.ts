@@ -39,6 +39,38 @@ export interface ReviewTaskAnchor {
   hunkId?: string;
 }
 
+/**
+ * Normalize a human/agent note anchor.
+ * INVARIANT: line and hunkId require a file path so agents can locate the target.
+ */
+export function normalizeReviewTaskAnchor(input: {
+  file?: string;
+  line?: string | number;
+  hunkId?: string;
+}): ReviewTaskAnchor | undefined {
+  const file = input.file?.trim() || undefined;
+  const hunkId = input.hunkId?.trim() || undefined;
+  let line: number | undefined;
+  if (input.line !== undefined && input.line !== null && String(input.line).trim() !== "") {
+    const parsed = typeof input.line === "number" ? input.line : Number(String(input.line).trim());
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      throw new Error("review note line must be a positive integer");
+    }
+    line = parsed;
+  }
+  if ((line !== undefined || hunkId) && !file) {
+    throw new Error("review note -l/-k require -f <file>");
+  }
+  if (!file && line === undefined && !hunkId) {
+    return undefined;
+  }
+  return {
+    ...(file ? { file } : {}),
+    ...(line !== undefined ? { line } : {}),
+    ...(hunkId ? { hunkId } : {}),
+  };
+}
+
 export interface ReviewTaskEventBase {
   schemaVersion: typeof REVIEW_TASK_SCHEMA_VERSION;
   type: ReviewTaskEventType;

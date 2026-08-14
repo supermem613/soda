@@ -155,8 +155,9 @@ Commands:
     non-empty default CL, else the sole non-empty pending CL.
 
   - review [options] [op] [target]
-    List/show sessions and drain the pull-based task inbox (inbox|claim|release|reply|resolve)
-    under .sd/review/sessions. Structure-first by default; does not open vdiff or tdiff.
+    List/show sessions, post notes, and drain the pull-based task inbox
+    (inbox|note|claim|release|reply|resolve) under .sd/review/sessions. Structure-first by
+    default; does not open vdiff or tdiff.
 
   - tdiff [options] [target]
     Review captured, packed, or live diff sources in a synchronous terminal interface.

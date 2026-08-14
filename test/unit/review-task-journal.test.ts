@@ -9,6 +9,7 @@ import {
   ReviewTaskStateError,
   claimReviewTask,
   listReviewTasks,
+  normalizeReviewTaskAnchor,
   postReviewTask,
   releaseReviewTask,
   replyReviewTask,
@@ -33,6 +34,16 @@ function seedSession(workspaceDir: string, repoRoot: string, sessionId = "sess-1
     now: () => new Date("2026-08-14T10:00:00.000Z"),
   });
 }
+
+test("normalizeReviewTaskAnchor requires file for line/hunk", () => {
+  assert.deepEqual(normalizeReviewTaskAnchor({ file: "a.ts", line: 4 }), {
+    file: "a.ts",
+    line: 4,
+  });
+  assert.equal(normalizeReviewTaskAnchor({}), undefined);
+  assert.throws(() => normalizeReviewTaskAnchor({ line: 2 }), /require -f/);
+  assert.throws(() => normalizeReviewTaskAnchor({ file: "a.ts", line: 0 }), /positive integer/);
+});
 
 test("post/list/claim/reply/resolve folds journal and openTaskCount", () => {
   const { repoRoot, workspaceDir } = makeWorkspace();

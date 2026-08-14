@@ -15,6 +15,8 @@ import {
   ReviewTaskStateError,
   claimReviewTask,
   listReviewTasks,
+  normalizeReviewTaskAnchor,
+  postReviewTask,
   releaseReviewTask,
   replyReviewTask,
   resolveReviewTask,
@@ -29,10 +31,12 @@ export interface ReviewCommandOptions {
   message?: string;
   ifMatch?: string;
   actor?: string;
+  line?: string;
+  hunk?: string;
 }
 
 const READ_VERBS = new Set(["list", "show", "inbox"]);
-const WRITE_VERBS = new Set(["claim", "release", "reply", "resolve"]);
+const WRITE_VERBS = new Set(["note", "claim", "release", "reply", "resolve"]);
 
 /**
  * Agent control plane for live and suspended review sessions.
@@ -49,7 +53,7 @@ export function registerReview(globals: SdGlobalOpts) {
       if (!READ_VERBS.has(verb) && !WRITE_VERBS.has(verb)) {
         throw new SodaError({
           sdMessage: `soda: unknown 'sd review' subcommand '${verb}'.`,
-          hint: "Use: sd review list | show | inbox | claim | release | reply | resolve",
+          hint: "Use: sd review list | show | inbox | note | claim | release | reply | resolve",
         });
       }
 
@@ -110,6 +114,42 @@ export function registerReview(globals: SdGlobalOpts) {
           openTaskCount: session.manifest.openTaskCount,
           tasks,
         });
+      }
+
+      if (verb === "note") {
+        const sessionId = resolveSessionId(ctx.workspaceDir, options.session ?? target);
+        requireSession(ctx.workspaceDir, sessionId);
+        const body = options.message?.trim() || "";
+        if (!body) {
+          throw new SodaError({
+            sdMessage: "soda: review note requires -m <text>.",
+            hint: "Use: sd review note [session] -m <text> [-f <file>] [-l <line>] [-k <hunkId>]",
+          });
+        }
+        try {
+          const anchor = normalizeReviewTaskAnchor({
+            file: options.file,
+            line: options.line,
+            hunkId: options.hunk,
+          });
+          const task = postReviewTask({
+            workspaceDir: ctx.workspaceDir,
+            sessionId,
+            body,
+            actor: options.actor?.trim() || "human",
+            ...(anchor ? { anchor } : {}),
+          });
+          const session = requireSession(ctx.workspaceDir, sessionId);
+          return new StructuredResult("review", {
+            op: "note",
+            sessionId,
+            rev: session.manifest.rev,
+            openTaskCount: session.manifest.openTaskCount,
+            task: toTaskEntry(task),
+          });
+        } catch (error) {
+          throw mapTaskError(error);
+        }
       }
 
       const sessionId = resolveSessionId(ctx.workspaceDir, options.session);
@@ -229,6 +269,12 @@ function mapTaskError(error: unknown): SodaError | unknown {
     return new SodaError({
       sdMessage: `soda: ${error.message}`,
       hint: "Pass -m with the required text.",
+    });
+  }
+  if (error instanceof Error && /review note /.test(error.message)) {
+    return new SodaError({
+      sdMessage: `soda: ${error.message}`,
+      hint: "Use: sd review note [session] -m <text> [-f <file>] [-l <line>] [-k <hunkId>]",
     });
   }
   if (error instanceof Error && error.message.startsWith("review session not found:")) {

@@ -18,14 +18,16 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
 
   program
     .command("review [op] [target]")
-    .description("Agent review control plane (list|show|inbox|claim|release|reply|resolve). Does not launch interactive UI.")
-    .addOption(createRouteOption("-f <file>", "show: limit structure to one file path or id", "file"))
+    .description("Agent review control plane (list|show|inbox|note|claim|release|reply|resolve). Does not launch interactive UI.")
+    .addOption(createRouteOption("-f <file>", "show: limit structure; note: anchor file path", "file"))
     .addOption(createRouteOption("-p", "show: include patch bodies when available", "patch"))
     .addOption(createRouteOption("-s <id>", "session id when the target positional is a task id", "session"))
     .addOption(createRouteOption("-t <state>", "inbox: filter by waiting|claimed|replied|resolved", "state"))
-    .addOption(createRouteOption("-m <text>", "release/reply/resolve message or reason", "message"))
+    .addOption(createRouteOption("-m <text>", "note/release/reply/resolve message or reason", "message"))
     .addOption(createRouteOption("-r <rev>", "fail when session rev does not match", "ifMatch"))
-    .addOption(createRouteOption("-a <name>", "claim/reply actor label (default: agent)", "actor"))
+    .addOption(createRouteOption("-a <name>", "note/claim/reply actor label", "actor"))
+    .addOption(createRouteOption("-l <line>", "note: 1-based line anchor (requires -f)", "line"))
+    .addOption(createRouteOption("-k <hunkId>", "note: hunk id anchor (requires -f)", "hunk"))
     .action(lazyAction(async () => {
       const { registerReview } = await import("../commands/review.js");
       return registerReview(globals) as CommandAction;

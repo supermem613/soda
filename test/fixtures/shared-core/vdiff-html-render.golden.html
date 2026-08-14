@@ -351,6 +351,7 @@ var liveLayoutUrl=location.protocol.indexOf('http')===0?'/layout'+location.searc
 var sourceGen=0;
 var activeSourceId='';
 var liveActionUrl=location.protocol.indexOf('http')===0?'/action'+location.search:'';
+var liveNoteUrl=location.protocol.indexOf('http')===0?'/note'+location.search:'';
 var liveFileUrl=location.protocol.indexOf('http')===0?'/file'+location.search:'';
 var liveBlameUrl=location.protocol.indexOf('http')===0?'/blame'+location.search:'';
 var loadedFiles={};
@@ -2762,7 +2763,60 @@ document.addEventListener('keydown',function(e){
   if(e.key==='k'||e.key==='K'){navigateReviewStreamFile(-1);e.preventDefault();return;}
   if(e.key==='n'||e.key==='ArrowDown'&&e.altKey){navigateReviewStreamHunk(1);e.preventDefault();return;}
   if(e.key==='p'||e.key==='ArrowUp'&&e.altKey){navigateReviewStreamHunk(-1);e.preventDefault();return;}
+  // Shift+A posts a waiting agent task through /note (bound soda sessions only).
+  if((e.key==='A'||(e.key==='a'&&e.shiftKey))&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
+    promptReviewNote();
+    e.preventDefault();
+    return;
+  }
 });
+function currentReviewNoteAnchor(){
+  var file=activeFile&&activeFile.path?String(activeFile.path):'';
+  var line;
+  if(activeHunkEl){
+    var raw=activeHunkEl.getAttribute('data-line')
+      ||activeHunkEl.getAttribute('data-new-line')
+      ||activeHunkEl.getAttribute('data-ln-new')
+      ||'';
+    if(raw){
+      var parsed=Number(raw);
+      if(Number.isInteger(parsed)&&parsed>0)line=parsed;
+    }
+  }
+  return {file:file,line:line};
+}
+function promptReviewNote(){
+  if(!liveNoteUrl){
+    toast('Notes need a live vdiff session');
+    return;
+  }
+  var text=window.prompt('Agent note (creates waiting inbox task)');
+  if(text==null)return;
+  var body=String(text).trim();
+  if(!body){
+    toast('Note text required');
+    return;
+  }
+  var anchor=currentReviewNoteAnchor();
+  var payload={body:body,actor:'human'};
+  if(anchor.file)payload.file=anchor.file;
+  if(anchor.line)payload.line=anchor.line;
+  fetch(liveNoteUrl,{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(payload),
+    cache:'no-store'
+  }).then(function(res){return res.json().then(function(json){return {res:res,json:json};});})
+    .then(function(result){
+      if(!result.json||!result.json.ok){
+        toast((result.json&&result.json.error)?String(result.json.error):'Note failed');
+        return;
+      }
+      var taskId=result.json.data&&result.json.data.taskId?String(result.json.data.taskId):'task';
+      toast('Noted '+taskId);
+    })
+    .catch(function(){toast('Note failed');});
+}
 (function bindFileSearch(){
   var searchEl=document.getElementById('file-search');
   if(!searchEl)return;

@@ -39,6 +39,61 @@ describe("vdiff server lifecycle", () => {
     }
   });
 
+  it("posts /note through onNote when provided", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const server = await startVdiffServer(() => records, undefined, {
+      onNote: async (input) => {
+        seen.push(input as unknown as Record<string, unknown>);
+        return {
+          taskId: "t-note",
+          state: "waiting",
+          body: input.body,
+          anchor: input.file ? { file: input.file, line: input.line } : undefined,
+          openTaskCount: 1,
+          rev: 2,
+          sessionId: "sess-note",
+        };
+      },
+    });
+    try {
+      const url = new URL(server.url);
+      url.pathname = "/note";
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body: "fix me", file: "a.ts", line: 9 }),
+      });
+      assert.equal(res.status, 200);
+      const json = await res.json() as { ok: boolean; data: { taskId: string } };
+      assert.equal(json.ok, true);
+      assert.equal(json.data.taskId, "t-note");
+      assert.equal(seen[0]?.body, "fix me");
+      assert.equal(seen[0]?.file, "a.ts");
+      assert.equal(seen[0]?.line, 9);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("rejects /note when onNote is absent", async () => {
+    const server = await startVdiffServer(() => records);
+    try {
+      const url = new URL(server.url);
+      url.pathname = "/note";
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body: "x" }),
+      });
+      assert.equal(res.status, 400);
+      const json = await res.json() as { ok: boolean; error: string };
+      assert.equal(json.ok, false);
+      assert.match(json.error, /unavailable/i);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("self-closes after the heartbeat goes idle, but only once a page has connected", async () => {
     let idleClosed = false;
     const server = await startVdiffServer(() => records, undefined, {

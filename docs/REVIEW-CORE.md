@@ -31,8 +31,10 @@ The renderer-neutral seam has these modules:
   plane. Launchers bind through `src/review/sessionLifecycle.ts`. Doctor reclaim
   is the `review-sessions` check (`sd doctor` / `sd doctor fix`).
 - `src/review/taskJournal.ts` owns the append-only task inbox
-  (waiting/claimed/replied/resolved) used by `sd review inbox|claim|release|
-  reply|resolve`. Claims do not auto-expire until a measured lease policy lands.
+  (waiting/claimed/replied/resolved) used by `sd review inbox|note|claim|release|
+  reply|resolve`. Human notes are `task.created` events (optionally anchored by
+  file/line/hunk). Claims do not auto-expire until a measured lease policy lands.
+  Live vdiff posts notes through authenticated `POST /note` into the same journal.
 
 `src/vdiff/providerOperations.ts` is the single repository-bound adapter that
 constructs the provider operations bag. It is not part of the renderer-neutral

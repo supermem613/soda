@@ -110,6 +110,23 @@ export interface VdiffServerOptions {
   // When true, the browser enables Live on first paint. Use only for mutable
   // pending working-set views — not stream/commit read-only previews.
   liveDefault?: boolean;
+  // Optional note bridge into the unified review task journal. When absent,
+  // POST /note reports that agent notes are unavailable for this session.
+  onNote?: (input: {
+    body: string;
+    file?: string;
+    line?: number;
+    hunkId?: string;
+    actor?: string;
+  }) => Promise<{
+    taskId: string;
+    state: string;
+    body: string;
+    anchor?: { file?: string; line?: number; hunkId?: string };
+    openTaskCount: number;
+    rev: number;
+    sessionId: string;
+  }>;
 }
 
 const DEFAULT_IDLE_GRACE_MS = 90_000;
@@ -161,6 +178,7 @@ export async function startVdiffServer(
         requestUrl.pathname === "/live" ||
         requestUrl.pathname === "/file" ||
         requestUrl.pathname === "/action" ||
+        requestUrl.pathname === "/note" ||
         requestUrl.pathname === "/blame" ||
         requestUrl.pathname === "/sources" ||
         requestUrl.pathname === "/source" ||
@@ -260,6 +278,51 @@ export async function startVdiffServer(
         }
         const records = await handleAction(await readJson(req));
         writeJson(res, 200, { ok: true, data: records });
+        return;
+      }
+      if (requestUrl.pathname === "/note") {
+        if (req.method !== "POST") {
+          writeText(res, 405, "method not allowed");
+          return;
+        }
+        if (!options?.onNote) {
+          writeJson(res, 400, { ok: false, error: "review notes are unavailable for this session" });
+          return;
+        }
+        const raw = await readJson(req);
+        const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : {};
+        const text = typeof bodyObj.body === "string" ? bodyObj.body.trim() : "";
+        if (!text) {
+          writeJson(res, 400, { ok: false, error: "note body is required" });
+          return;
+        }
+        const file = typeof bodyObj.file === "string" ? bodyObj.file : undefined;
+        const hunkId = typeof bodyObj.hunkId === "string" ? bodyObj.hunkId : undefined;
+        const actor = typeof bodyObj.actor === "string" ? bodyObj.actor : undefined;
+        let line: number | undefined;
+        if (typeof bodyObj.line === "number" && Number.isInteger(bodyObj.line)) {
+          line = bodyObj.line;
+        } else if (typeof bodyObj.line === "string" && bodyObj.line.trim()) {
+          const parsed = Number(bodyObj.line.trim());
+          if (Number.isInteger(parsed)) {
+            line = parsed;
+          }
+        }
+        try {
+          const data = await options.onNote({
+            body: text,
+            ...(file ? { file } : {}),
+            ...(line !== undefined ? { line } : {}),
+            ...(hunkId ? { hunkId } : {}),
+            ...(actor ? { actor } : {}),
+          });
+          writeJson(res, 200, { ok: true, data });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          writeJson(res, 400, { ok: false, error: message });
+        }
         return;
       }
       if (requestUrl.pathname === "/live") {

@@ -552,6 +552,36 @@ async function serveProgressive(
     getFile,
     getBlame,
     perf,
+    onNote: async (input) => {
+      const bound = boundSession;
+      if (!bound) {
+        throw new Error("review notes are unavailable until a soda workspace session binds");
+      }
+      const { normalizeReviewTaskAnchor, postReviewTask } = await import("../review/taskJournal.js");
+      const { readReviewSession } = await import("../review/sessionStore.js");
+      const anchor = normalizeReviewTaskAnchor({
+        file: input.file,
+        line: input.line,
+        hunkId: input.hunkId,
+      });
+      const task = postReviewTask({
+        workspaceDir: bound.workspaceDir,
+        sessionId: bound.sessionId,
+        body: input.body,
+        actor: input.actor?.trim() || "human",
+        ...(anchor ? { anchor } : {}),
+      });
+      const session = readReviewSession(bound.workspaceDir, bound.sessionId);
+      return {
+        taskId: task.taskId,
+        state: task.state,
+        body: task.body,
+        ...(task.anchor ? { anchor: task.anchor } : {}),
+        openTaskCount: session?.manifest.openTaskCount ?? 0,
+        rev: session?.manifest.rev ?? 0,
+        sessionId: bound.sessionId,
+      };
+    },
     ...extra,
   });
   installShutdown(server, disposeBound);

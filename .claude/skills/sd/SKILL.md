@@ -72,6 +72,7 @@ sd review list
 sd review show <sessionId>
 sd review show <sessionId> -f <path-or-id>
 sd review inbox [sessionId] [-t waiting|claimed|replied|resolved]
+sd review note [sessionId] -m <text> [-f <file>] [-l <line>] [-k <hunkId>]
 sd review claim [taskId] [-s <sessionId>] [-r <rev>]
 sd review release <taskId> -m <reason> [-s <sessionId>]
 sd review reply <taskId> -m <text> [-s <sessionId>]
@@ -83,6 +84,12 @@ runtime). Structure is the default projection; full patch bodies are not loaded
 by default (`-p` is reserved and currently reports not available). Output is the
 normal soda JSON envelope with `command: "review"`.
 
+Human notes become waiting tasks:
+
+1. CLI: `sd review note -m "..." -f path [-l n] [-k hunkId]`.
+2. Browser vdiff: Shift+A posts through authenticated `/note` when a soda session is bound.
+3. `note` never claims work; agents still `claim` then `reply`/`resolve`.
+
 Task drain (pull loop):
 
 1. At review-turn start and checkpoints, run `sd review inbox` (or `claim`).
@@ -91,7 +98,7 @@ Task drain (pull loop):
 4. Claims do not auto-expire (lease duration is unmeasured). Ownership ends only
    on release or resolve. Diff changes never auto-resolve a task.
 5. Do not hang waiting for annotations. Exit the turn when the inbox is empty.
-6. Public flags are single-letter only (`-s` session, `-t` state, `-r` rev, `-m` message, `-a` actor).
+6. Public flags are single-letter only (`-s` session, `-t` state, `-r` rev, `-m` message, `-a` actor, `-f` file, `-l` line, `-k` hunk).
 
 Lifecycle:
 

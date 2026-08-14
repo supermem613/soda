@@ -93,6 +93,64 @@ test("sd review list/show returns structure-first JSON envelope command review",
   assert.equal(filteredEnvelope.data.structure.files.length, 1);
 });
 
+test("sd review note creates a waiting anchored task", async () => {
+  const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+  const bootstrap = await repo.runSd(["status"]);
+  assert.equal(bootstrap.status, 0, bootstrap.stderr || bootstrap.stdout);
+  const workspaceDir = repoWorkspaceDir(repo.cwd);
+
+  createReviewSession({
+    workspaceDir,
+    repoRoot: repo.cwd,
+    sessionId: "rev-note",
+    surface: "vdiff",
+    cwd: repo.cwd,
+    now: () => new Date("2026-08-14T12:00:00.000Z"),
+  });
+
+  const noted = await repo.runSd([
+    "review",
+    "note",
+    "rev-note",
+    "-m",
+    "tighten the null guard",
+    "-f",
+    "src/a.ts",
+    "-l",
+    "12",
+  ]);
+  assert.equal(noted.status, 0, noted.stderr || noted.stdout);
+  const noteEnvelope = JSON.parse(noted.stdout) as {
+    command: string;
+    data: {
+      op: string;
+      openTaskCount: number;
+      task: { state: string; body: string; anchor: { file: string; line: number } | null };
+    };
+  };
+  assert.equal(noteEnvelope.command, "review");
+  assert.equal(noteEnvelope.data.op, "note");
+  assert.equal(noteEnvelope.data.openTaskCount, 1);
+  assert.equal(noteEnvelope.data.task.state, "waiting");
+  assert.equal(noteEnvelope.data.task.body, "tighten the null guard");
+  assert.equal(noteEnvelope.data.task.anchor?.file, "src/a.ts");
+  assert.equal(noteEnvelope.data.task.anchor?.line, 12);
+
+  const missingBody = await repo.runSd(["review", "note", "rev-note"]);
+  assert.notEqual(missingBody.status, 0);
+
+  const badLine = await repo.runSd([
+    "review",
+    "note",
+    "rev-note",
+    "-m",
+    "x",
+    "-l",
+    "3",
+  ]);
+  assert.notEqual(badLine.status, 0);
+});
+
 test("sd review inbox/claim/reply/resolve drains a posted task", async () => {
   const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
   const bootstrap = await repo.runSd(["status"]);
