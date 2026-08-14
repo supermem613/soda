@@ -112,21 +112,48 @@ export interface VdiffServerOptions {
   liveDefault?: boolean;
   // Optional note bridge into the unified review task journal. When absent,
   // POST /note reports that agent notes are unavailable for this session.
+  // action defaults to "note" (create/append). resolve|abandon close a thread.
   onNote?: (input: {
-    body: string;
+    body?: string;
     file?: string;
     line?: number;
     hunkId?: string;
     actor?: string;
+    taskId?: string;
+    action?: "note" | "resolve" | "abandon";
   }) => Promise<{
     taskId: string;
+    threadId?: string;
+    status?: string;
     state: string;
+    queue?: string;
     body: string;
+    messages?: Array<{
+      messageId: string;
+      ts: string;
+      role: string;
+      actor: string;
+      body: string;
+    }>;
     anchor?: { file?: string; line?: number; hunkId?: string };
     openTaskCount: number;
     rev: number;
+    threadRev?: number;
     sessionId: string;
   }>;
+  // Optional thread list for the side panel. Cheap revision probe is separate.
+  getThreads?: () =>
+    | {
+        threads: Array<Record<string, unknown>>;
+        threadRev: number;
+        sessionId?: string;
+      }
+    | Promise<{
+        threads: Array<Record<string, unknown>>;
+        threadRev: number;
+        sessionId?: string;
+      }>;
+  getThreadRevision?: () => number;
   // Optional agent navigate bridge. Disk-backed pending commands are read on
   // /live; HTTP POST /navigate sets in-memory pending for snappy delivery.
   getPendingNavigate?: () => {
@@ -206,6 +233,7 @@ export async function startVdiffServer(
         requestUrl.pathname === "/file" ||
         requestUrl.pathname === "/action" ||
         requestUrl.pathname === "/note" ||
+        requestUrl.pathname === "/threads" ||
         requestUrl.pathname === "/navigate" ||
         requestUrl.pathname === "/blame" ||
         requestUrl.pathname === "/sources" ||
@@ -308,6 +336,24 @@ export async function startVdiffServer(
         writeJson(res, 200, { ok: true, data: records });
         return;
       }
+      if (requestUrl.pathname === "/threads") {
+        if (req.method !== "GET") {
+          writeText(res, 405, "method not allowed");
+          return;
+        }
+        if (!options?.getThreads) {
+          writeJson(res, 400, { ok: false, error: "review threads are unavailable for this session" });
+          return;
+        }
+        try {
+          const data = await options.getThreads();
+          writeJson(res, 200, { ok: true, data });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          writeJson(res, 400, { ok: false, error: message });
+        }
+        return;
+      }
       if (requestUrl.pathname === "/note") {
         if (req.method !== "POST") {
           writeText(res, 405, "method not allowed");
@@ -321,14 +367,24 @@ export async function startVdiffServer(
         const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw)
           ? (raw as Record<string, unknown>)
           : {};
+        const actionRaw = typeof bodyObj.action === "string" ? bodyObj.action.trim() : "note";
+        const action =
+          actionRaw === "resolve" || actionRaw === "abandon" || actionRaw === "note"
+            ? actionRaw
+            : null;
+        if (!action) {
+          writeJson(res, 400, { ok: false, error: "note action must be note, resolve, or abandon" });
+          return;
+        }
         const text = typeof bodyObj.body === "string" ? bodyObj.body.trim() : "";
-        if (!text) {
+        if (action === "note" && !text) {
           writeJson(res, 400, { ok: false, error: "note body is required" });
           return;
         }
         const file = typeof bodyObj.file === "string" ? bodyObj.file : undefined;
         const hunkId = typeof bodyObj.hunkId === "string" ? bodyObj.hunkId : undefined;
         const actor = typeof bodyObj.actor === "string" ? bodyObj.actor : undefined;
+        const taskId = typeof bodyObj.taskId === "string" ? bodyObj.taskId : undefined;
         let line: number | undefined;
         if (typeof bodyObj.line === "number" && Number.isInteger(bodyObj.line)) {
           line = bodyObj.line;
@@ -338,13 +394,19 @@ export async function startVdiffServer(
             line = parsed;
           }
         }
+        if ((action === "resolve" || action === "abandon") && !taskId?.trim()) {
+          writeJson(res, 400, { ok: false, error: "taskId is required for resolve/abandon" });
+          return;
+        }
         try {
           const data = await options.onNote({
-            body: text,
+            action,
+            ...(text ? { body: text } : {}),
             ...(file ? { file } : {}),
             ...(line !== undefined ? { line } : {}),
             ...(hunkId ? { hunkId } : {}),
             ...(actor ? { actor } : {}),
+            ...(taskId ? { taskId } : {}),
           });
           writeJson(res, 200, { ok: true, data });
         } catch (error) {
@@ -413,9 +475,12 @@ export async function startVdiffServer(
       }
       if (requestUrl.pathname === "/live") {
         // Cheap revision probe for Live poll. Does not recompute the bundle.
+        const threadRev =
+          typeof options?.getThreadRevision === "function" ? options.getThreadRevision() : 0;
         writeJson(res, 200, {
           ok: true,
           liveRevision,
+          threadRev,
           watching: Boolean(fsWatch),
           pendingNavigate: resolvePendingNavigate(),
         });

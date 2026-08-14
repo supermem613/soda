@@ -139,7 +139,42 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .file-edit-lock[data-edit-state="unlocked"]{border-color:#3fb950;background:rgba(63,185,80,.12);color:#3fb950}
 .file-edit-lock[data-edit-state="read-only"]{border-color:var(--muted);background:transparent;color:var(--muted);cursor:not-allowed}
 .dtbl{width:100%;table-layout:fixed;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;tab-size:4}
-.dtbl .ln{width:46px;text-align:right;padding:1px 10px 1px 12px;color:var(--muted);user-select:none;vertical-align:top;white-space:nowrap}
+.dtbl .ln{width:46px;text-align:right;padding:1px 10px 1px 12px;color:var(--muted);user-select:none;vertical-align:top;white-space:nowrap;position:relative}
+.thread-chip{position:absolute;left:2px;top:50%;transform:translateY(-50%);min-width:14px;height:14px;padding:0 3px;border-radius:7px;font:10px/14px ui-sans-serif,system-ui,sans-serif;font-weight:700;text-align:center;cursor:pointer;border:1px solid transparent;z-index:2}
+.thread-chip.st-active{background:#1f6feb;color:#fff;border-color:#388bfd}
+.thread-chip.st-waiting{background:#9e6a03;color:#fff;border-color:#d29922}
+.thread-chip.st-claimed{background:#8957e5;color:#fff;border-color:#a371f7}
+.thread-chip.st-resolved{background:#238636;color:#fff;border-color:#3fb950}
+.thread-chip.st-abandoned{background:#484f58;color:#c9d1d9;border-color:#6e7681}
+.thread-chip.multi{min-width:18px}
+#thread-panel{position:fixed;top:0;right:0;width:min(380px,92vw);height:100%;background:var(--surface);border-left:1px solid var(--border);display:flex;flex-direction:column;z-index:50;transform:translateX(100%);transition:transform .15s ease;box-shadow:none}
+#thread-panel.open{transform:translateX(0);box-shadow:-8px 0 24px rgba(0,0,0,.35)}
+#thread-panel-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--border);flex-shrink:0}
+#thread-panel-head h2{margin:0;font-size:13px;font-weight:600;flex:1}
+#thread-panel-head button,#thread-actions button,#thread-composer button{font:12px/1.2 ui-sans-serif,system-ui,sans-serif;border:1px solid var(--border);background:#21262d;color:var(--fg);border-radius:6px;padding:5px 8px;cursor:pointer}
+#thread-panel-head button:hover,#thread-actions button:hover,#thread-composer button:hover{border-color:var(--accent)}
+#thread-filter{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--border);flex-shrink:0}
+#thread-filter label{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer}
+#thread-list{list-style:none;margin:0;padding:0;overflow:auto;flex:0 0 28%;border-bottom:1px solid var(--border)}
+#thread-list li{padding:8px 12px;border-bottom:1px solid #21262d;cursor:pointer}
+#thread-list li:hover,#thread-list li.active{background:var(--sel)}
+#thread-list .t-meta{font-size:11px;color:var(--muted)}
+#thread-list .t-body{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#thread-detail{flex:1;min-height:0;display:flex;flex-direction:column}
+#thread-detail-empty{padding:16px 12px;color:var(--muted);font-size:12px}
+#thread-transcript{flex:1;overflow:auto;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.thread-msg{border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:#0d1117}
+.thread-msg.role-human{border-color:#388bfd55}
+.thread-msg.role-agent{border-color:#3fb95055}
+.thread-msg .m-head{font-size:11px;color:var(--muted);margin-bottom:4px}
+.thread-msg .m-body{font-size:12px;white-space:pre-wrap;word-break:break-word}
+#thread-actions{display:flex;gap:6px;padding:8px 12px;border-top:1px solid var(--border);flex-shrink:0}
+#thread-composer{display:flex;flex-direction:column;gap:6px;padding:8px 12px 12px;border-top:1px solid var(--border);flex-shrink:0}
+#thread-composer textarea{width:100%;min-height:64px;resize:vertical;background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:8px;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+#thread-composer .row{display:flex;gap:6px;justify-content:flex-end}
+#thread-badge{position:fixed;top:10px;right:12px;z-index:45;min-width:22px;height:22px;padding:0 7px;border-radius:11px;background:#1f6feb;color:#fff;font:11px/22px ui-sans-serif,system-ui,sans-serif;font-weight:700;text-align:center;cursor:pointer;border:1px solid #388bfd;display:none}
+#thread-badge.on{display:inline-block}
+#thread-badge.warn{background:#9e6a03;border-color:#d29922}
 .dtbl .mk{width:0;max-width:0;padding:0;border:0;overflow:hidden;color:transparent;font-size:0;line-height:0;user-select:none;vertical-align:top}
 .dtbl .tx{padding:1px 10px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;vertical-align:top}
 .dtbl tr.add{background:var(--add);box-shadow:inset 3px 0 0 #3fb950}
@@ -293,6 +328,33 @@ a.txt">All</button></div><div class="review-stream-file-stats"><span class="revi
 </main>
 <div id="ctx-menu"></div>
 <div id="toast"></div>
+<button type="button" id="thread-badge" title="Open review threads" aria-label="Open review threads">0</button>
+<aside id="thread-panel" aria-label="Review threads" hidden>
+  <div id="thread-panel-head">
+    <h2>Threads</h2>
+    <button type="button" id="thread-panel-new" title="New note on active line">New</button>
+    <button type="button" id="thread-panel-close" title="Close panel">Close</button>
+  </div>
+  <div id="thread-filter">
+    <label><input type="checkbox" id="thread-show-resolved" /> Show resolved</label>
+    <label><input type="checkbox" id="thread-show-abandoned" /> Show abandoned</label>
+  </div>
+  <ul id="thread-list"></ul>
+  <div id="thread-detail">
+    <div id="thread-detail-empty">Select a line (Shift+A) or a chip to start a thread.</div>
+    <div id="thread-transcript" hidden></div>
+    <div id="thread-actions" hidden>
+      <button type="button" id="thread-resolve">Resolve</button>
+      <button type="button" id="thread-abandon">Abandon</button>
+    </div>
+    <div id="thread-composer" hidden>
+      <textarea id="thread-composer-input" placeholder="Write a note or reply…"></textarea>
+      <div class="row">
+        <button type="button" id="thread-composer-send">Send</button>
+      </div>
+    </div>
+  </div>
+</aside>
 <script>
 (function(){
 var perfEnabled=false;
@@ -945,6 +1007,7 @@ function renderReviewStreamSectionBody(bodyEl,f){
     bodyEl.appendChild(renderUnified(f,lang,blameData));
   }
   applyCtxVisibility();
+  paintThreadChips();
   requestAnimationFrame(updateChangeOverview);
   if(blameEnabled&&liveBlameUrl&&!activeMergePath&&viewMode!=='split'){
     ensureBlameForReviewStreamSection(f,bodyEl,bodyEl.closest('.review-stream-file-section'));
@@ -2007,10 +2070,13 @@ function buildRow(row,f,lang,group,showBlame,blameEntry,blockSpan,isLead){
   tr.className=t;
   if(t==='ctx'&&group){tr.setAttribute('data-elided-context',group);}
   if(chg){
+    var workLine=String(row.workLine||row.line||1);
     tr.setAttribute('data-context-menu',t);
     tr.setAttribute('data-file',String(f.path));
     tr.setAttribute('data-cl',String(f.cl||'default'));
-    tr.setAttribute('data-work-line',String(row.workLine||row.line||1));
+    tr.setAttribute('data-work-line',workLine);
+    // Keep data-line for navigate targets and note anchors.
+    tr.setAttribute('data-line',workLine);
   }
   // Hunk-style: change identity is row tint + left accent, not +/- glyphs.
   var ln=document.createElement('td');ln.className='ln';ln.textContent=String(row.line||'');
@@ -2180,10 +2246,12 @@ function buildSplitRow(pair,f,lang,group){
   if(pair.kind==='ctx'&&group){tr.setAttribute('data-elided-context',group);}
   var changeRow=pair.right||pair.left;
   if(pair.kind==='chg'&&changeRow){
+    var workLine=String(changeRow.workLine||changeRow.line||1);
     tr.setAttribute('data-context-menu','chg');
     tr.setAttribute('data-file',String(f.path));
     tr.setAttribute('data-cl',String(f.cl||'default'));
-    tr.setAttribute('data-work-line',String(changeRow.workLine||changeRow.line||1));
+    tr.setAttribute('data-work-line',workLine);
+    tr.setAttribute('data-line',workLine);
   }
   appendSplitHalf(tr,pair.left,pair.kind==='chg'?'del':'ctx',f,lang);
   var gut=document.createElement('td');gut.className='gut';tr.appendChild(gut);
@@ -2367,6 +2435,11 @@ function pollLiveRevision(){
     })
     .then(function(payload){
       handlePendingNavigate(payload&&payload.pendingNavigate);
+      var nextThreadRev=typeof payload.threadRev==='number'?payload.threadRev:reviewThreadRev;
+      if(nextThreadRev!==reviewThreadRev){
+        reviewThreadRev=nextThreadRev;
+        refreshReviewThreads(true);
+      }
       var nextRevision=typeof payload.liveRevision==='number'?payload.liveRevision:liveServerRevision;
       if(nextRevision!==liveServerRevision){
         refreshData(true);
@@ -2853,11 +2926,22 @@ document.addEventListener('keydown',function(e){
     return;
   }
 });
+var liveThreadsUrl=location.protocol.indexOf('http')===0?'/threads'+location.search:'';
+var reviewThreads=[];
+var reviewThreadRev=0;
+var selectedThreadId='';
+var threadPanelOpen=false;
+var threadShowResolved=false;
+var threadShowAbandoned=false;
+var threadDraftAnchor=null;
+var threadFetchInFlight=false;
+
 function currentReviewNoteAnchor(){
   var file=activeFile&&activeFile.path?String(activeFile.path):'';
   var line;
   if(activeHunkEl){
-    var raw=activeHunkEl.getAttribute('data-line')
+    var raw=activeHunkEl.getAttribute('data-work-line')
+      ||activeHunkEl.getAttribute('data-line')
       ||activeHunkEl.getAttribute('data-new-line')
       ||activeHunkEl.getAttribute('data-ln-new')
       ||'';
@@ -2868,23 +2952,241 @@ function currentReviewNoteAnchor(){
   }
   return {file:file,line:line};
 }
+
+function threadStatusClass(t){
+  if(!t)return 'st-active';
+  if(t.status==='resolved')return 'st-resolved';
+  if(t.status==='abandoned')return 'st-abandoned';
+  if(t.queue==='claimed')return 'st-claimed';
+  if(t.queue==='waiting'||t.needsAgent)return 'st-waiting';
+  return 'st-active';
+}
+
+function threadVisible(t){
+  if(!t)return false;
+  if(t.status==='resolved')return threadShowResolved;
+  if(t.status==='abandoned')return threadShowAbandoned;
+  return true;
+}
+
+function openThreadPanel(opts){
+  var panel=document.getElementById('thread-panel');
+  if(!panel)return;
+  threadPanelOpen=true;
+  panel.hidden=false;
+  panel.classList.add('open');
+  if(opts&&opts.threadId)selectedThreadId=String(opts.threadId);
+  if(opts&&opts.draftAnchor)threadDraftAnchor=opts.draftAnchor;
+  paintThreadPanel();
+  refreshReviewThreads(true);
+}
+
+function closeThreadPanel(){
+  var panel=document.getElementById('thread-panel');
+  if(!panel)return;
+  threadPanelOpen=false;
+  panel.classList.remove('open');
+  // Keep in DOM for transitions but hide from a11y when shut.
+  setTimeout(function(){
+    if(!threadPanelOpen)panel.hidden=true;
+  },160);
+}
+
 function promptReviewNote(){
   if(!liveNoteUrl){
     toast('Notes need a live vdiff session');
     return;
   }
-  var text=window.prompt('Agent note (creates waiting inbox task)');
-  if(text==null)return;
-  var body=String(text).trim();
-  if(!body){
-    toast('Note text required');
+  var anchor=currentReviewNoteAnchor();
+  threadDraftAnchor=anchor.file?anchor:null;
+  selectedThreadId='';
+  openThreadPanel({draftAnchor:threadDraftAnchor});
+  var input=document.getElementById('thread-composer-input');
+  if(input){
+    input.focus();
+    input.placeholder=anchor.file
+      ?('Note on '+(anchor.file)+(anchor.line?(':'+anchor.line):'')+'…')
+      :'Write a note…';
+  }
+}
+
+function refreshReviewThreads(force){
+  if(!liveThreadsUrl)return;
+  if(threadFetchInFlight&&!force)return;
+  threadFetchInFlight=true;
+  fetch(liveThreadsUrl,{cache:'no-store'})
+    .then(function(res){return res.json().then(function(json){return {res:res,json:json};});})
+    .then(function(result){
+      threadFetchInFlight=false;
+      if(!result.json||!result.json.ok||!result.json.data)return;
+      var data=result.json.data;
+      reviewThreads=Array.isArray(data.threads)?data.threads:[];
+      if(typeof data.threadRev==='number')reviewThreadRev=data.threadRev;
+      paintThreadChrome();
+      paintThreadChips();
+      if(threadPanelOpen)paintThreadPanel();
+    })
+    .catch(function(){threadFetchInFlight=false;});
+}
+
+function paintThreadChrome(){
+  var badge=document.getElementById('thread-badge');
+  if(!badge)return;
+  var active=0,waiting=0;
+  for(var i=0;i<reviewThreads.length;i++){
+    var t=reviewThreads[i];
+    if(t&&t.status==='active'){
+      active++;
+      if(t.queue==='waiting'||t.needsAgent)waiting++;
+    }
+  }
+  if(!active){
+    badge.className='';
+    badge.textContent='0';
     return;
   }
-  var anchor=currentReviewNoteAnchor();
-  var payload={body:body,actor:'human'};
-  if(anchor.file)payload.file=anchor.file;
-  if(anchor.line)payload.line=anchor.line;
-  fetch(liveNoteUrl,{
+  badge.className='on'+(waiting?' warn':'');
+  badge.textContent=String(active);
+  badge.title=waiting?(waiting+' waiting · '+active+' active'):(active+' active thread'+(active===1?'':'s'));
+}
+
+function findThreadById(id){
+  for(var i=0;i<reviewThreads.length;i++){
+    if(String(reviewThreads[i].taskId||reviewThreads[i].threadId)===String(id))return reviewThreads[i];
+  }
+  return null;
+}
+
+function paintThreadChips(){
+  var old=document.querySelectorAll('.thread-chip');
+  for(var o=0;o<old.length;o++)old[o].parentNode&&old[o].parentNode.removeChild(old[o]);
+  var byKey={};
+  for(var i=0;i<reviewThreads.length;i++){
+    var t=reviewThreads[i];
+    if(!threadVisible(t))continue;
+    var file=t.anchor&&t.anchor.file?String(t.anchor.file):'';
+    var line=t.anchor&&t.anchor.line!=null?String(t.anchor.line):'';
+    if(!file||!line)continue;
+    var key=file+'\0'+line;
+    if(!byKey[key])byKey[key]=[];
+    byKey[key].push(t);
+  }
+  Object.keys(byKey).forEach(function(key){
+    var parts=key.split('\0');
+    var file=parts[0],line=parts[1];
+    var rows=document.querySelectorAll('tr[data-file][data-work-line],tr[data-file][data-line]');
+    for(var r=0;r<rows.length;r++){
+      var row=rows[r];
+      if(String(row.getAttribute('data-file')||'')!==file)continue;
+      var rowLine=row.getAttribute('data-work-line')||row.getAttribute('data-line')||'';
+      if(String(rowLine)!==line)continue;
+      var ln=row.querySelector('td.ln')||row;
+      if(getComputedStyle(ln).position==='static')ln.style.position='relative';
+      var group=byKey[key];
+      var chip=document.createElement('button');
+      chip.type='button';
+      chip.className='thread-chip '+(group.length>1?'multi ':'')+threadStatusClass(group[0]);
+      chip.textContent=group.length>1?String(group.length):'•';
+      chip.title=group.length+' thread'+(group.length===1?'':'s')+' on this line';
+      chip.setAttribute('data-thread-chip',group[0].taskId||group[0].threadId||'');
+      (function(threads){
+        chip.addEventListener('click',function(ev){
+          ev.preventDefault();
+          ev.stopPropagation();
+          selectedThreadId=String(threads[0].taskId||threads[0].threadId||'');
+          threadDraftAnchor=null;
+          openThreadPanel({threadId:selectedThreadId});
+        });
+      })(group);
+      ln.appendChild(chip);
+    }
+  });
+}
+
+function paintThreadPanel(){
+  var list=document.getElementById('thread-list');
+  var empty=document.getElementById('thread-detail-empty');
+  var transcript=document.getElementById('thread-transcript');
+  var actions=document.getElementById('thread-actions');
+  var composer=document.getElementById('thread-composer');
+  if(!list||!empty||!transcript||!actions||!composer)return;
+  list.innerHTML='';
+  var visible=[];
+  for(var i=0;i<reviewThreads.length;i++){
+    if(threadVisible(reviewThreads[i]))visible.push(reviewThreads[i]);
+  }
+  visible.sort(function(a,b){
+    return String(b.updatedAt||'').localeCompare(String(a.updatedAt||''));
+  });
+  for(var v=0;v<visible.length;v++){
+    (function(t){
+      var id=String(t.taskId||t.threadId||'');
+      var li=document.createElement('li');
+      if(id&&id===String(selectedThreadId))li.className='active';
+      var meta=document.createElement('div');
+      meta.className='t-meta';
+      var anchorBits=[];
+      if(t.anchor&&t.anchor.file)anchorBits.push(String(t.anchor.file)+(t.anchor.line!=null?(':'+t.anchor.line):''));
+      anchorBits.push(String(t.status||'active'));
+      if(t.queue)anchorBits.push(String(t.queue));
+      meta.textContent=anchorBits.join(' · ');
+      var body=document.createElement('div');
+      body.className='t-body';
+      body.textContent=String(t.lastMessage||t.body||'');
+      li.appendChild(meta);li.appendChild(body);
+      li.addEventListener('click',function(){
+        selectedThreadId=id;
+        threadDraftAnchor=null;
+        paintThreadPanel();
+      });
+      list.appendChild(li);
+    })(visible[v]);
+  }
+  var selected=selectedThreadId?findThreadById(selectedThreadId):null;
+  if(!selected&&!threadDraftAnchor){
+    empty.hidden=false;
+    empty.textContent=visible.length?'Select a thread.':'Select a line (Shift+A) or a chip to start a thread.';
+    transcript.hidden=true;transcript.innerHTML='';
+    actions.hidden=true;
+    composer.hidden=false;
+    return;
+  }
+  empty.hidden=true;
+  composer.hidden=false;
+  if(!selected){
+    transcript.hidden=true;transcript.innerHTML='';
+    actions.hidden=true;
+    empty.hidden=false;
+    empty.textContent=threadDraftAnchor&&threadDraftAnchor.file
+      ?('New thread on '+threadDraftAnchor.file+(threadDraftAnchor.line!=null?(':'+threadDraftAnchor.line):''))
+      :'New thread';
+    return;
+  }
+  transcript.hidden=false;
+  transcript.innerHTML='';
+  var msgs=Array.isArray(selected.messages)?selected.messages:[];
+  for(var m=0;m<msgs.length;m++){
+    var msg=msgs[m];
+    var el=document.createElement('div');
+    el.className='thread-msg role-'+(msg.role==='agent'?'agent':'human');
+    var head=document.createElement('div');
+    head.className='m-head';
+    head.textContent=String(msg.role||'human')+' · '+String(msg.actor||'')+' · '+String(msg.ts||'');
+    var mb=document.createElement('div');
+    mb.className='m-body';
+    mb.textContent=String(msg.body||'');
+    el.appendChild(head);el.appendChild(mb);
+    transcript.appendChild(el);
+  }
+  actions.hidden=selected.status!=='active';
+}
+
+function postReviewThreadAction(payload){
+  if(!liveNoteUrl){
+    toast('Notes need a live vdiff session');
+    return Promise.reject(new Error('no note url'));
+  }
+  return fetch(liveNoteUrl,{
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify(payload),
@@ -2893,13 +3195,78 @@ function promptReviewNote(){
     .then(function(result){
       if(!result.json||!result.json.ok){
         toast((result.json&&result.json.error)?String(result.json.error):'Note failed');
-        return;
+        throw new Error('note failed');
       }
-      var taskId=result.json.data&&result.json.data.taskId?String(result.json.data.taskId):'task';
-      toast('Noted '+taskId);
-    })
-    .catch(function(){toast('Note failed');});
+      var data=result.json.data||{};
+      if(typeof data.threadRev==='number')reviewThreadRev=data.threadRev;
+      if(data.taskId)selectedThreadId=String(data.taskId);
+      threadDraftAnchor=null;
+      var input=document.getElementById('thread-composer-input');
+      if(input)input.value='';
+      toast(payload.action==='resolve'?'Resolved':payload.action==='abandon'?'Abandoned':('Noted '+String(data.taskId||'task')));
+      refreshReviewThreads(true);
+      return data;
+    });
 }
+
+function sendThreadComposer(){
+  var input=document.getElementById('thread-composer-input');
+  var body=input?String(input.value||'').trim():'';
+  if(!body){
+    toast('Note text required');
+    return;
+  }
+  var payload={body:body,actor:'human',action:'note'};
+  if(selectedThreadId){
+    payload.taskId=selectedThreadId;
+  }else{
+    var anchor=threadDraftAnchor||currentReviewNoteAnchor();
+    if(anchor&&anchor.file)payload.file=anchor.file;
+    if(anchor&&anchor.line)payload.line=anchor.line;
+  }
+  postReviewThreadAction(payload).catch(function(){});
+}
+
+(function bindThreadPanel(){
+  var badge=document.getElementById('thread-badge');
+  var closeBtn=document.getElementById('thread-panel-close');
+  var newBtn=document.getElementById('thread-panel-new');
+  var sendBtn=document.getElementById('thread-composer-send');
+  var resolveBtn=document.getElementById('thread-resolve');
+  var abandonBtn=document.getElementById('thread-abandon');
+  var showResolved=document.getElementById('thread-show-resolved');
+  var showAbandoned=document.getElementById('thread-show-abandoned');
+  var input=document.getElementById('thread-composer-input');
+  if(badge)badge.addEventListener('click',function(){openThreadPanel({});});
+  if(closeBtn)closeBtn.addEventListener('click',closeThreadPanel);
+  if(newBtn)newBtn.addEventListener('click',function(){promptReviewNote();});
+  if(sendBtn)sendBtn.addEventListener('click',sendThreadComposer);
+  if(resolveBtn)resolveBtn.addEventListener('click',function(){
+    if(!selectedThreadId)return;
+    postReviewThreadAction({action:'resolve',taskId:selectedThreadId,actor:'human'}).catch(function(){});
+  });
+  if(abandonBtn)abandonBtn.addEventListener('click',function(){
+    if(!selectedThreadId)return;
+    postReviewThreadAction({action:'abandon',taskId:selectedThreadId,actor:'human'}).catch(function(){});
+  });
+  if(showResolved)showResolved.addEventListener('change',function(){
+    threadShowResolved=!!showResolved.checked;
+    paintThreadChips();
+    paintThreadPanel();
+  });
+  if(showAbandoned)showAbandoned.addEventListener('change',function(){
+    threadShowAbandoned=!!showAbandoned.checked;
+    paintThreadChips();
+    paintThreadPanel();
+  });
+  if(input)input.addEventListener('keydown',function(e){
+    if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){
+      e.preventDefault();
+      sendThreadComposer();
+    }
+  });
+  if(liveThreadsUrl)refreshReviewThreads(true);
+})();
 (function bindFileSearch(){
   var searchEl=document.getElementById('file-search');
   if(!searchEl)return;

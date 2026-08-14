@@ -803,3 +803,22 @@ function sanitizeTaskId(taskId: string): string {
 export function taskJournalPath(workspaceDir: string, sessionId: string): string {
   return path.join(reviewSessionDir(workspaceDir, sessionId), "journal.ndjson");
 }
+
+/**
+ * Monotonic thread revision for UI poll. Counts non-empty journal lines so
+ * CLI agent replies advance the probe without a server-side bump.
+ */
+export function reviewThreadRevision(workspaceDir: string, sessionId: string): number {
+  try {
+    const raw = fs.readFileSync(taskJournalPath(workspaceDir, sessionId), "utf8");
+    let n = 0;
+    for (const line of raw.split(/\r?\n/)) {
+      if (line.trim()) {
+        n += 1;
+      }
+    }
+    return n;
+  } catch {
+    return 0;
+  }
+}

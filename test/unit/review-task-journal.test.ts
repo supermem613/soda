@@ -10,6 +10,7 @@ import {
   abandonReviewTask,
   claimReviewTask,
   listReviewTasks,
+  reviewThreadRevision,
   normalizeReviewTaskAnchor,
   postReviewTask,
   releaseReviewTask,
@@ -237,6 +238,23 @@ test("if-match rejects stale session rev", () => {
         }),
       ReviewTaskConflictError,
     );
+  } finally {
+    removeTempDir(repoRoot);
+  }
+});
+
+test("reviewThreadRevision counts journal events", () => {
+  const { repoRoot, workspaceDir } = makeWorkspace();
+  try {
+    seedSession(workspaceDir, repoRoot, "sess-rev");
+    assert.equal(reviewThreadRevision(workspaceDir, "sess-rev"), 0);
+    postReviewTask({
+      workspaceDir,
+      sessionId: "sess-rev",
+      body: "hello",
+      now: () => new Date("2026-08-14T12:00:00.000Z"),
+    });
+    assert.equal(reviewThreadRevision(workspaceDir, "sess-rev"), 1);
   } finally {
     removeTempDir(repoRoot);
   }

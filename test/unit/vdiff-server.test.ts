@@ -47,7 +47,7 @@ describe("vdiff server lifecycle", () => {
         return {
           taskId: "t-note",
           state: "waiting",
-          body: input.body,
+          body: input.body ?? "",
           anchor: input.file ? { file: input.file, line: input.line } : undefined,
           openTaskCount: 1,
           rev: 2,
@@ -70,6 +70,67 @@ describe("vdiff server lifecycle", () => {
       assert.equal(seen[0]?.body, "fix me");
       assert.equal(seen[0]?.file, "a.ts");
       assert.equal(seen[0]?.line, 9);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("posts /note resolve/abandon and serves /threads + threadRev on /live", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const server = await startVdiffServer(() => records, undefined, {
+      onNote: async (input) => {
+        seen.push(input as unknown as Record<string, unknown>);
+        return {
+          taskId: String(input.taskId || "t-1"),
+          threadId: String(input.taskId || "t-1"),
+          status: input.action === "resolve" ? "resolved" : input.action === "abandon" ? "abandoned" : "active",
+          state: input.action === "resolve" ? "resolved" : "waiting",
+          queue: "idle",
+          body: input.body ?? "hi",
+          messages: [{ messageId: "m1", ts: "t", role: "human", actor: "human", body: input.body ?? "hi" }],
+          openTaskCount: input.action === "note" ? 1 : 0,
+          rev: 3,
+          threadRev: 4,
+          sessionId: "sess-threads",
+        };
+      },
+      getThreads: async () => ({
+        threads: [{ taskId: "t-1", status: "active", body: "hi", messages: [] }],
+        threadRev: 4,
+        sessionId: "sess-threads",
+      }),
+      getThreadRevision: () => 4,
+    });
+    try {
+      const noteUrl = new URL(server.url);
+      noteUrl.pathname = "/note";
+      const resolveRes = await fetch(noteUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resolve", taskId: "t-1" }),
+      });
+      assert.equal(resolveRes.status, 200);
+      assert.equal(seen[0]?.action, "resolve");
+      assert.equal(seen[0]?.taskId, "t-1");
+
+      const threadsUrl = new URL(server.url);
+      threadsUrl.pathname = "/threads";
+      const threadsRes = await fetch(threadsUrl);
+      assert.equal(threadsRes.status, 200);
+      const threadsJson = await threadsRes.json() as {
+        ok: boolean;
+        data: { threadRev: number; threads: Array<{ taskId: string }> };
+      };
+      assert.equal(threadsJson.ok, true);
+      assert.equal(threadsJson.data.threadRev, 4);
+      assert.equal(threadsJson.data.threads[0]?.taskId, "t-1");
+
+      const liveUrl = new URL(server.url);
+      liveUrl.pathname = "/live";
+      const liveRes = await fetch(liveUrl);
+      const liveJson = await liveRes.json() as { ok: boolean; threadRev: number };
+      assert.equal(liveJson.ok, true);
+      assert.equal(liveJson.threadRev, 4);
     } finally {
       await server.close();
     }

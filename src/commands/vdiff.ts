@@ -45,6 +45,15 @@ import {
   ackReviewNavigateCommand,
   readPendingReviewNavigate,
 } from "../review/navigate.js";
+import {
+  abandonReviewTask,
+  listReviewTasks,
+  normalizeReviewTaskAnchor,
+  postReviewTask,
+  resolveReviewTask,
+  reviewThreadRevision,
+} from "../review/taskJournal.js";
+import { readReviewSession } from "../review/sessionStore.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
@@ -561,30 +570,86 @@ async function serveProgressive(
       if (!bound) {
         throw new Error("review notes are unavailable until a soda workspace session binds");
       }
-      const { normalizeReviewTaskAnchor, postReviewTask } = await import("../review/taskJournal.js");
-      const { readReviewSession } = await import("../review/sessionStore.js");
-      const anchor = normalizeReviewTaskAnchor({
-        file: input.file,
-        line: input.line,
-        hunkId: input.hunkId,
-      });
-      const task = postReviewTask({
-        workspaceDir: bound.workspaceDir,
-        sessionId: bound.sessionId,
-        body: input.body,
-        actor: input.actor?.trim() || "human",
-        ...(anchor ? { anchor } : {}),
-      });
+      const actor = input.actor?.trim() || "human";
+      const action = input.action ?? "note";
+      let task;
+      if (action === "resolve") {
+        if (!input.taskId?.trim()) {
+          throw new Error("taskId is required to resolve a thread");
+        }
+        task = resolveReviewTask({
+          workspaceDir: bound.workspaceDir,
+          sessionId: bound.sessionId,
+          taskId: input.taskId,
+          actor,
+          ...(input.body?.trim() ? { message: input.body.trim() } : {}),
+        });
+      } else if (action === "abandon") {
+        if (!input.taskId?.trim()) {
+          throw new Error("taskId is required to abandon a thread");
+        }
+        task = abandonReviewTask({
+          workspaceDir: bound.workspaceDir,
+          sessionId: bound.sessionId,
+          taskId: input.taskId,
+          actor,
+          ...(input.body?.trim() ? { message: input.body.trim() } : {}),
+        });
+      } else {
+        const anchor = normalizeReviewTaskAnchor({
+          file: input.file,
+          line: input.line,
+          hunkId: input.hunkId,
+        });
+        if (!input.body?.trim()) {
+          throw new Error("note body is required");
+        }
+        task = postReviewTask({
+          workspaceDir: bound.workspaceDir,
+          sessionId: bound.sessionId,
+          body: input.body,
+          actor,
+          ...(input.taskId?.trim() ? { taskId: input.taskId } : {}),
+          ...(anchor ? { anchor } : {}),
+        });
+      }
       const session = readReviewSession(bound.workspaceDir, bound.sessionId);
       return {
         taskId: task.taskId,
+        threadId: task.threadId ?? task.taskId,
+        status: task.status,
         state: task.state,
+        queue: task.queue,
         body: task.body,
+        messages: task.messages,
         ...(task.anchor ? { anchor: task.anchor } : {}),
         openTaskCount: session?.manifest.openTaskCount ?? 0,
         rev: session?.manifest.rev ?? 0,
+        threadRev: reviewThreadRevision(bound.workspaceDir, bound.sessionId),
         sessionId: bound.sessionId,
       };
+    },
+    getThreads: async () => {
+      const bound = boundSession;
+      if (!bound) {
+        throw new Error("review threads are unavailable until a soda workspace session binds");
+      }
+      const threads = listReviewTasks({
+        workspaceDir: bound.workspaceDir,
+        sessionId: bound.sessionId,
+      });
+      return {
+        threads: threads as unknown as Array<Record<string, unknown>>,
+        threadRev: reviewThreadRevision(bound.workspaceDir, bound.sessionId),
+        sessionId: bound.sessionId,
+      };
+    },
+    getThreadRevision: () => {
+      const bound = boundSession;
+      if (!bound) {
+        return 0;
+      }
+      return reviewThreadRevision(bound.workspaceDir, bound.sessionId);
     },
     getPendingNavigate: () => {
       const bound = boundSession;
