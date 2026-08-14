@@ -162,7 +162,7 @@ describe("undo/redo operation history", () => {
   it("undoes and redoes stream switches", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
     try {
-      const switched = await repo.runSd(["stream", "feature"]);
+      const switched = await repo.runSd(["stream", "create", "feature"]);
       assert.equal(switched.status, 0, switched.stderr || switched.stdout);
 
       const undoEventId = latestUndoEventId(repo);

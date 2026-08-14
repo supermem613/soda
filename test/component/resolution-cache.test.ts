@@ -20,12 +20,12 @@ import { TestRepo } from "./harness.js";
  * records the resolution (-> AAA) into the content-addressed cache.
  */
 async function teachCache(r: TestRepo): Promise<void> {
-  await r.runSd(["stream", "feature-a"]);
+  await r.runSd(["stream", "create", "feature-a"]);
   await r.open("edit", ["conf.txt"], { content: "AAA\n" });
   assert.equal((await r.runSd(["submit", "-d", "a edit"])).status, 0);
 
-  await r.runSd(["stream", "default"]);
-  await r.runSd(["stream", "feature-b"]);
+  await r.runSd(["stream", "switch", "default"]);
+  await r.runSd(["stream", "create", "feature-b"]);
   await r.open("edit", ["conf.txt"], { content: "BBB\n" });
   assert.equal((await r.runSd(["submit", "-d", "b edit"])).status, 0);
 
@@ -45,14 +45,14 @@ async function teachCache(r: TestRepo): Promise<void> {
  * the two stream tips.
  */
 async function forkRecurringPair(r: TestRepo): Promise<{ tipC: string; tipD: string }> {
-  await r.runSd(["stream", "default"]);
-  await r.runSd(["stream", "feature-c"]);
+  await r.runSd(["stream", "switch", "default"]);
+  await r.runSd(["stream", "create", "feature-c"]);
   await r.open("edit", ["conf2.txt"], { content: "AAA\n" });
   assert.equal((await r.runSd(["submit", "-d", "c edit"])).status, 0);
   const tipC = r.runGit(["rev-parse", "refs/sd/streams/feature-c"]).stdout.trim();
 
-  await r.runSd(["stream", "default"]);
-  await r.runSd(["stream", "feature-d"]);
+  await r.runSd(["stream", "switch", "default"]);
+  await r.runSd(["stream", "create", "feature-d"]);
   await r.open("edit", ["conf2.txt"], { content: "BBB\n" });
   assert.equal((await r.runSd(["submit", "-d", "d edit"])).status, 0);
   const tipD = r.runGit(["rev-parse", "refs/sd/streams/feature-d"]).stdout.trim();

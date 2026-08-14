@@ -450,11 +450,11 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const list = await r.runSdIn(sqPath, ["stream"]);
       assert.equal(list.status, 0, `bare stream listing from inside the sidequest failed: ${list.stderr || list.stdout}`);
 
-      const rebind = await r.runSdIn(sqPath, ["stream", "feat"]);
+      const rebind = await r.runSdIn(sqPath, ["stream", "switch", "feat"]);
       assert.equal(rebind.status, 0, `re-running the bound stream failed: ${rebind.stderr || rebind.stdout}`);
 
-      const switched = await r.runSdIn(sqPath, ["stream", "other"]);
-      assert.notEqual(switched.status, 0, "switching away from the bound stream inside the sidequest is refused");
+      const switched = await r.runSdIn(sqPath, ["stream", "create", "other"]);
+      assert.notEqual(switched.status, 0, "creating or switching away from the bound stream inside the sidequest is refused");
       const err = JSON.parse(switched.stdout).error as string;
       assert.match(err, /sidequest\s+feat/i, "the refusal names the sidequest");
       assert.match(err, /bound stream|switch(?:ing)? away/i, "the refusal mentions the bound stream or switching away");
@@ -490,12 +490,12 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(r.runGit(["remote", "add", "origin", remote]).status, 0, "remote add failed");
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0, "seed push failed");
 
-      await r.runSd(["stream", "review"]);
+      await r.runSd(["stream", "create", "review"]);
       await r.open("edit", ["app.txt"], { content: "review work\n" });
       await r.runSd(["submit", "-d", "review step"]);
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
       const reviewTip = r.runGit(["rev-parse", "refs/sd/streams/review"]).stdout.trim();
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
 
       const start = await r.runSd(["sidequest", "start", "pr-review", "-e", "review", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
@@ -535,11 +535,11 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      await r.runSd(["stream", "review"]);
+      await r.runSd(["stream", "create", "review"]);
       await r.open("edit", ["app.txt"], { content: "review base\n" });
       await r.runSd(["submit", "-d", "review base"]);
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       const start = await r.runSd(["sidequest", "start", "pr-review", "-e", "review", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
@@ -598,9 +598,9 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      await r.runSd(["stream", "review"]);
+      await r.runSd(["stream", "create", "review"]);
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       const start = await r.runSd(["sidequest", "start", "pr-review", "-e", "review", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
@@ -655,11 +655,11 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      await r.runSd(["stream", "review"]);
+      await r.runSd(["stream", "create", "review"]);
       await r.open("edit", ["app.txt"], { content: "review base\n" });
       await r.runSd(["submit", "-d", "review base"]);
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       const start = await r.runSd(["sidequest", "start", "pr-review", "-e", "review", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
@@ -731,7 +731,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       fs.writeFileSync(path.join(r.cwd, "app.txt"), "review change\n");
       assert.equal((await r.runSd(["submit", "-d", "review work"])).status, 0, "submit review work");
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
@@ -1203,7 +1203,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       // The origin worktree (where feat was started, on the default stream) is
       // switched to a different stream. feat must fold into its ORIGIN line, not
       // wherever the worktree wandered to.
-      assert.equal((await r.runSd(["stream", "other"])).status, 0, "origin switches to another stream");
+      assert.equal((await r.runSd(["stream", "create", "other"])).status, 0, "origin switches to another stream");
 
       const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.notEqual(finish.status, 0, "finish refuses once the origin moved off the start line");
@@ -1562,11 +1562,11 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       fs.writeFileSync(path.join(r.cwd, "review.txt"), "review\n");
       assert.equal((await r.runSd(["submit", "-d", "review work"])).status, 0, "submit review work");
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0, "return to default stream");
 
       const start = await r.runSd([
         "sidequest",
@@ -1614,9 +1614,9 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review at the common base");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0, "return to default stream");
 
       const start = await r.runSd([
         "sidequest",
@@ -1677,9 +1677,9 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review at the common base");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0, "return to default stream");
 
       const start = await r.runSd([
         "sidequest",
@@ -1738,9 +1738,9 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review at the common base");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0, "return to default stream");
 
       const start = await r.runSd([
         "sidequest",
@@ -1794,11 +1794,11 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       fs.writeFileSync(path.join(r.cwd, "app.txt"), "review change\n");
       assert.equal((await r.runSd(["submit", "-d", "review change"])).status, 0, "submit review change");
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0, "return to default stream");
 
       const start = await r.runSd([
         "sidequest",
@@ -1862,11 +1862,11 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       fs.writeFileSync(path.join(r.cwd, "review.txt"), "review\n");
       assert.equal((await r.runSd(["submit", "-d", "review work"])).status, 0, "submit review work");
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0, "return to default stream");
 
       const start = await r.runSd([
         "sidequest",
@@ -1921,12 +1921,12 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+      assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
       fs.writeFileSync(path.join(r.cwd, "review.txt"), "review\n");
       assert.equal((await r.runSd(["submit", "-d", "review work"])).status, 0, "submit review work");
       assert.equal((await r.runSdRaw(["push", "review"])).status, 0, "publish review stream");
       assert.equal(r.runGit(["remote", "add", "upstream", remote]).status, 0, "upstream remote add failed");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0, "return to default stream");
 
       const start = await r.runSd([
         "sidequest",
@@ -1981,9 +1981,9 @@ describe("sd sidequest — native worktree lifecycle", () => {
     const root = mkRoot();
     const remote = withOrigin(r);
     try {
-      assert.equal((await r.runSd(["stream", "topic"])).status, 0, "create topic stream");
+      assert.equal((await r.runSd(["stream", "create", "topic"])).status, 0, "create topic stream");
       assert.equal((await r.runSdRaw(["push", "topic"])).status, 0, "publish topic target");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0, "return to default stream");
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0, "return to default stream");
 
       const start = await r.runSd(["sidequest", "start", "fetch-only", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);

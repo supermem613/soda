@@ -38,8 +38,8 @@ describe("stream carry keeps pending work in the worktree's checkout form", () =
       assertGitOk(r.runGit(["branch", "-M", "main"]), "rename default branch to main");
       assertGitOk(r.runGit(["push", "-u", "origin", "main"]), "push initial main to origin");
 
-      const stream = await r.runSd(["stream", "feature-x"]);
-      assert.equal(stream.status, 0, `setup: sd stream feature-x: ${stream.stderr || stream.stdout}`);
+      const stream = await r.runSd(["stream", "create", "feature-x"]);
+      assert.equal(stream.status, 0, `setup: sd stream create feature-x: ${stream.stderr || stream.stdout}`);
 
       writeFixture(r, "base.txt", "L1\r\nSTREAM\r\n");
       const openStream = await r.runSd(["assign", "-c", "default", "base.txt"]);
@@ -47,8 +47,8 @@ describe("stream carry keeps pending work in the worktree's checkout form", () =
       const streamCommit = await r.runSd(["submit", "-d", "stream edit"]);
       assert.equal(streamCommit.status, 0, `setup: sd submit stream edit: ${streamCommit.stderr || streamCommit.stdout}`);
 
-      const toDefault = await r.runSd(["stream", "default"]);
-      assert.equal(toDefault.status, 0, `setup: sd stream default: ${toDefault.stderr || toDefault.stdout}`);
+      const toDefault = await r.runSd(["stream", "switch", "default"]);
+      assert.equal(toDefault.status, 0, `setup: sd stream switch default: ${toDefault.stderr || toDefault.stdout}`);
 
       writeFixture(r, "carry.txt", "1\r\n2\r\n3\r\n4\r\nFIVE\r\n");
       const openMain = await r.runSd(["assign", "-c", "default", "carry.txt"]);
@@ -57,8 +57,8 @@ describe("stream carry keeps pending work in the worktree's checkout form", () =
       assert.equal(mainCommit.status, 0, `setup: sd submit main edit: ${mainCommit.stderr || mainCommit.stdout}`);
       assertGitOk(r.runGit(["push", "origin", "main"]), "push main edit to origin");
 
-      const backToStream = await r.runSd(["stream", "feature-x"]);
-      assert.equal(backToStream.status, 0, `setup: sd stream feature-x again: ${backToStream.stderr || backToStream.stdout}`);
+      const backToStream = await r.runSd(["stream", "switch", "feature-x"]);
+      assert.equal(backToStream.status, 0, `setup: sd stream create feature-x again: ${backToStream.stderr || backToStream.stdout}`);
 
       writeFixture(r, "carry.txt", "ONE\r\n2\r\n3\r\n4\r\n5\r\n");
       assert.equal(

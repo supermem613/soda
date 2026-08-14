@@ -14,29 +14,12 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { diffNoIndex } from "../../src/git/diff.js";
+import { diffHunks } from "../../src/git/diff.js";
 
-/** Everything from the first `@@` line onward -- the part soda emits. */
-function chunkOnly(s: string): string {
-  const i = s.search(/^@@ /m);
-  return i === -1 ? "" : s.slice(i);
-}
-
+// diffHunks is the zero-IO path the memory PAL already uses. Avoid mkdtemp +
+// two writes + rm per case; path plumbing for --no-index stays in contracts.
 function hunkFor(left: string, right: string): string {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dfp-")));
-  try {
-    const lp = path.join(dir, "l");
-    const rp = path.join(dir, "r");
-    fs.writeFileSync(lp, left);
-    fs.writeFileSync(rp, right);
-    const args = ["diff", "--no-index", "--no-color", "--", lp, rp];
-    return chunkOnly(diffNoIndex(args).stdout.toString("utf8"));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  return diffHunks(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
 }
 
 function assertChunk(left: string, right: string, expected: string): void {

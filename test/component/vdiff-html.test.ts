@@ -214,8 +214,11 @@ describe("vdiff / standalone HTML", () => {
 
     const html = renderVdiffHtml(manifest);
 
-    assert.ok(html.indexOf('data-review-stream-file-path="README.md"') < html.indexOf('data-review-stream-file-path="src/nested/alpha.ts"'), "file rows are sorted by path");
-    assert.ok(html.indexOf('data-review-stream-file-path="src/nested/alpha.ts"') < html.indexOf('data-review-stream-file-path="src/zeta.ts"'), "nested rows stay in path order");
+    assert.match(html, /data-cl-group="cl-a"/, "named CL cl-a is boxed");
+    assert.match(html, /data-cl-group="cl-b"/, "named CL cl-b is boxed");
+    assert.ok(html.indexOf('data-cl-group="cl-a"') < html.indexOf('data-cl-group="cl-b"'), "CL groups are ordered by name");
+    assert.ok(html.indexOf('data-review-stream-file-path="README.md"') < html.indexOf('data-review-stream-file-path="src/zeta.ts"'), "path order is preserved inside a CL group");
+    assert.ok(html.indexOf('data-review-stream-file-path="src/zeta.ts"') < html.indexOf('data-review-stream-file-path="src/nested/alpha.ts"'), "later CL groups follow earlier ones");
     assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-name="alpha\.ts"/);
     assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-path="src\/nested\/alpha\.ts"/);
     assert.match(html, /data-review-stream-file-row[^>]*data-review-stream-file-path="src\/zeta\.ts"/);
@@ -419,7 +422,7 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /<title>sd vdiff<\/title>/);
       assert.match(html, /rel="icon" href="data:image\/svg\+xml;base64,/);
       assert.match(html, /data-sd-vdiff-data/);
-      assert.match(html, /Changelists/);
+      assert.match(html, /Files/);
       assert.match(html, /data-cl-file/);
       assert.match(html, /data-cl-name/);
       assert.match(html, /data-file-action/);
@@ -682,7 +685,7 @@ describe("vdiff / standalone HTML", () => {
       fs.writeFileSync(outFile, renderVdiffHtml(resolveContentReferences(payload.data)), "utf8");
 
       const html = fs.readFileSync(outFile, "utf8");
-      assert.match(html, /Changelists/);
+      assert.match(html, /Files/);
       assert.match(html, /"kind":"file"/);
       assert.match(html, /"kind":"chunk"/);
     } finally {
@@ -704,7 +707,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
       const html = fs.readFileSync(outFile, "utf8");
-      assert.match(html, /Changelists/);
+      assert.match(html, /Files/);
       assert.match(html, /"kind":"file"/);
     } finally {
       r.destroy();

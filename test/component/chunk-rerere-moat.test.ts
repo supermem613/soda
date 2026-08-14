@@ -80,7 +80,7 @@ describe("#per-chunk rerere across merges", () => {
       assert.equal((await r.runSd(["submit", "-d", "seed conf for merge 1"])).status, 0);
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
-      await r.runSd(["stream", "feature-a"]);
+      await r.runSd(["stream", "create", "feature-a"]);
       assert.equal((await r.runSd(["push", "shared-a"])).status, 0);
       await r.open("edit", ["conf.txt"], { content: conf("X1", "Y1") });
       assert.equal((await r.runSd(["submit", "-d", "stream a edits X and Y"])).status, 0);
@@ -109,13 +109,13 @@ describe("#per-chunk rerere across merges", () => {
       assert.equal((await r.runSdRaw(["submit", "-d", "finalize merge 1"])).status, 0, "merge 1 finalizes");
 
       // ---- Merge 2: stream feature-b vs origin/shared-b, chunks X (SAME) and Z ----
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       // Seed conf for merge 2's base: same X0, different second line Z0. Publish.
       await r.open("edit", ["conf.txt"], { content: conf("X0", "Z0") });
       assert.equal((await r.runSd(["submit", "-d", "seed conf for merge 2"])).status, 0);
       assert.equal(r.runGit(["push", "-q", "origin", "main"]).status, 0);
 
-      await r.runSd(["stream", "feature-b"]);
+      await r.runSd(["stream", "create", "feature-b"]);
       assert.equal((await r.runSd(["push", "shared-b"])).status, 0);
       await r.open("edit", ["conf.txt"], { content: conf("X1", "Z1") });
       assert.equal((await r.runSd(["submit", "-d", "stream b edits X and Z"])).status, 0);

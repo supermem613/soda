@@ -92,3 +92,22 @@ export async function runGitTrusted(args: readonly string[], cwd: string, env: N
 export async function runSd(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<InteropResult> {
   return runProcess(process.execPath, [path.join(RUNNER_ROOT, "dist", "cli.js"), ...args], cwd, env);
 }
+
+/** Run inline ESM under the descendant-git loader when the runner sets the trace env. */
+export async function runNodeEsm(source: string, cwd: string, env: NodeJS.ProcessEnv): Promise<InteropResult> {
+  return runProcess(process.execPath, ["--input-type=module", "-e", source], cwd, env);
+}
+
+const DESCENDANT_GIT_VERSION_SOURCE = [
+  "import { spawnSync } from 'node:child_process';",
+  "const r = spawnSync('git', ['--version'], { encoding: 'utf8' });",
+  "if (r.status !== 0) {",
+  "  process.stderr.write(r.stderr || '');",
+  "  process.exit(r.status ?? 1);",
+  "}",
+].join(" ");
+
+/** One child-process git call for runner descendant-accounting probes. */
+export async function runDescendantGitVersionProbe(cwd: string, env: NodeJS.ProcessEnv): Promise<InteropResult> {
+  return runNodeEsm(DESCENDANT_GIT_VERSION_SOURCE, cwd, env);
+}

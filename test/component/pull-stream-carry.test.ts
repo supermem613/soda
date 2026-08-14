@@ -44,18 +44,18 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["carry.txt", "orig\n", "c2"]] });
     try {
       // Fork a stream and give it a commit (edits base.txt).
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // Advance the default branch with a disjoint new file.
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       await r.open("add", ["mainonly.txt"], { content: "main\n" });
       assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
       const x2 = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
 
       // Back on the stream, make a pending uncommitted edit to a disjoint file.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "switch", "feature-x"]);
       fs.writeFileSync(path.join(r.cwd, "carry.txt"), "orig\nPENDING\n");
 
       // Pull must carry the pending edit across the rebase, not refuse.
@@ -91,18 +91,18 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       // Fork a stream with a disjoint commit.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // Advance the default branch by changing conf.txt's only line.
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       await r.open("edit", ["conf.txt"], { content: "BASE-CHANGED\n" });
       assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
       const x2 = r.runGit(["rev-parse", "refs/heads/main"]).stdout.trim();
 
       // On the stream, make a conflicting pending edit to the same line.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "switch", "feature-x"]);
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "PENDING-CHANGE\n");
 
       // Pull rebases (the stream's commits are disjoint and rebase cleanly) and
@@ -134,17 +134,17 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
   it("preserves both sides of an add/add carry conflict (lossless)", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // The default branch adds same.txt.
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       await r.open("add", ["same.txt"], { content: "from-main\n" });
       assert.equal((await r.runSd(["submit", "-d", "main add"])).status, 0);
 
       // The stream pends a conflicting add of the same path.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "switch", "feature-x"]);
       fs.writeFileSync(path.join(r.cwd, "same.txt"), "from-stream\n");
 
       const pull = await r.runSdRaw(["pull"]);
@@ -165,17 +165,17 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
   it("preserves the rebased side of a delete/modify carry conflict (lossless)", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["del.txt", "orig\nmore\n", "c2"]] });
     try {
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // The default branch modifies del.txt.
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       await r.open("edit", ["del.txt"], { content: "orig\nMODIFIED\n" });
       assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
 
       // The stream pends a delete of del.txt.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "switch", "feature-x"]);
       fs.rmSync(path.join(r.cwd, "del.txt"));
 
       const pull = await r.runSdRaw(["pull"]);
@@ -200,7 +200,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       const remote = initBareRemote(r, tmp, "main");
 
       // Fork a stream with a disjoint commit.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
@@ -241,7 +241,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
     try {
       const remote = initBareRemote(r, tmp, "main");
 
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
@@ -274,16 +274,16 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
   it("treats an identical add/add as a clean carry, not a conflict", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"]] });
     try {
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // Default and stream add the SAME path with byte-identical content.
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       await r.open("add", ["same.txt"], { content: "identical\n" });
       assert.equal((await r.runSd(["submit", "-d", "main add"])).status, 0);
 
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "switch", "feature-x"]);
       fs.writeFileSync(path.join(r.cwd, "same.txt"), "identical\n");
 
       const pull = await r.runSdRaw(["pull"]);
@@ -305,7 +305,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       const remote = initBareRemote(r, tmp, "main");
 
       // Fork a stream with a disjoint commit.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["other.txt"], { content: "x2\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 

@@ -10,15 +10,15 @@ import { TestRepo, TestRepoSnapshot } from "./harness.js";
 
 /** Produce a single edit/edit carried conflict on conf.txt and stay on the stream. */
 async function makeConflict(r: TestRepo): Promise<void> {
-  await r.runSd(["stream", "feature-x"]);
+  await r.runSd(["stream", "create", "feature-x"]);
   await r.open("edit", ["base.txt"], { content: "L1\nSTREAM\n" });
   assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
-  await r.runSd(["stream", "default"]);
+  await r.runSd(["stream", "switch", "default"]);
   await r.open("edit", ["conf.txt"], { content: "BASE-CHANGED\n" });
   assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
 
-  await r.runSd(["stream", "feature-x"]);
+  await r.runSd(["stream", "switch", "feature-x"]);
   fs.writeFileSync(path.join(r.cwd, "conf.txt"), "PENDING\n");
   const pull = await r.runSdRaw(["pull"]);
   assert.equal(pull.status, 0, pull.stderr);
@@ -103,17 +103,17 @@ describe("sd conflicts", () => {
     const r = new TestRepo({ seed: [["m.txt", "a\nb\nc\nd\ne\n", "c1"], ["other.txt", "x\n", "c2"]] });
     try {
       // Stream with a disjoint commit.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["other.txt"], { content: "x2\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
 
       // Default changes m.txt's first line (will conflict with our line-1 edit).
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       await r.open("edit", ["m.txt"], { content: "MAIN1\nb\nc\nd\ne\n" });
       assert.equal((await r.runSd(["submit", "-d", "main edit"])).status, 0);
 
       // Back on the stream: edit two regions of m.txt and split them across CLs.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "switch", "feature-x"]);
       fs.writeFileSync(path.join(r.cwd, "m.txt"), "MINE1\nb\nc\nd\nE\n");
       assert.equal((await r.runSd(["change", "feat"])).status, 0);
       assert.equal((await r.runSd(["chunk", "-c", "feat", "m.txt:5-5"])).status, 0);

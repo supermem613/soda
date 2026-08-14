@@ -103,7 +103,7 @@ it("recorded-target pull preserves a named stream review binding outside a sideq
   const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
   const remote = withOrigin(r);
   try {
-    assert.equal((await r.runSd(["stream", "review"])).status, 0, "create review stream");
+    assert.equal((await r.runSd(["stream", "create", "review"])).status, 0, "create review stream");
     const published = await r.runSdRaw(["push", "review", "-t", "main"]);
     assert.equal(published.status, 0, `publish review failed: ${published.stderr || published.stdout}`);
     const publishedTip = remoteTip(r, "review");
@@ -174,7 +174,7 @@ describe("stream binding display", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
@@ -194,7 +194,7 @@ describe("stream binding display", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
@@ -222,7 +222,7 @@ describe("stream pull", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
@@ -249,15 +249,15 @@ describe("stream pull", () => {
     try {
       withOrigin(r);
       // Publish feature-x from one stream.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
       const fxTip = remoteTip(r, "feature-x");
 
       // Start a fresh, unbound line and adopt the existing branch into it.
-      await r.runSd(["stream", "default"]);
-      await r.runSd(["stream", "review"]);
+      await r.runSd(["stream", "switch", "default"]);
+      await r.runSd(["stream", "create", "review"]);
       const res = await r.runSdRaw(["pull", "feature-x"]);
       assert.equal(res.status, 0, `adopt failed: ${res.stdout}`);
       assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), fxTip, "review adopted origin/feature-x");
@@ -271,14 +271,14 @@ describe("stream pull", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
       const fxTip = remoteTip(r, "feature-x");
 
-      await r.runSd(["stream", "default"]);
-      await r.runSd(["stream", "review"]);
+      await r.runSd(["stream", "switch", "default"]);
+      await r.runSd(["stream", "create", "review"]);
       const res = await r.runSdRaw(["pull", "feature-x"]);
       assert.equal(res.status, 0, `review bind failed: ${res.stdout}`);
 
@@ -335,12 +335,12 @@ describe("stream pull", () => {
     try {
       withOrigin(r);
       // Publish feature-x, then adopt it into a fresh stream (pull, never push).
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
-      await r.runSd(["stream", "default"]);
-      await r.runSd(["stream", "review"]);
+      await r.runSd(["stream", "switch", "default"]);
+      await r.runSd(["stream", "create", "review"]);
       assert.equal((await r.runSdRaw(["pull", "feature-x"])).status, 0);
 
       // Rewrite the adopted tip locally; pushing must NOT force someone else's
@@ -367,7 +367,7 @@ describe("stream pull", () => {
       fs.mkdirSync(up, { recursive: true });
       fs.writeFileSync(path.join(up, "HEAD"), "ref: refs/heads/main\n");
       r.runGit(["remote", "add", "upstream", up]);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
 
@@ -383,7 +383,7 @@ describe("stream pull", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
@@ -408,7 +408,7 @@ describe("stream publishing", () => {
     try {
       withOrigin(r);
 
-      assert.equal((await r.runSd(["stream", "feature-x"])).status, 0);
+      assert.equal((await r.runSd(["stream", "create", "feature-x"])).status, 0);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream step"])).status, 0);
       const tip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
@@ -433,7 +433,7 @@ describe("stream publishing", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step one"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
@@ -457,7 +457,7 @@ describe("stream publishing", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
 
@@ -473,7 +473,7 @@ describe("stream publishing", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
@@ -498,7 +498,7 @@ describe("stream publishing", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
@@ -524,7 +524,7 @@ describe("stream publishing", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
 
@@ -541,7 +541,7 @@ describe("stream publishing", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["a.txt"], { content: "work\n" });
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
@@ -570,7 +570,7 @@ describe("stream publishing", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
       writeStreamBinding(r, "default", "origin", "shared");
 
       await r.open("edit", ["a.txt"], { content: "work\n" });
@@ -591,7 +591,7 @@ describe("stream publishing", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
       writeStreamBinding(r, "default", "origin", "main");
 
       await r.open("edit", ["a.txt"], { content: "work\n" });
@@ -619,7 +619,7 @@ describe("stream publishing", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       const remote = withOrigin(r);
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
       writeStreamBinding(r, "default", "origin", "main");
       const base = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
 
@@ -674,7 +674,7 @@ describe("stream publishing", () => {
     try {
       withOrigin(r);
 
-      await r.runSd(["stream", "review"]);
+      await r.runSd(["stream", "create", "review"]);
       await r.open("edit", ["a.txt"], { content: "review work\n" });
       await r.runSd(["submit", "-d", "review step"]);
 
@@ -696,7 +696,7 @@ describe("stream publishing", () => {
       assert.equal(reviewStatus.pr?.targetRef, "refs/heads/topic", "push accepts -t and status exposes topic target");
       assert.equal(reviewStatus.pr?.targetSource, "explicit", "push accepts -t and status exposes topic target");
 
-      await r.runSd(["stream", "fallback"]);
+      await r.runSd(["stream", "create", "fallback"]);
       await r.open("edit", ["a.txt"], { content: "fallback work\n" });
       await r.runSd(["submit", "-d", "fallback step"]);
       const fallback = await r.runSdRaw(["push", "fallback"]);
@@ -709,7 +709,7 @@ describe("stream publishing", () => {
       assert.equal(fallbackStatus.pr?.targetRef, "refs/heads/main");
       assert.equal(fallbackStatus.pr?.targetSource, "repo-default");
 
-      await r.runSd(["stream", "default"]);
+      await r.runSd(["stream", "switch", "default"]);
       const rejected = await r.runSdRaw(["push", "-t", "topic"]);
       assert.notEqual(rejected.status, 0, "default stream must reject -t");
       const error = JSON.parse(rejected.stdout) as { error?: string; hint?: string };
@@ -723,22 +723,22 @@ describe("stream publishing", () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       assert.equal(readStreams(r).schemaVersion, 4, "streams.json written at schema version 4");
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
 
       // Hand-write a legacy v1 file. Normal commands must fail until the explicit
       // doctor repair path migrates it to schema version 4.
       const p = path.join(r.workspaceRepoDir(), "streams.json");
       fs.writeFileSync(p, JSON.stringify({ version: 1, streams: { default: { name: "default", createdAt: "1970-01-01T00:00:00.000Z" } }, current: {} }));
-      const blocked = await r.runSdRaw(["stream", "mig-x"]);
+      const blocked = await r.runSdRaw(["stream", "create", "mig-x"]);
       assert.notEqual(blocked.status, 0, "legacy stream state must block normal commands");
       assert.match(JSON.parse(blocked.stdout).hint ?? "", /sd doctor fix/);
 
       const fixed = await r.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
       assert.equal(readStreams(r).schemaVersion, 4, "doctor migrated v1 to schema version 4");
-      assert.equal((await r.runSd(["stream", "mig-x"])).status, 0);
+      assert.equal((await r.runSd(["stream", "create", "mig-x"])).status, 0);
 
       // An unknown future version must fail loud on read, not silently reset.
       fs.writeFileSync(p, JSON.stringify({ version: 99, streams: {}, current: {} }));

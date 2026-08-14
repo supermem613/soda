@@ -52,7 +52,12 @@ describe("pending state schema migration", () => {
         "utf8",
       );
 
-      const checks = await runChecks({ workingDir: fixture.repo, host: createHost(fixture.home) }, true);
+      const checks = await runChecks(
+        { workingDir: fixture.repo, host: createHost(fixture.home) },
+        true,
+        undefined,
+        ["persistent-state-schema"],
+      );
       const schemaCheck = checks.find((entry) => entry.name === "persistent-state-schema");
       assert.ok(schemaCheck, "persistent-state-schema check is present");
       assert.equal(schemaCheck!.ok, true);

@@ -245,8 +245,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .command("merge [stream]")
     .description("Merge a local stream into the current stream, or abort / continue an in-flight merge");
   program
-    .command("stream [name]")
-    .description("List streams, or create/switch to a named stream (hidden line of work)");
+    .command("stream")
+    .description("List streams, or manage them with create/switch/delete/compact");
   program
     .command("diff [files...]")
     .description("Diff opened files against have-revision");

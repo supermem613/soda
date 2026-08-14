@@ -131,11 +131,15 @@ test("managed hook body blocks raw git and delegates when allowed", () => {
   try {
     mkdirSync(repoRoot, { recursive: true });
 
-    // Structural recursion guard stays in the product body (no third sh arm).
+    // Product body contracts stay structural (no third sh recursion arm).
     const body = hookBody("commit", "sd submit");
-    assert.match(body, /guard_path=/);
+    assert.match(body, /soda\.gitInterlock\.allow/);
+    assert.match(body, /prior_hook_path="\$hook_path\.old"/);
+    assert.match(body, /guard_path="\$hook_dir\/\.dispatching-\$\(basename "\$hook_path"\)"/);
     assert.match(body, /managed hook recursion detected/);
-    assert.match(body, /SODA_GIT_INTERLOCK_ALLOW/);
+    assert.match(body, /raw git commit blocked in this sd-powered repo/);
+    assert.match(body, /Use "sd submit" instead\./);
+    assert.match(body, /\.developer-disabled|\.disabled/);
 
     const priorHookPath = createStubPriorHook(tempDir, hookPath, {
       recurse: false,

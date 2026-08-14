@@ -57,13 +57,18 @@ describe("vdiff / sidebar header", () => {
     assert.match(html, /'-'\+dels/, "deletes render with a - marker");
   });
 
-  it("renders the resolved vdiff source in the header for stream and commit meta", () => {
+  it("dedupes stream identity and keeps commit sources explicit", () => {
     const streamHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "feature", previewKind: "stream", previewStream: "feature" },
       { kind: "file", path: "src/app.ts", action: "edit", cl: "feature", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 1, oldContent: "a\nb\n", newContent: "a\nB\n" },
     ] as unknown as VdiffRecord[]);
-    assert.match(streamHtml, /Resolved source/i, "stream previews label their resolved source in the header");
-    assert.match(streamHtml, /stream: feature/i, "stream previews render the source label in the header");
+    assert.match(streamHtml, /s\.textContent='stream '\+stream/, "stream name is owned by the ws-ref line");
+    assert.match(streamHtml, /sourceRedundant=sourceKind==='stream'/, "same-stream source is treated as redundant");
+    assert.match(streamHtml, /Read-only preview/, "stream preview keeps a single mode banner");
+    assert.match(streamHtml, /Whole stream from base to tip/, "mode banner explains whole-stream scope without restating the name");
+    assert.doesNotMatch(streamHtml, /ws-source-value">stream: feature/, "does not restate the same stream under Resolved source");
+    assert.match(streamHtml, /sectionTitle\.textContent='Files'/, "file list keeps a single Files heading");
+    assert.doesNotMatch(streamHtml, /'Whole stream'/, "file list does not add a second Whole stream heading");
 
     const commitHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default", previewKind: "commit", previewCommit: "abc123" },
@@ -71,6 +76,250 @@ describe("vdiff / sidebar header", () => {
     ] as unknown as VdiffRecord[]);
     assert.match(commitHtml, /Resolved source/i, "commit previews label their resolved source in the header");
     assert.match(commitHtml, /commit: abc123/i, "commit previews render the source label in the header");
+  });
+
+  it("compacts sidebar file-list vertical density", () => {
+    const html = renderVdiffHtml(fileBundle());
+    assert.match(html, /\.cl-file\{[^}]*padding:2px 8px 2px 12px/, "file rows use tight vertical padding");
+    assert.match(html, /\.cl-file\{[^}]*font-size:11px/, "file rows use a denser type size");
+    assert.match(html, /\.file-row-meta\{[^}]*flex-direction:row/, "name and stats stay on one row");
+    assert.match(html, /\.tree-dir\{[^}]*padding:1px 10px/, "directory rows match the denser list");
+    assert.match(html, /#file-search-wrap\{[^}]*padding:6px 10px 4px/, "search chrome is tighter");
+  });
+
+  it("defaults Live on only for mutable pending live serve and polls revision cheaply", () => {
+    const pending = renderVdiffHtml(fileBundle(), "review", { live: true, liveDefault: true });
+    assert.match(pending, /data-live-default="true"/, "mutable pending advertises Live on by default");
+    assert.match(pending, /var liveDefault=true/, "client receives liveDefault true for pending");
+    assert.match(pending, /if\(liveDefault\)setLiveEnabled\(true\)/, "client enables Live when defaulted");
+    assert.match(pending, /['"]\/live['"]/, "client has a cheap live revision probe path");
+    assert.match(pending, /function pollLiveRevision/, "client polls revision without full refresh chrome");
+    assert.match(pending, /beginLiveRefresh\(\)/, "full refresh still paints refreshing only when applying");
+
+    const stream = renderVdiffHtml([
+      { kind: "meta", head: "abc", root: "/r", branch: "main", stream: "feature", previewKind: "stream", previewStream: "feature", readOnly: true },
+      { kind: "file", path: "src/a.ts", action: "edit", cl: "default", oldPath: "src/a.ts", newPath: "src/a.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+    ] as unknown as VdiffRecord[], "review", { live: true, liveDefault: false });
+    assert.match(stream, /data-live-default="false"/, "stream preview stays Live off by default");
+    assert.match(stream, /var liveDefault=false/, "client receives liveDefault false for stream preview");
+  });
+
+  it("renders file section headers as a single name · path line", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "abc", root: "/r", branch: "main", stream: "default" },
+      { kind: "file", path: "src/commands/diff.ts", action: "edit", cl: "default", oldPath: "src/commands/diff.ts", newPath: "src/commands/diff.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+    ] as unknown as VdiffRecord[]);
+    assert.match(html, /review-stream-file-section-title-line/, "heading uses a single title line");
+    assert.match(html, /review-stream-file-section-title">diff\.ts</, "bold file name stays first");
+    assert.match(html, /review-stream-file-section-sep[^>]*>·</, "middle dot separates name from path context");
+    assert.match(html, /review-stream-file-section-path-context">src\/commands</, "path context follows the middle dot");
+    assert.doesNotMatch(html, /review-stream-file-section-path">src\/commands\/diff\.ts</, "full path is not a second header line");
+    assert.match(html, /\.review-stream-file-section-heading\{[^}]*flex-direction:row|\.review-stream-file-section-title-line\{[^}]*display:flex/, "header layout is single-row");
+  });
+
+  it("soft-wraps long diff text instead of clipping at the card edge", () => {
+    const html = renderVdiffHtml(fileBundle());
+    // Unified (and split body) cells must wrap long preformatted text so the
+    // file card never hard-clips mid-token at the pane edge.
+    assert.match(html, /\.dtbl\{[^}]*table-layout:fixed/, "diff tables stay within the card width");
+    assert.match(html, /\.dtbl \.tx\{[^}]*white-space:pre-wrap/, "diff text soft-wraps while keeping spaces");
+    assert.match(html, /\.dtbl \.tx\{[^}]*overflow-wrap:anywhere|\.dtbl \.tx\{[^}]*word-break:break-word/, "long unbreakable tokens wrap inside the cell");
+    assert.doesNotMatch(html, /\.dtbl \.tx\{[^}]*white-space:pre[;}]/, "no non-wrapping pre mode on body cells");
+    assert.doesNotMatch(html, /\.dtbl\.split td\.tx\{[^}]*text-overflow:ellipsis/, "split mode does not hide overflow behind ellipsis");
+  });
+
+  it("paints empty sidebar and content chrome truly black", () => {
+    const html = renderVdiffHtml(fileBundle());
+    // Unused canvas (file-list remainder, stream gutters, short-line ends) must
+    // read as pure black, not raised GitHub gray surface slabs.
+    assert.match(html, /:root\{[^}]*--bg:#000(?:000)?[;}]/, "canvas token is pure black");
+    assert.match(html, /#sidebar\{[^}]*background:var\(--bg\)/, "files pane empty chrome is black");
+    assert.match(html, /#cl-list\{[^}]*background:var\(--bg\)|#cl-list\{[^}]*flex:1/, "file list fills with black canvas");
+    assert.match(html, /#file-pane\{[^}]*background:var\(--bg\)/, "diff pane empty chrome is black");
+    assert.match(html, /#pane-content\{[^}]*background:var\(--bg\)/, "scroll canvas is black");
+    assert.match(html, /\.review-stream-main\{[^}]*background:var\(--bg\)/, "stream main empty regions are black");
+    assert.match(html, /\.review-stream-file-section\{[^}]*background:var\(--bg\)/, "file cards do not leave gray empty cells");
+  });
+
+  it("uses Hunk-style line chrome: left border, no +/-, gray unmodified gap, no row rules", () => {
+    const html = renderVdiffHtml(fileBundle());
+    // Change identity is color + left accent, not GitHub +/- glyphs.
+    assert.match(
+      html,
+      /\.dtbl tr\.add\{[^}]*box-shadow:inset[^}]*#3fb950|\.dtbl tr\.add\{[^}]*border-left:[^}]*#3fb950/,
+      "added lines paint a green left accent",
+    );
+    assert.match(
+      html,
+      /\.dtbl tr\.del\{[^}]*box-shadow:inset[^}]*#f85149|\.dtbl tr\.del\{[^}]*border-left:[^}]*#f85149/,
+      "deleted lines paint a red left accent",
+    );
+    assert.match(html, /\.dtbl \.mk\{[^}]*(?:width:0|display:none)/, "marker column is collapsed");
+    assert.doesNotMatch(
+      html,
+      /var mark=t==='add'\?'\+'/,
+      "unified builder does not emit + glyphs",
+    );
+    assert.doesNotMatch(
+      html,
+      /mk\.textContent=kind==='del'\?'-'/,
+      "split builder does not emit - glyphs",
+    );
+    // Collapsed unmodified gap reads as a solid gray band, not a blue wash.
+    assert.match(
+      html,
+      /\.elide-row\{[^}]*background:(?:#161b22|#21262d|var\(--surface\))/,
+      "unmodified gap uses raised gray",
+    );
+    // No hairline between every diff row.
+    assert.doesNotMatch(html, /\.dtbl tr\{[^}]*border-bottom:/, "diff rows have no per-line borders");
+  });
+
+  it("centers the unmodified-gap label in one full-width elide cell", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
+      {
+        kind: "file",
+        path: "src/app.ts",
+        action: "edit",
+        cl: "default",
+        oldPath: "src/app.ts",
+        newPath: "src/app.ts",
+        format: "unified",
+        additions: 1,
+        deletions: 0,
+        oldContent: "a\n",
+        newContent: "b\n",
+      },
+    ] as unknown as VdiffRecord[]);
+
+    // Line-range in the 46px .ln column overflows into the label ("417-948s32…").
+    // One centered tx cell spans the row; no first-last range in a .ln cell.
+    const elideStart = html.indexOf("function buildElideRow");
+    const elideEnd = html.indexOf("function buildRow", elideStart);
+    assert.ok(elideStart >= 0 && elideEnd > elideStart, "buildElideRow is present before buildRow");
+    const elideFn = html.slice(elideStart, elideEnd);
+    assert.equal(elideFn.includes("ln.textContent"), false, "elide row does not put a line range in .ln");
+    assert.match(elideFn, /td\.colSpan\s*=\s*colSpan\|\|3/, "unified elide cell spans the row");
+    assert.match(elideFn, /td\.textContent\s*=\s*formatUnmodifiedGapLabel/, "elide label is unmodified-gap wording");
+    assert.match(
+      html,
+      /\.elide-row \.tx\{[^}]*text-align:\s*center/,
+      "unmodified gap label is center-aligned",
+    );
+    // Split elide uses the same centered label helper, not a separate "Show N unchanged" string.
+    const splitElideStart = html.indexOf("function buildSplitElideRow");
+    const splitElideEnd = html.indexOf("function buildSplitRow", splitElideStart);
+    assert.ok(splitElideStart >= 0 && splitElideEnd > splitElideStart, "buildSplitElideRow is present");
+    const splitElideFn = html.slice(splitElideStart, splitElideEnd);
+    assert.match(splitElideFn, /td\.textContent\s*=\s*formatUnmodifiedGapLabel/, "split elide reuses formatUnmodifiedGapLabel");
+    assert.equal(splitElideFn.includes("unchanged line"), false, "split elide drops the old Show-unchanged wording");
+  });
+
+  it("uses Hunk-style file status chrome in the list and file header", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
+      { kind: "file", path: "src/app.ts", action: "edit", cl: "default", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+      { kind: "file", path: "src/new.ts", action: "add", cl: "default", oldPath: "src/new.ts", newPath: "src/new.ts", format: "unified", additions: 1, deletions: 0, oldContent: "", newContent: "b\n" },
+    ] as unknown as VdiffRecord[]);
+
+    // Compact right-side single letters, not left MOD/ADD pills.
+    assert.match(html, /class="file-name">app\.ts<\/span>[\s\S]*?<span class="file-action act-edit"[^>]*>M<\/span>/, "edit status is a trailing M");
+    assert.match(html, /class="file-name">new\.ts<\/span>[\s\S]*?<span class="file-action act-add"[^>]*>A<\/span>/, "add status is a trailing A");
+    assert.doesNotMatch(html, /class="file-action[^"]*"[^>]*>(?:MOD|ADD|EDI|DEL|REN)</, "no multi-letter status pills in the file list");
+    assert.match(html, /\.file-action\{[^}]*(?:background:transparent|background:none)/, "status letters are not filled chips");
+    assert.match(html, /\.cl-file\{[^}]*grid-template-columns:minmax\(0,1fr\)\s+auto/, "status letter sits on the right column");
+    // Active file gets a clear border, not only a tint.
+    assert.match(
+      html,
+      /\.cl-file\.active\{[^}]*(?:box-shadow:inset 0 0 0 1px|outline:1px solid|border:1px solid)/,
+      "active file row has a visible border",
+    );
+
+    // Document pane drops the redundant EDIT/ADD action chip.
+    assert.doesNotMatch(html, /class="review-stream-file-section-action/, "file header has no action pill");
+    // Keep action on the header attribute for tooling, without visible chip text.
+    assert.match(html, /data-review-stream-file-header[^>]*data-review-stream-file-action="edit"/, "header still carries action metadata");
+
+    // One-line file header sits on a gray band.
+    assert.match(
+      html,
+      /\.review-stream-file-section-header\{[^}]*background:(?:#161b22|#21262d|var\(--surface\))/,
+      "file header uses a raised gray band",
+    );
+  });
+
+  it("mirrors the sidebar active blue highlight onto the selected document section", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
+      {
+        kind: "file",
+        path: "src/app.ts",
+        action: "edit",
+        cl: "default",
+        oldPath: "src/app.ts",
+        newPath: "src/app.ts",
+        format: "unified",
+        additions: 1,
+        deletions: 0,
+        oldContent: "a\n",
+        newContent: "b\n",
+      },
+    ] as unknown as VdiffRecord[]);
+
+    // Client already toggles .active-file on the selected section; right pane uses outer border only.
+    assert.match(
+      html,
+      /function updateActiveReviewStreamSelection\([\s\S]*?classList\.add\('active-file'\)/,
+      "selection sync marks the document section active-file",
+    );
+    assert.match(
+      html,
+      /\.review-stream-file-section\.active-file\{[^}]*\bborder-color:[^;]*(?:#58a6ff|rgba\(88,166,255)/,
+      "active document section has a single outer blue border",
+    );
+    assert.doesNotMatch(
+      html,
+      /\.review-stream-file-section\.active-file\{[^}]*(?:background:var\(--sel\)|background:rgba\(56,139,253)/,
+      "active document section does not fill with selection blue",
+    );
+    assert.doesNotMatch(
+      html,
+      /\.review-stream-file-section\.active-file\{[^}]*box-shadow:/,
+      "active document section does not double the border with inset shadow",
+    );
+    assert.doesNotMatch(
+      html,
+      /\.review-stream-file-section\.active-file \.review-stream-file-section-header\{/,
+      "active state does not recolor the inner file header band",
+    );
+  });
+
+  it("hides synthetic stream CL badges and groups real CLs into named boxes", () => {
+    const streamHtml = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "extract-file-index", previewKind: "stream", previewStream: "extract-file-index" },
+      { kind: "file", path: "src/app.ts", action: "edit", cl: "extract-file-index", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+      { kind: "file", path: "src/other.ts", action: "edit", cl: "extract-file-index", oldPath: "src/other.ts", newPath: "src/other.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+    ] as unknown as VdiffRecord[]);
+    assert.doesNotMatch(streamHtml, /class="file-cl"/, "stream-named synthetic CL is not painted per file");
+    assert.doesNotMatch(streamHtml, /class="cl-group"/, "synthetic stream bucket does not create CL boxes");
+    assert.doesNotMatch(streamHtml, /class="cl-group-name"[^>]*>extract-file-index</, "stream name is not restated as a CL group label");
+    assert.doesNotMatch(streamHtml, /id="cl-files"[\s\S]*?>extract-file-index</, "stream name is not restated inside the file list markup");
+
+    const multiHtml = renderVdiffHtml([
+      { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
+      { kind: "file", path: "src/a.ts", action: "edit", cl: "alpha", oldPath: "src/a.ts", newPath: "src/a.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+      { kind: "file", path: "src/b.ts", action: "edit", cl: "beta", oldPath: "src/b.ts", newPath: "src/b.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+      { kind: "file", path: "src/c.ts", action: "edit", cl: "default", oldPath: "src/c.ts", newPath: "src/c.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
+    ] as unknown as VdiffRecord[]);
+    assert.match(multiHtml, /class="cl-group"[^>]*data-cl-group="alpha"/, "named CL alpha gets a box");
+    assert.match(multiHtml, /class="cl-group"[^>]*data-cl-group="beta"/, "named CL beta gets a box");
+    assert.match(multiHtml, /class="cl-group-name"[^>]*>alpha</, "CL name sits in the group header");
+    assert.match(multiHtml, /\.cl-group-head\{[^}]*justify-content:flex-end/, "CL name is right-aligned in the box");
+    assert.doesNotMatch(multiHtml, /class="file-cl"/, "per-file CL badges are replaced by group headers");
+    assert.match(multiHtml, /data-cl-file="src\/c\.ts"/, "default-CL files still render outside named boxes");
+    assert.match(multiHtml, /function isAnonymousCl\(/, "client paint shares the synthetic-CL hide rule");
+    assert.match(multiHtml, /className='cl-group'/, "client re-render builds CL boxes");
   });
 });
 
@@ -133,18 +382,32 @@ describe("vdiff / toolbar controls", () => {
 
   it("uses arrow review navigation controls wired to client handlers", () => {
     const html = renderVdiffHtml(fileBundle());
-    assert.match(html, /aria-label="Previous file"[^>]*>↑/, "previous file uses an up arrow");
-    assert.match(html, /aria-label="Next file"[^>]*>↓/, "next file uses a down arrow");
-    assert.match(html, /aria-label="Previous hunk"[^>]*>←/, "previous hunk uses a left arrow");
-    assert.match(html, /aria-label="Next hunk"[^>]*>→/, "next hunk uses a right arrow");
-    assert.match(html, /class="review-stream-nav-pair"[^>]*data-review-stream-file-nav/, "file arrows are visually paired");
+    // Up/down = hunk starts; left/right = changed lines across hunks.
+    assert.match(html, /aria-label="Previous hunk"[^>]*>↑/, "previous hunk uses an up arrow");
+    assert.match(html, /aria-label="Next hunk"[^>]*>↓/, "next hunk uses a down arrow");
+    assert.match(html, /aria-label="Previous line"[^>]*>←/, "previous line uses a left arrow");
+    assert.match(html, /aria-label="Next line"[^>]*>→/, "next line uses a right arrow");
     assert.match(html, /class="review-stream-nav-pair"[^>]*data-review-stream-hunk-nav/, "hunk arrows are visually paired");
-    assert.match(html, /function navigateReviewStreamFile/, "file arrows call a navigation helper");
-    assert.match(html, /function navigateReviewStreamHunk/, "hunk arrows call a navigation helper");
+    assert.match(html, /class="review-stream-nav-pair"[^>]*data-review-stream-line-nav/, "line arrows are visually paired");
+    assert.match(html, /function navigateReviewStreamHunk/, "hunk arrows call a hunk-start navigation helper");
+    assert.match(html, /function navigateReviewStreamLine/, "line arrows call a line navigation helper");
+    assert.match(html, /function listReviewStreamHunkStarts/, "hunk nav collects contiguous change-run starts");
+    assert.match(
+      html,
+      /function listReviewStreamHunkStarts\([\s\S]*?previousElementSibling/,
+      "hunk starts are rows whose previous sibling is not a changed line",
+    );
+    assert.match(
+      html,
+      /function navigateReviewStreamLine\([\s\S]*?data-context-menu/,
+      "line nav walks every changed row",
+    );
+    assert.doesNotMatch(html, /data-review-stream-prev-file|data-review-stream-next-file/, "pane-bar arrows no longer jump whole files");
+    assert.doesNotMatch(html, /aria-label="Previous file"|aria-label="Next file"/, "file jump labels are gone from the pane bar");
     assert.match(html, /function scrollReviewStreamTo/, "navigation scrolls the review stream scroller directly");
     assert.match(html, /main\.scrollTo\(\{top:targetTop,behavior:'smooth'\}\)/, "navigation uses the review stream scroll container");
-    assert.doesNotMatch(html, /row\.scrollIntoView/, "hunk navigation does not rely on row scrollIntoView");
-    assert.doesNotMatch(html, /section\.scrollIntoView/, "file navigation does not rely on section scrollIntoView");
+    assert.doesNotMatch(html, /row\.scrollIntoView/, "line/hunk navigation does not rely on row scrollIntoView");
+    assert.doesNotMatch(html, /section\.scrollIntoView/, "navigation does not rely on section scrollIntoView");
     assert.doesNotMatch(html, /border-radius:999px;background:rgba\(88,166,255,.08\)/, "navigation has no enveloping pill");
     assert.doesNotMatch(html, /Loading later files in background/, "loading is shown through the refresh spinner");
     assert.doesNotMatch(html, /data-review-stream-view-mode="auto"/, "review stream does not ship a second auto layout control");
@@ -160,10 +423,13 @@ describe("vdiff / toolbar controls", () => {
     assert.doesNotMatch(html, /appendChangeOverview\(wrap,rows\)/, "file renderers do not inject rails into table wrappers");
   });
 
-  it("reserves the scrollbar overview lane beside review stream navigation", () => {
+  it("hosts review navigation on the pane bar and keeps the overview lane on content", () => {
     const html = renderVdiffHtml(fileBundle());
-    assert.match(html, /\.review-stream-toolbar\{[^}]*padding:10px 40px 0 16px/, "toolbar controls leave room for the overview rail and native scrollbar");
-    assert.match(html, /\.review-stream-main\{[^}]*padding:12px 40px 24px 16px/, "scrollable content uses the same right-side safe lane");
+    assert.match(html, /id="pane-bar"[\s\S]*data-review-stream-navigation[\s\S]*id="pane-content"/, "hunk/line nav sits on the pane bar above content");
+    assert.doesNotMatch(html, /review-stream-toolbar/, "the dedicated review-stream toolbar row is gone");
+    assert.match(html, /\.review-stream-progressive-controls\{[^}]*margin-left:auto/, "nav stays right-aligned on the pane bar");
+    assert.match(html, /\.review-stream-main\{[^}]*padding:12px 40px 24px 16px/, "scrollable content keeps the right-side safe lane");
+    assert.match(html, /\.change-overview\{[^}]*top:12px/, "overview rail starts at content top without the old toolbar offset");
   });
 
   it("colors and coalesces change overview markers from contiguous changed rows", () => {

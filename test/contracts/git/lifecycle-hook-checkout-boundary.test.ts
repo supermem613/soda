@@ -195,9 +195,9 @@ describe("lifecycle hook checkout boundary", () => {
 
       nodeFs.rmSync(fixture.markerPath, { force: true });
       const previousHead = fixture.repo.headSha();
-      const movingSwitch = await fixture.repo.runSd(["stream", "default"]);
+      const movingSwitch = await fixture.repo.runSd(["stream", "switch", "default"]);
 
-      assert.equal(movingSwitch.status, 0, `setup: sd stream default must succeed: ${combineOutput(movingSwitch)}`);
+      assert.equal(movingSwitch.status, 0, `setup: sd stream switch default must succeed: ${combineOutput(movingSwitch)}`);
       const envelope = parseEnvelope(movingSwitch.stdout);
       const postCheckout = getHookEntry(envelope, "post-checkout");
       assert.ok(postCheckout, "AssertionError: expected the sd stream envelope data to carry a post-checkout lifecycle hook entry with ran true and exitCode 0, but no hooks entry was present");

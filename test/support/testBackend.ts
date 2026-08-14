@@ -3,7 +3,7 @@ import { realRunCheck, setGitBackend } from "../../src/platform/proc.js";
 import { RealGitBackend } from "../../src/platform/realGitBackend.js";
 import { cpSync } from "node:fs";
 import { MemGitBackend } from "./memorypal/backend.js";
-import { recordGitCall, resetContractCoverage } from "./contractCoverage.js";
+import { currentFixtureBuilder, recordGitCall, resetContractCoverage } from "./contractCoverage.js";
 
 export type TestPal = "memory" | "production";
 
@@ -43,7 +43,13 @@ class RecordingGitBackend implements GitBackend {
   run(args: string[], opts: ProcRunOpts): ProcResult {
     this.record(args);
     if (!this.timed) {
-      return this.inner.run(args, opts);
+      const result = this.inner.run(args, opts);
+      // Builder-owned setup may record on memory so unit tests can assert
+      // attribution without real git. Non-builder memory calls stay uncovered.
+      if (currentFixtureBuilder()) {
+        this.cover(args, opts, result, 0);
+      }
+      return result;
     }
     const started = performance.now();
     let result: ProcResult | undefined;
@@ -60,7 +66,11 @@ class RecordingGitBackend implements GitBackend {
   async runAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
     this.record(args);
     if (!this.timed) {
-      return this.inner.runAsync ? this.inner.runAsync(args, opts) : this.inner.run(args, opts);
+      const result = this.inner.runAsync ? await this.inner.runAsync(args, opts) : this.inner.run(args, opts);
+      if (currentFixtureBuilder()) {
+        this.cover(args, opts, result, 0);
+      }
+      return result;
     }
     const started = performance.now();
     let result: ProcResult | undefined;
@@ -80,7 +90,11 @@ class RecordingGitBackend implements GitBackend {
     }
     this.record(["user-git", ...args]);
     if (!this.timed) {
-      return this.inner.runUserGit(args, opts);
+      const result = this.inner.runUserGit(args, opts);
+      if (currentFixtureBuilder()) {
+        this.cover(["user-git", ...args], opts, result, 0);
+      }
+      return result;
     }
     const started = performance.now();
     let result: ProcResult | undefined;
@@ -110,7 +124,7 @@ class RecordingGitBackend implements GitBackend {
   init(repoRoot: string, opts: ProcRunOpts): CommandResult {
     this.record(["init", repoRoot]);
     const result = this.inner.init ? this.inner.init(repoRoot, opts) : this.commandResult(this.inner.run(["init"], { ...opts, cwd: repoRoot }));
-    if (this.timed) {
+    if (this.timed || currentFixtureBuilder()) {
       this.coverCommand(["init"], repoRoot, result);
     }
     return result;
@@ -243,9 +257,9 @@ class RecordingGitBackend implements GitBackend {
   /**
    * Record the (input, output, command) triple for this call.
    *
-   * Production PAL only, for the same reason timing is: the contract lane is
-   * what the uniqueness rule governs, and hashing every MemoryPal call would tax
-   * the lane the architecture is trying to keep cheap.
+   * Always on for production PAL (timed). On memory PAL only when a fixture
+   * builder owns the call, so attribution unit tests do not need real git and
+   * ordinary MemoryPal traffic stays unhashed.
    */
   private cover(args: string[], opts: ProcRunOpts | undefined, result: ProcResult | undefined, elapsed: number): void {
     recordGitCall({

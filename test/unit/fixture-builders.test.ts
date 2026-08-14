@@ -37,13 +37,6 @@ function makeContext(): FixtureBuilderContext {
   };
 }
 
-function makeProductionContext(): FixtureBuilderContext {
-  return {
-    repoRoot: mkdtempSync(join(tmpdir(), "soda-fixture-builder-")),
-    backend: installRunnerGitBackend("production"),
-  };
-}
-
 function disposeContext(ctx: FixtureBuilderContext): void {
   rmSync(ctx.repoRoot, { recursive: true, force: true });
 }
@@ -132,20 +125,23 @@ describe("canonical fixture builders", () => {
   });
 
   it("attributes every builder git call to its sanctioned setup scope", () => {
-    // One production sample proves the builder-name tag path. Memory already
-    // locks every seeded builder's spawn budget; dual production builds paid
-    // pure exclusive wall without extra attribution surface.
-    const name = "identity-config" as const;
-    const ctx = makeProductionContext();
-    try {
-      const before = contractCoverageRecords().length;
-      buildFixture(name, ctx);
-      const records = contractCoverageRecords().slice(before);
+    for (const name of BUILDER_NAMES) {
+      const builder = BUILDERS[name];
+      if (!isSeeded(builder)) {
+        continue;
+      }
+      // Memory is enough: builder-owned calls record coverage without real git.
+      const ctx = makeContext();
+      try {
+        const before = contractCoverageRecords().length;
+        buildFixture(name, ctx);
+        const records = contractCoverageRecords().slice(before);
 
-      assert.ok(records.length > 0, `${name} must issue recorded git calls`);
-      assert.equal(records.every((record) => record.builder === name), true);
-    } finally {
-      disposeContext(ctx);
+        assert.ok(records.length > 0, `${name} must issue recorded git calls`);
+        assert.equal(records.every((record) => record.builder === name), true);
+      } finally {
+        disposeContext(ctx);
+      }
     }
   });
 });

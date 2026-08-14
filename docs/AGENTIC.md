@@ -332,8 +332,8 @@ then collapse the unpushed range onto the verified base while keeping the tip
 tree:
 
 ```bash
-sd stream -c -n
-sd stream -c -d "drop oversized POR blobs from unpushed history"
+sd stream compact -n
+sd stream compact -d "drop oversized POR blobs from unpushed history"
 sd push
 ```
 
@@ -378,8 +378,8 @@ Repair is preview-first: use `sd repair -n` to inspect the plan, then run `sd re
 | Preview a safe default-stream repair plan | `sd repair -n` |
 | Execute a safe default-stream repair transaction | `sd repair` |
 | Publish the repaired tip after verification | `sd repair -p` |
-| Preview unpushed tip-tree collapse | `sd stream -c -n` |
-| Collapse unpushed history (grant + `-d`) | `sd stream -c -d "..."` |
+| Preview unpushed tip-tree collapse | `sd stream compact -n` |
+| Collapse unpushed history (grant + `-d`) | `sd stream compact -d "..."` |
 | Snapshot the current step | `sd pack default -o "$STEPS/NN-slug.dpk"` |
 | Rewind to an earlier step | `sd revert -a` then `sd apply -f <pack>` |
 | Replay a step elsewhere | `sd apply <pack>` (`-f` to override base) |

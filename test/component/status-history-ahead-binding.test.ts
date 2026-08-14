@@ -27,7 +27,7 @@ describe("ahead/behind from a soda binding remote-tracking ref (no git upstream)
       // upstream. This mirrors the real soda-managed repo shape.
       assert.equal(r.runGit(["update-ref", "refs/remotes/origin/main", baseSha]).status, 0);
       // Establish the soda workspace and default stream (creates .sd + streams.json).
-      assert.equal((await r.runSd(["stream", "default"])).status, 0);
+      assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
       bindDefaultStream(r, "origin", "main");
       // Two local commits that are not on origin/main.
       r.externalCommit("b.txt", "b\n", "c2");

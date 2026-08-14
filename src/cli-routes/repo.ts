@@ -132,17 +132,30 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     }));
 
   const streamCmd = program
-    .command("stream [name]")
-    .description("List streams, create/switch a named stream, or compact unpushed history on the current stream")
-    .option("-c", "collapse unpushed commits on the current stream onto a verified base tip")
-    .option("-n", "with -c: preview without rewriting")
-    .addOption(createRouteOption("-d <text>", "with -c: required reason recorded in the replacement commit", "reason"))
-    .addOption(createRouteOption("-b <rev>", "with -c: tip to collapse onto (default: upstream / lastPushedTip)", "base"))
-    .addOption(createRouteOption("-t <bytes>", "with -c: oversized blob scan threshold in bytes", "threshold"))
+    .command("stream")
+    .description("List streams, or manage them with create/switch/delete/compact")
+    .action(lazyAction(async () => {
+      const { registerStream } = await import("../commands/stream.js");
+      const command = registerStream(globals);
+      return (() => command("list")) as CommandAction;
+    }));
+  streamCmd
+    .command("create <name>")
+    .description("Create a named stream and switch onto it (fails if the stream already exists)")
     .addOption(createNoHooksOption())
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
-      return registerStream(globals) as CommandAction;
+      const command = registerStream(globals);
+      return ((name: string, opts: { noHooks?: boolean } = {}) => command("create", name, opts)) as CommandAction;
+    }));
+  streamCmd
+    .command("switch <name>")
+    .description("Switch onto an existing named stream (fails if the stream is absent)")
+    .addOption(createNoHooksOption())
+    .action(lazyAction(async () => {
+      const { registerStream } = await import("../commands/stream.js");
+      const command = registerStream(globals);
+      return ((name: string, opts: { noHooks?: boolean } = {}) => command("switch", name, opts)) as CommandAction;
     }));
   streamCmd
     .command("delete <name>")
@@ -150,7 +163,20 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);
-      return ((name: string) => command(name, { delete: true })) as CommandAction;
+      return ((name: string) => command("delete", name)) as CommandAction;
+    }));
+  streamCmd
+    .command("compact")
+    .description("Collapse unpushed commits on the current stream onto a verified base tip while keeping the tip tree")
+    .option("-n", "preview without rewriting")
+    .addOption(createRouteOption("-d <text>", "required reason recorded in the replacement commit (omit only with -n)", "reason"))
+    .addOption(createRouteOption("-b <rev>", "tip to collapse onto (default: upstream / lastPushedTip)", "base"))
+    .addOption(createRouteOption("-t <bytes>", "oversized blob scan threshold in bytes", "threshold"))
+    .action(lazyAction(async () => {
+      const { registerStream } = await import("../commands/stream.js");
+      const command = registerStream(globals);
+      return ((opts: { n?: boolean; reason?: string; base?: string; threshold?: string } = {}) =>
+        command("compact", opts)) as CommandAction;
     }));
 
   return program;

@@ -47,7 +47,10 @@ export interface InteractiveTerminalDriver extends TerminalSessionDriver {
   width(): number;
   height(): number;
   draw(frame: ReviewFrame): void;
-  nextCommand(): Promise<TdiffTerminalCommand>;
+  nextCommand(options?: {
+    timeoutMs?: number;
+    timeoutCommand?: TdiffTerminalCommand;
+  }): Promise<TdiffTerminalCommand>;
   mousePosition(): { x: number; y: number } | undefined;
   prompt(label: string): Promise<string>;
   confirm(label: string): Promise<boolean>;
@@ -67,6 +70,9 @@ export type TdiffTerminalCommand =
   | "focusPrevious"
   | "mouseClick"
   | "source"
+  | "reload"
+  | "liveTick"
+  | "toggleLive"
   | "assign"
   | "chunk"
   | "revert"
@@ -117,9 +123,18 @@ export function createTerminalKitDriver(term: typeof terminal = terminal): Inter
         term.nextLine(1);
       }
     },
-    nextCommand() {
+    nextCommand(options) {
       return new Promise((resolve) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const finish = (command: TdiffTerminalCommand) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          if (timer) {
+            clearTimeout(timer);
+          }
           term.off("key", onKey);
           term.off("mouse", onMouse);
           resolve(command);
@@ -145,6 +160,11 @@ export function createTerminalKitDriver(term: typeof terminal = terminal): Inter
         };
         term.on("key", onKey);
         term.on("mouse", onMouse);
+        if (options?.timeoutMs !== undefined && options.timeoutMs >= 0 && options.timeoutCommand) {
+          timer = setTimeout(() => {
+            finish(options.timeoutCommand!);
+          }, options.timeoutMs);
+        }
       });
     },
     mousePosition() {
@@ -224,6 +244,8 @@ export function terminalCommand(name: string): TdiffTerminalCommand | undefined 
     HOME: "scrollTop",
     END: "scrollBottom",
     h: "source",
+    u: "reload",
+    L: "toggleLive",
     a: "assign",
     c: "chunk",
     r: "revert",

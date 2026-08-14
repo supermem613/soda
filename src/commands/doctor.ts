@@ -67,10 +67,7 @@ interface DoctorRecord {
 
 export interface DoctorOptions {
   fix?: boolean;
-  /**
-   * Unit-test filter: run only these check names through doctorCommand's
-   * JSON envelope. Production CLI never sets this; full suite remains default.
-   */
+  /** When set, run only these check names and skip stream diagnostics. Test/support use. */
   only?: readonly string[];
 }
 
@@ -908,97 +905,58 @@ async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean):
   };
 }
 
-export type RunChecksOptions = {
-  /**
-   * Unit-test filter: run only these check names. Production doctorCommand
-   * never passes this; full suite remains the default.
-   */
-  only?: readonly string[];
-  /** Live undo-hygiene progress for doctorCommand's stderr spinner. */
-  onProgress?: (update: UndoHygieneProgress) => void;
-};
-
 export async function runChecks(
   globals: SdGlobalOpts,
   fix: boolean,
-  options?: RunChecksOptions,
+  onProgress?: (update: UndoHygieneProgress) => void,
+  only?: readonly string[],
 ): Promise<CheckResult[]> {
-  const only = options?.only ? new Set(options.only) : null;
-  const onProgress = options?.onProgress;
-  const want = (name: string): boolean => only === null || only.has(name);
+  // Lazy runners so unit tests can request a subset without paying every check.
+  // Order matches the public doctor surface; keep it stable for JSON consumers.
+  const runners: Array<{ name: string; run: () => CheckResult | Promise<CheckResult> }> = [
+    { name: "node", run: () => checkNode() },
+    { name: "profile-sd-structure", run: () => checkProfileSdStructure(globals, fix) },
+    { name: "repo-sd-structure", run: () => checkRepoSdStructure(globals, fix) },
+    { name: "registered-temp-residue", run: () => checkRegisteredTempResidue(globals, fix) },
+    { name: "undo-hygiene", run: () => checkUndoHygiene(globals, fix, onProgress) },
+    { name: "persistent-state-schema", run: () => checkPersistentStateSchemas(globals, fix) },
+    { name: "repo-meta", run: () => checkRepoMeta(globals, fix) },
+    { name: "repo-identity", run: () => checkRepoIdentity(globals, fix) },
+    { name: "workspace-fs-parity", run: () => checkWorkspaceFsParity(globals, fix) },
+    { name: "sidequest-identity", run: () => checkSidequestIdentity(globals, fix) },
+    { name: "sidequest-metadata", run: () => checkSidequestMetadata(globals, fix) },
+    { name: "sidequest-integrity", run: () => checkSidequestIntegrity(globals, fix) },
+    { name: "worktree-ledger", run: () => checkWorktreeLedgers(globals, fix) },
+    { name: "sidequest-root", run: () => checkSidequestRoot(globals, fix) },
+    { name: "perf-reports", run: () => checkPerfReports(globals, fix) },
+    { name: "stale-opened", run: () => checkStaleOpened(globals, fix) },
+    { name: "missing-workspace-opened", run: () => checkMissingWorkspaceOpened(globals, fix) },
+    { name: "phantom-dirty", run: () => checkPhantomDirty(globals, fix) },
+    { name: "case-collision", run: () => checkCaseCollision(globals, fix) },
+    { name: "git-interlock", run: () => checkGitInterlock(globals, fix) },
+    { name: "semantic-recovery", run: () => checkSemanticRecovery(globals, fix) },
+    { name: "oversized-publish-range", run: () => checkOversizedPublishRange(globals) },
+  ];
+  const selected = only?.length
+    ? runners.filter((runner) => only.includes(runner.name))
+    : runners;
+  if (only?.length) {
+    const known = new Set(runners.map((runner) => runner.name));
+    const missing = only.filter((name) => !known.has(name));
+    if (missing.length > 0) {
+      throw new Error(`unknown doctor check name(s): ${missing.join(", ")}`);
+    }
+  }
   const checks: CheckResult[] = [];
-  if (want("node")) {
-    checks.push(checkNode());
-  }
-  if (want("profile-sd-structure")) {
-    checks.push(await checkProfileSdStructure(globals, fix));
-  }
-  if (want("repo-sd-structure")) {
-    checks.push(await checkRepoSdStructure(globals, fix));
-  }
-  if (want("registered-temp-residue")) {
-    checks.push(await checkRegisteredTempResidue(globals, fix));
-  }
-  if (want("undo-hygiene")) {
-    checks.push(await checkUndoHygiene(globals, fix, onProgress));
-  }
-  if (want("persistent-state-schema")) {
-    checks.push(await checkPersistentStateSchemas(globals, fix));
-  }
-  if (want("repo-meta")) {
-    checks.push(await checkRepoMeta(globals, fix));
-  }
-  if (want("repo-identity")) {
-    checks.push(await checkRepoIdentity(globals, fix));
-  }
-  if (want("workspace-fs-parity")) {
-    checks.push(await checkWorkspaceFsParity(globals, fix));
-  }
-  if (want("sidequest-identity")) {
-    checks.push(await checkSidequestIdentity(globals, fix));
-  }
-  if (want("sidequest-metadata")) {
-    checks.push(await checkSidequestMetadata(globals, fix));
-  }
-  if (want("sidequest-integrity")) {
-    checks.push(await checkSidequestIntegrity(globals, fix));
-  }
-  if (want("worktree-ledger")) {
-    checks.push(await checkWorktreeLedgers(globals, fix));
-  }
-  if (want("sidequest-root")) {
-    checks.push(await checkSidequestRoot(globals, fix));
-  }
-  if (want("perf-reports")) {
-    checks.push(await checkPerfReports(globals, fix));
-  }
-  if (want("stale-opened")) {
-    checks.push(await checkStaleOpened(globals, fix));
-  }
-  if (want("missing-workspace-opened")) {
-    checks.push(await checkMissingWorkspaceOpened(globals, fix));
-  }
-  if (want("phantom-dirty")) {
-    checks.push(await checkPhantomDirty(globals, fix));
-  }
-  if (want("case-collision")) {
-    checks.push(await checkCaseCollision(globals, fix));
-  }
-  if (want("git-interlock")) {
-    checks.push(await checkGitInterlock(globals, fix));
-  }
-  if (want("semantic-recovery")) {
-    checks.push(await checkSemanticRecovery(globals, fix));
-  }
-  if (want("oversized-publish-range")) {
-    checks.push(await checkOversizedPublishRange(globals));
+  for (const runner of selected) {
+    checks.push(await runner.run());
   }
   return checks;
 }
 
 /**
  * Scan blobs reachable only from the local ahead range (upstream..HEAD). Reports
- * GitHub-risky sizes and points at `sd stream -c` when the range is non-empty.
+ * GitHub-risky sizes and points at `sd stream compact` when the range is non-empty.
  * Read-only: compact is opt-in and never auto-run from doctor fix.
  *
  * Base tip resolution is filesystem-only. Doctor runs on every contract fixture;
@@ -1026,7 +984,7 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
       name: "oversized-publish-range",
       ok: true,
       detail: "no upstream/base tip to compare; skipped",
-      hint: "bind a remote branch or pass -b to sd stream -c when collapsing history",
+      hint: "bind a remote branch or pass -b to sd stream compact when collapsing history",
     };
   }
   // Empty range is the common doctor path. Compare before ancestry so a tip
@@ -1039,7 +997,7 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
       name: "oversized-publish-range",
       ok: false,
       detail: `upstream tip ${base.slice(0, 12)} is not an ancestor of HEAD`,
-      hint: "sd pull to reconcile before publish, or sd stream -c -b <rev> only after ancestry is valid",
+      hint: "sd pull to reconcile before publish, or sd stream compact -b <rev> only after ancestry is valid",
     };
   }
 
@@ -1058,14 +1016,14 @@ async function checkOversizedPublishRange(globals: SdGlobalOpts): Promise<CheckR
     name: "oversized-publish-range",
     ok,
     detail: `${oversized.length} large blob(s) in publish range (${blocking.length} >= ${STREAM_COMPACT_HARD_BLOB_BYTES} bytes)`,
-    hint: 'sd stream -c -n -b <upstream> then sd stream -c -d "…" to collapse the ahead range onto the tip tree',
+    hint: 'sd stream compact -n -b <upstream> then sd stream compact -d "…" to collapse the ahead range onto the tip tree',
     records: oversized.slice(0, 20).map((o) => ({
       recordType: "issue",
       name: o.path || o.oid.slice(0, 12),
       ok: o.severity !== "block",
       detail: `${o.bytes} bytes (${o.severity}) oid=${o.oid.slice(0, 12)} path=${o.path || "(object)"}`,
-      action: "sd stream -c",
-      hint: 'sd stream -c -d "drop oversized intermediate blobs"',
+      action: "sd stream compact",
+      hint: 'sd stream compact -d "drop oversized intermediate blobs"',
     })),
   };
 }
@@ -2060,12 +2018,10 @@ export async function doctorCommand(opts: DoctorOptions, globals: SdGlobalOpts):
 
   let results: CheckResult[];
   try {
-    const only = opts.only;
-    const streamPart = only ? [] : await runStreamDiagnostics(globals, fix);
-    results = [
-      ...streamPart,
-      ...await runChecks(globals, fix, { onProgress, only }),
-    ];
+    // `only` is the unit/support path: skip stream diagnostics and unselected checks.
+    results = opts.only?.length
+      ? await runChecks(globals, fix, onProgress, opts.only)
+      : [...await runStreamDiagnostics(globals, fix), ...await runChecks(globals, fix, onProgress)];
   } finally {
     renderer.done();
   }

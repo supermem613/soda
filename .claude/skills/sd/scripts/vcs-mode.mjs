@@ -40,8 +40,8 @@ export const SODA_COMMANDS = Object.freeze({
   stage: 'sd chunk <file>:<start>-<end>',
   commit: 'sd submit -d "<description>"',
   push: 'sd push',
-  branchCreate: 'sd stream <name>',
-  branchSwitch: 'sd stream <name>',
+  branchCreate: 'sd stream create <name>',
+  branchSwitch: 'sd stream switch <name>',
   revert: 'sd revert <files...>'
 });
 

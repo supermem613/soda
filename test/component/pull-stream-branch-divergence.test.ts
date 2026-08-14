@@ -77,7 +77,7 @@ async function makeDivergence(r: TestRepo, tmp: string): Promise<{ streamTip: st
 
   // Fork a stream and publish it to a fresh remote branch `shared`. The push
   // binds feature-x -> origin/shared at the common base (conf.txt == "orig").
-  await r.runSd(["stream", "feature-x"]);
+  await r.runSd(["stream", "create", "feature-x"]);
   const pushShared = await r.runSd(["push", "shared"]);
   assert.equal(pushShared.status, 0, `sd push shared: ${pushShared.stderr || pushShared.stdout}`);
 
@@ -334,7 +334,7 @@ describe("stream<->remote-branch true divergence", () => {
       const remoteTip = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
 
       // The stream forks from main and diverges on the same line, unbound.
-      await r.runSd(["stream", "feature-x"]);
+      await r.runSd(["stream", "create", "feature-x"]);
       await r.open("edit", ["conf.txt"], { content: "STREAM\n" });
       assert.equal((await r.runSd(["submit", "-d", "stream edit"])).status, 0);
       const streamTip = r.runGit(["rev-parse", "refs/sd/streams/feature-x"]).stdout.trim();
@@ -381,8 +381,8 @@ describe("stream<->remote-branch true divergence", () => {
       assert.equal(pushSharedRemote.status, 0, `git push origin HEAD:shared: ${pushSharedRemote.stderr || pushSharedRemote.stdout}`);
       const remoteTip = gitIn(r, up, ["rev-parse", "HEAD"]).stdout.trim();
 
-      const streamDefault = await r.runSd(["stream", "default"]);
-      assert.equal(streamDefault.status, 0, `sd stream default: ${streamDefault.stderr || streamDefault.stdout}`);
+      const streamDefault = await r.runSd(["stream", "switch", "default"]);
+      assert.equal(streamDefault.status, 0, `sd stream switch default: ${streamDefault.stderr || streamDefault.stdout}`);
       writeStreamBinding(r, "default", "origin", "shared");
       const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, `default-stream pull failed: ${pull.stderr || pull.stdout}`);
