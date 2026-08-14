@@ -8,7 +8,7 @@ import {
 import { buildReviewSessionStructure } from "../../src/review/sessionStructure.js";
 import type { VdiffRecord } from "../../src/review/records.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
-import { TestRepo } from "../component/harness.js";
+import { TestRepo } from "./harness.js";
 
 test("sd review list/show returns structure-first JSON envelope command review", async () => {
   const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });

@@ -11,6 +11,7 @@ export const JOURNAL_CAPTURE_EXEMPT: ReadonlyMap<string, string> = new Map([
   ["doctor", "recovery health check and repair; fix mode must not snapshot broken state before removing it"],
   ["opened", "read-only pending-changelist view; reports auto-discovery as an overlay without writing workspace state"],
   ["diff", "read-only diff rendering; reports auto-discovery as an overlay without writing workspace state"],
+  ["review", "read-only agent control plane over durable review sessions; never mutates workspace state"],
   ["help", "usage text handled by commander"],
   ["journal", "reads the recorder; must not record itself (avoids self-noise and recursion)"],
   ["uninit", "tears down the workspace and its journal; cannot record a begin/end into state it is deleting"],
