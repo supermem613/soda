@@ -25,6 +25,9 @@ The renderer-neutral seam has these modules:
   Live reload (server and tdiff process), not browser-owned watchers.
 - `src/review/controller.ts` owns selection, refresh generation, and prefetch
   for both renderers.
+- `src/review/sessionStore.ts` owns the unified durable review-session artifact
+  under `.sd/review/sessions/<id>/` (manifest, journal, runtime, logs) shared by
+  `sd vdiff`, `sd tdiff`, and the agent-facing `sd review` control plane.
 
 `src/vdiff/providerOperations.ts` is the single repository-bound adapter that
 constructs the provider operations bag. It is not part of the renderer-neutral

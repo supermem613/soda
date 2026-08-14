@@ -86,6 +86,18 @@ export function shelvesRoot(workspaceDir: string): string {
   return path.join(workspaceDir, "shelves");
 }
 
+/**
+ * Durable unified review sessions (vdiff/tdiff/sd review) live under
+ * `<workspace>/.sd/review/sessions/<id>/`.
+ */
+export function reviewSessionsRoot(workspaceDir: string): string {
+  return path.join(workspaceDir, "review", "sessions");
+}
+
+export function reviewSessionDir(workspaceDir: string, sessionId: string): string {
+  return path.join(reviewSessionsRoot(workspaceDir), sessionId);
+}
+
 export function worktreeDir(workspaceDir: string, wtName: string): string {
   return path.join(worktreesRoot(workspaceDir), wtName);
 }
