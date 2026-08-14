@@ -1,14 +1,17 @@
 /**
- * Append-only review task journal over a session's journal.ndjson.
+ * Append-only review thread journal over a session's journal.ndjson.
  *
- * WHY: agents pull human review work through claim/lease semantics instead of
- * hanging on a UI event stream. The journal is the source of truth; openTaskCount
- * on the session manifest is a derived cache for lifecycle dispose/suspend.
+ * WHY: humans and agents need multi-turn note/reply threads on one spatial
+ * anchor, with conversation status separate from agent claim ownership.
  *
- * INVARIANT: task state folds only from journal events. Diff changes never
- * auto-resolve a task. Claims have no auto-expiry by default because lease
- * duration is unmeasured; ownership ends only on release or resolve until a
- * measured lease policy lands.
+ * INVARIANT:
+ * - One thread id owns an ordered messages[] transcript.
+ * - Conversation status is active | resolved | abandoned.
+ * - Claim is optional ownership on an active thread; it does not replace status.
+ * - Human messages may append anytime; on resolved/abandoned they reopen active.
+ * - Agent messages require an active claimed thread.
+ * - Diff changes never auto-resolve a thread.
+ * - openTaskCount counts status===active only.
  */
 
 import path from "node:path";
@@ -24,14 +27,25 @@ import {
 
 export const REVIEW_TASK_SCHEMA_VERSION = 1 as const;
 
-export type ReviewTaskState = "waiting" | "claimed" | "replied" | "resolved";
+/** Conversation lifecycle status (human-facing). */
+export type ReviewThreadStatus = "active" | "resolved" | "abandoned";
+
+/** Agent queue projection derived from status + claim + last message role. */
+export type ReviewQueueState = "waiting" | "claimed" | "idle";
+
+/** @deprecated Use ReviewThreadStatus / ReviewQueueState. Kept for filter aliases. */
+export type ReviewTaskState = ReviewThreadStatus | ReviewQueueState | "replied";
+
+export type ReviewMessageRole = "human" | "agent";
 
 export type ReviewTaskEventType =
   | "task.created"
+  | "task.message"
   | "task.claimed"
   | "task.released"
   | "task.replied"
-  | "task.resolved";
+  | "task.resolved"
+  | "task.abandoned";
 
 export interface ReviewTaskAnchor {
   file?: string;
@@ -39,10 +53,6 @@ export interface ReviewTaskAnchor {
   hunkId?: string;
 }
 
-/**
- * Normalize a human/agent note anchor.
- * INVARIANT: line and hunkId require a file path so agents can locate the target.
- */
 export function normalizeReviewTaskAnchor(input: {
   file?: string;
   line?: string | number;
@@ -77,6 +87,8 @@ export interface ReviewTaskEventBase {
   ts: string;
   taskId: string;
   actor?: string;
+  role?: ReviewMessageRole;
+  messageId?: string;
   message?: string;
   reason?: string;
   body?: string;
@@ -86,9 +98,33 @@ export interface ReviewTaskEventBase {
 
 export type ReviewTaskEvent = ReviewTaskEventBase;
 
+export interface ReviewThreadMessage {
+  messageId: string;
+  ts: string;
+  role: ReviewMessageRole;
+  actor: string;
+  body: string;
+}
+
+/**
+ * Projected review thread.
+ * taskId is the stable thread id (CLI still says task for claim/reply targets).
+ */
 export interface ReviewTask {
   taskId: string;
+  threadId: string;
+  /** Conversation status. */
+  status: ReviewThreadStatus;
+  /**
+   * Legacy single-field state for older callers/tests:
+   * waiting | claimed | idle mapped from queue; resolved | abandoned from status.
+   * "replied" is never written for new events; old journals may still fold to active+idle.
+   */
   state: ReviewTaskState;
+  queue: ReviewQueueState;
+  needsAgent: boolean;
+  messages: ReviewThreadMessage[];
+  /** First message body (usually the opening human note). */
   body: string;
   createdAt: string;
   updatedAt: string;
@@ -97,6 +133,7 @@ export interface ReviewTask {
   claimedBy?: string;
   claimedAt?: string;
   lastMessage?: string;
+  lastRole?: ReviewMessageRole;
   lastReason?: string;
 }
 
@@ -104,6 +141,7 @@ export interface PostReviewTaskInput {
   workspaceDir: string;
   sessionId: string;
   body: string;
+  /** When set and the thread exists, append a human message (reopens if closed). */
   taskId?: string;
   actor?: string;
   anchor?: ReviewTaskAnchor;
@@ -160,32 +198,58 @@ export class ReviewTaskStateError extends Error {
   }
 }
 
+/**
+ * Create a thread or append a human message to an existing thread.
+ * Existing resolved/abandoned threads reopen to active.
+ */
 export function postReviewTask(input: PostReviewTaskInput): ReviewTask {
   const session = requireSession(input.workspaceDir, input.sessionId);
   const now = isoNow(input.now);
-  const taskId = sanitizeTaskId(input.taskId ?? mintTaskId(now));
   const body = input.body.trim();
   if (!body) {
     throw new Error("review task body is required");
   }
-  const existing = projectTasks(readJournalEvents(session.dir)).get(taskId);
-  if (existing) {
-    throw new ReviewTaskStateError(`review task already exists: ${taskId}`);
+  const actor = input.actor?.trim() || "human";
+  const tasks = projectTasks(readJournalEvents(session.dir));
+
+  if (input.taskId) {
+    const taskId = sanitizeTaskId(input.taskId);
+    const existing = tasks.get(taskId);
+    if (existing) {
+      appendEvent(session.dir, {
+        schemaVersion: REVIEW_TASK_SCHEMA_VERSION,
+        type: "task.message",
+        ts: now,
+        taskId,
+        role: "human",
+        actor,
+        messageId: mintMessageId(now, "h"),
+        message: body,
+        body,
+        rev: session.manifest.rev,
+      });
+      const openTaskCount = countOpenTasks(session.dir);
+      bumpManifest(session.dir, session.manifest, { openTaskCount, now });
+      return requireTask(session.dir, taskId);
+    }
+    appendCreated(session.dir, session.manifest, {
+      taskId,
+      body,
+      actor,
+      anchor: input.anchor,
+      now,
+    });
+    return requireTask(session.dir, taskId);
   }
 
-  appendEvent(session.dir, {
-    schemaVersion: REVIEW_TASK_SCHEMA_VERSION,
-    type: "task.created",
-    ts: now,
+  const taskId = mintTaskId(now);
+  appendCreated(session.dir, session.manifest, {
     taskId,
     body,
-    ...(input.actor ? { actor: input.actor } : {}),
-    ...(input.anchor ? { anchor: input.anchor } : {}),
-    rev: session.manifest.rev,
+    actor,
+    anchor: input.anchor,
+    now,
   });
-
-  const openTaskCount = countOpenTasks(session.dir);
-  bumpManifest(session.dir, session.manifest, { openTaskCount, now });
   return requireTask(session.dir, taskId);
 }
 
@@ -197,7 +261,7 @@ export function listReviewTasks(input: ListReviewTasksInput): ReviewTask[] {
     return tasks;
   }
   const allowed = new Set(Array.isArray(input.state) ? input.state : [input.state]);
-  return tasks.filter((task) => allowed.has(task.state));
+  return tasks.filter((task) => matchesStateFilter(task, allowed));
 }
 
 export function claimReviewTask(input: ClaimReviewTaskInput): ReviewTask {
@@ -208,7 +272,7 @@ export function claimReviewTask(input: ClaimReviewTaskInput): ReviewTask {
   const task = input.taskId
     ? tasks.get(sanitizeTaskId(input.taskId))
     : [...tasks.values()]
-      .filter((entry) => entry.state === "waiting")
+      .filter((entry) => entry.needsAgent && !entry.claimedBy)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.taskId.localeCompare(b.taskId))[0];
 
   if (!task) {
@@ -218,9 +282,19 @@ export function claimReviewTask(input: ClaimReviewTaskInput): ReviewTask {
         : "review inbox has no waiting task",
     );
   }
-  if (task.state !== "waiting") {
+  if (task.status !== "active") {
     throw new ReviewTaskStateError(
-      `review task ${task.taskId} is ${task.state}, not waiting`,
+      `review task ${task.taskId} is ${task.status}, not active`,
+    );
+  }
+  if (task.claimedBy) {
+    throw new ReviewTaskStateError(
+      `review task ${task.taskId} is claimed by ${task.claimedBy}`,
+    );
+  }
+  if (!task.needsAgent) {
+    throw new ReviewTaskStateError(
+      `review task ${task.taskId} does not need an agent reply`,
     );
   }
 
@@ -239,7 +313,7 @@ export function claimReviewTask(input: ClaimReviewTaskInput): ReviewTask {
 }
 
 export function releaseReviewTask(input: TaskMutationInput): ReviewTask {
-  return mutateOwnedTask(input, "task.released", ["claimed", "replied"], (event, message) => {
+  return mutateOwnedTask(input, "task.released", (event, message) => {
     const reason = (input.reason ?? message ?? "").trim();
     if (!reason) {
       throw new Error("review task release requires -m <reason>");
@@ -250,28 +324,76 @@ export function releaseReviewTask(input: TaskMutationInput): ReviewTask {
 }
 
 export function replyReviewTask(input: TaskMutationInput): ReviewTask {
-  return mutateOwnedTask(input, "task.replied", ["claimed", "replied"], (event, message) => {
+  return mutateOwnedTask(input, "task.replied", (event, message) => {
     const text = (message ?? "").trim();
     if (!text) {
       throw new Error("review task reply requires -m <text>");
     }
     event.message = text;
+    event.body = text;
+    event.role = "agent";
+    event.messageId = mintMessageId(event.ts, "a");
   });
 }
 
 export function resolveReviewTask(input: TaskMutationInput): ReviewTask {
-  return mutateOwnedTask(input, "task.resolved", ["claimed", "replied", "waiting"], (event, message) => {
-    const text = (message ?? "").trim();
-    if (text) {
-      event.message = text;
+  return mutateTerminal(input, "task.resolved");
+}
+
+export function abandonReviewTask(input: TaskMutationInput): ReviewTask {
+  return mutateTerminal(input, "task.abandoned");
+}
+
+function mutateTerminal(
+  input: TaskMutationInput,
+  type: "task.resolved" | "task.abandoned",
+): ReviewTask {
+  const session = requireSession(input.workspaceDir, input.sessionId);
+  assertIfMatch(session.manifest.rev, input.ifMatchRev);
+  const now = isoNow(input.now);
+  const taskId = sanitizeTaskId(input.taskId);
+  const task = projectTasks(readJournalEvents(session.dir)).get(taskId);
+  if (!task) {
+    throw new ReviewTaskNotFoundError(`review task not found: ${taskId}`);
+  }
+  if (task.status !== "active" && task.status !== "resolved" && task.status !== "abandoned") {
+    throw new ReviewTaskStateError(`review task ${taskId} cannot apply ${type}`);
+  }
+  // Idempotent no-op style: allow resolve/abandon from active only.
+  if (task.status !== "active") {
+    throw new ReviewTaskStateError(
+      `review task ${taskId} is ${task.status}; reopen with a human note before ${type === "task.resolved" ? "resolve" : "abandon"}`,
+    );
+  }
+
+  const actor = input.actor?.trim() || "agent";
+  const event: ReviewTaskEvent = {
+    schemaVersion: REVIEW_TASK_SCHEMA_VERSION,
+    type,
+    ts: now,
+    taskId,
+    actor,
+    rev: session.manifest.rev,
+  };
+  const text = (input.message ?? "").trim();
+  if (text) {
+    event.message = text;
+  }
+  if (type === "task.abandoned") {
+    const reason = (input.reason ?? text).trim();
+    if (reason) {
+      event.reason = reason;
     }
-  });
+  }
+  appendEvent(session.dir, event);
+  const openTaskCount = countOpenTasks(session.dir);
+  bumpManifest(session.dir, session.manifest, { openTaskCount, now });
+  return requireTask(session.dir, taskId);
 }
 
 function mutateOwnedTask(
   input: TaskMutationInput,
-  type: Extract<ReviewTaskEventType, "task.released" | "task.replied" | "task.resolved">,
-  allowedStates: readonly ReviewTaskState[],
+  type: Extract<ReviewTaskEventType, "task.released" | "task.replied">,
   decorate: (event: ReviewTaskEvent, message: string | undefined) => void,
 ): ReviewTask {
   const session = requireSession(input.workspaceDir, input.sessionId);
@@ -282,13 +404,13 @@ function mutateOwnedTask(
   if (!task) {
     throw new ReviewTaskNotFoundError(`review task not found: ${taskId}`);
   }
-  if (!allowedStates.includes(task.state)) {
+  if (task.status !== "active") {
     throw new ReviewTaskStateError(
-      `review task ${taskId} is ${task.state}; cannot apply ${type}`,
+      `review task ${taskId} is ${task.status}; claim/reply only work on active threads`,
     );
   }
-  if ((type === "task.released" || type === "task.replied") && task.state === "waiting") {
-    throw new ReviewTaskStateError(`review task ${taskId} is waiting; claim it first`);
+  if (!task.claimedBy) {
+    throw new ReviewTaskStateError(`review task ${taskId} is not claimed; claim it first`);
   }
 
   const actor = input.actor?.trim() || "agent";
@@ -305,6 +427,35 @@ function mutateOwnedTask(
   const openTaskCount = countOpenTasks(session.dir);
   bumpManifest(session.dir, session.manifest, { openTaskCount, now });
   return requireTask(session.dir, taskId);
+}
+
+function appendCreated(
+  sessionDir: string,
+  manifest: ReviewSessionManifest,
+  opts: {
+    taskId: string;
+    body: string;
+    actor: string;
+    anchor?: ReviewTaskAnchor;
+    now: string;
+  },
+): void {
+  const messageId = mintMessageId(opts.now, "h");
+  appendEvent(sessionDir, {
+    schemaVersion: REVIEW_TASK_SCHEMA_VERSION,
+    type: "task.created",
+    ts: opts.now,
+    taskId: opts.taskId,
+    body: opts.body,
+    message: opts.body,
+    messageId,
+    role: "human",
+    actor: opts.actor,
+    ...(opts.anchor ? { anchor: opts.anchor } : {}),
+    rev: manifest.rev,
+  });
+  const openTaskCount = countOpenTasks(sessionDir);
+  bumpManifest(sessionDir, manifest, { openTaskCount, now: opts.now });
 }
 
 function requireSession(workspaceDir: string, sessionId: string): {
@@ -329,65 +480,210 @@ function requireTask(sessionDir: string, taskId: string): ReviewTask {
 function countOpenTasks(sessionDir: string): number {
   let open = 0;
   for (const task of projectTasks(readJournalEvents(sessionDir)).values()) {
-    if (task.state !== "resolved") {
+    if (task.status === "active") {
       open += 1;
     }
   }
   return open;
 }
 
+function matchesStateFilter(task: ReviewTask, allowed: Set<ReviewTaskState>): boolean {
+  if (allowed.has(task.status)) {
+    return true;
+  }
+  if (allowed.has(task.queue)) {
+    return true;
+  }
+  // Legacy alias: replied ~= active thread whose last speaker was agent.
+  if (allowed.has("replied") && task.status === "active" && task.lastRole === "agent") {
+    return true;
+  }
+  return false;
+}
+
 function projectTasks(events: readonly ReviewTaskEvent[]): Map<string, ReviewTask> {
   const tasks = new Map<string, ReviewTask>();
   for (const event of events) {
     if (event.type === "task.created") {
-      tasks.set(event.taskId, {
+      const body = String(event.body ?? event.message ?? "");
+      const actor = event.actor?.trim() || "human";
+      const messageId = event.messageId ?? `${event.taskId}-m0`;
+      const msg: ReviewThreadMessage = {
+        messageId,
+        ts: event.ts,
+        role: "human",
+        actor,
+        body,
+      };
+      tasks.set(event.taskId, finalizeTask({
         taskId: event.taskId,
-        state: "waiting",
-        body: String(event.body ?? ""),
+        status: "active",
+        messages: [msg],
+        body,
         createdAt: event.ts,
         updatedAt: event.ts,
-        ...(event.actor ? { actor: event.actor } : {}),
+        actor,
         ...(event.anchor ? { anchor: event.anchor } : {}),
-      });
+      }));
       continue;
     }
+
     const task = tasks.get(event.taskId);
     if (!task) {
       continue;
     }
-    task.updatedAt = event.ts;
+
+    if (event.type === "task.message") {
+      const role: ReviewMessageRole = event.role === "agent" ? "agent" : "human";
+      const body = String(event.message ?? event.body ?? "").trim();
+      if (!body) {
+        continue;
+      }
+      const actor = event.actor?.trim() || (role === "agent" ? "agent" : "human");
+      task.messages.push({
+        messageId: event.messageId ?? `${event.taskId}-m${task.messages.length}`,
+        ts: event.ts,
+        role,
+        actor,
+        body,
+      });
+      // Human (or any) message on a closed thread reopens it.
+      if (task.status !== "active") {
+        task.status = "active";
+        task.claimedBy = undefined;
+        task.claimedAt = undefined;
+        task.lastReason = undefined;
+      }
+      task.updatedAt = event.ts;
+      tasks.set(event.taskId, finalizeTask(task));
+      continue;
+    }
+
     if (event.type === "task.claimed") {
-      task.state = "claimed";
-      task.claimedBy = event.actor;
-      task.claimedAt = event.ts;
-      task.lastReason = undefined;
+      if (task.status === "active") {
+        task.claimedBy = event.actor?.trim() || "agent";
+        task.claimedAt = event.ts;
+        task.lastReason = undefined;
+        task.updatedAt = event.ts;
+        tasks.set(event.taskId, finalizeTask(task));
+      }
       continue;
     }
+
     if (event.type === "task.released") {
-      task.state = "waiting";
-      task.claimedBy = undefined;
-      task.claimedAt = undefined;
-      task.lastReason = event.reason ?? event.message;
+      if (task.status === "active") {
+        task.claimedBy = undefined;
+        task.claimedAt = undefined;
+        task.lastReason = event.reason ?? event.message;
+        task.updatedAt = event.ts;
+        tasks.set(event.taskId, finalizeTask(task));
+      }
       continue;
     }
+
     if (event.type === "task.replied") {
-      task.state = "replied";
-      task.lastMessage = event.message;
+      // Legacy + current agent reply: append agent message; keep claim.
+      const body = String(event.message ?? event.body ?? "").trim();
+      if (body) {
+        const actor = event.actor?.trim() || task.claimedBy || "agent";
+        task.messages.push({
+          messageId: event.messageId ?? `${event.taskId}-m${task.messages.length}`,
+          ts: event.ts,
+          role: "agent",
+          actor,
+          body,
+        });
+      }
       if (event.actor) {
         task.claimedBy = event.actor;
       }
+      if (!task.claimedAt) {
+        task.claimedAt = event.ts;
+      }
+      task.status = "active";
+      task.updatedAt = event.ts;
+      tasks.set(event.taskId, finalizeTask(task));
       continue;
     }
+
     if (event.type === "task.resolved") {
-      task.state = "resolved";
-      if (event.message) {
-        task.lastMessage = event.message;
-      }
+      task.status = "resolved";
       task.claimedBy = undefined;
       task.claimedAt = undefined;
+      if (event.message) {
+        // Optional closing note is not a transcript message unless body-like;
+        // keep as lastReason/lastMessage metadata only when no separate message event.
+        task.lastReason = undefined;
+      }
+      task.updatedAt = event.ts;
+      // Surface resolve text on projection without forcing a fake speaker turn.
+      const closed = finalizeTask(task);
+      if (event.message) {
+        closed.lastMessage = event.message;
+      }
+      tasks.set(event.taskId, closed);
+      continue;
+    }
+
+    if (event.type === "task.abandoned") {
+      task.status = "abandoned";
+      task.claimedBy = undefined;
+      task.claimedAt = undefined;
+      task.lastReason = event.reason ?? event.message;
+      task.updatedAt = event.ts;
+      const closed = finalizeTask(task);
+      if (event.message) {
+        closed.lastMessage = event.message;
+      }
+      tasks.set(event.taskId, closed);
     }
   }
   return tasks;
+}
+
+function finalizeTask(task: Omit<ReviewTask, "threadId" | "state" | "queue" | "needsAgent" | "lastMessage" | "lastRole"> & Partial<Pick<ReviewTask, "lastMessage" | "lastReason">>): ReviewTask {
+  const last = task.messages[task.messages.length - 1];
+  const lastRole = last?.role;
+  // Prefer the transcript tip. Callers may override lastMessage after finalize
+  // for terminal resolve/abandon notes that are not transcript turns.
+  const lastMessage = last?.body ?? task.lastMessage;
+  const needsAgent =
+    task.status === "active"
+    && lastRole === "human"
+    && !task.claimedBy;
+  let queue: ReviewQueueState = "idle";
+  if (task.status === "active") {
+    if (task.claimedBy) {
+      queue = "claimed";
+    } else if (needsAgent) {
+      queue = "waiting";
+    } else {
+      queue = "idle";
+    }
+  }
+  // Legacy state field: prefer queue labels while active; else status.
+  const state: ReviewTaskState =
+    task.status === "active" ? queue : task.status;
+
+  return {
+    taskId: task.taskId,
+    threadId: task.taskId,
+    status: task.status,
+    state,
+    queue,
+    needsAgent,
+    messages: task.messages,
+    body: task.body || task.messages[0]?.body || "",
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+    ...(task.anchor ? { anchor: task.anchor } : {}),
+    ...(task.actor ? { actor: task.actor } : {}),
+    ...(task.claimedBy ? { claimedBy: task.claimedBy } : {}),
+    ...(task.claimedAt ? { claimedAt: task.claimedAt } : {}),
+    ...(lastMessage ? { lastMessage } : {}),
+    ...(lastRole ? { lastRole } : {}),
+    ...(task.lastReason ? { lastReason: task.lastReason } : {}),
+  };
 }
 
 function readJournalEvents(sessionDir: string): ReviewTaskEvent[] {
@@ -411,22 +707,30 @@ function readJournalEvents(sessionDir: string): ReviewTaskEvent[] {
       }
       if (
         raw.type !== "task.created"
+        && raw.type !== "task.message"
         && raw.type !== "task.claimed"
         && raw.type !== "task.released"
         && raw.type !== "task.replied"
         && raw.type !== "task.resolved"
+        && raw.type !== "task.abandoned"
       ) {
         continue;
       }
       if (typeof raw.taskId !== "string" || !raw.taskId) {
         continue;
       }
+      const role =
+        raw.role === "human" || raw.role === "agent"
+          ? raw.role
+          : undefined;
       events.push({
         schemaVersion: REVIEW_TASK_SCHEMA_VERSION,
         type: raw.type,
         ts: String(raw.ts ?? ""),
         taskId: raw.taskId,
         ...(typeof raw.actor === "string" ? { actor: raw.actor } : {}),
+        ...(role ? { role } : {}),
+        ...(typeof raw.messageId === "string" ? { messageId: raw.messageId } : {}),
         ...(typeof raw.message === "string" ? { message: raw.message } : {}),
         ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
         ...(typeof raw.body === "string" ? { body: raw.body } : {}),
@@ -482,6 +786,12 @@ function mintTaskId(nowIso: string): string {
   return `t-${stamp}-${rand}`;
 }
 
+function mintMessageId(nowIso: string, prefix: string): string {
+  const stamp = nowIso.replace(/[^0-9]/g, "").slice(0, 17);
+  const rand = Math.floor(Math.random() * 36 ** 3).toString(36).padStart(3, "0");
+  return `${prefix}-${stamp}-${rand}`;
+}
+
 function sanitizeTaskId(taskId: string): string {
   const cleaned = taskId.trim().replace(/[^a-zA-Z0-9._-]+/g, "-");
   if (!cleaned) {
@@ -490,7 +800,6 @@ function sanitizeTaskId(taskId: string): string {
   return cleaned;
 }
 
-// Keep unused import reference honest for path helper consumers/tests.
 export function taskJournalPath(workspaceDir: string, sessionId: string): string {
   return path.join(reviewSessionDir(workspaceDir, sessionId), "journal.ndjson");
 }

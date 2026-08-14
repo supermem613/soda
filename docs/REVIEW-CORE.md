@@ -30,11 +30,14 @@ The renderer-neutral seam has these modules:
   shared by `sd vdiff`, `sd tdiff`, and the agent-facing `sd review` control
   plane. Launchers bind through `src/review/sessionLifecycle.ts`. Doctor reclaim
   is the `review-sessions` check (`sd doctor` / `sd doctor fix`).
-- `src/review/taskJournal.ts` owns the append-only task inbox
-  (waiting/claimed/replied/resolved) used by `sd review inbox|note|claim|release|
-  reply|resolve`. Human notes are `task.created` events (optionally anchored by
-  file/line/hunk). Claims do not auto-expire until a measured lease policy lands.
-  Live vdiff posts notes through authenticated `POST /note` into the same journal.
+- `src/review/taskJournal.ts` owns the append-only review **thread** journal used
+  by `sd review inbox|note|claim|release|reply|resolve|abandon`. Each thread has
+  conversation status `active|resolved|abandoned`, an ordered `messages[]`
+  transcript (human and agent turns), and optional claim ownership. Queue labels
+  `waiting|claimed|idle` are derived. Human `note` creates or appends; notes on
+  closed threads reopen them to `active`. Claims do not auto-expire until a
+  measured lease policy lands. Live vdiff posts notes through authenticated
+  `POST /note` into the same journal.
 - `src/review/navigate.ts` owns capability-negotiated agent navigation
   (`sd review navigate`). Live runtimes advertise `capabilities: ["navigate"]`
   (vdiff worker). The CLI writes `runtime/command.json`, returns immediately

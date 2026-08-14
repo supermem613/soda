@@ -71,13 +71,15 @@ plane instead:
 sd review list
 sd review show <sessionId>
 sd review show <sessionId> -f <path-or-id>
-sd review inbox [sessionId] [-t waiting|claimed|replied|resolved]
+sd review inbox [sessionId] [-t active|resolved|abandoned|waiting|claimed|idle]
 sd review note [sessionId] -m <text> [-f <file>] [-l <line>] [-k <hunkId>]
+sd review note <threadId> -s <sessionId> -m <text>
 sd review navigate [sessionId] -f <file> [-l <line>] [-k <hunkId>]
-sd review claim [taskId] [-s <sessionId>] [-r <rev>]
-sd review release <taskId> -m <reason> [-s <sessionId>]
-sd review reply <taskId> -m <text> [-s <sessionId>]
-sd review resolve <taskId> [-m <text>] [-s <sessionId>]
+sd review claim [threadId] [-s <sessionId>] [-r <rev>]
+sd review release <threadId> -m <reason> [-s <sessionId>]
+sd review reply <threadId> -m <text> [-s <sessionId>]
+sd review resolve <threadId> [-m <text>] [-s <sessionId>]
+sd review abandon <threadId> [-m <text>] [-s <sessionId>]
 ```
 
 Sessions live under `.sd/review/sessions/<id>/` (manifest, journal, structure,
@@ -85,11 +87,16 @@ runtime). Structure is the default projection; full patch bodies are not loaded
 by default (`-p` is reserved and currently reports not available). Output is the
 normal soda JSON envelope with `command: "review"`.
 
-Human notes become waiting tasks:
+Each note thread is one work item with an ordered `messages[]` transcript:
 
-1. CLI: `sd review note -m "..." -f path [-l n] [-k hunkId]`.
-2. Browser vdiff: Shift+A posts through authenticated `/note` when a soda session is bound.
-3. `note` never claims work; agents still `claim` then `reply`/`resolve`.
+1. Conversation status: `active` | `resolved` | `abandoned`.
+2. Queue (derived): `waiting` (needs agent), `claimed`, or `idle` (active, last speaker agent, unclaimed).
+3. CLI: `sd review note -m "..." -f path [-l n] [-k hunkId]` creates a thread.
+4. CLI: `sd review note <threadId> -s <session> -m "..."` appends a human message.
+   On resolved/abandoned threads this reopens status to `active`.
+5. Browser vdiff: Shift+A posts through authenticated `/note` when a soda session is bound.
+6. `note` never claims work. Agents `claim`, may `reply` multiple times, then
+   `resolve` / `abandon`, or `release -m` to return ownership.
 
 Navigate the live UI (no hang):
 
@@ -100,15 +107,16 @@ Navigate the live UI (no hang):
    The browser polls `/live` for `pendingNavigate`, applies, and acks. Do not wait
    for UI apply in the agent turn.
 
-Task drain (pull loop):
+Thread drain (pull loop):
 
-1. At review-turn start and checkpoints, run `sd review inbox` (or `claim`).
-2. `claim` takes the oldest waiting task when task id is omitted.
-3. Act, then `reply` and/or `resolve`. Use `release -m` to return a claimed task.
-4. Claims do not auto-expire (lease duration is unmeasured). Ownership ends only
-   on release or resolve. Diff changes never auto-resolve a task.
-5. Do not hang waiting for annotations. Exit the turn when the inbox is empty.
-6. Public flags are single-letter only (`-s` session, `-t` state, `-r` rev, `-m` message, `-a` actor, `-f` file, `-l` line, `-k` hunk).
+1. At review-turn start and checkpoints, run `sd review inbox -t waiting` (or `claim`).
+2. `claim` takes the oldest waiting thread when thread id is omitted.
+3. Read full `messages[]`, act, then `reply` (repeatable while claimed).
+4. Close with `resolve` or `abandon`. Use `release -m` to return a claimed thread.
+5. Claims do not auto-expire (lease duration is unmeasured). Ownership ends only
+   on release, resolve, or abandon. Diff changes never auto-close a thread.
+6. Do not hang waiting for annotations. Exit the turn when the waiting inbox is empty.
+7. Public flags are single-letter only (`-s` session, `-t` state, `-r` rev, `-m` message, `-a` actor, `-f` file, `-l` line, `-k` hunk).
 
 Lifecycle:
 

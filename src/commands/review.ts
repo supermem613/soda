@@ -14,6 +14,7 @@ import {
   ReviewTaskConflictError,
   ReviewTaskNotFoundError,
   ReviewTaskStateError,
+  abandonReviewTask,
   claimReviewTask,
   listReviewTasks,
   normalizeReviewTaskAnchor,
@@ -37,7 +38,15 @@ export interface ReviewCommandOptions {
 }
 
 const READ_VERBS = new Set(["list", "show", "inbox"]);
-const WRITE_VERBS = new Set(["note", "navigate", "claim", "release", "reply", "resolve"]);
+const WRITE_VERBS = new Set([
+  "note",
+  "navigate",
+  "claim",
+  "release",
+  "reply",
+  "resolve",
+  "abandon",
+]);
 
 /**
  * Agent control plane for live and suspended review sessions.
@@ -54,7 +63,7 @@ export function registerReview(globals: SdGlobalOpts) {
       if (!READ_VERBS.has(verb) && !WRITE_VERBS.has(verb)) {
         throw new SodaError({
           sdMessage: `soda: unknown 'sd review' subcommand '${verb}'.`,
-          hint: "Use: sd review list | show | inbox | note | navigate | claim | release | reply | resolve",
+          hint: "Use: sd review list | show | inbox | note | navigate | claim | release | reply | resolve | abandon",
         });
       }
 
@@ -118,16 +127,20 @@ export function registerReview(globals: SdGlobalOpts) {
       }
 
       if (verb === "note") {
-        const sessionId = resolveSessionId(ctx.workspaceDir, options.session ?? target);
-        requireSession(ctx.workspaceDir, sessionId);
         const body = options.message?.trim() || "";
         if (!body) {
           throw new SodaError({
             sdMessage: "soda: review note requires -m <text>.",
-            hint: "Use: sd review note [session] -m <text> [-f <file>] [-l <line>] [-k <hunkId>]",
+            hint: "Use: sd review note [session] -m <text> [-f <file>] [-l <line>] [-k <hunkId>] or sd review note <thread> -s <session> -m <text>",
           });
         }
         try {
+          const { sessionId, threadId } = resolveNoteTarget(
+            ctx.workspaceDir,
+            options.session,
+            target,
+          );
+          requireSession(ctx.workspaceDir, sessionId);
           const anchor = normalizeReviewTaskAnchor({
             file: options.file,
             line: options.line,
@@ -138,6 +151,7 @@ export function registerReview(globals: SdGlobalOpts) {
             sessionId,
             body,
             actor: options.actor?.trim() || "human",
+            ...(threadId ? { taskId: threadId } : {}),
             ...(anchor ? { anchor } : {}),
           });
           const session = requireSession(ctx.workspaceDir, sessionId);
@@ -225,8 +239,8 @@ export function registerReview(globals: SdGlobalOpts) {
 
         if (!taskId) {
           throw new SodaError({
-            sdMessage: `soda: 'sd review ${verb}' requires a task id.`,
-            hint: "Use: sd review claim [task] | release <task> -m <reason> | reply <task> -m <text> | resolve <task> [-m <text>]",
+            sdMessage: `soda: 'sd review ${verb}' requires a thread id.`,
+            hint: "Use: sd review claim [thread] | release <thread> -m <reason> | reply <thread> -m <text> | resolve <thread> | abandon <thread>",
           });
         }
 
@@ -262,6 +276,26 @@ export function registerReview(globals: SdGlobalOpts) {
           const session = requireSession(ctx.workspaceDir, sessionId);
           return new StructuredResult("review", {
             op: "reply",
+            sessionId,
+            rev: session.manifest.rev,
+            openTaskCount: session.manifest.openTaskCount,
+            task: toTaskEntry(task),
+          });
+        }
+
+        if (verb === "abandon") {
+          const task = abandonReviewTask({
+            workspaceDir: ctx.workspaceDir,
+            sessionId,
+            taskId,
+            actor,
+            message: options.message,
+            reason: options.message,
+            ifMatchRev,
+          });
+          const session = requireSession(ctx.workspaceDir, sessionId);
+          return new StructuredResult("review", {
+            op: "abandon",
             sessionId,
             rev: session.manifest.rev,
             openTaskCount: session.manifest.openTaskCount,
@@ -308,7 +342,7 @@ function mapTaskError(error: unknown): SodaError | unknown {
   if (error instanceof ReviewTaskStateError) {
     return new SodaError({
       sdMessage: `soda: ${error.message}`,
-      hint: "Run `sd review inbox` and claim a waiting task before reply/release.",
+      hint: "Run `sd review inbox -t waiting`, claim the thread, then reply; use note on the thread id to continue the human side.",
     });
   }
   if (error instanceof Error && /requires -m /.test(error.message)) {
@@ -351,18 +385,57 @@ function parseStateFilter(value: string | undefined): ReviewTaskState | ReviewTa
     return undefined;
   }
   const parts = value.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean);
-  const allowed = new Set<ReviewTaskState>(["waiting", "claimed", "replied", "resolved"]);
+  const allowed = new Set<ReviewTaskState>([
+    "active",
+    "resolved",
+    "abandoned",
+    "waiting",
+    "claimed",
+    "idle",
+    "replied",
+  ]);
   const states: ReviewTaskState[] = [];
   for (const part of parts) {
     if (!allowed.has(part as ReviewTaskState)) {
       throw new SodaError({
         sdMessage: `soda: invalid inbox state '${part}'.`,
-        hint: "Use waiting, claimed, replied, resolved (comma-separated).",
+        hint: "Use active, resolved, abandoned, waiting, claimed, idle (comma-separated).",
       });
     }
     states.push(part as ReviewTaskState);
   }
   return states.length === 1 ? states[0] : states;
+}
+
+/**
+ * note target rules:
+ * - `-s session` + optional thread target → create or append on that session
+ * - bare session id → create on that session
+ * - bare thread id (not a session) → append/create-id on the sole session
+ */
+function resolveNoteTarget(
+  workspaceDir: string,
+  sessionOpt: string | undefined,
+  target: string | undefined,
+): { sessionId: string; threadId?: string } {
+  const explicitSession = sessionOpt?.trim() || undefined;
+  const token = target?.trim() || undefined;
+  if (explicitSession) {
+    return {
+      sessionId: resolveSessionId(workspaceDir, explicitSession),
+      ...(token ? { threadId: token } : {}),
+    };
+  }
+  if (token) {
+    if (readReviewSession(workspaceDir, token)) {
+      return { sessionId: token };
+    }
+    return {
+      sessionId: resolveSessionId(workspaceDir, undefined),
+      threadId: token,
+    };
+  }
+  return { sessionId: resolveSessionId(workspaceDir, undefined) };
 }
 
 function resolveSessionId(workspaceDir: string, explicit: string | undefined): string {
@@ -427,7 +500,18 @@ function toListEntry(session: ReviewSessionSnapshot) {
 
 function toTaskEntry(task: {
   taskId: string;
+  threadId: string;
+  status: "active" | "resolved" | "abandoned";
   state: ReviewTaskState;
+  queue: "waiting" | "claimed" | "idle";
+  needsAgent: boolean;
+  messages: Array<{
+    messageId: string;
+    ts: string;
+    role: "human" | "agent";
+    actor: string;
+    body: string;
+  }>;
   body: string;
   createdAt: string;
   updatedAt: string;
@@ -436,11 +520,17 @@ function toTaskEntry(task: {
   claimedBy?: string;
   claimedAt?: string;
   lastMessage?: string;
+  lastRole?: "human" | "agent";
   lastReason?: string;
 }) {
   return {
     taskId: task.taskId,
+    threadId: task.threadId,
+    status: task.status,
     state: task.state,
+    queue: task.queue,
+    needsAgent: task.needsAgent,
+    messages: task.messages,
     body: task.body,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
@@ -449,6 +539,7 @@ function toTaskEntry(task: {
     claimedBy: task.claimedBy ?? null,
     claimedAt: task.claimedAt ?? null,
     lastMessage: task.lastMessage ?? null,
+    lastRole: task.lastRole ?? null,
     lastReason: task.lastReason ?? null,
   };
 }

@@ -294,8 +294,10 @@ test("sd review inbox/claim/reply/resolve drains a posted task", async () => {
   ]);
   assert.equal(resolved.status, 0, resolved.stderr || resolved.stdout);
   const resolveEnvelope = JSON.parse(resolved.stdout) as {
-    data: { openTaskCount: number; task: { state: string } };
+    data: { openTaskCount: number; task: { state: string; status: string; messages: unknown[] } };
   };
   assert.equal(resolveEnvelope.data.openTaskCount, 0);
+  assert.equal(resolveEnvelope.data.task.status, "resolved");
   assert.equal(resolveEnvelope.data.task.state, "resolved");
+  assert.ok(Array.isArray(resolveEnvelope.data.task.messages));
 });
