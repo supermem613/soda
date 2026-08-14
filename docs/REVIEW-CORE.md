@@ -28,8 +28,10 @@ The renderer-neutral seam has these modules:
 - `src/review/sessionStore.ts` owns the unified durable review-session artifact
   under `.sd/review/sessions/<id>/` (manifest, journal, runtime, logs, structure)
   shared by `sd vdiff`, `sd tdiff`, and the agent-facing `sd review` control
-  plane. Launchers bind through `src/review/sessionLifecycle.ts`. Doctor reclaim
-  is the `review-sessions` check (`sd doctor` / `sd doctor fix`).
+  plane. Launchers bind through `src/review/sessionLifecycle.ts`. UI close
+  always deletes the session directory (threads included). Sessions are
+  live-UI-scoped; there is no long-lived suspended review inbox. Doctor reclaim
+  (`sd doctor` / `sd doctor fix`) removes crash orphans with dead pids.
 - `src/review/taskJournal.ts` owns the append-only review **thread** journal used
   by `sd review inbox|note|claim|release|reply|resolve|abandon`. Each thread has
   conversation status `active|resolved|abandoned`, an ordered `messages[]`

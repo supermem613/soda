@@ -82,9 +82,11 @@ sd review resolve <threadId> [-m <text>] [-s <sessionId>]
 sd review abandon <threadId> [-m <text>] [-s <sessionId>]
 ```
 
-Sessions live under `.sd/review/sessions/<id>/` (manifest, journal, structure,
-runtime). Structure is the default projection; full patch bodies are not loaded
-by default (`-p` is reserved and currently reports not available). Output is the
+Sessions live under `.sd/review/sessions/<id>/` only while the UI process is
+up (manifest, journal, structure, runtime). Closing vdiff/tdiff deletes the
+session and all threads. Drain the inbox before the human closes the UI.
+Structure is the default projection; full patch bodies are not loaded by
+default (`-p` is reserved and currently reports not available). Output is the
 normal soda JSON envelope with `command: "review"`.
 
 Each note thread is one work item with an ordered `messages[]` transcript:

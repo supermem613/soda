@@ -49,7 +49,7 @@ const WRITE_VERBS = new Set([
 ]);
 
 /**
- * Agent control plane for live and suspended review sessions.
+ * Agent control plane for live UI-scoped review sessions.
  * JSON envelope command is always `review` (no --json flag).
  */
 export function registerReview(globals: SdGlobalOpts) {
@@ -360,7 +360,7 @@ function mapTaskError(error: unknown): SodaError | unknown {
   if (error instanceof Error && error.message.startsWith("review session not found:")) {
     return new SodaError({
       sdMessage: `soda: ${error.message}`,
-      hint: "Run `sd review list` to see live and suspended sessions.",
+      hint: "Run `sd review list` to see live review sessions.",
     });
   }
   return error;
@@ -465,7 +465,7 @@ function requireSession(workspaceDir: string, sessionId: string): ReviewSessionS
   if (!session) {
     throw new SodaError({
       sdMessage: `soda: review session not found: ${sessionId}`,
-      hint: "Run `sd review list` to see live and suspended sessions.",
+      hint: "Run `sd review list` to see live review sessions.",
     });
   }
   return session;

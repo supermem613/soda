@@ -924,7 +924,7 @@ async function checkReviewSessions(globals: SdGlobalOpts, fix: boolean): Promise
     return {
       name: "review-sessions",
       ok: true,
-      detail: `review sessions healthy: ${result.liveCount} live, ${result.suspendedCount} suspended with open tasks`,
+      detail: `review sessions healthy: ${result.liveCount} live`,
     };
   }
 
@@ -932,30 +932,29 @@ async function checkReviewSessions(globals: SdGlobalOpts, fix: boolean): Promise
     .filter((item) => item.action === "dispose-dead" || item.action === "remove-malformed")
     .map((item) => {
       const removed = result.removed.includes(item.sessionId);
-      const suspended = result.suspendedIds.includes(item.sessionId);
       const failed = result.failed.includes(item.sessionId);
       return {
         recordType: "issue",
         name: "review-sessions",
-        ok: removed || suspended,
+        ok: removed,
         issueKind: item.action,
         path: item.path,
         detail: item.detail,
         action: fix
-          ? (removed ? "removed" : suspended ? "suspended" : failed ? "retry after clearing filesystem blocker" : "manual action required")
+          ? (removed ? "removed" : failed ? "retry after clearing filesystem blocker" : "manual action required")
           : "run sd doctor fix",
         fixStatus: fix
-          ? (removed ? "removed" : suspended ? "repaired" : failed ? "failed" : undefined)
+          ? (removed ? "removed" : failed ? "failed" : undefined)
           : undefined,
       };
     });
 
   if (fix) {
-    const unresolved = reclaimable - result.removed.length - result.suspendedIds.length + result.failed.length;
+    const unresolved = reclaimable - result.removed.length + result.failed.length;
     return {
       name: "review-sessions",
       ok: unresolved === 0 && result.failed.length === 0,
-      detail: `review sessions reclaim: removed ${result.removed.length}, suspended ${result.suspendedIds.length}, failed ${result.failed.length}`,
+      detail: `review sessions reclaim: removed ${result.removed.length}, failed ${result.failed.length}`,
       hint: result.failed.length > 0
         ? `could not reclaim: ${result.failed.join(", ")}`
         : undefined,

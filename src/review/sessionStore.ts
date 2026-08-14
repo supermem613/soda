@@ -9,9 +9,10 @@
  * the repo root are not the live registry.
  *
  * INVARIANT: only one current schemaVersion is readable. Unknown versions fail
- * loudly (principle 9). Dispose deletes the directory when openTaskCount is 0;
- * open tasks keep the journal and mark status suspended after runtime clears.
- */
+  * loudly (principle 9). Dispose always deletes the session directory (journal,
+  * threads, runtime). Sessions are live-UI-scoped; no long-lived suspended
+  * review artifacts for now.
+  */
 
 import path from "node:path";
 
@@ -93,7 +94,6 @@ export interface DisposeReviewSessionInput {
 
 export type DisposeReviewSessionOutcome =
   | { outcome: "deleted"; sessionId: string }
-  | { outcome: "suspended"; sessionId: string; openTaskCount: number }
   | { outcome: "missing"; sessionId: string };
 
 export function reviewSessionsRoot(workspaceDir: string): string {
@@ -267,7 +267,6 @@ export function listReviewSessions(input: ListReviewSessionsInput): ReviewSessio
 
 export type ReviewSessionReclaimAction =
   | "keep-live"
-  | "keep-suspended"
   | "dispose-dead"
   | "remove-malformed";
 
@@ -283,14 +282,12 @@ export interface ReviewSessionReclaimItem {
 export interface ReviewSessionReclaimScan {
   items: ReviewSessionReclaimItem[];
   liveCount: number;
-  suspendedCount: number;
   deadCount: number;
   malformedCount: number;
 }
 
 export interface ReviewSessionReclaimResult extends ReviewSessionReclaimScan {
   removed: string[];
-  suspendedIds: string[];
   failed: string[];
 }
 
@@ -304,7 +301,7 @@ export function scanReviewSessionsForReclaim(input: {
   const root = reviewSessionsRoot(input.workspaceDir);
   const items: ReviewSessionReclaimItem[] = [];
   if (!fs.existsSync(root)) {
-    return { items, liveCount: 0, suspendedCount: 0, deadCount: 0, malformedCount: 0 };
+    return { items, liveCount: 0, deadCount: 0, malformedCount: 0 };
   }
   const isAlive = input.isProcessAlive ?? defaultIsProcessAlive;
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -334,24 +331,17 @@ export function scanReviewSessionsForReclaim(input: {
         });
         continue;
       }
-      if (snap.manifest.openTaskCount > 0 && !snap.runtime) {
-        items.push({
-          sessionId: snap.sessionId,
-          path: dir,
-          action: "keep-suspended",
-          detail: `suspended with ${snap.manifest.openTaskCount} open task(s)`,
-          openTaskCount: snap.manifest.openTaskCount,
-          alive: false,
-        });
-        continue;
-      }
+      // Dead or orphaned sessions are always reclaimable. UI close deletes on
+      // the happy path; doctor removes crash leftovers including open threads.
       items.push({
         sessionId: snap.sessionId,
         path: dir,
         action: "dispose-dead",
         detail: snap.runtime
           ? `runtime pid ${snap.runtime.pid} is dead`
-          : "no live runtime and no open tasks to preserve",
+          : snap.manifest.openTaskCount > 0
+            ? `orphaned session with ${snap.manifest.openTaskCount} open thread(s)`
+            : "no live runtime",
         openTaskCount: snap.manifest.openTaskCount,
         alive: false,
       });
@@ -369,7 +359,6 @@ export function scanReviewSessionsForReclaim(input: {
   return {
     items,
     liveCount: items.filter((item) => item.action === "keep-live").length,
-    suspendedCount: items.filter((item) => item.action === "keep-suspended").length,
     deadCount: items.filter((item) => item.action === "dispose-dead").length,
     malformedCount: items.filter((item) => item.action === "remove-malformed").length,
   };
@@ -383,13 +372,12 @@ export function reclaimReviewSessions(input: {
 }): ReviewSessionReclaimResult {
   const scan = scanReviewSessionsForReclaim(input);
   const removed: string[] = [];
-  const suspendedIds: string[] = [];
   const failed: string[] = [];
   if (!input.fix) {
-    return { ...scan, removed, suspendedIds, failed };
+    return { ...scan, removed, failed };
   }
   for (const item of scan.items) {
-    if (item.action === "keep-live" || item.action === "keep-suspended") {
+    if (item.action === "keep-live") {
       continue;
     }
     try {
@@ -405,14 +393,12 @@ export function reclaimReviewSessions(input: {
       });
       if (outcome.outcome === "deleted" || outcome.outcome === "missing") {
         removed.push(item.sessionId);
-      } else if (outcome.outcome === "suspended") {
-        suspendedIds.push(item.sessionId);
       }
     } catch {
       failed.push(item.sessionId);
     }
   }
-  return { ...scan, removed, suspendedIds, failed };
+  return { ...scan, removed, failed };
 }
 
 export function disposeReviewSession(input: DisposeReviewSessionInput): DisposeReviewSessionOutcome {
@@ -423,22 +409,7 @@ export function disposeReviewSession(input: DisposeReviewSessionInput): DisposeR
   }
   const manifest = readManifestFile(manifestPath);
   clearReviewSessionRuntime(input.workspaceDir, input.sessionId);
-
-  if (manifest.openTaskCount > 0) {
-    const now = (input.now ?? (() => new Date()))().toISOString();
-    writeManifest(dir, {
-      ...manifest,
-      status: "suspended",
-      updatedAt: now,
-      rev: manifest.rev + 1,
-    });
-    return {
-      outcome: "suspended",
-      sessionId: manifest.sessionId,
-      openTaskCount: manifest.openTaskCount,
-    };
-  }
-
+  // Always delete. Open threads do not outlive the UI process for now.
   fs.rmSync(dir, { recursive: true, force: true });
   return { outcome: "deleted", sessionId: manifest.sessionId };
 }

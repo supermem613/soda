@@ -109,7 +109,7 @@ test("updateReviewSessionRuntime writes runtime and list reports liveness from p
   }
 });
 
-test("disposeReviewSession deletes session when no open tasks; suspends when tasks remain", () => {
+test("disposeReviewSession always deletes the session, including open threads", () => {
   const repoRoot = makeWorkspace();
   const workspaceDir = path.join(repoRoot, ".sd");
   try {
@@ -144,7 +144,7 @@ test("disposeReviewSession deletes session when no open tasks; suspends when tas
     createReviewSession({
       workspaceDir,
       repoRoot,
-      sessionId: "keep-tasks",
+      sessionId: "drop-tasks",
       surface: "vdiff",
       cwd: repoRoot,
       openTaskCount: 2,
@@ -152,7 +152,7 @@ test("disposeReviewSession deletes session when no open tasks; suspends when tas
     });
     updateReviewSessionRuntime({
       workspaceDir,
-      sessionId: "keep-tasks",
+      sessionId: "drop-tasks",
       runtime: {
         kind: "vdiff-worker",
         pid: 999_002,
@@ -161,18 +161,14 @@ test("disposeReviewSession deletes session when no open tasks; suspends when tas
       },
     });
 
-    const suspended = disposeReviewSession({
+    const dropped = disposeReviewSession({
       workspaceDir,
-      sessionId: "keep-tasks",
+      sessionId: "drop-tasks",
       now: () => new Date("2026-08-14T01:04:00.000Z"),
     });
-    assert.equal(suspended.outcome, "suspended");
-    const kept = readReviewSession(workspaceDir, "keep-tasks");
-    assert.ok(kept);
-    assert.equal(kept.manifest.status, "suspended");
-    assert.equal(kept.manifest.openTaskCount, 2);
-    assert.equal(kept.runtime, null);
-    assert.ok(fs.existsSync(path.join(kept.dir, "journal.ndjson")));
+    assert.equal(dropped.outcome, "deleted");
+    assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "drop-tasks")), false);
+    assert.equal(readReviewSession(workspaceDir, "drop-tasks"), null);
   } finally {
     removeTempDir(repoRoot);
   }
@@ -231,7 +227,7 @@ test("readReviewSession returns null for unknown id and rejects wrong schema lou
   }
 });
 
-test("doctor reclaim deletes dead sessions, keeps live and suspended open-task journals", () => {
+test("doctor reclaim deletes dead and orphaned sessions, keeps live only", () => {
   const repoRoot = makeWorkspace();
   const workspaceDir = path.join(repoRoot, ".sd");
   try {
@@ -274,12 +270,11 @@ test("doctor reclaim deletes dead sessions, keeps live and suspended open-task j
     createReviewSession({
       workspaceDir,
       repoRoot,
-      sessionId: "open-tasks",
+      sessionId: "orphan-open",
       surface: "tdiff",
       cwd: repoRoot,
       openTaskCount: 1,
     });
-    disposeReviewSession({ workspaceDir, sessionId: "open-tasks" });
 
     const badDir = reviewSessionDir(workspaceDir, "broken");
     fs.mkdirSync(badDir, { recursive: true });
@@ -288,15 +283,15 @@ test("doctor reclaim deletes dead sessions, keeps live and suspended open-task j
     const isProcessAlive = (pid: number): boolean => pid === process.pid;
     const scan = scanReviewSessionsForReclaim({ workspaceDir, isProcessAlive });
     assert.equal(scan.liveCount, 1);
-    assert.equal(scan.suspendedCount, 1);
-    assert.equal(scan.deadCount, 1);
+    assert.equal(scan.deadCount, 2);
     assert.equal(scan.malformedCount, 1);
 
     const fixed = reclaimReviewSessions({ workspaceDir, fix: true, isProcessAlive });
     assert.ok(fixed.removed.includes("dead-delete"));
+    assert.ok(fixed.removed.includes("orphan-open"));
     assert.ok(fixed.removed.includes("broken"));
     assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "live-keep")), true);
-    assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "open-tasks")), true);
+    assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "orphan-open")), false);
     assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "dead-delete")), false);
     assert.equal(fs.existsSync(reviewSessionDir(workspaceDir, "broken")), false);
   } finally {

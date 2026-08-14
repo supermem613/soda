@@ -974,7 +974,7 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     readPolicy: "opaque",
     lockDomain: "workspace",
     // Doctor reclaims dead/malformed sessions via the review-sessions check.
-    // Live runtimes and suspended open-task journals must not be bulk-pruned.
+    // Live review runtimes must not be bulk-pruned; dead sessions are doctor reclaim.
     doctorAction: "manual",
     resolvePaths: (ctx) => (ctx.workspaceDir ? [reviewSessionsRoot(ctx.workspaceDir)] : []),
   }),
