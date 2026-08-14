@@ -6,6 +6,7 @@ import { StructuredResult } from "../domain/StructuredResult.js";
 import { formatErrorJson, structuredFragments } from "../formatters/index.js";
 import { productionHost } from "../platform/host.js";
 import { getActivePerf } from "../platform/perf.js";
+import { ensureDisabledGitHooksEmpty } from "../platform/proc.js";
 import { findRepoRoot, isWorkspaceInitialized, repoWorkspaceDir } from "../workspace/paths.js";
 import { pal } from "../git/pal.js";
 import { mainGitDir, readHeadDirect, worktreeName } from "../git/head.js";
@@ -66,6 +67,10 @@ export function registerStatus(globals: SdGlobalOpts) {
     const opts = extractCommandOpts(args) as { summary?: boolean };
     const summary = opts.summary === true;
     const io = globals.host ?? productionHost;
+    // Status skips withContext/buildContext; still clear the shared empty-hooks
+    // dir so a zero-spawn status cannot leave LFS pollution for the next trusted
+    // git call (same invariant as withContext entry).
+    ensureDisabledGitHooksEmpty();
     try {
       const rs = await buildStatus(globals, { summary });
       await statusPerfSpanAsync("status:write-output", async () => {

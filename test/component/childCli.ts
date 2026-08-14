@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const FIXTURE_IO_CONCURRENCY = 32;
 
 // Kept in sync with opened-streaming-flatcost marks so prepare-tests can warm
-// the shared tiered fixture before the suite pays a cold 10k-file write.
+// the shared tiered fixture before the suite pays a cold high-mark file write.
 export const OPENED_FLATCOST_LOW_MARK = 2_000;
 export const OPENED_FLATCOST_HIGH_MARK = 10_000;
 

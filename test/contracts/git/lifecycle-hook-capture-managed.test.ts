@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { inspectGitInterlock } from "../../../src/git/interlock.js";
 import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
 import { fs } from "../../../src/platform/hostFs.js";
+import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { gitInterlockHooksDir, repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
@@ -31,8 +32,9 @@ async function createIntegratedRepoWithHooks(): Promise<{
   // Plain seed already has README.md "base\n" on main — skip init/add/commit SETUP.
   const r = new RealSdRepo({ seed: "plain" });
   try {
-    const init = await r.runSd(["init"]);
-    assert.equal(init.status, 0, combineOutput(init));
+    // Adopt without runSd init — plain seed is already a git repo; sd init would
+    // re-run git init SETUP for no contract gain.
+    await initializeOrAdopt(r.cwd);
 
     const workspaceDir = repoWorkspaceDir(r.cwd);
     const managedHooksDir = gitInterlockHooksDir(workspaceDir);

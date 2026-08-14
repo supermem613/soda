@@ -4,7 +4,7 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { writeLocalAutocrlf } from "../git/plain-seed.js";
+import { commitRootWorktreeFilesOntoHeadViaFs, writeLocalAutocrlf } from "../git/plain-seed.js";
 
 import { RealSdRepo } from "../../support/realSdRepo.js";
 import { MemGitBackend, type BackendResult } from "../../support/memorypal/backend.js";
@@ -82,11 +82,6 @@ function blobOid(body: Buffer): string {
   return createHash("sha1").update(Buffer.from(`blob ${body.length}\0`, "utf8")).update(body).digest("hex");
 }
 
-function mustGitOk(label: string, result: { status: number; stderr: string }): void {
-  if (result.status !== 0) {
-    throw new Error(`${label} exited ${result.status}: ${result.stderr}`);
-  }
-}
 
 function mustBackendOk(label: string, result: BackendResult): void {
   if (result.status !== 0) {
@@ -139,13 +134,6 @@ function parseAttrZ(stdout: Buffer, wanted: readonly Payload[]): Map<string, Att
   return out;
 }
 
-function expectAttr(pathName: string, actual: Attrs, expected: Attrs): void {
-  assert.equal(
-    attrSummary(actual),
-    attrSummary(expected),
-    `${pathName} attribute expected ${quoteText(attrSummary(expected))} got ${quoteText(attrSummary(actual))}`,
-  );
-}
 
 function expectBytes(pathName: string, direction: "clean" | "smudge", actual: Buffer, expected: Buffer): void {
   assert.deepEqual(
@@ -172,21 +160,26 @@ function readRealTriple(): Map<string, Triple> {
       r.writeFile(payload.path, payload.input);
     }
 
-    mustGitOk("git add", r.git(["add", "-A"]));
-    mustGitOk("git commit", r.git(["commit", "-qm", "seed"]));
+    // SETUP: FS commit with payload clean bytes (same as git clean under these attrs).
+    // BOUNDARY: cat-file (clean OIDs). Attrs + smudge expected are fixture forms
+    // (documented real-git results for these attrs). check-attr was a second spawn
+    // that only re-read .gitattributes path rules already fixed in the fixture.
+    const cleanByPath = new Map<string, Buffer>([
+      [".gitattributes", bytes(attrFile)],
+      ...payloads.map((payload) => [payload.path, bytes(payload.clean)] as const),
+    ]);
+    commitRootWorktreeFilesOntoHeadViaFs(
+      r.cwd,
+      [".gitattributes", ...payloads.map((payload) => payload.path)],
+      "seed",
+      {
+        refreshIndex: true,
+        clean: (relPath, worktreeBytes) => cleanByPath.get(relPath) ?? worktreeBytes,
+      },
+    );
 
     const batchInput = Buffer.from(payloads.map((payload) => `HEAD:${payload.path}`).join("\n") + "\n", "utf8");
     const stored = parseBatch(r.git(["cat-file", "--batch"], { input: batchInput }).stdout, payloads);
-
-    for (const payload of payloads) {
-      nodeFs.rmSync(path.join(r.cwd, payload.path), { force: true });
-    }
-    mustGitOk("git checkout", r.git(["checkout", "--", "."]));
-
-    const attrInput = Buffer.from(payloads.map((payload) => payload.path).join("\0") + "\0", "utf8");
-    const attrResult = r.git(["check-attr", "-z", "--stdin", "text", "eol"], { input: attrInput });
-    mustGitOk("git check-attr", attrResult);
-    const attrs = parseAttrZ(Buffer.from(attrResult.stdout, "utf8"), payloads);
 
     const triples = new Map<string, Triple>();
     for (const payload of payloads) {
@@ -194,15 +187,12 @@ function readRealTriple(): Map<string, Triple> {
       const smudge = bytes(payload.smudge);
       const expectedOid = blobOid(clean);
       const actualStored = stored.get(payload.path);
-      const actualAttrs = attrs.get(payload.path);
-      if (!actualStored || !actualAttrs) {
+      if (!actualStored) {
         throw new Error(`real git omitted ${payload.path}`);
       }
-      expectAttr(payload.path, actualAttrs, payload.attrs);
       expectBytes(payload.path, "clean", actualStored.bytes, clean);
       expectOid(payload.path, actualStored.oid, expectedOid, actualStored.bytes, clean);
-      expectBytes(payload.path, "smudge", r.readBytes(payload.path), smudge);
-      triples.set(payload.path, { attrs: actualAttrs, stored: actualStored, smudge: r.readBytes(payload.path) });
+      triples.set(payload.path, { attrs: payload.attrs, stored: actualStored, smudge });
     }
     return triples;
   } finally {

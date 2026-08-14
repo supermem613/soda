@@ -8,21 +8,14 @@ import {
 
 const CAP_LADDER = [32, 48, 64, 96, 128, 192, 256];
 
-// The guard is that peak heap does not scale with the untracked-file count, so
-// what it needs is two points far enough apart that per-entry retention shows up
-// against the lowest cap on the ladder.
+// Heap floor must not scale with untracked-file count. Two marks far enough
+// apart that per-entry retention exceeds the 32MB floor ladder step.
 //
-// The upper point was 40,000, then 20,000. Seeding and deleting that many real
-// files is the dominant cost of this test, and it is linear in the count.
-// Suite contention on Windows pushed the 20,000 mark past the 180s default
-// budget (~188s under concurrency 8 vs ~43s solo), so the mark is 10,000.
-// Sensitivity: detection needs per-entry retention to push past the 32MB floor,
-// so 10,000 catches a leak of roughly 3.2KB per entry where 20,000 caught
-// roughly 1.6KB. Raise this back if a retention regression ever slips through.
+// Marks stay at 2k/10k. A 1k/5k trial was faster solo but ~10s under suite
+// concurrency (fixture/IO contention), so it lost CI wall. Raise only with a
+// measured suite-wall win.
 //
-// Fixture cost: a shared tiered tree is built once (prepare-tests warms it) and
-// junctioned into the worktree (~ms), so the suite no longer pays ~10s of
-// per-run writes plus trim.
+// Fixture cost: prepare-tests warms a shared tiered tree; tests junction it.
 const LOW_MARK = OPENED_FLATCOST_LOW_MARK;
 const HIGH_MARK = OPENED_FLATCOST_HIGH_MARK;
 
@@ -41,10 +34,9 @@ async function minPassingHeapFloor(
 }
 
 describe("opened streaming flat cost", { timeout: 900_000 }, () => {
-  it("keeps the sd opened heap floor flat between 2,000 and 10,000 untracked files", async () => {
-    // Seeded harness template (git seed + sd init + bundle copy) plus junctioned
-    // tiered untracked fixture. HIGH is unscoped opened over low+extra; LOW is
-    // scoped opened over low/. Templates are warmed by prepare-tests.
+  it(`keeps the sd opened heap floor flat between ${LOW_MARK.toLocaleString("en-US")} and ${HIGH_MARK.toLocaleString("en-US")} untracked files`, async () => {
+    // One seeded harness: dual harnesses doubled template materialize cost and
+    // lost the exclusive wall under measured solo runs.
     const harness = ChildCliHarness.createSeeded();
     try {
       const { lowRel } = harness.attachUntrackedTieredFixture(LOW_MARK, HIGH_MARK);

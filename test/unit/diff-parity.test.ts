@@ -374,4 +374,47 @@ describe("handrolled diff emits patches that describe both sides", () => {
   });
 });
 
+// Demoted from the live contract canary set. Each expectation was captured from
+// real git and is asserted here without spawning it. The contract keeps only
+// heading-cap, binary, and directory anti-drift arms.
+const demotedContractFlat: Array<[string, string, string, string]> = [
+  [
+    "heading in a CRLF file",
+    ["func", ...Array.from({ length: 12 }, (_, i) => `  pad${i}`), "  old"].map((l) => `${l}\r\n`).join(""),
+    ["func", ...Array.from({ length: 12 }, (_, i) => `  pad${i}`), "  new"].map((l) => `${l}\r\n`).join(""),
+    "@@ -11,4 +11,4 @@ func\n   pad9\r\n   pad10\r\n   pad11\r\n-  old\r\n+  new\r\n",
+  ],
+  [
+    "single line replaced",
+    "alpha\nbeta\ngamma\ndelta\nepsilon\n",
+    "alpha\nbeta\nCHANGED\ndelta\nepsilon\n",
+    "@@ -1,5 +1,5 @@\n alpha\n beta\n-gamma\n+CHANGED\n delta\n epsilon\n",
+  ],
+  [
+    "trailing newline removed",
+    "alpha\nbeta\ngamma\n",
+    "alpha\nbeta\ngamma",
+    "@@ -1,3 +1,3 @@\n alpha\n beta\n-gamma\n+gamma\n\\ No newline at end of file\n",
+  ],
+  [
+    "empty file gains content",
+    "",
+    "one\ntwo\nthree\n",
+    "@@ -0,0 +1,3 @@\n+one\n+two\n+three\n",
+  ],
+  [
+    "two separated edits produce two hunks",
+    Array.from({ length: 24 }, (_, i) => `line${i}`).join("\n") + "\n",
+    Array.from({ length: 24 }, (_, i) => (i === 2 ? "EDITED-A" : i === 20 ? "EDITED-B" : `line${i}`)).join("\n") +
+      "\n",
+    "@@ -1,6 +1,6 @@\n line0\n line1\n-line2\n+EDITED-A\n line3\n line4\n line5\n@@ -18,7 +18,7 @@ line16\n line17\n line18\n line19\n-line20\n+EDITED-B\n line21\n line22\n line23\n",
+  ],
+];
 
+describe("demoted contract flat cases stay on the captured git goldens", () => {
+  for (const [name, left, right, expected] of demotedContractFlat) {
+    it(name, () => {
+      assertChunk(left, right, expected);
+    });
+  }
+});

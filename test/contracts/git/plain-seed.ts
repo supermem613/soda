@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { applyIndexInfoViaFs, writeFullIndexViaFs } from "../../../src/git/indexWrite.js";
+import { readLoose, readRef, writeLoose } from "../../../src/git/objectdb.js";
+import { buildCommit, buildTree, hashBlob, type TreeEntry } from "../../../src/git/objects.js";
 
 const PLAIN_SEED_FIXTURE = path.resolve(process.cwd(), "test/fixtures/interlock-plain-seed");
 const PLAIN_SEED_DOT_GIT = path.join(PLAIN_SEED_FIXTURE, "dot-git");
@@ -120,6 +123,123 @@ export function materializeSparseConeSeed(repoRoot: string): void {
   materializeCheckedInSeed(repoRoot, SPARSE_CONE_SEED_FIXTURE);
 }
 
+type RecursiveTreePath = { mode: string; path: string; oid: string };
+
+function readTreePathsRecursive(gitDir: string, treeOid: string, prefix = ""): RecursiveTreePath[] {
+  const parentTree = readLoose(gitDir, treeOid);
+  if (!parentTree || parentTree.type !== "tree") {
+    throw new Error(`tree ${treeOid} is not loose`);
+  }
+  const out: RecursiveTreePath[] = [];
+  let offset = 0;
+  const body = parentTree.body;
+  while (offset < body.length) {
+    const sp = body.indexOf(0x20, offset);
+    if (sp < 0) {
+      throw new Error("corrupt tree");
+    }
+    const mode = body.toString("utf8", offset, sp);
+    const nul = body.indexOf(0, sp + 1);
+    if (nul < 0 || nul + 21 > body.length) {
+      throw new Error("corrupt tree entry");
+    }
+    const name = body.toString("utf8", sp + 1, nul);
+    const oid = body.subarray(nul + 1, nul + 21).toString("hex");
+    offset = nul + 21;
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (mode === "40000" || mode === "040000") {
+      out.push(...readTreePathsRecursive(gitDir, oid, rel));
+    } else {
+      out.push({ mode, path: rel, oid });
+    }
+  }
+  return out;
+}
+
+/**
+ * Zero-git SETUP: linked worktree detached at main tip with cone sparse-checkout
+ * already applied for coneDirs (e.g. ["src"]). Drops worktree add + sparse
+ * init/set + reset --hard SETUP spawns. BOUNDARY still owns dirty status/add/commit.
+ */
+export function materializeSparseConeWorktreeViaFs(
+  repoRoot: string,
+  worktreeDir: string,
+  coneDirs: readonly string[],
+): void {
+  if (coneDirs.length === 0) {
+    throw new Error("materializeSparseConeWorktreeViaFs needs at least one cone dir");
+  }
+  for (const d of coneDirs) {
+    if (!d || d.includes("/") || d.includes("\\") || d.includes("\0")) {
+      throw new Error(`cone dir must be a single path segment: ${d}`);
+    }
+  }
+  const gitDir = path.join(repoRoot, ".git");
+  const head = fs.readFileSync(path.join(gitDir, "refs", "heads", "main"), "utf8").trim();
+  const wtName = path.basename(path.resolve(worktreeDir));
+  if (!wtName || wtName === "." || wtName === "..") {
+    throw new Error(`bad worktree basename from ${worktreeDir}`);
+  }
+
+  fs.appendFileSync(
+    path.join(gitDir, "config"),
+    "\n[core]\n\tsparseCheckout = true\n\tsparseCheckoutCone = true\n",
+  );
+  fs.mkdirSync(path.join(gitDir, "info"), { recursive: true });
+  const patterns = ["/*", "!/*/", ...coneDirs.map((d) => `/${d}/`)];
+  fs.writeFileSync(path.join(gitDir, "info", "sparse-checkout"), `${patterns.join("\n")}\n`);
+
+  const absWorktree = path.resolve(worktreeDir);
+  const wtAdmin = path.join(gitDir, "worktrees", wtName);
+  fs.mkdirSync(wtAdmin, { recursive: true });
+  fs.mkdirSync(absWorktree, { recursive: true });
+  // gitdir pointers: absolute paths with forward slashes (git's Windows form).
+  const gitdirPath = path.join(absWorktree, ".git").replace(/\\/g, "/");
+  const adminPath = wtAdmin.replace(/\\/g, "/");
+  fs.writeFileSync(path.join(wtAdmin, "gitdir"), `${gitdirPath}\n`);
+  fs.writeFileSync(path.join(wtAdmin, "commondir"), "../..\n");
+  fs.writeFileSync(path.join(wtAdmin, "HEAD"), `${head}\n`);
+  fs.writeFileSync(path.join(absWorktree, ".git"), `gitdir: ${adminPath}\n`);
+
+  const commit = readLoose(gitDir, head);
+  if (!commit || commit.type !== "commit") {
+    throw new Error(`HEAD commit ${head} is not loose`);
+  }
+  const treeMatch = commit.body.toString("utf8").match(/^tree ([0-9a-f]{40})/m);
+  if (!treeMatch) {
+    throw new Error(`HEAD commit ${head} has no tree`);
+  }
+  const files = readTreePathsRecursive(gitDir, treeMatch[1]!);
+  const coneSet = new Set(coneDirs);
+  const inCone = (relPath: string): boolean => coneSet.has(relPath.split("/")[0]!);
+
+  for (const f of files) {
+    if (!inCone(f.path)) {
+      continue;
+    }
+    const blob = readLoose(gitDir, f.oid);
+    if (!blob || blob.type !== "blob") {
+      throw new Error(`missing blob ${f.oid} for ${f.path}`);
+    }
+    const dest = path.join(absWorktree, f.path);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, blob.body);
+  }
+
+  const written = writeFullIndexViaFs(
+    absWorktree,
+    files.map((f) => ({
+      mode: Number.parseInt(f.mode, 8),
+      oidHex: f.oid,
+      path: f.path,
+      skipWorktree: !inCone(f.path),
+    })),
+  );
+  if (!written || written.status !== 0) {
+    throw new Error("materializeSparseConeWorktreeViaFs: writeFullIndexViaFs failed");
+  }
+}
+
 /**
  * Zero-git SETUP: autocrlf-phantom main tip plus dangling sidequest tip objects
  * (conf.txt = sidequest/keep LF blob). meta.json names tipCommit + tipBlob.
@@ -132,6 +252,65 @@ export function materializeFinishBlobSeed(repoRoot: string): FinishBlobSeedMeta 
   // meta.json is fixture-only; keep the worktree free of untracked noise.
   fs.rmSync(metaPath, { force: true });
   return meta;
+}
+
+/**
+ * Zero-git SETUP: linked worktree detached at commitSha with full tree + index.
+ * Drops `git worktree add` / `sd sidequest start` SETUP cost for finish-boundary cards.
+ */
+export function materializeLinkedWorktreeAtCommitViaFs(
+  repoRoot: string,
+  worktreeDir: string,
+  commitSha: string,
+): void {
+  if (!/^[0-9a-f]{40,64}$/.test(commitSha)) {
+    throw new Error(`materializeLinkedWorktreeAtCommitViaFs: bad commit ${commitSha}`);
+  }
+  const gitDir = path.join(repoRoot, ".git");
+  const wtName = path.basename(path.resolve(worktreeDir));
+  if (!wtName || wtName === "." || wtName === "..") {
+    throw new Error(`bad worktree basename from ${worktreeDir}`);
+  }
+  const absWorktree = path.resolve(worktreeDir);
+  const wtAdmin = path.join(gitDir, "worktrees", wtName);
+  fs.mkdirSync(wtAdmin, { recursive: true });
+  fs.mkdirSync(absWorktree, { recursive: true });
+  const gitdirPath = path.join(absWorktree, ".git").replace(/\\/g, "/");
+  const adminPath = wtAdmin.replace(/\\/g, "/");
+  fs.writeFileSync(path.join(wtAdmin, "gitdir"), `${gitdirPath}\n`);
+  fs.writeFileSync(path.join(wtAdmin, "commondir"), "../..\n");
+  fs.writeFileSync(path.join(wtAdmin, "HEAD"), `${commitSha}\n`);
+  fs.writeFileSync(path.join(absWorktree, ".git"), `gitdir: ${adminPath}\n`);
+
+  const commit = readLoose(gitDir, commitSha);
+  if (!commit || commit.type !== "commit") {
+    throw new Error(`commit ${commitSha} is not loose`);
+  }
+  const treeMatch = commit.body.toString("utf8").match(/^tree ([0-9a-f]{40})/m);
+  if (!treeMatch) {
+    throw new Error(`commit ${commitSha} has no tree`);
+  }
+  const files = readTreePathsRecursive(gitDir, treeMatch[1]!);
+  for (const f of files) {
+    const blob = readLoose(gitDir, f.oid);
+    if (!blob || blob.type !== "blob") {
+      throw new Error(`missing blob ${f.oid} for ${f.path}`);
+    }
+    const dest = path.join(absWorktree, f.path);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, blob.body);
+  }
+  const written = writeFullIndexViaFs(
+    absWorktree,
+    files.map((f) => ({
+      mode: Number.parseInt(f.mode, 8),
+      oidHex: f.oid,
+      path: f.path,
+    })),
+  );
+  if (!written || written.status !== 0) {
+    throw new Error("materializeLinkedWorktreeAtCommitViaFs: writeFullIndexViaFs failed");
+  }
 }
 
 /** Zero-git SETUP: plain tip + .gitattributes + committed src/thing.py + deps.lock. */
@@ -249,7 +428,8 @@ export function applyHookCheckoutStreamTip(repoRoot: string, streamName: string)
 
 /**
  * Zero-git bare at the autocrlf-phantom parent tip, with dangling advance objects
- * (conf.txt a/b/c LF). Call writeBareMainRef(remote, meta.advance) after seed push.
+ * (conf.txt a/b/c LF). Call writeBareMainRef(remote, meta.advance) after local
+ * stream/origin bind so the bare tip moves ahead without a seed push.
  */
 export function materializePhantomFfBare(remoteDir: string): PhantomFfSeedMeta {
   const meta = JSON.parse(
@@ -290,6 +470,205 @@ export function materializePlainUpstream(upstreamDir: string, remoteUrl: string)
   fs.mkdirSync(upstreamDir, { recursive: true });
   materializePlainSeed(upstreamDir);
   writeOriginRemote(upstreamDir, remoteUrl);
+}
+
+export interface CommitRootWorktreeFilesOpts {
+  /**
+   * When true (default), rewrite the live index from the new tree so a later
+   * `git status` BOUNDARY matches post-`git add`/`git commit` SETUP. Needs an
+   * installed RealGit backend (contract runner). No-op when the FS writer falls through.
+   */
+  refreshIndex?: boolean;
+  /**
+   * Clean path bytes before hashing. Default stores worktree bytes as-is.
+   * Use for `* text=auto` SETUP where CRLF worktree must hash as LF.
+   */
+  clean?: (relPath: string, bytes: Buffer) => Buffer;
+}
+
+function readFlatTreeEntries(gitDir: string, treeOid: string): TreeEntry[] {
+  const parentTree = readLoose(gitDir, treeOid);
+  if (!parentTree || parentTree.type !== "tree") {
+    throw new Error(`tree ${treeOid} is not loose`);
+  }
+  const entries: TreeEntry[] = [];
+  let offset = 0;
+  const body = parentTree.body;
+  while (offset < body.length) {
+    const sp = body.indexOf(0x20, offset);
+    if (sp < 0) {
+      throw new Error("corrupt tree");
+    }
+    const mode = body.toString("utf8", offset, sp);
+    const nul = body.indexOf(0, sp + 1);
+    if (nul < 0 || nul + 21 > body.length) {
+      throw new Error("corrupt tree entry");
+    }
+    const name = body.toString("utf8", sp + 1, nul);
+    const oid = body.subarray(nul + 1, nul + 21).toString("hex");
+    offset = nul + 21;
+    if (mode === "40000" || mode === "040000") {
+      throw new Error(`flat tree helper cannot handle subtree ${name}/`);
+    }
+    entries.push({ mode, name, oid });
+  }
+  return entries;
+}
+
+function resolveBranchTip(repoRoot: string): { gitDir: string; branchRef: string; parent: string } {
+  const gitDir = path.join(repoRoot, ".git");
+  const headRaw = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+  const headMatch = /^ref:\s*(.+)$/.exec(headRaw);
+  if (!headMatch) {
+    throw new Error(`expected symbolic HEAD, got: ${headRaw}`);
+  }
+  const branchRef = headMatch[1]!;
+  const parent = readRef(gitDir, branchRef);
+  if (!parent) {
+    throw new Error(`missing tip for ${branchRef}`);
+  }
+  return { gitDir, branchRef, parent };
+}
+
+/**
+ * Zero-git SETUP: hash one root worktree file and stage it into the live index.
+ * Parent index may already hold other paths; only this path is upserted.
+ */
+export function stageRootWorktreeFileViaFs(repoRoot: string, relPath: string): void {
+  if (!relPath || relPath.includes("/") || relPath.includes("\\") || relPath.includes("\0")) {
+    throw new Error(`stageRootWorktreeFileViaFs supports root paths only: ${relPath}`);
+  }
+  const gitDir = path.join(repoRoot, ".git");
+  const bytes = fs.readFileSync(path.join(repoRoot, relPath));
+  const oid = hashBlob(bytes);
+  writeLoose(gitDir, oid, "blob", bytes);
+  const applied = applyIndexInfoViaFs(repoRoot, `100644 ${oid}\t${relPath}\n`);
+  if (!applied || applied.status !== 0) {
+    throw new Error(`stageRootWorktreeFileViaFs failed for ${relPath}`);
+  }
+}
+
+/** Rewrite live index from the current branch tip tree (flat trees only). */
+export function refreshIndexFromHeadTreeViaFs(repoRoot: string): void {
+  const { gitDir, parent } = resolveBranchTip(repoRoot);
+  const parentCommit = readLoose(gitDir, parent);
+  if (!parentCommit || parentCommit.type !== "commit") {
+    throw new Error(`HEAD commit ${parent} is not loose`);
+  }
+  const treeMatch = parentCommit.body.toString("utf8").match(/^tree ([0-9a-f]{40})/m);
+  if (!treeMatch) {
+    throw new Error(`HEAD commit ${parent} has no tree`);
+  }
+  const entries = readFlatTreeEntries(gitDir, treeMatch[1]!);
+  const written = writeFullIndexViaFs(
+    repoRoot,
+    entries.map((e) => ({
+      mode: Number.parseInt(e.mode, 8),
+      oidHex: e.oid,
+      path: e.name,
+    })),
+  );
+  if (!written || written.status !== 0) {
+    throw new Error("refreshIndexFromHeadTreeViaFs: writeFullIndexViaFs failed");
+  }
+}
+
+/**
+ * Zero-git SETUP: commit root-level worktree files onto the current HEAD.
+ * Parent tree must be flat (no subtrees).
+ */
+export function commitRootWorktreeFilesOntoHeadViaFs(
+  repoRoot: string,
+  relPaths: readonly string[],
+  message: string,
+  opts: CommitRootWorktreeFilesOpts = {},
+): { parent: string; tip: string; blobs: Record<string, string> } {
+  if (relPaths.length === 0) {
+    throw new Error("commitRootWorktreeFilesOntoHeadViaFs needs at least one path");
+  }
+  const refreshIndex = opts.refreshIndex !== false;
+  const clean = opts.clean ?? ((_p, bytes) => bytes);
+  const replace = new Set<string>();
+  for (const relPath of relPaths) {
+    if (!relPath || relPath.includes("/") || relPath.includes("\\") || relPath.includes("\0")) {
+      throw new Error(`commitRootWorktreeFilesOntoHeadViaFs supports root paths only: ${relPath}`);
+    }
+    replace.add(relPath);
+  }
+  const { gitDir, branchRef, parent } = resolveBranchTip(repoRoot);
+  const parentCommit = readLoose(gitDir, parent);
+  if (!parentCommit || parentCommit.type !== "commit") {
+    throw new Error(`parent commit ${parent} is not loose`);
+  }
+  const treeMatch = parentCommit.body.toString("utf8").match(/^tree ([0-9a-f]{40})/m);
+  if (!treeMatch) {
+    throw new Error(`parent commit ${parent} has no tree`);
+  }
+  const entries = readFlatTreeEntries(gitDir, treeMatch[1]!).filter((e) => !replace.has(e.name));
+  const blobs: Record<string, string> = {};
+  for (const relPath of relPaths) {
+    const raw = fs.readFileSync(path.join(repoRoot, relPath));
+    const bytes = clean(relPath, raw);
+    const blob = hashBlob(bytes);
+    writeLoose(gitDir, blob, "blob", bytes);
+    blobs[relPath] = blob;
+    entries.push({ mode: "100644", name: relPath, oid: blob });
+  }
+  const tree = buildTree(entries);
+  writeLoose(gitDir, tree.oid, "tree", tree.body);
+  let msg = message;
+  if (!msg.endsWith("\n")) {
+    msg += "\n";
+  }
+  const when = Math.floor(Date.now() / 1000);
+  const identity = {
+    name: "Contract Card",
+    email: "contract@example.com",
+    when,
+    tz: "+0000",
+  };
+  const commit = buildCommit({
+    tree: tree.oid,
+    parents: [parent],
+    author: identity,
+    committer: identity,
+    message: msg,
+  });
+  writeLoose(gitDir, commit.oid, "commit", commit.body);
+  fs.mkdirSync(path.join(gitDir, path.dirname(branchRef)), { recursive: true });
+  fs.writeFileSync(path.join(gitDir, branchRef), `${commit.oid}\n`);
+  if (refreshIndex) {
+    const written = writeFullIndexViaFs(
+      repoRoot,
+      entries.map((e) => ({
+        mode: Number.parseInt(e.mode, 8),
+        oidHex: e.oid,
+        path: e.name,
+      })),
+    );
+    if (!written || written.status !== 0) {
+      throw new Error("writeFullIndexViaFs failed after FS commit");
+    }
+  }
+  return { parent, tip: commit.oid, blobs };
+}
+
+/**
+ * Zero-git SETUP: commit one root-level worktree file onto the current HEAD.
+ * Parent tree must be flat (no subtrees).
+ */
+export function commitRootWorktreeFileOntoHeadViaFs(
+  repoRoot: string,
+  relPath: string,
+  message: string,
+  opts: CommitRootWorktreeFilesOpts = {},
+): { parent: string; tip: string; blob: string } {
+  // Large-blob product paths read commit objects only — skip index by default.
+  const sealed = commitRootWorktreeFilesOntoHeadViaFs(repoRoot, [relPath], message, {
+    refreshIndex: false,
+    ...opts,
+  });
+  return { parent: sealed.parent, tip: sealed.tip, blob: sealed.blobs[relPath]! };
 }
 
 /**

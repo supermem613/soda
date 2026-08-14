@@ -10,7 +10,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
-import { RealSdRepo, type RealSdResult } from "../../support/realSdRepo.js";
+import { RealSdRepo } from "../../support/realSdRepo.js";
 
 interface SdDiffRecord {
   path: string;
@@ -33,65 +33,15 @@ const PYTHON_SOURCE = [
   "",
 ].join("\n");
 
-function mustDiffer(result: RealSdResult, label: string): string {
-  assert.equal(result.status, 1, `${label} exits with git's differences status: ${result.stderr || result.stdout}`);
-  return result.stdout;
-}
 
-describe("gitattributes diff drivers on real git and through sd diff", () => {
-  // One RealSdRepo for both BOUNDARY arms: raw git path-match and sd render path.
-  it("applies path-matched drivers in git and preserves them through sd diff", async () => {
+describe("gitattributes diff drivers through sd diff", () => {
+  // PRODUCT-only: sd diff materializes attribute-matched paths and must keep
+  // drivers. Raw git no-index matched/unmatched arms were git attribute
+  // education, not soda materialization.
+  it("preserves path-matched drivers through sd diff materialization", async () => {
     // Zero-git tip already has .gitattributes + committed OLD src/thing.py + deps.lock.
     const r = new RealSdRepo({ seed: "gitattributes-drivers" });
     try {
-      r.writeFile("left/src/thing.py", PYTHON_SOURCE);
-      r.writeFile("right/src/thing.py", PYTHON_SOURCE.replace("return OLD", "return NEW"));
-      r.writeFile("left/deps.lock", "alpha\nbeta\n");
-      r.writeFile("right/deps.lock", "alpha\ngamma\n");
-      r.writeFile("left/py-without-attribute", PYTHON_SOURCE);
-      r.writeFile("right/py-without-attribute", PYTHON_SOURCE.replace("return OLD", "return NEW"));
-      r.writeFile("left/lock-without-attribute", "alpha\nbeta\n");
-      r.writeFile("right/lock-without-attribute", "alpha\ngamma\n");
-
-      const pythonMatched = mustDiffer(
-        r.git(["diff", "--no-index", "--no-color", "--", "left/src/thing.py", "right/src/thing.py"]),
-        "python path matched by attributes",
-      );
-      assert.match(
-        pythonMatched,
-        /^@@ [^@]*@@ def inner\(self\):/m,
-        "the python driver names the enclosing def in the hunk heading",
-      );
-
-      const lockMatched = mustDiffer(
-        r.git(["diff", "--no-index", "--no-color", "--", "left/deps.lock", "right/deps.lock"]),
-        "lock path matched by attributes",
-      );
-      assert.match(
-        lockMatched,
-        /Binary files .* differ/,
-        "a -diff path renders as binary even though its bytes are text",
-      );
-
-      const pythonUnmatched = mustDiffer(
-        r.git(["diff", "--no-index", "--no-color", "--", "left/py-without-attribute", "right/py-without-attribute"]),
-        "python content under unmatched names",
-      );
-      assert.doesNotMatch(
-        pythonUnmatched,
-        /^@@ [^@]*@@ def inner\(self\):/m,
-        "the python funcname driver is path-selected, not content-selected",
-      );
-
-      const lockUnmatched = mustDiffer(
-        r.git(["diff", "--no-index", "--no-color", "--", "left/lock-without-attribute", "right/lock-without-attribute"]),
-        "lock content under unmatched names",
-      );
-      assert.doesNotMatch(lockUnmatched, /Binary files .* differ/, "-diff is path-selected, not content-selected");
-      assert.match(lockUnmatched, /^-beta$/m, "unmatched lock content renders as text");
-      assert.match(lockUnmatched, /^\+gamma$/m, "unmatched lock content renders as text");
-
-      // PRODUCT arm: dirtied committed attribute-matched paths (no add/commit SETUP).
       r.writeFile("src/thing.py", PYTHON_SOURCE.replace("return OLD", "return NEW"));
       r.writeFile("deps.lock", "alpha\ngamma\n");
 

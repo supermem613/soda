@@ -57,42 +57,32 @@ function remoteTip(r: TestRepo, branch: string): string {
   return ls.split(/\s+/)[0] ?? "";
 }
 
-function advanceRemoteBranch(remote: string, branch: string, content: string): string {
-  const other = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
+function advanceRemoteBranchWithFile(remote: string, branch: string, file: string, content: string): string {
+  // Lean pusher: init a disposable memgit workdir and fetch the disk-backed bare
+  // remote. Avoids TestRepo template copy + seed commit + soda home per tick.
+  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-remote-adv-")));
   try {
-    assert.equal(other.runGit(["remote", "add", "origin", remote]).status, 0);
-    assert.equal(other.runGit(["fetch", "-q", "origin", branch]).status, 0);
-    assert.equal(other.runGit(["checkout", "-q", "FETCH_HEAD"]).status, 0);
-    const tip = other.runGit(["rev-parse", "HEAD"]).stdout.trim();
-    assert.equal(other.runGit(["update-ref", `refs/heads/${branch}`, tip]).status, 0);
-    assert.equal(other.runGit(["checkout", "-q", branch]).status, 0);
-    fs.writeFileSync(path.join(other.cwd, "app.txt"), content);
-    assert.equal(other.runGit(["add", "app.txt"]).status, 0);
-    assert.equal(other.runGit(["commit", "-q", "-m", "remote update"]).status, 0);
-    assert.equal(other.runGit(["push", "-q", "origin", branch]).status, 0);
-    return other.runGit(["rev-parse", "HEAD"]).stdout.trim();
+    assert.equal(testGitBackend.init(work).status, 0, "init pusher");
+    assert.equal(testGitBackend.run(["config", "user.name", "tester"], { cwd: work }).status, 0, "user.name");
+    assert.equal(testGitBackend.run(["config", "user.email", "t@t"], { cwd: work }).status, 0, "user.email");
+    assert.equal(testGitBackend.run(["remote", "add", "origin", remote], { cwd: work }).status, 0, "remote add");
+    assert.equal(testGitBackend.run(["fetch", "-q", "origin", branch], { cwd: work }).status, 0, "fetch");
+    assert.equal(testGitBackend.run(["checkout", "-q", "FETCH_HEAD"], { cwd: work }).status, 0, "checkout FETCH_HEAD");
+    const tip = testGitBackend.run(["rev-parse", "HEAD"], { cwd: work }).stdout.toString("utf8").trim();
+    assert.equal(testGitBackend.run(["update-ref", "refs/heads/" + branch, tip], { cwd: work }).status, 0, "update-ref");
+    assert.equal(testGitBackend.run(["checkout", "-q", branch], { cwd: work }).status, 0, "checkout branch");
+    fs.writeFileSync(path.join(work, file), content);
+    assert.equal(testGitBackend.run(["add", file], { cwd: work }).status, 0, "add");
+    assert.equal(testGitBackend.run(["commit", "-q", "-m", "remote update"], { cwd: work }).status, 0, "commit");
+    assert.equal(testGitBackend.run(["push", "-q", "origin", branch], { cwd: work }).status, 0, "push");
+    return testGitBackend.run(["rev-parse", "HEAD"], { cwd: work }).stdout.toString("utf8").trim();
   } finally {
-    other.destroy();
+    fs.rmSync(work, { recursive: true, force: true });
   }
 }
 
-function advanceRemoteBranchWithFile(remote: string, branch: string, file: string, content: string): string {
-  const other = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
-  try {
-    assert.equal(other.runGit(["remote", "add", "origin", remote]).status, 0);
-    assert.equal(other.runGit(["fetch", "-q", "origin", branch]).status, 0);
-    assert.equal(other.runGit(["checkout", "-q", "FETCH_HEAD"]).status, 0);
-    const tip = other.runGit(["rev-parse", "HEAD"]).stdout.trim();
-    assert.equal(other.runGit(["update-ref", `refs/heads/${branch}`, tip]).status, 0);
-    assert.equal(other.runGit(["checkout", "-q", branch]).status, 0);
-    fs.writeFileSync(path.join(other.cwd, file), content);
-    assert.equal(other.runGit(["add", file]).status, 0);
-    assert.equal(other.runGit(["commit", "-q", "-m", "remote add"]).status, 0);
-    assert.equal(other.runGit(["push", "-q", "origin", branch]).status, 0);
-    return other.runGit(["rev-parse", "HEAD"]).stdout.trim();
-  } finally {
-    other.destroy();
-  }
+function advanceRemoteBranch(remote: string, branch: string, content: string): string {
+  return advanceRemoteBranchWithFile(remote, branch, "app.txt", content);
 }
 
 describe("sd sidequest — native worktree lifecycle", () => {

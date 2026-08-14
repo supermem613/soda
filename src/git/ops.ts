@@ -15,6 +15,7 @@ import {
   gitStreamAsync,
   lsTreeInfoZBatched,
   lsTreeRecursiveZCached,
+  revParse,
   statusBranchV2ZViaFs,
   statusPorcelainV1ZViaFs,
   type GitResult,
@@ -964,9 +965,17 @@ function showBlobBufViaLoose(
     if (colon <= 0) {
       return null;
     }
-    const rev = spec.slice(0, colon);
+    const revRaw = spec.slice(0, colon);
     const repoPath = spec.slice(colon + 1);
-    if (!/^[0-9a-f]{40,64}$/i.test(rev) || repoPath.includes("\\0")) {
+    if (repoPath.includes("\0")) {
+      return null;
+    }
+    // HEAD:path and branch:path are the pack/shelf hot path. Resolve the
+    // symbolic tip through revParse's FS path, then walk loose trees. Packed
+    // graphs still return null here so one `git show` covers the miss.
+    const rev =
+      /^[0-9a-f]{40,64}$/i.test(revRaw) ? revRaw.toLowerCase() : revParse(revRaw, cwd);
+    if (!rev || !/^[0-9a-f]{40,64}$/i.test(rev)) {
       return null;
     }
     const commit = readLoose(gitDir, rev.toLowerCase());

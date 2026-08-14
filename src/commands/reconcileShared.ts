@@ -63,12 +63,14 @@ import { finalizeMerge } from "./submit.js";
  * Under `core.autocrlf=true` a committed blob normalized to LF can leave the
  * worktree byte-different while its filtered content still equals HEAD. Native
  * `git merge --ff-only` refuses to advance across such a path when the incoming
- * commit also touches it, even though no real edit would be lost. On that
- * failure, restore only the phantom paths from HEAD and retry the fast-forward
- * once. When nothing was healed the original git result is returned unchanged so
- * a genuine obstruction still fails loudly with git's own message.
+ * commit also touches it, even though no real edit would be lost. Heal known
+ * phantoms first (FS status + smudge) so the common path pays one merge spawn,
+ * not fail+heal+retry. Keep a single post-fail heal+retry for detection gaps.
+ * When nothing was healed after a failed merge, return git's own result so a
+ * genuine obstruction still fails loudly.
  */
 function fastForwardHealingPhantoms(theirs: string, repoRoot: string) {
+  healPhantomDirtyPaths(repoRoot);
   const ff = pal.merge.mergeFfOnly(theirs, repoRoot);
   if (ff.status === 0) {
     return ff;

@@ -10,14 +10,12 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
   let harness: ChildCliHarness | undefined;
 
   before(async () => {
-    harness = ChildCliHarness.create();
-    harness.buildBundle();
+    // Seeded template owns git seed + adopt + shared bundle copy.
+    harness = ChildCliHarness.createSeeded();
 
     fs.writeFileSync(path.join(harness.worktreeRoot, "tracked.txt"), "first\n", "utf8");
     fs.writeFileSync(path.join(harness.worktreeRoot, "deleted.txt"), "delete me\n", "utf8");
     harness.seedCommit(["tracked.txt", "deleted.txt"], "seed");
-
-    harness.adopt();
 
     fs.writeFileSync(path.join(harness.worktreeRoot, "tracked.txt"), "updated\n", "utf8");
     fs.rmSync(path.join(harness.worktreeRoot, "deleted.txt"));
@@ -116,6 +114,9 @@ function normalizeValue(value: unknown, worktreeRoot: string, home: string, base
         // the test body separately asserts they stay stable across identical
         // runs and change when a count changes.
         result[key] = "<token>";
+      } else if (key === "head" && typeof inner === "string") {
+        // Tip OID shifts with the shared seeded template tip + local seedCommit.
+        result[key] = "<head>";
       } else {
         result[key] = normalizeValue(inner, worktreeRoot, home, baseName);
       }

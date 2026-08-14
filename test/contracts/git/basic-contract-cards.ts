@@ -4,7 +4,11 @@ import { strict as assert } from "node:assert";
 import {
   type GitManifestHandlersFactory,
 } from "./harness.js";
-import { materializePlainSeed } from "./plain-seed.js";
+import {
+  commitRootWorktreeFilesOntoHeadViaFs,
+  materializePlainSeed,
+  refreshIndexFromHeadTreeViaFs,
+} from "./plain-seed.js";
 import {
   validateContractManifest,
   type ContractManifest,
@@ -501,20 +505,25 @@ export const phantomStatusHandlers: GitManifestHandlersFactory = (ctx, commands)
       // seed
     },
     "phantom.add-baseline": () => {
-      const add = ctx.runCommand(["add", "."]);
-      assert.equal(add.status, 0, "the initial files should be staged");
+      // FS commit below owns stage+commit for the baseline tip.
     },
     "phantom.commit-base": () => {
-      const commit = ctx.runCommand(["commit", "-m", "base"]);
-      assert.equal(commit.status, 0, "the baseline commit should succeed");
+      // * text=auto stores LF; worktree files are already LF at this step.
+      commitRootWorktreeFilesOntoHeadViaFs(
+        ctx.repoRoot,
+        [".gitattributes", "phantom.txt", "real.txt"],
+        "base",
+        { refreshIndex: true },
+      );
     },
     "phantom.write-phantom-crlf": () => {
       const crlf = lf.replace(/\n/g, "\r\n");
       fs.writeFileSync(path.join(ctx.repoRoot, "phantom.txt"), crlf);
     },
     "phantom.stage-crlf": () => {
-      const stage = ctx.runCommand(["add", "phantom.txt"]);
-      assert.equal(stage.status, 0, "the CRLF copy should be staged");
+      // Same LF blob as baseline; refresh index stats against CRLF worktree
+      // the way `git add phantom.txt` would after the CRLF rewrite.
+      refreshIndexFromHeadTreeViaFs(ctx.repoRoot);
     },
     "phantom.write-phantom-lf": () => {
       fs.writeFileSync(path.join(ctx.repoRoot, "phantom.txt"), lf);

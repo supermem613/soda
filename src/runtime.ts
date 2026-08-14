@@ -24,6 +24,7 @@ import { currentStream, readStreams } from "./workspace/streams.js";
 import { DEFAULT_STREAM } from "./domain/types.js";
 import { beginUndoCapture, createUndoWorktreeRecorder, finishUndoCapture, type UndoCaptureHandle } from "./journal/undo.js";
 import { isJournalCaptureExempt } from "./journal/captureContract.js";
+import { ensureDisabledGitHooksEmpty } from "./platform/proc.js";
 
 export { depotToRepoRel };
 
@@ -171,6 +172,9 @@ async function runCommandWithContextMode(
   } catch (err) {
     return handleError(name, err, null, io);
   }
+  // FS-only product paths skip git spawn; still clear the shared empty-hooks dir
+  // so LFS pollution cannot ride a zero-spawn status into the next trusted call.
+  ensureDisabledGitHooksEmpty();
   const capture = beginJournalCapture(name, globals);
   globals.journalEventId = capture?.eventId;
   const undoCaptureGap = buildUndoCaptureGapMeta(capture, name);

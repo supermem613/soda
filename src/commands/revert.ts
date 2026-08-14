@@ -129,9 +129,13 @@ async function dispatchRevert(
   if (files.length === 1) {
     const target = files[0];
     const pending = readPending(ctx.workspaceDir, ctx.wtName);
-    const resolvedCommit = resolveCommit(target, ctx.repoRoot);
     const opened = findOpenedFile(pending, resolveFileArg(target, ctx));
     const pendingCl = pending.changelists[target];
+    // File reverts always paid a failed `rev-parse <path>^{commit}` even when the
+    // arg was already an opened path. Probe commits only when the token is
+    // commit-shaped or names a pending CL, so path operands stay zero-spawn.
+    const probeCommit = pendingCl !== undefined || looksCommitShaped(target);
+    const resolvedCommit = probeCommit ? resolveCommit(target, ctx.repoRoot) : null;
     if ((resolvedCommit || pendingCl) && opened) {
       throw new SodaError({
         sdMessage: `soda: ambiguous revert target ${target}; it matches both an opened file and a change.`,
@@ -146,6 +150,29 @@ async function dispatchRevert(
   }
 
   return revertOpenedFiles(ctx, files, cmdOpts);
+}
+
+/** True when `token` is worth a commit peel (sha, HEAD, refs/, revwalk sugar). */
+function looksCommitShaped(token: string): boolean {
+  if (
+    token === "HEAD" ||
+    token === "FETCH_HEAD" ||
+    token === "ORIG_HEAD" ||
+    token === "MERGE_HEAD"
+  ) {
+    return true;
+  }
+  if (token.startsWith("refs/")) {
+    return true;
+  }
+  if (/^[0-9a-f]{4,64}$/i.test(token)) {
+    return true;
+  }
+  // HEAD~1, main^2, v1.0^{commit}, branch@{yesterday}
+  if (/[~^:@]/.test(token)) {
+    return true;
+  }
+  return false;
 }
 
 /**

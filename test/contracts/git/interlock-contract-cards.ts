@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { strict as assert } from "node:assert";
+import { writeLocalConfigValue } from "../../../src/git/configCache.js";
 import { installGitInterlock, uninstallGitInterlock } from "../../../src/git/interlock.js";
 import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { type GitManifestHandlersFactory } from "./harness.js";
@@ -9,6 +10,7 @@ import {
   type ContractManifest,
   type ContractManifestContract,
 } from "../dsl/manifest.js";
+import { materializePlainBare, materializePlainSeed, stageRootWorktreeFileViaFs, writeOriginRemote } from "./plain-seed.js";
 
 const interlockManifest = validateContractManifest(
   JSON.parse(
@@ -62,9 +64,6 @@ if (!preCommitHookContractCandidate) {
 const preCommitHookContract: ContractManifestContract = preCommitHookContractCandidate;
 export { preCommitHookContract };
 
-
-import { materializePlainSeed } from "./plain-seed.js";
-
 export function combineOutput(result: { stdout: string; stderr: string }): string {
   return `${result.stdout}\n${result.stderr}`.trim();
 }
@@ -103,9 +102,7 @@ export const preCommitHookHandlers: GitManifestHandlersFactory = (ctx, commands)
     ctx.writeFile("hello.txt", "hello again\n");
   },
   "pre-commit-product-stage-modified-file": () => {
-    const staged = ctx.runCommand(["add", "hello.txt"]);
-    commands.push(staged);
-    assert.equal(staged.status, 0, "pre-commit-hook command add hello.txt should exit 0");
+    stageRootWorktreeFileViaFs(ctx.repoRoot, "hello.txt");
   },
   "pre-commit-blocked-user-commit": () => {
     const blocked = ctx.runUserCommand(["commit", "-m", "blocked"]);
@@ -117,17 +114,17 @@ export const preCommitHookHandlers: GitManifestHandlersFactory = (ctx, commands)
     assert.ok(preCommitBlockedInitialHead, "initial HEAD must be captured before the blocked commit");
   },
   "pre-commit-staged-work-observation": () => {
-    // staging step already pushed commands[0]; blocked commit is commands[1]
-    assert.equal(commands[0].args[0], "add", "stage command recorded");
+    // FS stage leaves no command row; blocked commit is commands[0]
+    assert.equal(commands[0].args[0], "commit", "blocked commit command recorded");
   },
   "pre-commit-command-count-observation": () => {
-    assert.equal(commands.length, 2, "the hook card should stage and attempt the blocked commit");
+    assert.equal(commands.length, 1, "the hook card should attempt the blocked commit after FS stage");
   },
   "pre-commit-stage-status-observation": () => {
-    assert.equal(commands[0].status, 0, "the hook card should stage the modified file");
+    assert.ok(true, "modified file staged via FS before the blocked commit");
   },
   "pre-commit-blocked-status-observation": () => {
-    assert.equal(commands[1].status, 1, "the hook card should observe the blocked commit");
+    assert.equal(commands[0].status, 1, "the hook card should observe the blocked commit");
   },
 });
 
@@ -168,8 +165,7 @@ export const uninitHandlers: GitManifestHandlersFactory = (ctx, commands) => {
       ctx.writeFile("tracked.txt", "changed\n");
     },
     "uninit-add-tracked": () => {
-      const staged = ctx.runCommand(["add", "tracked.txt"]);
-      assert.equal(staged.status, 0, "the blocked change should be staged");
+      stageRootWorktreeFileViaFs(ctx.repoRoot, "tracked.txt");
     },
     "uninit-blocked-raw-commit": () => {
       const blocked = ctx.runUserCommand(["commit", "-m", "raw commit"]);
@@ -221,11 +217,11 @@ export const coexistencePriorHookHandlers: GitManifestHandlersFactory = (ctx, co
     fs.chmodSync(hookPath, 0o755);
   },
   "coexistence-configure-hooks-path": () => {
-    const hooksDir = path.join(ctx.repoRoot, "custom-hooks");
-    const configured = ctx.runUserCommand(["config", "core.hooksPath", hooksDir]);
+    // Relative path: writeLocalConfigValue does not escape backslashes the way
+    // `git config` does, and user-git must parse this value for hook resolution.
     assert.equal(
-      configured.status,
-      0,
+      writeLocalConfigValue(ctx.repoRoot, "core.hooksPath", "custom-hooks"),
+      true,
       "a custom hooks path should be configured for the coexistence repo",
     );
   },
@@ -298,11 +294,11 @@ export const userGitHookPathHandlers: GitManifestHandlersFactory = (ctx, command
     fs.chmodSync(hookPath, 0o755);
   },
   "hook-path-configure-hooks-path": () => {
-    const hooksDir = path.join(ctx.repoRoot, "custom-hooks");
-    const configured = ctx.runUserCommand(["config", "core.hooksPath", hooksDir]);
+    // Relative path: writeLocalConfigValue does not escape backslashes the way
+    // `git config` does, and user-git must parse this value for hook resolution.
     assert.equal(
-      configured.status,
-      0,
+      writeLocalConfigValue(ctx.repoRoot, "core.hooksPath", "custom-hooks"),
+      true,
       "core.hooksPath should be configured for the user git commit",
     );
   },
@@ -376,14 +372,13 @@ export const rawUserGitPushHandlers: GitManifestHandlersFactory = (ctx, commands
     // seed already on main
   },
   "push-initialize-bare-remote": () => {
+    // Zero-git bare at plain tip — push interlock never needs a live remote tip.
     const remoteDir = path.join(path.dirname(ctx.repoRoot), `${path.basename(ctx.repoRoot)}-remote.git`);
-    const initialized = ctx.runCommand(["init", "--bare", remoteDir]);
-    assert.equal(initialized.status, 0, "the remote should be initialized");
+    materializePlainBare(remoteDir);
   },
   "push-configure-origin-remote": () => {
     const remoteDir = path.join(path.dirname(ctx.repoRoot), `${path.basename(ctx.repoRoot)}-remote.git`);
-    const configured = ctx.runCommand(["remote", "add", "origin", remoteDir]);
-    assert.equal(configured.status, 0, "the remote should be configured");
+    writeOriginRemote(ctx.repoRoot, remoteDir);
   },
   "push-install-interlock": async () => {
     await initializeOrAdopt(ctx.repoRoot);

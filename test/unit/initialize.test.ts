@@ -1,27 +1,18 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
-import { runGitRaw } from "../../src/platform/proc.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { resetLocalConfigCache } from "../../src/git/configCache.js";
 import os from "node:os";
 import path from "node:path";
+import { materializePlainSeed } from "../contracts/git/plain-seed.js";
 import { removeTempDir } from "../support/temp.js";
 
-function runGit(cwd: string, args: string[]): void {
-  const result = runGitRaw(args, { cwd });
-  assert.equal(result.status, 0, result.stderr);
-}
-
+/** Zero-git SETUP: checked-in plain tip (README + hello on main). */
 function makeRepo(): string {
   const repoRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-init-")));
-  runGit(repoRoot, ["init"]);
-  runGit(repoRoot, ["config", "--local", "user.name", "tester"]);
-  runGit(repoRoot, ["config", "--local", "user.email", "tester@example.invalid"]);
-  fs.writeFileSync(path.join(repoRoot, "README.md"), "hello\n");
-  runGit(repoRoot, ["add", "."]);
-  runGit(repoRoot, ["commit", "-qm", "seed"]);
+  materializePlainSeed(repoRoot);
   return repoRoot;
 }
 
@@ -77,7 +68,11 @@ describe("initializeOrAdopt", () => {
       assert.equal(first.originUrl, null);
 
       const remoteUrl = "https://example.invalid/team/project.git";
-      runGit(repoRoot, ["remote", "add", "origin", remoteUrl]);
+      // FS plant origin — no `git remote add` SETUP spawn.
+      fs.appendFileSync(
+        path.join(repoRoot, ".git", "config"),
+        `\n[remote "origin"]\n\turl = ${remoteUrl}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
+      );
 
       // sd connect runs as a fresh process from sd init, so the origin url it
       // reads is not served from the earlier process's config snapshot.

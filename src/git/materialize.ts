@@ -1,6 +1,8 @@
 import path from "node:path";
 
 import { fs } from "../platform/hostFs.js";
+import { mainGitDir } from "./head.js";
+import { readLoose } from "./objectdb.js";
 import { catBlob, catFileFiltered, catFileFilteredAsync, hashObjectForPath, hashObjectWrite, lookupBlobAt } from "./plumbing.js";
 import { pal } from "./pal.js";
 
@@ -117,6 +119,22 @@ function isBlobIdShape(value: string): boolean {
 function assertBlobObjectId(sha: string, repoRel: string, repoRoot: string): void {
   if (!isBlobIdShape(sha)) {
     throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a blob id`);
+  }
+  // Prefer loose-object type when available so materialize under autocrlf does
+  // not pay a cat-file -t spawn before the already-FS smudge path.
+  try {
+    const obj = readLoose(mainGitDir(repoRoot), sha.toLowerCase());
+    if (obj) {
+      if (obj.type !== "blob") {
+        throw new Error(`refusing to materialize ${repoRel} from ${sha}: object type is ${obj.type}, not blob`);
+      }
+      return;
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("refusing to materialize")) {
+      throw err;
+    }
+    // Fall through to git for packed/missing layouts.
   }
   // Route type checks through the pal facade so materialize stays outside the
   // raw git argv allow-list while still rejecting commit/tree oids before

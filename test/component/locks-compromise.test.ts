@@ -108,23 +108,30 @@ test("lockCompromisedError carries the ECOMPROMISED code so recovery scan can ke
 test("withLock contains a real proper-lockfile compromise instead of crashing the process", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "locks-compromise-"));
   try {
+    // proper-lockfile clamps stale to 2000ms and update to >=1000ms. Measured
+    // compromise fires at ~1.0s after the lock dir is removed; wait on the
+    // observer instead of a padded fixed sleep.
+    let resolveCompromised!: () => void;
+    const compromised = new Promise<void>((resolve) => {
+      resolveCompromised = resolve;
+    });
     const outcome = await withLock(
       dir,
       async () => {
         // Reproduce the production trigger: a competing actor invalidates the
         // held lock while the guarded work runs. Removing proper-lockfile's own
         // lock directory makes its next update stat fail with ENOENT, which is
-        // exactly what fires onCompromised in the field. stale is clamped by
-        // proper-lockfile to a 2s floor, so the update timer runs at ~1s; wait
-        // past one cycle for it to observe the loss before returning.
+        // exactly what fires onCompromised in the field.
         fs.rmSync(path.join(dir, ".lock.lock"), { recursive: true, force: true });
-        const deadline = Date.now() + 1800;
-        while (Date.now() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
+        await compromised;
         return "done";
       },
-      { stale: 1 },
+      {
+        stale: 1,
+        onCompromised: () => {
+          resolveCompromised();
+        },
+      },
     ).then(
       (value) => ({ ok: true as const, value }),
       (err: unknown) => ({ ok: false as const, err }),

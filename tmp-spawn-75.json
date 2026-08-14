@@ -1,0 +1,3160 @@
+{
+  "budgetsPath": "test/perf-budgets.json",
+  "budgetViolations": [],
+  "concurrency": 8,
+  "elapsedMs": 20420,
+  "failFast": false,
+  "files": [
+    {
+      "file": "test/contracts/git/basic-phantom-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/basic-phantom-contract.test.js",
+          "name": "runs a phantom-status card",
+          "durationMs": 917.7457,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 1114,
+      "gitSpawns": 1,
+      "gitMs": 690,
+      "gitVerbs": [
+        {
+          "verb": "status",
+          "ms": 690,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "status",
+            "--porcelain=v1"
+          ],
+          "stateId": "236f07ccd586",
+          "outputId": "ce0442e9edb8",
+          "key": "a760f9aa4f22",
+          "status": 0,
+          "stdoutBytes": 27,
+          "stderrBytes": 0,
+          "ms": 690,
+          "origin": "backend",
+          "repo": "53859362b142",
+          "builder": null,
+          "provenance": {
+            "contractId": "basic-phantom",
+            "stepId": "phantom.product-status",
+            "obligationId": "basic-phantom:phantom.product-status",
+            "reviewer": "semantic-review"
+          }
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/interlock-pre-commit-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/interlock-pre-commit-contract.test.js",
+          "name": "runs a pre-commit hook card against the runner-selected production backend",
+          "durationMs": 1550.8235,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 1846,
+      "gitSpawns": 2,
+      "gitMs": 1363,
+      "gitVerbs": [
+        {
+          "verb": "user-git",
+          "ms": 725,
+          "count": 1
+        },
+        {
+          "verb": "add",
+          "ms": 638,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "add",
+            "hello.txt"
+          ],
+          "stateId": "09f583e8320c",
+          "outputId": "c13f5eafdc53",
+          "key": "bd2ff178838f",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 102,
+          "ms": 638,
+          "origin": "backend",
+          "repo": "9d6723c83020",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-pre-commit",
+            "stepId": "pre-commit-product-stage-modified-file",
+            "obligationId": "interlock-pre-commit:pre-commit-product-stage-modified-file",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "user-git",
+            "commit",
+            "-m",
+            "blocked"
+          ],
+          "stateId": "bd2ff178838f",
+          "outputId": "ac84f3e90c91",
+          "key": "207ea9ade325",
+          "status": 1,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 725,
+          "origin": "backend",
+          "repo": "9d6723c83020",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-pre-commit",
+            "stepId": "pre-commit-blocked-user-commit",
+            "obligationId": "interlock-pre-commit:pre-commit-blocked-user-commit",
+            "reviewer": "semantic-review"
+          }
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/hash-object-batch-nonblocking-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/hash-object-batch-nonblocking-contract.test.js",
+          "name": "hashes a batch off the event-loop-blocking path",
+          "durationMs": 1616.0169,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 1859,
+      "gitSpawns": 2,
+      "gitMs": 1426,
+      "gitVerbs": [
+        {
+          "verb": "hash-object",
+          "ms": 1426,
+          "count": 2
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "hash-object",
+            "-w",
+            "--stdin-paths"
+          ],
+          "stateId": "empty",
+          "outputId": "84d910bd838d",
+          "key": "8cbdef142ee1",
+          "status": 0,
+          "stdoutBytes": 164,
+          "stderrBytes": 0,
+          "ms": 703,
+          "origin": "backend",
+          "repo": "92724f05490f",
+          "builder": null,
+          "provenance": {
+            "contractId": "hash-object-batch-nonblocking",
+            "stepId": "hash-object-async-race-product",
+            "obligationId": "hash-object-batch-nonblocking:hash-object-async-race-product",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "hash-object",
+            "-w",
+            "--stdin-paths"
+          ],
+          "stateId": "8cbdef142ee1",
+          "outputId": "84d910bd838d",
+          "key": "42e1727ab129",
+          "status": 0,
+          "stdoutBytes": 164,
+          "stderrBytes": 0,
+          "ms": 722,
+          "origin": "backend",
+          "repo": "92724f05490f",
+          "builder": null,
+          "provenance": {
+            "contractId": "hash-object-batch-nonblocking",
+            "stepId": "hash-object-sync-reference-product",
+            "obligationId": "hash-object-batch-nonblocking:hash-object-sync-reference-product",
+            "reviewer": "semantic-review"
+          }
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/interlock-hook-path-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/interlock-hook-path-contract.test.js",
+          "name": "runs a user-git hook-path card against the runner-selected production backend",
+          "durationMs": 1989.8513,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 2349,
+      "gitSpawns": 3,
+      "gitMs": 1831,
+      "gitVerbs": [
+        {
+          "verb": "user-git",
+          "ms": 1302,
+          "count": 2
+        },
+        {
+          "verb": "commit",
+          "ms": 528,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "user-git",
+            "config",
+            "core.hooksPath",
+            "<path>"
+          ],
+          "stateId": "empty",
+          "outputId": "bbe0b447f3ad",
+          "key": "2f2c67f41f51",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 587,
+          "origin": "backend",
+          "repo": "1a6262e24ac5",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-hook-path",
+            "stepId": "hook-path-configure-hooks-path",
+            "obligationId": "interlock-hook-path:hook-path-configure-hooks-path",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "user-git",
+            "commit",
+            "-m",
+            "blocked"
+          ],
+          "stateId": "513c98452586",
+          "outputId": "ac84f3e90c91",
+          "key": "33681bcbef95",
+          "status": 1,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 715,
+          "origin": "backend",
+          "repo": "1a6262e24ac5",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-hook-path",
+            "stepId": "hook-path-blocked-user-commit",
+            "obligationId": "interlock-hook-path:hook-path-blocked-user-commit",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "commit",
+            "--allow-empty",
+            "-m",
+            "trusted"
+          ],
+          "stateId": "33681bcbef95",
+          "outputId": "57902c9018d0",
+          "key": "0b5ce64512b5",
+          "status": 0,
+          "stdoutBytes": 23,
+          "stderrBytes": 0,
+          "ms": 528,
+          "origin": "backend",
+          "repo": "1a6262e24ac5",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-hook-path",
+            "stepId": "hook-path-trusted-product-commit",
+            "obligationId": "interlock-hook-path:hook-path-trusted-product-commit",
+            "reviewer": "semantic-review"
+          }
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/interlock-push-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/interlock-push-contract.test.js",
+          "name": "runs a raw user git push card against the runner-selected production backend",
+          "durationMs": 5882.1562,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 6152,
+      "gitSpawns": 1,
+      "gitMs": 3955,
+      "gitVerbs": [
+        {
+          "verb": "user-git",
+          "ms": 3955,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "user-git",
+            "push",
+            "origin",
+            "main"
+          ],
+          "stateId": "empty",
+          "outputId": "8da731295098",
+          "key": "3fcde49dec37",
+          "status": 1,
+          "stdoutBytes": 0,
+          "stderrBytes": 174,
+          "ms": 3955,
+          "origin": "backend",
+          "repo": "fc9203fae41e",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-push",
+            "stepId": "push-user-git-status",
+            "obligationId": "interlock-push:push-user-git-status",
+            "reviewer": "semantic-review"
+          }
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/interlock-coexistence-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/interlock-coexistence-contract.test.js",
+          "name": "runs a coexistence prior-hook card against the runner-selected production backend",
+          "durationMs": 5866.7288,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 6212,
+      "gitSpawns": 3,
+      "gitMs": 5656,
+      "gitVerbs": [
+        {
+          "verb": "commit",
+          "ms": 2997,
+          "count": 1
+        },
+        {
+          "verb": "user-git",
+          "ms": 2658,
+          "count": 2
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "user-git",
+            "config",
+            "core.hooksPath",
+            "<path>"
+          ],
+          "stateId": "empty",
+          "outputId": "bbe0b447f3ad",
+          "key": "2f2c67f41f51",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 608,
+          "origin": "backend",
+          "repo": "5d637e62decf",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-coexistence-prior-hook",
+            "stepId": "coexistence-configure-hooks-path",
+            "obligationId": "interlock-coexistence-prior-hook:coexistence-configure-hooks-path",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "user-git",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "raw commit"
+          ],
+          "stateId": "2f2c67f41f51",
+          "outputId": "9b2747ea6b9c",
+          "key": "e88cea41d60a",
+          "status": 1,
+          "stdoutBytes": 0,
+          "stderrBytes": 78,
+          "ms": 2050,
+          "origin": "backend",
+          "repo": "5d637e62decf",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-coexistence-prior-hook",
+            "stepId": "coexistence-raw-user-commit",
+            "obligationId": "interlock-coexistence-prior-hook:coexistence-raw-user-commit",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "commit",
+            "--allow-empty",
+            "-m",
+            "trusted commit"
+          ],
+          "stateId": "e88cea41d60a",
+          "outputId": "7723bcea6ad3",
+          "key": "76cfee80a6f3",
+          "status": 0,
+          "stdoutBytes": 30,
+          "stderrBytes": 0,
+          "ms": 2997,
+          "origin": "backend",
+          "repo": "5d637e62decf",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-coexistence-prior-hook",
+            "stepId": "coexistence-trusted-product-commit",
+            "obligationId": "interlock-coexistence-prior-hook:coexistence-trusted-product-commit",
+            "reviewer": "semantic-review"
+          }
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/hooks-path-resolution.test.js",
+      "code": 0,
+      "tests": 2,
+      "pass": 2,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/hooks-path-resolution.test.js",
+          "name": "resolves the trusted hooks path exactly once for a single git operation",
+          "durationMs": 2137.9478,
+          "status": "pass"
+        },
+        {
+          "file": "test/contracts/git/hooks-path-resolution.test.js",
+          "name": "uses the trusted hooks dir without spawning git config for an integrated repo",
+          "durationMs": 4437.9614,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 6804,
+      "gitSpawns": 6,
+      "gitMs": 6146,
+      "gitVerbs": [
+        {
+          "verb": "status",
+          "ms": 5423,
+          "count": 5
+        },
+        {
+          "verb": "rev-parse",
+          "ms": 723,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "empty",
+          "outputId": "bbe0b447f3ad",
+          "key": "951117e30c53",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 679,
+          "origin": "backend",
+          "repo": "bb3665d66892",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "rev-parse",
+            "--is-inside-work-tree"
+          ],
+          "stateId": "951117e30c53",
+          "outputId": "ad4b4050548f",
+          "key": "ecc759f6f965",
+          "status": 0,
+          "stdoutBytes": 5,
+          "stderrBytes": 0,
+          "ms": 723,
+          "origin": "backend",
+          "repo": "bb3665d66892",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "ecc759f6f965",
+          "outputId": "bbe0b447f3ad",
+          "key": "d211406ccdea",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 524,
+          "origin": "backend",
+          "repo": "bb3665d66892",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "empty",
+          "outputId": "f05c0ed46bd2",
+          "key": "358dc6edc756",
+          "status": 128,
+          "stdoutBytes": 0,
+          "stderrBytes": 45,
+          "ms": 394,
+          "origin": "backend",
+          "repo": "0bd017db21e0",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "358dc6edc756",
+          "outputId": "f05c0ed46bd2",
+          "key": "b6981151fdb3",
+          "status": 128,
+          "stdoutBytes": 0,
+          "stderrBytes": 45,
+          "ms": 816,
+          "origin": "backend",
+          "repo": "0bd017db21e0",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "b6981151fdb3",
+          "outputId": "f05c0ed46bd2",
+          "key": "df8b738229fc",
+          "status": 128,
+          "stdoutBytes": 0,
+          "stderrBytes": 45,
+          "ms": 3010,
+          "origin": "backend",
+          "repo": "0bd017db21e0",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/interlock-uninit-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/interlock-uninit-contract.test.js",
+          "name": "runs a raw user git commit after uninit card against the runner-selected production backend",
+          "durationMs": 6337.0532,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 6550,
+      "gitSpawns": 3,
+      "gitMs": 4994,
+      "gitVerbs": [
+        {
+          "verb": "user-git",
+          "ms": 4146,
+          "count": 2
+        },
+        {
+          "verb": "add",
+          "ms": 848,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "add",
+            "tracked.txt"
+          ],
+          "stateId": "05254f998c9e",
+          "outputId": "35b280f269f2",
+          "key": "c3940ddd5990",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 104,
+          "ms": 848,
+          "origin": "backend",
+          "repo": "f0a074101a41",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-uninit",
+            "stepId": "uninit-add-tracked",
+            "obligationId": "interlock-uninit:uninit-add-tracked",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "user-git",
+            "commit",
+            "-m",
+            "raw commit"
+          ],
+          "stateId": "c3940ddd5990",
+          "outputId": "9b2747ea6b9c",
+          "key": "254a46bec5b7",
+          "status": 1,
+          "stdoutBytes": 0,
+          "stderrBytes": 78,
+          "ms": 3280,
+          "origin": "backend",
+          "repo": "f0a074101a41",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-uninit",
+            "stepId": "uninit-blocked-raw-commit",
+            "obligationId": "interlock-uninit:uninit-blocked-raw-commit",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "user-git",
+            "commit",
+            "-m",
+            "raw commit after uninit"
+          ],
+          "stateId": "254a46bec5b7",
+          "outputId": "fb5459a1c8d1",
+          "key": "cf04f8ddf35a",
+          "status": 0,
+          "stdoutBytes": 103,
+          "stderrBytes": 0,
+          "ms": 866,
+          "origin": "backend",
+          "repo": "f0a074101a41",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-uninit",
+            "stepId": "uninit-successful-raw-commit",
+            "obligationId": "interlock-uninit:uninit-successful-raw-commit",
+            "reviewer": "semantic-review"
+          }
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/materialize/materialize-filter.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/materialize/materialize-filter.test.js",
+          "name": "matches a native checkout under a self-inverse (non-idempotent-clean) filter",
+          "durationMs": 931.2738,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 2410,
+      "gitSpawns": 1,
+      "gitMs": 624,
+      "gitVerbs": [
+        {
+          "verb": "cat-file",
+          "ms": 624,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "cat-file",
+            "--filters",
+            "--path=data.txt",
+            "<oid>"
+          ],
+          "stateId": "c8976e0497fe",
+          "outputId": "1caa1f169346",
+          "key": "706bda6fa3dc",
+          "status": 0,
+          "stdoutBytes": 29,
+          "stderrBytes": 0,
+          "ms": 624,
+          "origin": "backend",
+          "repo": "f09c5e462756",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/lifecycle-hook-capture-managed.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/lifecycle-hook-capture-managed.test.js",
+          "name": "captures prior hook bodies and keeps the managed set pinned to the three guard hooks",
+          "durationMs": 6459.0343,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 6969,
+      "gitSpawns": 1,
+      "gitMs": 0,
+      "gitVerbs": [],
+      "gitCalls": [
+        {
+          "argv": [
+            "init"
+          ],
+          "stateId": "c8976e0497fe",
+          "outputId": "bb0bf5ac1ede",
+          "key": "cde78c1b1b42",
+          "status": 0,
+          "stdoutBytes": 104,
+          "stderrBytes": 0,
+          "ms": 0,
+          "origin": "backend",
+          "repo": "4b94f3cc9de1",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/diff/gitattributes-drivers.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/diff/gitattributes-drivers.test.js",
+          "name": "applies path-matched drivers in git and preserves them through sd diff",
+          "durationMs": 8494.9237,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 8950,
+      "gitSpawns": 6,
+      "gitMs": 2838,
+      "gitVerbs": [
+        {
+          "verb": "check-attr",
+          "ms": 515,
+          "count": 1
+        },
+        {
+          "verb": "diff",
+          "ms": 360,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--",
+            "left/src/thing.py",
+            "right/src/thing.py"
+          ],
+          "stateId": "7b7159f23e86",
+          "outputId": "a1097146dd5e",
+          "key": "159f11682f16",
+          "status": 1,
+          "stdoutBytes": 249,
+          "stderrBytes": 93,
+          "ms": 474,
+          "origin": "direct",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--",
+            "left/deps.lock",
+            "right/deps.lock"
+          ],
+          "stateId": "159f11682f16",
+          "outputId": "b988556c4eea",
+          "key": "98407a053c88",
+          "status": 1,
+          "stdoutBytes": 135,
+          "stderrBytes": 87,
+          "ms": 723,
+          "origin": "direct",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--",
+            "left/py-without-attribute",
+            "right/py-without-attribute"
+          ],
+          "stateId": "98407a053c88",
+          "outputId": "2aec7902501d",
+          "key": "05c0f64085a3",
+          "status": 1,
+          "stdoutBytes": 277,
+          "stderrBytes": 109,
+          "ms": 524,
+          "origin": "direct",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--",
+            "left/lock-without-attribute",
+            "right/lock-without-attribute"
+          ],
+          "stateId": "05c0f64085a3",
+          "outputId": "28546dad403e",
+          "key": "1348ee0bc58f",
+          "status": 1,
+          "stdoutBytes": 207,
+          "stderrBytes": 113,
+          "ms": 241,
+          "origin": "direct",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "check-attr",
+            "--stdin",
+            "-z",
+            "filter",
+            "ident",
+            "text",
+            "eol"
+          ],
+          "stateId": "cf4243f79a6e",
+          "outputId": "103c92066207",
+          "key": "1f35050234ba",
+          "status": 0,
+          "stdoutBytes": 1626,
+          "stderrBytes": 0,
+          "ms": 515,
+          "origin": "backend",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--",
+            "<path>",
+            "<path>"
+          ],
+          "stateId": "1f35050234ba",
+          "outputId": "0688f6534955",
+          "key": "0d967fa7bfdf",
+          "status": 1,
+          "stdoutBytes": 5703,
+          "stderrBytes": 0,
+          "ms": 360,
+          "origin": "backend",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/memorypal/eol-filter-parity.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/memorypal/eol-filter-parity.test.js",
+          "name": "MemoryPal reproduces real git's clean, smudge and attribute triple",
+          "durationMs": 1728.7453,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 2698,
+      "gitSpawns": 3,
+      "gitMs": 1330,
+      "gitVerbs": [],
+      "gitCalls": [
+        {
+          "argv": [
+            "cat-file",
+            "--batch"
+          ],
+          "stateId": "116dced85f9e",
+          "outputId": "25268f5a9aaa",
+          "key": "21d95e79aead",
+          "status": 0,
+          "stdoutBytes": 344,
+          "stderrBytes": 0,
+          "ms": 557,
+          "origin": "direct",
+          "repo": "9978f26ad447",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "checkout",
+            "--",
+            "."
+          ],
+          "stateId": "21d95e79aead",
+          "outputId": "bbe0b447f3ad",
+          "key": "1a50cb5ddcb5",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 590,
+          "origin": "direct",
+          "repo": "9978f26ad447",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "check-attr",
+            "-z",
+            "--stdin",
+            "text",
+            "eol"
+          ],
+          "stateId": "1a50cb5ddcb5",
+          "outputId": "8d58b74ac779",
+          "key": "e4310a1595a5",
+          "status": 0,
+          "stdoutBytes": 205,
+          "stderrBytes": 0,
+          "ms": 182,
+          "origin": "direct",
+          "repo": "9978f26ad447",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/sparse-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/sparse-contract.test.js",
+          "name": "runs sparse worktree operations against real git",
+          "durationMs": 7514.5795,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 7817,
+      "gitSpawns": 9,
+      "gitMs": 7331,
+      "gitVerbs": [
+        {
+          "verb": "sparse-checkout",
+          "ms": 4163,
+          "count": 2
+        },
+        {
+          "verb": "worktree",
+          "ms": 680,
+          "count": 1
+        },
+        {
+          "verb": "reset",
+          "ms": 365,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "worktree",
+            "add",
+            "--no-checkout",
+            "--detach",
+            "<path>",
+            "<oid>"
+          ],
+          "stateId": "empty",
+          "outputId": "9c1f7b21ccbf",
+          "key": "a6ae6fe8a556",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 43,
+          "ms": 680,
+          "origin": "backend",
+          "repo": "e2d0f25217b9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "sparse-checkout",
+            "init",
+            "--cone"
+          ],
+          "stateId": "empty",
+          "outputId": "bbe0b447f3ad",
+          "key": "f3abc4b42388",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 3254,
+          "origin": "backend",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "sparse-checkout",
+            "set",
+            "src"
+          ],
+          "stateId": "f3abc4b42388",
+          "outputId": "bbe0b447f3ad",
+          "key": "f990e5e29c6a",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 909,
+          "origin": "backend",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "reset",
+            "--hard",
+            "HEAD"
+          ],
+          "stateId": "f990e5e29c6a",
+          "outputId": "144f50c688e8",
+          "key": "6ad2f6f9ada9",
+          "status": 0,
+          "stdoutBytes": 33,
+          "stderrBytes": 0,
+          "ms": 365,
+          "origin": "backend",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "core.hooksPath=<path>",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "6ad2f6f9ada9",
+          "outputId": "aec6dd4c79f3",
+          "key": "646ebfea87dd",
+          "status": 0,
+          "stdoutBytes": 16,
+          "stderrBytes": 0,
+          "ms": 592,
+          "origin": "direct",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "core.hooksPath=<path>",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "add",
+            "src/keep.txt"
+          ],
+          "stateId": "646ebfea87dd",
+          "outputId": "bbe0b447f3ad",
+          "key": "635619320091",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 553,
+          "origin": "direct",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "core.hooksPath=<path>",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "commit",
+            "-m",
+            "edit in cone"
+          ],
+          "stateId": "635619320091",
+          "outputId": "fe59c03e4cc1",
+          "key": "963be6e63452",
+          "status": 0,
+          "stdoutBytes": 84,
+          "stderrBytes": 0,
+          "ms": 324,
+          "origin": "direct",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "core.hooksPath=<path>",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "show",
+            "--name-only",
+            "--format=",
+            "HEAD"
+          ],
+          "stateId": "963be6e63452",
+          "outputId": "6c21d564b9d7",
+          "key": "16160199ff9d",
+          "status": 0,
+          "stdoutBytes": 13,
+          "stderrBytes": 0,
+          "ms": 423,
+          "origin": "direct",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "core.hooksPath=<path>",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "16160199ff9d",
+          "outputId": "bbe0b447f3ad",
+          "key": "7e10c304888a",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 231,
+          "origin": "direct",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/runner/descendant-git-probe.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/runner/descendant-git-probe.test.js",
+          "name": "child sd git is visible to descendant accounting",
+          "durationMs": 3599.2133,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 3929,
+      "gitSpawns": 5,
+      "gitMs": 2231,
+      "gitVerbs": [],
+      "gitCalls": [
+        {
+          "argv": [
+            "init"
+          ],
+          "stateId": "empty",
+          "outputId": "35cf6915262c",
+          "key": "4463468883cf",
+          "status": 0,
+          "stdoutBytes": 111,
+          "stderrBytes": 586,
+          "ms": 611,
+          "origin": "direct",
+          "repo": "8b80c92b6252",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "config",
+            "user.email",
+            "probe@example.invalid"
+          ],
+          "stateId": "4463468883cf",
+          "outputId": "bbe0b447f3ad",
+          "key": "72c490f27faa",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 237,
+          "origin": "direct",
+          "repo": "8b80c92b6252",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "config",
+            "user.name",
+            "Probe"
+          ],
+          "stateId": "72c490f27faa",
+          "outputId": "bbe0b447f3ad",
+          "key": "329a50be5a82",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 482,
+          "origin": "direct",
+          "repo": "8b80c92b6252",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "add",
+            "a.txt"
+          ],
+          "stateId": "329a50be5a82",
+          "outputId": "bbe0b447f3ad",
+          "key": "0b670f806dcc",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 203,
+          "origin": "direct",
+          "repo": "8b80c92b6252",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "commit",
+            "-qm",
+            "seed"
+          ],
+          "stateId": "0b670f806dcc",
+          "outputId": "bbe0b447f3ad",
+          "key": "636fb96c0a29",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 697,
+          "origin": "direct",
+          "repo": "8b80c92b6252",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 1,
+      "descendantGitCalls": [
+        {
+          "argv": [
+            "git",
+            "-c",
+            "core.hooksPath=C:/Users/marcusm/AppData/Local/Temp/soda-no-git-hooks",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "config",
+            "--list",
+            "--show-origin",
+            "-z"
+          ],
+          "cwd": "C:\\Users\\marcusm\\AppData\\Local\\Temp\\soda-descendant-probe-cwd-rFrCMd",
+          "status": 0,
+          "stdoutBytes": 532,
+          "stderrBytes": 0,
+          "elapsedMs": 373.1335999999999
+        }
+      ]
+    },
+    {
+      "file": "test/contracts/materialize/finish-blob-guarantee.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/materialize/finish-blob-guarantee.test.js",
+          "name": "folds the committed tip blob even when the sidequest worktree has spurious EOL drift",
+          "durationMs": 6140.5826,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 7443,
+      "gitSpawns": 4,
+      "gitMs": 2403,
+      "gitVerbs": [
+        {
+          "verb": "worktree",
+          "ms": 2214,
+          "count": 3
+        },
+        {
+          "verb": "update-ref",
+          "ms": 190,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "update-ref",
+            "refs/sd/streams/feat",
+            "<oid>"
+          ],
+          "stateId": "4dd4c4235a7b",
+          "outputId": "bbe0b447f3ad",
+          "key": "9e78675be3be",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 190,
+          "origin": "backend",
+          "repo": "6387e7058f5b",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "checkout.workers=4",
+            "-c",
+            "checkout.thresholdForParallelism=1",
+            "worktree",
+            "add",
+            "--detach",
+            "<path>",
+            "refs/sd/streams/feat"
+          ],
+          "stateId": "9e78675be3be",
+          "outputId": "710b40cb85d6",
+          "key": "53fc48fb56e7",
+          "status": 0,
+          "stdoutBytes": 41,
+          "stderrBytes": 43,
+          "ms": 1456,
+          "origin": "backend",
+          "repo": "6387e7058f5b",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "worktree",
+            "remove",
+            "--force",
+            "<path>"
+          ],
+          "stateId": "53fc48fb56e7",
+          "outputId": "bbe0b447f3ad",
+          "key": "1b79bc205ada",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 207,
+          "origin": "backend",
+          "repo": "6387e7058f5b",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "worktree",
+            "prune"
+          ],
+          "stateId": "1b79bc205ada",
+          "outputId": "bbe0b447f3ad",
+          "key": "1569189c7591",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 550,
+          "origin": "backend",
+          "repo": "6387e7058f5b",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/reconcile/phantom-dirty-fast-forward.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/reconcile/phantom-dirty-fast-forward.test.js",
+          "name": "sd pull fast-forwards past an autocrlf phantom the incoming commit also touches",
+          "durationMs": 4685.2709,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 5464,
+      "gitSpawns": 3,
+      "gitMs": 2943,
+      "gitVerbs": [
+        {
+          "verb": "push",
+          "ms": 1290,
+          "count": 1
+        },
+        {
+          "verb": "fetch",
+          "ms": 1257,
+          "count": 1
+        },
+        {
+          "verb": "merge",
+          "ms": 396,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "push",
+            "origin",
+            "<oid>:refs/heads/main"
+          ],
+          "stateId": "d4876f5d7073",
+          "outputId": "7e4638420990",
+          "key": "9466cd6299a0",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 22,
+          "ms": 1290,
+          "origin": "backend",
+          "repo": "3a5ea08548b1",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "fetch",
+            "--quiet",
+            "origin",
+            "main"
+          ],
+          "stateId": "9786b0bc24ca",
+          "outputId": "bbe0b447f3ad",
+          "key": "9d0f9fce7cb5",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 1257,
+          "origin": "backend",
+          "repo": "3a5ea08548b1",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "merge",
+            "--ff-only",
+            "<oid>"
+          ],
+          "stateId": "9d0f9fce7cb5",
+          "outputId": "22bff20ed714",
+          "key": "dd556382a682",
+          "status": 0,
+          "stdoutBytes": 87,
+          "stderrBytes": 0,
+          "ms": 396,
+          "origin": "backend",
+          "repo": "3a5ea08548b1",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.js",
+          "name": "runs the repo's own post-checkout hook exactly once per moving switch, with git's argument contract, and treats a nonzero exit as a warning",
+          "durationMs": 12733.5414,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 13228,
+      "gitSpawns": 5,
+      "gitMs": 2157,
+      "gitVerbs": [
+        {
+          "verb": "checkout",
+          "ms": 1785,
+          "count": 3
+        },
+        {
+          "verb": "update-ref",
+          "ms": 372,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "init"
+          ],
+          "stateId": "c8976e0497fe",
+          "outputId": "bb0bf5ac1ede",
+          "key": "cde78c1b1b42",
+          "status": 0,
+          "stdoutBytes": 104,
+          "stderrBytes": 0,
+          "ms": 0,
+          "origin": "backend",
+          "repo": "abfefe625219",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "update-ref",
+            "refs/sd/streams/alpha",
+            "<oid>"
+          ],
+          "stateId": "cde78c1b1b42",
+          "outputId": "bbe0b447f3ad",
+          "key": "bc1cebe8434c",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 372,
+          "origin": "backend",
+          "repo": "abfefe625219",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "checkout",
+            "--detach",
+            "<oid>"
+          ],
+          "stateId": "bc1cebe8434c",
+          "outputId": "4d370e5b9724",
+          "key": "9589ad18f5df",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 31,
+          "ms": 251,
+          "origin": "backend",
+          "repo": "abfefe625219",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "checkout",
+            "main"
+          ],
+          "stateId": "9589ad18f5df",
+          "outputId": "3f7d7ad551fa",
+          "key": "6e3d150e9113",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 75,
+          "ms": 276,
+          "origin": "backend",
+          "repo": "abfefe625219",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "checkout",
+            "--detach",
+            "<oid>"
+          ],
+          "stateId": "6e3d150e9113",
+          "outputId": "5b69f353523b",
+          "key": "fe88a7b68c1b",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 37,
+          "ms": 1259,
+          "origin": "backend",
+          "repo": "abfefe625219",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.js",
+          "name": "runs the repo's own post-merge hook exactly once, reports it in JSON, and treats a nonzero exit as a warning",
+          "durationMs": 7062.358,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 7911,
+      "gitSpawns": 4,
+      "gitMs": 3696,
+      "gitVerbs": [
+        {
+          "verb": "fetch",
+          "ms": 2633,
+          "count": 2
+        },
+        {
+          "verb": "merge",
+          "ms": 1063,
+          "count": 2
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "fetch",
+            "--quiet",
+            "origin",
+            "main"
+          ],
+          "stateId": "c8976e0497fe",
+          "outputId": "bbe0b447f3ad",
+          "key": "0e1b66f27ba7",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 1324,
+          "origin": "backend",
+          "repo": "cd01b2ce592f",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "merge",
+            "--ff-only",
+            "<oid>"
+          ],
+          "stateId": "0e1b66f27ba7",
+          "outputId": "1ec3ead36ec2",
+          "key": "a19a101d5f07",
+          "status": 0,
+          "stdoutBytes": 88,
+          "stderrBytes": 0,
+          "ms": 450,
+          "origin": "backend",
+          "repo": "cd01b2ce592f",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "fetch",
+            "--quiet",
+            "origin",
+            "main"
+          ],
+          "stateId": "a19a101d5f07",
+          "outputId": "bbe0b447f3ad",
+          "key": "d96b38a3ddf9",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 1310,
+          "origin": "backend",
+          "repo": "cd01b2ce592f",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "merge",
+            "--ff-only",
+            "<oid>"
+          ],
+          "stateId": "d96b38a3ddf9",
+          "outputId": "1ec3ead36ec2",
+          "key": "53302bbc8bc5",
+          "status": 0,
+          "stdoutBytes": 88,
+          "stderrBytes": 0,
+          "ms": 613,
+          "origin": "backend",
+          "repo": "cd01b2ce592f",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/revert/large-blob-restore-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/revert/large-blob-restore-contract.test.js",
+          "name": "restores a committed file larger than the sync git buffer cap",
+          "durationMs": 10812.6219,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 11580,
+      "gitSpawns": 1,
+      "gitMs": 1216,
+      "gitVerbs": [
+        {
+          "verb": "cat-file",
+          "ms": 1216,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "cat-file",
+            "--filters",
+            "--path=big.bin",
+            "<oid>"
+          ],
+          "stateId": "c8976e0497fe",
+          "outputId": "bca3c16124fe",
+          "key": "92f8779c61e8",
+          "status": 0,
+          "stdoutBytes": 269484032,
+          "stderrBytes": 0,
+          "ms": 1216,
+          "origin": "backend",
+          "repo": "55c9b3f5b968",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    }
+  ],
+  "namePattern": null,
+  "patterns": [
+    "test/contracts/git/sparse-contract.test.ts",
+    "test/contracts/git/hooks-path-resolution.test.ts",
+    "test/contracts/diff/gitattributes-drivers.test.ts",
+    "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts",
+    "test/contracts/runner/descendant-git-probe.test.ts",
+    "test/contracts/materialize/finish-blob-guarantee.test.ts",
+    "test/contracts/reconcile/lifecycle-hook-boundary.test.ts",
+    "test/contracts/git/interlock-hook-path-contract.test.ts",
+    "test/contracts/git/interlock-coexistence-contract.test.ts",
+    "test/contracts/git/interlock-uninit-contract.test.ts",
+    "test/contracts/git/interlock-pre-commit-contract.test.ts",
+    "test/contracts/git/hash-object-batch-nonblocking-contract.test.ts",
+    "test/contracts/git/basic-phantom-contract.test.ts",
+    "test/contracts/git/lifecycle-hook-capture-managed.test.ts",
+    "test/contracts/materialize/materialize-filter.test.ts",
+    "test/contracts/revert/large-blob-restore-contract.test.ts",
+    "test/contracts/memorypal/eol-filter-parity.test.ts",
+    "test/contracts/git/interlock-push-contract.test.ts",
+    "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts"
+  ],
+  "slowThresholdMs": 10000,
+  "slowFiles": [
+    {
+      "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.js",
+          "name": "runs the repo's own post-checkout hook exactly once per moving switch, with git's argument contract, and treats a nonzero exit as a warning",
+          "durationMs": 12733.5414,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 13228,
+      "gitSpawns": 5,
+      "gitMs": 2157,
+      "gitVerbs": [
+        {
+          "verb": "checkout",
+          "ms": 1785,
+          "count": 3
+        },
+        {
+          "verb": "update-ref",
+          "ms": 372,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "init"
+          ],
+          "stateId": "c8976e0497fe",
+          "outputId": "bb0bf5ac1ede",
+          "key": "cde78c1b1b42",
+          "status": 0,
+          "stdoutBytes": 104,
+          "stderrBytes": 0,
+          "ms": 0,
+          "origin": "backend",
+          "repo": "abfefe625219",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "update-ref",
+            "refs/sd/streams/alpha",
+            "<oid>"
+          ],
+          "stateId": "cde78c1b1b42",
+          "outputId": "bbe0b447f3ad",
+          "key": "bc1cebe8434c",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 372,
+          "origin": "backend",
+          "repo": "abfefe625219",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "checkout",
+            "--detach",
+            "<oid>"
+          ],
+          "stateId": "bc1cebe8434c",
+          "outputId": "4d370e5b9724",
+          "key": "9589ad18f5df",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 31,
+          "ms": 251,
+          "origin": "backend",
+          "repo": "abfefe625219",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "checkout",
+            "main"
+          ],
+          "stateId": "9589ad18f5df",
+          "outputId": "3f7d7ad551fa",
+          "key": "6e3d150e9113",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 75,
+          "ms": 276,
+          "origin": "backend",
+          "repo": "abfefe625219",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "checkout",
+            "--detach",
+            "<oid>"
+          ],
+          "stateId": "6e3d150e9113",
+          "outputId": "5b69f353523b",
+          "key": "fe88a7b68c1b",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 37,
+          "ms": 1259,
+          "origin": "backend",
+          "repo": "abfefe625219",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/revert/large-blob-restore-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/revert/large-blob-restore-contract.test.js",
+          "name": "restores a committed file larger than the sync git buffer cap",
+          "durationMs": 10812.6219,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 11580,
+      "gitSpawns": 1,
+      "gitMs": 1216,
+      "gitVerbs": [
+        {
+          "verb": "cat-file",
+          "ms": 1216,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "cat-file",
+            "--filters",
+            "--path=big.bin",
+            "<oid>"
+          ],
+          "stateId": "c8976e0497fe",
+          "outputId": "bca3c16124fe",
+          "key": "92f8779c61e8",
+          "status": 0,
+          "stdoutBytes": 269484032,
+          "stderrBytes": 0,
+          "ms": 1216,
+          "origin": "backend",
+          "repo": "55c9b3f5b968",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/diff/gitattributes-drivers.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/diff/gitattributes-drivers.test.js",
+          "name": "applies path-matched drivers in git and preserves them through sd diff",
+          "durationMs": 8494.9237,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 8950,
+      "gitSpawns": 6,
+      "gitMs": 2838,
+      "gitVerbs": [
+        {
+          "verb": "check-attr",
+          "ms": 515,
+          "count": 1
+        },
+        {
+          "verb": "diff",
+          "ms": 360,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--",
+            "left/src/thing.py",
+            "right/src/thing.py"
+          ],
+          "stateId": "7b7159f23e86",
+          "outputId": "a1097146dd5e",
+          "key": "159f11682f16",
+          "status": 1,
+          "stdoutBytes": 249,
+          "stderrBytes": 93,
+          "ms": 474,
+          "origin": "direct",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--",
+            "left/deps.lock",
+            "right/deps.lock"
+          ],
+          "stateId": "159f11682f16",
+          "outputId": "b988556c4eea",
+          "key": "98407a053c88",
+          "status": 1,
+          "stdoutBytes": 135,
+          "stderrBytes": 87,
+          "ms": 723,
+          "origin": "direct",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--",
+            "left/py-without-attribute",
+            "right/py-without-attribute"
+          ],
+          "stateId": "98407a053c88",
+          "outputId": "2aec7902501d",
+          "key": "05c0f64085a3",
+          "status": 1,
+          "stdoutBytes": 277,
+          "stderrBytes": 109,
+          "ms": 524,
+          "origin": "direct",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--",
+            "left/lock-without-attribute",
+            "right/lock-without-attribute"
+          ],
+          "stateId": "05c0f64085a3",
+          "outputId": "28546dad403e",
+          "key": "1348ee0bc58f",
+          "status": 1,
+          "stdoutBytes": 207,
+          "stderrBytes": 113,
+          "ms": 241,
+          "origin": "direct",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "check-attr",
+            "--stdin",
+            "-z",
+            "filter",
+            "ident",
+            "text",
+            "eol"
+          ],
+          "stateId": "cf4243f79a6e",
+          "outputId": "103c92066207",
+          "key": "1f35050234ba",
+          "status": 0,
+          "stdoutBytes": 1626,
+          "stderrBytes": 0,
+          "ms": 515,
+          "origin": "backend",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--",
+            "<path>",
+            "<path>"
+          ],
+          "stateId": "1f35050234ba",
+          "outputId": "0688f6534955",
+          "key": "0d967fa7bfdf",
+          "status": 1,
+          "stdoutBytes": 5703,
+          "stderrBytes": 0,
+          "ms": 360,
+          "origin": "backend",
+          "repo": "4c8189dab1a9",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.js",
+          "name": "runs the repo's own post-merge hook exactly once, reports it in JSON, and treats a nonzero exit as a warning",
+          "durationMs": 7062.358,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 7911,
+      "gitSpawns": 4,
+      "gitMs": 3696,
+      "gitVerbs": [
+        {
+          "verb": "fetch",
+          "ms": 2633,
+          "count": 2
+        },
+        {
+          "verb": "merge",
+          "ms": 1063,
+          "count": 2
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "fetch",
+            "--quiet",
+            "origin",
+            "main"
+          ],
+          "stateId": "c8976e0497fe",
+          "outputId": "bbe0b447f3ad",
+          "key": "0e1b66f27ba7",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 1324,
+          "origin": "backend",
+          "repo": "cd01b2ce592f",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "merge",
+            "--ff-only",
+            "<oid>"
+          ],
+          "stateId": "0e1b66f27ba7",
+          "outputId": "1ec3ead36ec2",
+          "key": "a19a101d5f07",
+          "status": 0,
+          "stdoutBytes": 88,
+          "stderrBytes": 0,
+          "ms": 450,
+          "origin": "backend",
+          "repo": "cd01b2ce592f",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "fetch",
+            "--quiet",
+            "origin",
+            "main"
+          ],
+          "stateId": "a19a101d5f07",
+          "outputId": "bbe0b447f3ad",
+          "key": "d96b38a3ddf9",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 1310,
+          "origin": "backend",
+          "repo": "cd01b2ce592f",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "merge",
+            "--ff-only",
+            "<oid>"
+          ],
+          "stateId": "d96b38a3ddf9",
+          "outputId": "1ec3ead36ec2",
+          "key": "53302bbc8bc5",
+          "status": 0,
+          "stdoutBytes": 88,
+          "stderrBytes": 0,
+          "ms": 613,
+          "origin": "backend",
+          "repo": "cd01b2ce592f",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/sparse-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/sparse-contract.test.js",
+          "name": "runs sparse worktree operations against real git",
+          "durationMs": 7514.5795,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 7817,
+      "gitSpawns": 9,
+      "gitMs": 7331,
+      "gitVerbs": [
+        {
+          "verb": "sparse-checkout",
+          "ms": 4163,
+          "count": 2
+        },
+        {
+          "verb": "worktree",
+          "ms": 680,
+          "count": 1
+        },
+        {
+          "verb": "reset",
+          "ms": 365,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "worktree",
+            "add",
+            "--no-checkout",
+            "--detach",
+            "<path>",
+            "<oid>"
+          ],
+          "stateId": "empty",
+          "outputId": "9c1f7b21ccbf",
+          "key": "a6ae6fe8a556",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 43,
+          "ms": 680,
+          "origin": "backend",
+          "repo": "e2d0f25217b9",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "sparse-checkout",
+            "init",
+            "--cone"
+          ],
+          "stateId": "empty",
+          "outputId": "bbe0b447f3ad",
+          "key": "f3abc4b42388",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 3254,
+          "origin": "backend",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "sparse-checkout",
+            "set",
+            "src"
+          ],
+          "stateId": "f3abc4b42388",
+          "outputId": "bbe0b447f3ad",
+          "key": "f990e5e29c6a",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 909,
+          "origin": "backend",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "reset",
+            "--hard",
+            "HEAD"
+          ],
+          "stateId": "f990e5e29c6a",
+          "outputId": "144f50c688e8",
+          "key": "6ad2f6f9ada9",
+          "status": 0,
+          "stdoutBytes": 33,
+          "stderrBytes": 0,
+          "ms": 365,
+          "origin": "backend",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "core.hooksPath=<path>",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "6ad2f6f9ada9",
+          "outputId": "aec6dd4c79f3",
+          "key": "646ebfea87dd",
+          "status": 0,
+          "stdoutBytes": 16,
+          "stderrBytes": 0,
+          "ms": 592,
+          "origin": "direct",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "core.hooksPath=<path>",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "add",
+            "src/keep.txt"
+          ],
+          "stateId": "646ebfea87dd",
+          "outputId": "bbe0b447f3ad",
+          "key": "635619320091",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 553,
+          "origin": "direct",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "core.hooksPath=<path>",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "commit",
+            "-m",
+            "edit in cone"
+          ],
+          "stateId": "635619320091",
+          "outputId": "fe59c03e4cc1",
+          "key": "963be6e63452",
+          "status": 0,
+          "stdoutBytes": 84,
+          "stderrBytes": 0,
+          "ms": 324,
+          "origin": "direct",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "core.hooksPath=<path>",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "show",
+            "--name-only",
+            "--format=",
+            "HEAD"
+          ],
+          "stateId": "963be6e63452",
+          "outputId": "6c21d564b9d7",
+          "key": "16160199ff9d",
+          "status": 0,
+          "stdoutBytes": 13,
+          "stderrBytes": 0,
+          "ms": 423,
+          "origin": "direct",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "core.hooksPath=<path>",
+            "-c",
+            "soda.gitInterlock.allow=true",
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "16160199ff9d",
+          "outputId": "bbe0b447f3ad",
+          "key": "7e10c304888a",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 231,
+          "origin": "direct",
+          "repo": "11bd37c3f3b2",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/materialize/finish-blob-guarantee.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/materialize/finish-blob-guarantee.test.js",
+          "name": "folds the committed tip blob even when the sidequest worktree has spurious EOL drift",
+          "durationMs": 6140.5826,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 7443,
+      "gitSpawns": 4,
+      "gitMs": 2403,
+      "gitVerbs": [
+        {
+          "verb": "worktree",
+          "ms": 2214,
+          "count": 3
+        },
+        {
+          "verb": "update-ref",
+          "ms": 190,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "update-ref",
+            "refs/sd/streams/feat",
+            "<oid>"
+          ],
+          "stateId": "4dd4c4235a7b",
+          "outputId": "bbe0b447f3ad",
+          "key": "9e78675be3be",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 190,
+          "origin": "backend",
+          "repo": "6387e7058f5b",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "-c",
+            "checkout.workers=4",
+            "-c",
+            "checkout.thresholdForParallelism=1",
+            "worktree",
+            "add",
+            "--detach",
+            "<path>",
+            "refs/sd/streams/feat"
+          ],
+          "stateId": "9e78675be3be",
+          "outputId": "710b40cb85d6",
+          "key": "53fc48fb56e7",
+          "status": 0,
+          "stdoutBytes": 41,
+          "stderrBytes": 43,
+          "ms": 1456,
+          "origin": "backend",
+          "repo": "6387e7058f5b",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "worktree",
+            "remove",
+            "--force",
+            "<path>"
+          ],
+          "stateId": "53fc48fb56e7",
+          "outputId": "bbe0b447f3ad",
+          "key": "1b79bc205ada",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 207,
+          "origin": "backend",
+          "repo": "6387e7058f5b",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "worktree",
+            "prune"
+          ],
+          "stateId": "1b79bc205ada",
+          "outputId": "bbe0b447f3ad",
+          "key": "1569189c7591",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 550,
+          "origin": "backend",
+          "repo": "6387e7058f5b",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/lifecycle-hook-capture-managed.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/lifecycle-hook-capture-managed.test.js",
+          "name": "captures prior hook bodies and keeps the managed set pinned to the three guard hooks",
+          "durationMs": 6459.0343,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 6969,
+      "gitSpawns": 1,
+      "gitMs": 0,
+      "gitVerbs": [],
+      "gitCalls": [
+        {
+          "argv": [
+            "init"
+          ],
+          "stateId": "c8976e0497fe",
+          "outputId": "bb0bf5ac1ede",
+          "key": "cde78c1b1b42",
+          "status": 0,
+          "stdoutBytes": 104,
+          "stderrBytes": 0,
+          "ms": 0,
+          "origin": "backend",
+          "repo": "4b94f3cc9de1",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/hooks-path-resolution.test.js",
+      "code": 0,
+      "tests": 2,
+      "pass": 2,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/hooks-path-resolution.test.js",
+          "name": "resolves the trusted hooks path exactly once for a single git operation",
+          "durationMs": 2137.9478,
+          "status": "pass"
+        },
+        {
+          "file": "test/contracts/git/hooks-path-resolution.test.js",
+          "name": "uses the trusted hooks dir without spawning git config for an integrated repo",
+          "durationMs": 4437.9614,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 6804,
+      "gitSpawns": 6,
+      "gitMs": 6146,
+      "gitVerbs": [
+        {
+          "verb": "status",
+          "ms": 5423,
+          "count": 5
+        },
+        {
+          "verb": "rev-parse",
+          "ms": 723,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "empty",
+          "outputId": "bbe0b447f3ad",
+          "key": "951117e30c53",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 679,
+          "origin": "backend",
+          "repo": "bb3665d66892",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "rev-parse",
+            "--is-inside-work-tree"
+          ],
+          "stateId": "951117e30c53",
+          "outputId": "ad4b4050548f",
+          "key": "ecc759f6f965",
+          "status": 0,
+          "stdoutBytes": 5,
+          "stderrBytes": 0,
+          "ms": 723,
+          "origin": "backend",
+          "repo": "bb3665d66892",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "ecc759f6f965",
+          "outputId": "bbe0b447f3ad",
+          "key": "d211406ccdea",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 524,
+          "origin": "backend",
+          "repo": "bb3665d66892",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "empty",
+          "outputId": "f05c0ed46bd2",
+          "key": "358dc6edc756",
+          "status": 128,
+          "stdoutBytes": 0,
+          "stderrBytes": 45,
+          "ms": 394,
+          "origin": "backend",
+          "repo": "0bd017db21e0",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "358dc6edc756",
+          "outputId": "f05c0ed46bd2",
+          "key": "b6981151fdb3",
+          "status": 128,
+          "stdoutBytes": 0,
+          "stderrBytes": 45,
+          "ms": 816,
+          "origin": "backend",
+          "repo": "0bd017db21e0",
+          "builder": null,
+          "provenance": null
+        },
+        {
+          "argv": [
+            "status",
+            "--porcelain"
+          ],
+          "stateId": "b6981151fdb3",
+          "outputId": "f05c0ed46bd2",
+          "key": "df8b738229fc",
+          "status": 128,
+          "stdoutBytes": 0,
+          "stderrBytes": 45,
+          "ms": 3010,
+          "origin": "backend",
+          "repo": "0bd017db21e0",
+          "builder": null,
+          "provenance": null
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/interlock-uninit-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/interlock-uninit-contract.test.js",
+          "name": "runs a raw user git commit after uninit card against the runner-selected production backend",
+          "durationMs": 6337.0532,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 6550,
+      "gitSpawns": 3,
+      "gitMs": 4994,
+      "gitVerbs": [
+        {
+          "verb": "user-git",
+          "ms": 4146,
+          "count": 2
+        },
+        {
+          "verb": "add",
+          "ms": 848,
+          "count": 1
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "add",
+            "tracked.txt"
+          ],
+          "stateId": "05254f998c9e",
+          "outputId": "35b280f269f2",
+          "key": "c3940ddd5990",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 104,
+          "ms": 848,
+          "origin": "backend",
+          "repo": "f0a074101a41",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-uninit",
+            "stepId": "uninit-add-tracked",
+            "obligationId": "interlock-uninit:uninit-add-tracked",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "user-git",
+            "commit",
+            "-m",
+            "raw commit"
+          ],
+          "stateId": "c3940ddd5990",
+          "outputId": "9b2747ea6b9c",
+          "key": "254a46bec5b7",
+          "status": 1,
+          "stdoutBytes": 0,
+          "stderrBytes": 78,
+          "ms": 3280,
+          "origin": "backend",
+          "repo": "f0a074101a41",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-uninit",
+            "stepId": "uninit-blocked-raw-commit",
+            "obligationId": "interlock-uninit:uninit-blocked-raw-commit",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "user-git",
+            "commit",
+            "-m",
+            "raw commit after uninit"
+          ],
+          "stateId": "254a46bec5b7",
+          "outputId": "fb5459a1c8d1",
+          "key": "cf04f8ddf35a",
+          "status": 0,
+          "stdoutBytes": 103,
+          "stderrBytes": 0,
+          "ms": 866,
+          "origin": "backend",
+          "repo": "f0a074101a41",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-uninit",
+            "stepId": "uninit-successful-raw-commit",
+            "obligationId": "interlock-uninit:uninit-successful-raw-commit",
+            "reviewer": "semantic-review"
+          }
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    },
+    {
+      "file": "test/contracts/git/interlock-coexistence-contract.test.js",
+      "code": 0,
+      "tests": 1,
+      "pass": 1,
+      "fail": 0,
+      "testTimings": [
+        {
+          "file": "test/contracts/git/interlock-coexistence-contract.test.js",
+          "name": "runs a coexistence prior-hook card against the runner-selected production backend",
+          "durationMs": 5866.7288,
+          "status": "pass"
+        }
+      ],
+      "durationMs": 6212,
+      "gitSpawns": 3,
+      "gitMs": 5656,
+      "gitVerbs": [
+        {
+          "verb": "commit",
+          "ms": 2997,
+          "count": 1
+        },
+        {
+          "verb": "user-git",
+          "ms": 2658,
+          "count": 2
+        }
+      ],
+      "gitCalls": [
+        {
+          "argv": [
+            "user-git",
+            "config",
+            "core.hooksPath",
+            "<path>"
+          ],
+          "stateId": "empty",
+          "outputId": "bbe0b447f3ad",
+          "key": "2f2c67f41f51",
+          "status": 0,
+          "stdoutBytes": 0,
+          "stderrBytes": 0,
+          "ms": 608,
+          "origin": "backend",
+          "repo": "5d637e62decf",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-coexistence-prior-hook",
+            "stepId": "coexistence-configure-hooks-path",
+            "obligationId": "interlock-coexistence-prior-hook:coexistence-configure-hooks-path",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "user-git",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "raw commit"
+          ],
+          "stateId": "2f2c67f41f51",
+          "outputId": "9b2747ea6b9c",
+          "key": "e88cea41d60a",
+          "status": 1,
+          "stdoutBytes": 0,
+          "stderrBytes": 78,
+          "ms": 2050,
+          "origin": "backend",
+          "repo": "5d637e62decf",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-coexistence-prior-hook",
+            "stepId": "coexistence-raw-user-commit",
+            "obligationId": "interlock-coexistence-prior-hook:coexistence-raw-user-commit",
+            "reviewer": "semantic-review"
+          }
+        },
+        {
+          "argv": [
+            "commit",
+            "--allow-empty",
+            "-m",
+            "trusted commit"
+          ],
+          "stateId": "e88cea41d60a",
+          "outputId": "7723bcea6ad3",
+          "key": "76cfee80a6f3",
+          "status": 0,
+          "stdoutBytes": 30,
+          "stderrBytes": 0,
+          "ms": 2997,
+          "origin": "backend",
+          "repo": "5d637e62decf",
+          "builder": null,
+          "provenance": {
+            "contractId": "interlock-coexistence-prior-hook",
+            "stepId": "coexistence-trusted-product-commit",
+            "obligationId": "interlock-coexistence-prior-hook:coexistence-trusted-product-commit",
+            "reviewer": "semantic-review"
+          }
+        }
+      ],
+      "descendantGitSpawns": 0,
+      "descendantGitCalls": []
+    }
+  ],
+  "slowTests": [
+    {
+      "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.js",
+      "name": "runs the repo's own post-checkout hook exactly once per moving switch, with git's argument contract, and treats a nonzero exit as a warning",
+      "durationMs": 12733.5414,
+      "status": "pass"
+    },
+    {
+      "file": "test/contracts/revert/large-blob-restore-contract.test.js",
+      "name": "restores a committed file larger than the sync git buffer cap",
+      "durationMs": 10812.6219,
+      "status": "pass"
+    },
+    {
+      "file": "test/contracts/diff/gitattributes-drivers.test.js",
+      "name": "applies path-matched drivers in git and preserves them through sd diff",
+      "durationMs": 8494.9237,
+      "status": "pass"
+    },
+    {
+      "file": "test/contracts/git/sparse-contract.test.js",
+      "name": "runs sparse worktree operations against real git",
+      "durationMs": 7514.5795,
+      "status": "pass"
+    },
+    {
+      "file": "test/contracts/reconcile/lifecycle-hook-boundary.test.js",
+      "name": "runs the repo's own post-merge hook exactly once, reports it in JSON, and treats a nonzero exit as a warning",
+      "durationMs": 7062.358,
+      "status": "pass"
+    },
+    {
+      "file": "test/contracts/git/lifecycle-hook-capture-managed.test.js",
+      "name": "captures prior hook bodies and keeps the managed set pinned to the three guard hooks",
+      "durationMs": 6459.0343,
+      "status": "pass"
+    },
+    {
+      "file": "test/contracts/git/interlock-uninit-contract.test.js",
+      "name": "runs a raw user git commit after uninit card against the runner-selected production backend",
+      "durationMs": 6337.0532,
+      "status": "pass"
+    },
+    {
+      "file": "test/contracts/materialize/finish-blob-guarantee.test.js",
+      "name": "folds the committed tip blob even when the sidequest worktree has spurious EOL drift",
+      "durationMs": 6140.5826,
+      "status": "pass"
+    },
+    {
+      "file": "test/contracts/git/interlock-push-contract.test.js",
+      "name": "runs a raw user git push card against the runner-selected production backend",
+      "durationMs": 5882.1562,
+      "status": "pass"
+    },
+    {
+      "file": "test/contracts/git/interlock-coexistence-contract.test.js",
+      "name": "runs a coexistence prior-hook card against the runner-selected production backend",
+      "durationMs": 5866.7288,
+      "status": "pass"
+    }
+  ],
+  "startedAt": "2026-08-13T15:32:48.488Z",
+  "thresholdTests": [
+    {
+      "file": "test/contracts/git/lifecycle-hook-checkout-boundary.test.js",
+      "name": "runs the repo's own post-checkout hook exactly once per moving switch, with git's argument contract, and treats a nonzero exit as a warning",
+      "durationMs": 12733.5414,
+      "status": "pass"
+    },
+    {
+      "file": "test/contracts/revert/large-blob-restore-contract.test.js",
+      "name": "restores a committed file larger than the sync git buffer cap",
+      "durationMs": 10812.6219,
+      "status": "pass"
+    }
+  ],
+  "totals": {
+    "filesDiscovered": 19,
+    "filesRun": 19,
+    "fail": 0,
+    "pass": 20,
+    "tests": 20
+  }
+}

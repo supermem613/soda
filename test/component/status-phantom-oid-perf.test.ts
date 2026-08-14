@@ -7,13 +7,13 @@ describe("status phantom OID classification", { timeout: 900_000 }, () => {
   let harness: ChildCliHarness | undefined;
 
   before(() => {
-    harness = ChildCliHarness.create();
-    harness.buildBundle();
+    // Seeded template: git seed + sd init + shared bundle copy (~0.3s SETUP).
+    // Then one seedCommit for the two tracked paths this card dirties.
+    harness = ChildCliHarness.createSeeded();
 
     fs.writeFileSync(`${harness.worktreeRoot}/eligible-a.txt`, "a\n", "utf8");
     fs.writeFileSync(`${harness.worktreeRoot}/eligible-b.txt`, "b\n", "utf8");
     harness.seedCommit(["eligible-a.txt", "eligible-b.txt"], "seed");
-    harness.adopt();
 
     fs.writeFileSync(`${harness.worktreeRoot}/eligible-a.txt`, "a changed\n", "utf8");
     fs.writeFileSync(`${harness.worktreeRoot}/eligible-b.txt`, "b changed\n", "utf8");

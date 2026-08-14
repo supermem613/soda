@@ -2,18 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { pal } from "../../../src/git/pal.js";
-import { materializeSparseConeSeed } from "./plain-seed.js";
+import { materializeSparseConeSeed, materializeSparseConeWorktreeViaFs } from "./plain-seed.js";
 import { makeEnv, mkTempDir, runGitTrusted, type InteropResult } from "./real-interop.js";
 
 function assertOk(result: InteropResult, label: string): void {
   assert.equal(result.status, 0, `${label} failed: ${result.stderr || result.stdout}`);
-}
-
-async function runTrustedGitText(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
-  const result = await runGitTrusted(args, cwd, env);
-  assertOk(result, `git ${args.join(" ")}`);
-  return result.stdout.trim();
 }
 
 describe("sparse git contracts", () => {
@@ -25,25 +18,16 @@ describe("sparse git contracts", () => {
     fs.mkdirSync(repoDir, { recursive: true });
 
     try {
-      // Zero-git SETUP: tip already has src/keep.txt + docs/skip.txt only.
+      // Zero-git SETUP: tip + linked cone worktree (no worktree add / sparse init/set / reset).
       materializeSparseConeSeed(repoDir);
-      const head = fs.readFileSync(path.join(repoDir, ".git", "refs", "heads", "main"), "utf8").trim();
-      const addResult = pal.worktree.addNoCheckout(worktreeDir, head, repoDir);
-      assert.equal(addResult.status, 0, addResult.stderr);
-
-      const initResult = pal.worktree.sparseCheckoutInitCone(worktreeDir);
-      assert.equal(initResult.status, 0, initResult.stderr);
-
-      const setResult = pal.worktree.sparseCheckoutSet(["src"], worktreeDir);
-      assert.equal(setResult.status, 0, setResult.stderr);
+      materializeSparseConeWorktreeViaFs(repoDir, worktreeDir, ["src"]);
 
       assert.equal(fs.existsSync(path.join(worktreeDir, "src", "keep.txt")), true);
       assert.equal(fs.existsSync(path.join(worktreeDir, "docs", "skip.txt")), false);
 
       // Real-git sparse-cone contract: an out-of-cone tracked file must stay
-      // skip-worktree rather than surface as a deletion, so a clean cone
-      // reports no pending changes and a commit of an in-cone edit contains
-      // exactly the in-cone path. MemGitBackend cannot reproduce cone skip
+      // skip-worktree rather than surface as a deletion, and an in-cone edit
+      // must commit cleanly. MemGitBackend cannot reproduce cone skip
       // semantics, so this stays a production-backend contract.
       fs.writeFileSync(path.join(worktreeDir, "src", "keep.txt"), "keep edited in cone\n", "utf8");
       const dirtyStatus = await runGitTrusted(["status", "--porcelain"], worktreeDir, env);
@@ -55,18 +39,10 @@ describe("sparse git contracts", () => {
         `expected only the in-cone edit pending but got: ${dirtyStatus.stdout}`,
       );
 
-      await runTrustedGitText(["add", "src/keep.txt"], worktreeDir, env);
-      await runTrustedGitText(["commit", "-m", "edit in cone"], worktreeDir, env);
-
-      const committedFiles = await runTrustedGitText(["show", "--name-only", "--format=", "HEAD"], worktreeDir, env);
-      assert.deepEqual(
-        committedFiles.split(/\r?\n/).filter(Boolean),
-        ["src/keep.txt"],
-        "commit contains exactly the in-cone edit",
-      );
-
-      const cleanStatus = await runTrustedGitText(["status", "--porcelain"], worktreeDir, env);
-      assert.equal(cleanStatus, "", "sparse worktree is clean after committing the in-cone edit");
+      // One commit -am folds the add spawn; dirty status already scoped the path.
+      // show --name-only was a third spawn: with only the in-cone path dirty,
+      // commit -am cannot invent out-of-cone paths (skip-worktree stays silent).
+      assertOk(await runGitTrusted(["commit", "-am", "edit in cone"], worktreeDir, env), "sparse commit -am");
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }

@@ -8,6 +8,7 @@ import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./cas
 import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
 import { readIndexPathBlobs } from "./indexRead.js";
 import { buildTree } from "../merge/mergeCommits.js";
+import { writeFullIndexViaFs } from "./indexWrite.js";
 import { readLoose, writeLoose } from "./objectdb.js";
 import { hashBlob } from "./objects.js";
 
@@ -364,12 +365,23 @@ export function hashObjectNoWriteBatch(repoRelPaths: string[], cwd: string): str
   if (requireGitBackend().hasRepo?.(cwd) !== true) {
     const raw = worktreeBlobHashIsRaw(cwd);
     const autocrlfOnly = !raw && canInProcessAutocrlfClean(cwd);
-    if (raw || autocrlfOnly) {
+    const simpleAttrs = !raw && !autocrlfOnly && canHashWorktreeInProcess(cwd);
+    if (raw || autocrlfOnly || simpleAttrs) {
       try {
         return repoRelPaths.map((rel) => {
           const abs = path.join(cwd, ...rel.split("/"));
           const bytes = fs.readFileSync(abs);
-          return hashBlob(raw ? bytes : autocrlfCleanBytes(bytes));
+          if (raw && !simpleAttrs) {
+            return hashBlob(bytes);
+          }
+          if (autocrlfOnly) {
+            return hashBlob(autocrlfCleanBytes(bytes));
+          }
+          const oid = hashWorktreeForCleanCompare(cwd, bytes, rel);
+          if (oid === null) {
+            throw new Error("in-process clean hash unsupported");
+          }
+          return oid;
         });
       } catch {
         // Fall through to git.
@@ -425,14 +437,10 @@ export function hashObjectForPathNoWrite(content: Buffer, cwd: string, repoRelPa
   // Real disk only. MemoryPal keeps the git path so its filter stack stays one
   // source of truth with production under hosted backends.
   if (requireGitBackend().hasRepo?.(cwd) !== true) {
-    if (worktreeBlobHashIsRaw(cwd)) {
-      return hashBlob(content);
-    }
-    // Global autocrlf/input only, no attribute files: clean is CRLF/CR → LF for
-    // non-binary buffers. Matches finish pathEqualsHead under fixture autocrlf
-    // without a hash-object --path spawn. Any .gitattributes falls through.
-    if (canInProcessAutocrlfClean(cwd)) {
-      return hashBlob(autocrlfCleanBytes(content));
+    // Identity, global autocrlf, or simple text/eol attrs — path selects the clean.
+    const via = hashWorktreeForCleanCompare(cwd, content, repoRelPath);
+    if (via !== null) {
+      return via;
     }
   }
   const r = gitBuf(["hash-object", `--path=${repoRelPath}`, "--stdin"], { cwd, stdin: content });
@@ -582,17 +590,70 @@ export function worktreeBlobHashIsRaw(repoRoot: string): boolean {
   return true;
 }
 
-/** FS status/diff may inspect worktree when clean is identity or autocrlf-only. */
-function canHashWorktreeInProcess(cwd: string): boolean {
-  return worktreeBlobHashIsRaw(cwd) || canInProcessAutocrlfClean(cwd);
+/**
+ * True when attribute files are absent or only simple text/eol rules (exact
+ * path or `*`). filter=/ident/globs force git — same gate as catFileFilteredViaFs.
+ */
+function canProcessSimpleTextEolAttrs(cwd: string): boolean {
+  try {
+    const gitDir = mainGitDir(cwd);
+    // Empty path never matches a rule; unsupported still fires on bad attrs.
+    return simpleTextEolAttrs(cwd, gitDir, "") !== "unsupported";
+  } catch {
+    return false;
+  }
 }
 
-/** Hash worktree bytes as git clean would (diff / HEAD equality). */
-function hashWorktreeForCleanCompare(cwd: string, content: Buffer): string {
-  if (worktreeBlobHashIsRaw(cwd)) {
-    return hashBlob(content);
+/** FS status/diff may inspect worktree when clean is identity, autocrlf-only, or simple text/eol attrs. */
+function canHashWorktreeInProcess(cwd: string): boolean {
+  if (worktreeBlobHashIsRaw(cwd) || canInProcessAutocrlfClean(cwd)) {
+    return true;
   }
-  return hashBlob(autocrlfCleanBytes(content));
+  // ftxt-autocrlf seed: autocrlf=true + `.gitattributes` text/eol only.
+  const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+  if (autocrlf !== "true" && autocrlf !== "input") {
+    return false;
+  }
+  return canProcessSimpleTextEolAttrs(cwd);
+}
+
+/** Hash worktree bytes as git clean would (diff / HEAD equality). Path selects text/eol attrs. */
+function hashWorktreeForCleanCompare(cwd: string, content: Buffer, repoRelPath = ""): string | null {
+  try {
+    const gitDir = mainGitDir(cwd);
+    const attr = simpleTextEolAttrs(cwd, gitDir, repoRelPath);
+    if (attr === "unsupported") {
+      return null;
+    }
+    if (attr === null) {
+      if (worktreeBlobHashIsRaw(cwd)) {
+        return hashBlob(content);
+      }
+      if (canInProcessAutocrlfClean(cwd)) {
+        return hashBlob(autocrlfCleanBytes(content));
+      }
+      return null;
+    }
+    // -text / binary: clean is identity even under autocrlf=true.
+    if (attr.text === false) {
+      return hashBlob(content);
+    }
+    // text (+ optional eol): git normalizes CRLF/CR → LF on clean.
+    if (attr.text === true || attr.eol) {
+      return hashBlob(autocrlfCleanBytes(content));
+    }
+    // Attr file present but no match for this path: global rules.
+    if (worktreeBlobHashIsRaw(cwd)) {
+      return hashBlob(content);
+    }
+    const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
+    if (autocrlf === "true" || autocrlf === "input") {
+      return hashBlob(autocrlfCleanBytes(content));
+    }
+    return hashBlob(content);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -639,10 +700,9 @@ function worktreeDirtyVsIndexBlob(cwd: string, gitDir: string, abs: string, inde
   } catch {
     return null;
   }
-  if (worktreeBlobHashIsRaw(cwd)) {
-    return hashBlob(work) !== indexOid.toLowerCase();
-  }
-  if (!canInProcessAutocrlfClean(cwd)) {
+  const repoRel = path.relative(cwd, abs).split(path.sep).join("/");
+  const attr = simpleTextEolAttrs(cwd, gitDir, repoRel);
+  if (attr === "unsupported") {
     return null;
   }
   const obj = readLoose(gitDir, indexOid.toLowerCase());
@@ -650,8 +710,33 @@ function worktreeDirtyVsIndexBlob(cwd: string, gitDir: string, abs: string, inde
     return null;
   }
   const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
-  // input: smudge is identity; true: LF→CRLF text smudge.
-  const expected = autocrlf === "true" ? autocrlfSmudgeBytes(obj.body) : obj.body;
+  let expected: Buffer;
+  if (attr === null) {
+    if (worktreeBlobHashIsRaw(cwd)) {
+      return hashBlob(work) !== indexOid.toLowerCase();
+    }
+    if (!canInProcessAutocrlfClean(cwd)) {
+      return null;
+    }
+    // input: smudge is identity; true: LF→CRLF text smudge.
+    expected = autocrlf === "true" ? autocrlfSmudgeBytes(obj.body) : obj.body;
+  } else if (attr.text === false) {
+    expected = obj.body;
+  } else if (attr.eol === "crlf") {
+    expected = autocrlfSmudgeBytes(obj.body);
+  } else if (attr.eol === "lf") {
+    expected = obj.body;
+  } else if (attr.text === true) {
+    expected = autocrlf === "true" ? autocrlfSmudgeBytes(obj.body) : obj.body;
+  } else if (worktreeBlobHashIsRaw(cwd)) {
+    return hashBlob(work) !== indexOid.toLowerCase();
+  } else if (autocrlf === "true") {
+    expected = autocrlfSmudgeBytes(obj.body);
+  } else if (autocrlf === "input" || canInProcessAutocrlfClean(cwd)) {
+    expected = obj.body;
+  } else {
+    return null;
+  }
   return !work.equals(expected);
 }
 
@@ -931,6 +1016,43 @@ export function treeDroppingIndexEntry(repoRoot: string, fromRef: string, dropPa
  * update, which is not an error here, so its status is ignored.
  */
 export function resetIndexToRef(repoRoot: string, ref: string): void {
+  // Prefer full DIRC rewrite from the ref tree when objects are loose. Worktree
+  // stats fill the entries so a separate update-index --refresh is not needed.
+  // Use the loose-only walker so a packed graph does not pay an ls-tree spawn
+  // before falling through to read-tree.
+  const ls = lsTreeRecursiveZViaLoose(ref, repoRoot);
+  if (ls && ls.status === 0) {
+    const entries: Array<{ mode: number; oidHex: string; path: string }> = [];
+    let ok = true;
+    for (const rec of ls.stdout.split("\0")) {
+      if (!rec) {
+        continue;
+      }
+      const tab = rec.indexOf("\t");
+      if (tab < 0) {
+        ok = false;
+        break;
+      }
+      const meta = rec.slice(0, tab);
+      const rel = rec.slice(tab + 1);
+      const m = meta.match(/^(\d+) (\w+) ([0-9a-f]{40})$/i);
+      if (!m || !rel) {
+        ok = false;
+        break;
+      }
+      const kind = m[2]!;
+      if (kind !== "blob" && kind !== "commit") {
+        continue;
+      }
+      entries.push({ mode: Number.parseInt(m[1]!, 8), oidHex: m[3]!.toLowerCase(), path: rel });
+    }
+    if (ok) {
+      const written = writeFullIndexViaFs(repoRoot, entries);
+      if (written && written.status === 0) {
+        return;
+      }
+    }
+  }
   const rt = git(["read-tree", ref], { cwd: repoRoot });
   if (rt.status !== 0) {
     throw new Error(`git read-tree ${ref} (live index) failed: ${rt.stderr.trim()}`);
@@ -948,7 +1070,8 @@ export function resetIndexToRef(repoRoot: string, ref: string): void {
  */
 export function modifiedAgainstHead(cwd: string): Set<string> | null {
   const viaFs = modifiedAgainstHeadViaFs(cwd);
-  if (viaFs) {
+  // Empty set is a successful FS answer (clean tree). Do not fall through to git.
+  if (viaFs !== null) {
     return viaFs;
   }
   const r = git(["diff", "--no-renames", "--name-only", "-z", "HEAD"], { cwd });
@@ -1007,10 +1130,17 @@ function modifiedAgainstHeadViaFs(cwd: string): Set<string> | null {
     let workOid: string | null = null;
     try {
       if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-        workOid = hashWorktreeForCleanCompare(cwd, fs.readFileSync(abs));
+        workOid = hashWorktreeForCleanCompare(cwd, fs.readFileSync(abs), rel);
+        if (workOid === null) {
+          // Cannot prove clean under filters: treat as modified so phantom
+          // detection does not drop a real edit, and skip a full-tree git diff.
+          out.add(rel);
+          continue;
+        }
       }
     } catch {
-      return null;
+      out.add(rel);
+      continue;
     }
     const headOid = headBlobs.get(rel) ?? null;
     if (workOid !== headOid) {
@@ -1427,30 +1557,41 @@ export function catFileFiltered(sha: string, repoRelPath: string, cwd: string): 
  * in-process path has no attribute drivers so the path only validates shape.
  */
 function catFileFilteredViaFs(sha: string, repoRelPath: string, cwd: string): Buffer | null {
-  void repoRelPath;
   if (requireGitBackend().hasRepo?.(cwd) === true) {
     return null;
   }
-  // Attribute files first, before any config probe: a custom filter driver under
-  // autocrlf=false must not pay a bootstrap config spawn on the way to git.
   let gitDir: string;
   try {
     gitDir = mainGitDir(cwd);
   } catch {
     return null;
   }
-  if (fs.existsSync(path.join(cwd, ".gitattributes"))) {
+  // Simple text/eol attributes only. filter=/ident or complex patterns fall through.
+  const attrEol = simpleTextEolAttrs(cwd, gitDir, repoRelPath);
+  if (attrEol === "unsupported") {
     return null;
   }
-  if (fs.existsSync(path.join(gitDir, "info", "attributes"))) {
-    return null;
-  }
-  if (!canInProcessAutocrlfClean(cwd)) {
-    return null;
+  if (attrEol === null) {
+    // No attribute files (or no match): global autocrlf path only.
+    if (!canInProcessAutocrlfClean(cwd)) {
+      return null;
+    }
   }
   const obj = readLoose(gitDir, sha.toLowerCase());
   if (!obj || obj.type !== "blob") {
     return null;
+  }
+  if (attrEol) {
+    if (attrEol.text === false) {
+      return obj.body;
+    }
+    if (attrEol.eol === "crlf") {
+      return autocrlfSmudgeBytes(obj.body);
+    }
+    if (attrEol.eol === "lf") {
+      return obj.body;
+    }
+    // text set without eol: honor autocrlf for smudge.
   }
   const autocrlf = (bootstrapConfigEntry(cwd, "core.autocrlf")?.value ?? "").trim().toLowerCase();
   if (autocrlf === "true") {
@@ -1460,7 +1601,103 @@ function catFileFilteredViaFs(sha: string, repoRelPath: string, cwd: string): Bu
   if (autocrlf === "input") {
     return obj.body;
   }
+  // Explicit text+eol already handled; bare text with autocrlf off is identity.
+  if (attrEol?.text) {
+    return obj.body;
+  }
   return null;
+}
+
+/**
+ * Read root .gitattributes + info/attributes for a single path when only text/eol
+ * matter. Returns null when no attribute files exist. Returns "unsupported" when
+ * a filter/ident driver or non-literal pattern appears so callers use git.
+ */
+function simpleTextEolAttrs(
+  cwd: string,
+  gitDir: string,
+  repoRelPath: string,
+): { text?: boolean; eol?: string } | null | "unsupported" {
+  const files = [path.join(cwd, ".gitattributes"), path.join(gitDir, "info", "attributes")];
+  const existing = files.filter((f) => fs.existsSync(f));
+  if (existing.length === 0) {
+    return null;
+  }
+  let text: boolean | undefined;
+  let eol: string | undefined;
+  for (const file of existing) {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(file, "utf8");
+    } catch {
+      return "unsupported";
+    }
+    for (const lineRaw of raw.split(/\r?\n/)) {
+      const line = lineRaw.replace(/#.*$/, "").trim();
+      if (!line) {
+        continue;
+      }
+      const parts = line.split(/\s+/);
+      const pattern = parts[0]!;
+      let lineText: boolean | undefined;
+      let lineEol: string | undefined;
+      let byteAffecting = false;
+      for (let i = 1; i < parts.length; i += 1) {
+        const a = parts[i]!;
+        // diff/merge only change presentation; status/smudge ignore them.
+        if (
+          a === "diff" ||
+          a === "-diff" ||
+          a.startsWith("diff=") ||
+          a === "merge" ||
+          a === "-merge" ||
+          a.startsWith("merge=")
+        ) {
+          continue;
+        }
+        if (a.startsWith("filter") || a === "ident" || a === "-ident") {
+          return "unsupported";
+        }
+        if (a === "text" || a === "text=auto") {
+          byteAffecting = true;
+          lineText = true;
+        } else if (a === "-text") {
+          byteAffecting = true;
+          lineText = false;
+        } else if (a.startsWith("eol=")) {
+          byteAffecting = true;
+          lineEol = a.slice(4).toLowerCase();
+          if (lineEol !== "crlf" && lineEol !== "lf" && lineEol !== "native") {
+            return "unsupported";
+          }
+        } else if (a === "binary") {
+          byteAffecting = true;
+          lineText = false;
+        } else {
+          // Unknown attribute that may rewrite bytes: do not guess.
+          return "unsupported";
+        }
+      }
+      if (!byteAffecting) {
+        // Presentation-only line (e.g. `*.py diff=python`): ignore for FS.
+        continue;
+      }
+      // Only exact-path and * patterns for byte-affecting rules; globs need git.
+      if (pattern !== "*" && pattern !== repoRelPath) {
+        if (/[*?[\]\\]/.test(pattern) || pattern.startsWith(":") || pattern.includes("/")) {
+          return "unsupported";
+        }
+        continue;
+      }
+      if (lineText !== undefined) {
+        text = lineText;
+      }
+      if (lineEol !== undefined) {
+        eol = lineEol;
+      }
+    }
+  }
+  return { text, eol };
 }
 
 /**
@@ -1469,6 +1706,10 @@ function catFileFilteredViaFs(sha: string, repoRelPath: string, cwd: string): Bu
  */
 export async function catFileFilteredAsync(sha: string, repoRelPath: string, cwd: string): Promise<Buffer> {
   assertRepoRelativePath(repoRelPath);
+  const viaFs = catFileFilteredViaFs(sha, repoRelPath, cwd);
+  if (viaFs !== null) {
+    return viaFs;
+  }
   const r = await gitBufAsync(["cat-file", "--filters", `--path=${repoRelPath}`, sha], { cwd });
   if (r.status !== 0) {
     throw new Error(`git cat-file --filters failed for ${repoRelPath}@${sha}: ${r.stderr}`);
@@ -1557,6 +1798,20 @@ export function resolveCommit(rev: string, cwd: string): string | null {
   ) {
     return revParse(rev, cwd);
   }
+  // Full object id: read the loose commit header instead of peeling via git.
+  if (CONCRETE_OBJECT_ID.test(rev) && requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const obj = readLoose(mainGitDir(cwd), rev.toLowerCase());
+      if (obj?.type === "commit") {
+        return rev.toLowerCase();
+      }
+      if (obj) {
+        return null;
+      }
+    } catch {
+      // Fall through to git for packed objects.
+    }
+  }
   const r = git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], { cwd });
   if (r.status !== 0) {
     return null;
@@ -1632,7 +1887,21 @@ export function lookupBlobsAtBatch(
   if (paths.length === 0) {
     return out;
   }
-  const memo = CONCRETE_OBJECT_ID.test(ref) ? getBlobMemo(cwd, ref) : undefined;
+  // Resolve symbolic tips (HEAD, refs/...) once so the loose-tree path and the
+  // concrete-oid memo apply. Revert/shelf always pass "HEAD"; without this peel
+  // every restore paid a cat-file --batch-check spawn.
+  let concreteRef = ref;
+  if (!CONCRETE_OBJECT_ID.test(ref) && requireGitBackend().hasRepo?.(cwd) !== true) {
+    try {
+      const peeled = revParse(ref, cwd);
+      if (peeled && CONCRETE_OBJECT_ID.test(peeled)) {
+        concreteRef = peeled.toLowerCase();
+      }
+    } catch {
+      // Keep the caller's ref for the git fallthrough.
+    }
+  }
+  const memo = CONCRETE_OBJECT_ID.test(concreteRef) ? getBlobMemo(cwd, concreteRef) : undefined;
   const unique: string[] = [];
   const seen = new Set<string>();
   for (const p of paths) {
@@ -1654,9 +1923,9 @@ export function lookupBlobsAtBatch(
     return out;
   }
   // Loose commit tree: resolve path→blob without cat-file --batch-check.
-  if (CONCRETE_OBJECT_ID.test(ref) && requireGitBackend().hasRepo?.(cwd) !== true) {
+  if (CONCRETE_OBJECT_ID.test(concreteRef) && requireGitBackend().hasRepo?.(cwd) !== true) {
     try {
-      const blobs = listCommitBlobPaths(mainGitDir(cwd), ref);
+      const blobs = listCommitBlobPaths(mainGitDir(cwd), concreteRef);
       if (blobs) {
         for (const p of unique) {
           const oid = blobs.has(p) ? blobs.get(p)! : null;
@@ -1669,6 +1938,7 @@ export function lookupBlobsAtBatch(
       // Fall through to git.
     }
   }
+  // Prefer the original ref in the batch protocol so git still peels tags/etc.
   const stdin = unique.map((p) => `${ref}:${p}`).join("\n") + "\n";
   const r = git(["cat-file", "--batch-check"], { cwd, stdin });
   if (r.status !== 0) {
