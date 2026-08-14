@@ -9,12 +9,6 @@ on:
 jobs:
   windows-node22-ci:
     runs-on: windows-latest
-    env:
-      # windows-latest reports 2 CPUs; defaultConcurrency would clamp to 2 and
-      # the suite wall lands ~160s. Eight workers match the measured local cap
-      # (I/O-bound contracts still shrink wall time on 2-core runners). Target:
-      # full job under 2 minutes including setup.
-      SODA_TEST_CONCURRENCY: "8"
     steps:
       - uses: actions/checkout@v5
         with:
