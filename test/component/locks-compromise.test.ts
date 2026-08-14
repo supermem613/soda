@@ -129,17 +129,27 @@ test("withLock contains a real proper-lockfile compromise instead of crashing th
         // lock directory makes its next update stat fail with ENOENT, which is
         // exactly what fires onCompromised in the field.
         fs.rmSync(path.join(dir, ".lock.lock"), { recursive: true, force: true });
-        const waitResult = await Promise.race([
-          compromised.then(() => "compromised" as const),
-          new Promise<"timeout">((resolve) => {
-            setTimeout(() => resolve("timeout"), 5_000);
-          }),
-        ]);
-        assert.equal(
-          waitResult,
-          "compromised",
-          "expected proper-lockfile onCompromised within 5s after removing the lock dir",
-        );
+        // Keep a ref'd timeout so the worker event loop cannot drain before
+        // onCompromised. Clear it as soon as the race settles so the file
+        // process does not sit for the full 5s pad after a fast compromise.
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const waitResult = await Promise.race([
+            compromised.then(() => "compromised" as const),
+            new Promise<"timeout">((resolve) => {
+              timeoutHandle = setTimeout(() => resolve("timeout"), 5_000);
+            }),
+          ]);
+          assert.equal(
+            waitResult,
+            "compromised",
+            "expected proper-lockfile onCompromised within 5s after removing the lock dir",
+          );
+        } finally {
+          if (timeoutHandle !== undefined) {
+            clearTimeout(timeoutHandle);
+          }
+        }
         return "done";
       },
       {
