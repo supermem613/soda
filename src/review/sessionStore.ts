@@ -21,6 +21,7 @@ import {
   reviewSessionDir as workspaceReviewSessionDir,
   reviewSessionsRoot as workspaceReviewSessionsRoot,
 } from "../workspace/paths.js";
+import type { ReviewSessionStructure } from "./sessionStructure.js";
 
 export const REVIEW_SESSION_SCHEMA_VERSION = 1 as const;
 
@@ -162,6 +163,56 @@ export function clearReviewSessionRuntime(workspaceDir: string, sessionId: strin
   }
 }
 
+export function writeReviewSessionStructure(
+  workspaceDir: string,
+  sessionId: string,
+  structure: ReviewSessionStructure,
+): void {
+  const dir = requireSessionDir(workspaceDir, sessionId);
+  if (structure.schemaVersion !== REVIEW_SESSION_SCHEMA_VERSION) {
+    throw new Error(
+      `unsupported review structure schemaVersion: ${String(structure.schemaVersion)} (expected ${REVIEW_SESSION_SCHEMA_VERSION})`,
+    );
+  }
+  atomicWriteFileSync(structurePath(dir), `${JSON.stringify(structure)}\n`);
+}
+
+export function readReviewSessionStructure(
+  workspaceDir: string,
+  sessionId: string,
+): ReviewSessionStructure | null {
+  const dir = reviewSessionDir(workspaceDir, sessionId);
+  const filePath = structurePath(dir);
+  if (!fs.existsSync(filePath)) {
+    return null;
+  }
+  const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<ReviewSessionStructure>;
+  if (raw.schemaVersion !== REVIEW_SESSION_SCHEMA_VERSION) {
+    throw new Error(
+      `unsupported review structure schemaVersion: ${String(raw.schemaVersion)} (expected ${REVIEW_SESSION_SCHEMA_VERSION})`,
+    );
+  }
+  if (typeof raw.sessionId !== "string" || !raw.sessionId) {
+    throw new Error("review structure missing sessionId");
+  }
+  if (!Array.isArray(raw.files)) {
+    throw new Error("review structure missing files array");
+  }
+  return {
+    schemaVersion: REVIEW_SESSION_SCHEMA_VERSION,
+    sessionId: raw.sessionId,
+    generatedAt: String(raw.generatedAt ?? ""),
+    files: raw.files.map((file) => ({
+      id: String(file.id ?? ""),
+      path: String(file.path ?? ""),
+      cl: String(file.cl ?? "default"),
+      action: String(file.action ?? ""),
+      additions: typeof file.additions === "number" ? file.additions : null,
+      deletions: typeof file.deletions === "number" ? file.deletions : null,
+    })),
+  };
+}
+
 export function readReviewSession(
   workspaceDir: string,
   sessionId: string,
@@ -259,6 +310,10 @@ function requireSessionDir(workspaceDir: string, sessionId: string): string {
 
 function runtimePath(sessionDir: string): string {
   return path.join(sessionDir, "runtime", "process.json");
+}
+
+function structurePath(sessionDir: string): string {
+  return path.join(sessionDir, "structure.json");
 }
 
 function writeManifest(sessionDir: string, manifest: ReviewSessionManifest): void {

@@ -17,6 +17,16 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     }));
 
   program
+    .command("review [op] [session]")
+    .description("Inspect agent-facing review sessions (list|show). Does not launch interactive UI.")
+    .addOption(createRouteOption("-f <file>", "show: limit structure to one file path or id", "file"))
+    .addOption(createRouteOption("-p", "show: include patch bodies when available", "patch"))
+    .action(lazyAction(async () => {
+      const { registerReview } = await import("../commands/review.js");
+      return registerReview(globals) as CommandAction;
+    }));
+
+  program
     .command("vdiff [target]")
     .description("Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for the commit-history pane.")
     .option("-c <commit>", "show a committed change as a read-only bundle")

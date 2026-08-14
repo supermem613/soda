@@ -22,6 +22,8 @@ export const COMMAND_ROUTES = new Map<string, CliRoute>([
   ["apply", "artifacts"],
   ["materialize", "artifacts"],
   ["pack", "artifacts"],
+  ["review", "artifacts"],
+  ["tdiff", "artifacts"],
   ["vdiff", "artifacts"],
   ["change", "change"],
   ["abort", "change"],
