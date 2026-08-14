@@ -115,6 +115,12 @@ test("withLock contains a real proper-lockfile compromise instead of crashing th
     const compromised = new Promise<void>((resolve) => {
       resolveCompromised = resolve;
     });
+    // proper-lockfile unrefs its update timer (floor ~1s). A bare await on the
+    // compromise observer lets node:test drain the worker event loop before the
+    // timer fires when no other ref'd handles exist — the CI failure mode was
+    // "Promise resolution is still pending but the event loop has already
+    // resolved" at ~30ms. Race a ref'd timeout so the loop stays alive until
+    // onCompromised fires or we fail the guard loudly.
     const outcome = await withLock(
       dir,
       async () => {
@@ -123,7 +129,17 @@ test("withLock contains a real proper-lockfile compromise instead of crashing th
         // lock directory makes its next update stat fail with ENOENT, which is
         // exactly what fires onCompromised in the field.
         fs.rmSync(path.join(dir, ".lock.lock"), { recursive: true, force: true });
-        await compromised;
+        const waitResult = await Promise.race([
+          compromised.then(() => "compromised" as const),
+          new Promise<"timeout">((resolve) => {
+            setTimeout(() => resolve("timeout"), 5_000);
+          }),
+        ]);
+        assert.equal(
+          waitResult,
+          "compromised",
+          "expected proper-lockfile onCompromised within 5s after removing the lock dir",
+        );
         return "done";
       },
       {
