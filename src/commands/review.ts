@@ -9,6 +9,7 @@ import {
   type ReviewSessionSnapshot,
 } from "../review/sessionStore.js";
 import { filterReviewStructureFiles } from "../review/sessionStructure.js";
+import { requestReviewNavigate } from "../review/navigate.js";
 import {
   ReviewTaskConflictError,
   ReviewTaskNotFoundError,
@@ -36,7 +37,7 @@ export interface ReviewCommandOptions {
 }
 
 const READ_VERBS = new Set(["list", "show", "inbox"]);
-const WRITE_VERBS = new Set(["note", "claim", "release", "reply", "resolve"]);
+const WRITE_VERBS = new Set(["note", "navigate", "claim", "release", "reply", "resolve"]);
 
 /**
  * Agent control plane for live and suspended review sessions.
@@ -53,7 +54,7 @@ export function registerReview(globals: SdGlobalOpts) {
       if (!READ_VERBS.has(verb) && !WRITE_VERBS.has(verb)) {
         throw new SodaError({
           sdMessage: `soda: unknown 'sd review' subcommand '${verb}'.`,
-          hint: "Use: sd review list | show | inbox | note | claim | release | reply | resolve",
+          hint: "Use: sd review list | show | inbox | note | navigate | claim | release | reply | resolve",
         });
       }
 
@@ -148,6 +149,51 @@ export function registerReview(globals: SdGlobalOpts) {
             task: toTaskEntry(task),
           });
         } catch (error) {
+          throw mapTaskError(error);
+        }
+      }
+
+      if (verb === "navigate") {
+        const sessionId = resolveSessionId(ctx.workspaceDir, options.session ?? target);
+        requireSession(ctx.workspaceDir, sessionId);
+        const file = options.file?.trim() || "";
+        if (!file) {
+          throw new SodaError({
+            sdMessage: "soda: review navigate requires -f <file>.",
+            hint: "Use: sd review navigate [session] -f <file> [-l <line>] [-k <hunkId>]",
+          });
+        }
+        try {
+          const result = await requestReviewNavigate({
+            workspaceDir: ctx.workspaceDir,
+            sessionId,
+            file,
+            line: options.line,
+            hunkId: options.hunk,
+            actor: options.actor?.trim() || "agent",
+          });
+          if (result.status === "failed") {
+            throw new SodaError({
+              sdMessage: `soda: ${result.reason ?? "review navigate failed"}.`,
+              hint: "Use: sd review navigate [session] -f <file> [-l <line>] [-k <hunkId>]",
+            });
+          }
+          return new StructuredResult("review", {
+            op: "navigate",
+            status: result.status,
+            capability: result.capability,
+            sessionId: result.sessionId,
+            alive: result.alive,
+            commandId: result.commandId,
+            target: result.target,
+            reason: result.reason,
+            notifiedWorker: result.notifiedWorker,
+            rev: result.rev,
+          });
+        } catch (error) {
+          if (error instanceof SodaError) {
+            throw error;
+          }
           throw mapTaskError(error);
         }
       }

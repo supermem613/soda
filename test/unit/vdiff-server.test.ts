@@ -94,6 +94,56 @@ describe("vdiff server lifecycle", () => {
     }
   });
 
+  it("posts /navigate and surfaces pendingNavigate on /live until ack", async () => {
+    const acks: Array<{ commandId: string; status: string }> = [];
+    const server = await startVdiffServer(() => records, undefined, {
+      onNavigateAck: (input) => {
+        acks.push({ commandId: input.commandId, status: input.status });
+      },
+    });
+    try {
+      const navUrl = new URL(server.url);
+      navUrl.pathname = "/navigate";
+      const post = await fetch(navUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "nav-abc",
+          type: "navigate",
+          status: "pending",
+          target: { file: "src/a.ts", line: 4 },
+        }),
+      });
+      assert.equal(post.status, 200);
+
+      const liveUrl = new URL(server.url);
+      liveUrl.pathname = "/live";
+      const live = await fetch(liveUrl);
+      assert.equal(live.status, 200);
+      const liveJson = await live.json() as {
+        ok: boolean;
+        pendingNavigate: { id: string; target: { file: string } } | null;
+      };
+      assert.equal(liveJson.ok, true);
+      assert.equal(liveJson.pendingNavigate?.id, "nav-abc");
+      assert.equal(liveJson.pendingNavigate?.target.file, "src/a.ts");
+
+      const ack = await fetch(navUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ack: true, id: "nav-abc", status: "applied" }),
+      });
+      assert.equal(ack.status, 200);
+      assert.deepEqual(acks, [{ commandId: "nav-abc", status: "applied" }]);
+
+      const liveAfter = await fetch(liveUrl);
+      const liveAfterJson = await liveAfter.json() as { pendingNavigate: unknown };
+      assert.equal(liveAfterJson.pendingNavigate, null);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("self-closes after the heartbeat goes idle, but only once a page has connected", async () => {
     let idleClosed = false;
     const server = await startVdiffServer(() => records, undefined, {

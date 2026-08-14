@@ -41,6 +41,10 @@ import {
   tryRefreshReviewSessionStructure,
   type BoundReviewSession,
 } from "../review/sessionLifecycle.js";
+import {
+  ackReviewNavigateCommand,
+  readPendingReviewNavigate,
+} from "../review/navigate.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
@@ -582,6 +586,26 @@ async function serveProgressive(
         sessionId: bound.sessionId,
       };
     },
+    getPendingNavigate: () => {
+      const bound = boundSession;
+      if (!bound) {
+        return null;
+      }
+      return readPendingReviewNavigate(bound.workspaceDir, bound.sessionId);
+    },
+    onNavigateAck: (input) => {
+      const bound = boundSession;
+      if (!bound) {
+        return;
+      }
+      ackReviewNavigateCommand({
+        workspaceDir: bound.workspaceDir,
+        sessionId: bound.sessionId,
+        commandId: input.commandId,
+        status: input.status,
+        ...(input.error ? { error: input.error } : {}),
+      });
+    },
     ...extra,
   });
   installShutdown(server, disposeBound);
@@ -600,6 +624,8 @@ async function serveProgressive(
         url: server.url,
         startedAt,
         heartbeatAt: startedAt,
+        // vdiff browser applies agent navigation via /live + /navigate.
+        capabilities: ["navigate"],
       },
     });
     void computeFirst().then((records) => {

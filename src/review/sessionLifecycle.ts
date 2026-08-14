@@ -40,6 +40,7 @@ export function tryBindReviewSession(input: {
     url?: string;
     startedAt: string;
     heartbeatAt: string;
+    capabilities?: string[];
   };
   records?: readonly VdiffRecord[];
   now?: () => Date;

@@ -35,6 +35,11 @@ The renderer-neutral seam has these modules:
   reply|resolve`. Human notes are `task.created` events (optionally anchored by
   file/line/hunk). Claims do not auto-expire until a measured lease policy lands.
   Live vdiff posts notes through authenticated `POST /note` into the same journal.
+- `src/review/navigate.ts` owns capability-negotiated agent navigation
+  (`sd review navigate`). Live runtimes advertise `capabilities: ["navigate"]`
+  (vdiff worker). The CLI writes `runtime/command.json`, returns immediately
+  (`accepted`/`unavailable`/`failed`), and best-effort notifies the worker.
+  The browser consumes `pendingNavigate` from `/live` and acks via `POST /navigate`.
 
 `src/vdiff/providerOperations.ts` is the single repository-bound adapter that
 constructs the provider operations bag. It is not part of the renderer-neutral

@@ -50,6 +50,8 @@ export interface ReviewSessionRuntime {
   startedAt: string;
   heartbeatAt: string;
   url?: string;
+  /** Advertised worker features. Example: ["navigate"]. */
+  capabilities?: string[];
 }
 
 export interface ReviewSessionSnapshot {
@@ -138,6 +140,9 @@ export function updateReviewSessionRuntime(input: UpdateReviewSessionRuntimeInpu
   const dir = requireSessionDir(input.workspaceDir, input.sessionId);
   const manifest = readManifestFile(path.join(dir, "manifest.json"));
   const now = (input.now ?? (() => new Date()))().toISOString();
+  const capabilities = input.runtime.capabilities?.filter(
+    (value) => typeof value === "string" && value.length > 0,
+  );
   const runtime: ReviewSessionRuntime = {
     schemaVersion: REVIEW_SESSION_SCHEMA_VERSION,
     kind: input.runtime.kind,
@@ -145,6 +150,7 @@ export function updateReviewSessionRuntime(input: UpdateReviewSessionRuntimeInpu
     startedAt: input.runtime.startedAt,
     heartbeatAt: input.runtime.heartbeatAt,
     ...(input.runtime.url !== undefined ? { url: input.runtime.url } : {}),
+    ...(capabilities && capabilities.length > 0 ? { capabilities } : {}),
   };
   atomicWriteFileSync(runtimePath(dir), `${JSON.stringify(runtime)}\n`);
   writeManifest(dir, {
@@ -521,6 +527,9 @@ function readRuntimeFile(filePath: string): ReviewSessionRuntime | null {
   if (!Number.isInteger(raw.pid)) {
     throw new Error("review session runtime missing pid");
   }
+  const capabilities = Array.isArray(raw.capabilities)
+    ? raw.capabilities.filter((value): value is string => typeof value === "string" && value.length > 0)
+    : undefined;
   return {
     schemaVersion: REVIEW_SESSION_SCHEMA_VERSION,
     kind: raw.kind,
@@ -528,6 +537,7 @@ function readRuntimeFile(filePath: string): ReviewSessionRuntime | null {
     startedAt: String(raw.startedAt ?? ""),
     heartbeatAt: String(raw.heartbeatAt ?? ""),
     ...(typeof raw.url === "string" ? { url: raw.url } : {}),
+    ...(capabilities && capabilities.length > 0 ? { capabilities } : {}),
   };
 }
 

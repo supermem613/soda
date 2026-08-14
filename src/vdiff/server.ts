@@ -127,6 +127,20 @@ export interface VdiffServerOptions {
     rev: number;
     sessionId: string;
   }>;
+  // Optional agent navigate bridge. Disk-backed pending commands are read on
+  // /live; HTTP POST /navigate sets in-memory pending for snappy delivery.
+  getPendingNavigate?: () => {
+    id: string;
+    type?: string;
+    status?: string;
+    target: { file: string; line?: number; hunkId?: string };
+    ts?: string;
+  } | null;
+  onNavigateAck?: (input: {
+    commandId: string;
+    status: "applied" | "failed";
+    error?: string;
+  }) => void;
 }
 
 const DEFAULT_IDLE_GRACE_MS = 90_000;
@@ -150,10 +164,23 @@ export async function startVdiffServer(
   let lastSeen = Date.now();
   let watchdog: NodeJS.Timeout | undefined;
   let liveRevision = 0;
+  let pendingNavigate: {
+    id: string;
+    type?: string;
+    status?: string;
+    target: { file: string; line?: number; hunkId?: string };
+    ts?: string;
+  } | null = null;
   let fsWatch: ReviewFsWatchHandle | undefined;
   const markActivity = (): void => {
     armed = true;
     lastSeen = Date.now();
+  };
+  const resolvePendingNavigate = () => {
+    if (pendingNavigate) {
+      return pendingNavigate;
+    }
+    return options?.getPendingNavigate?.() ?? null;
   };
   if (options?.watchRoots?.length) {
     fsWatch = createReviewFsWatch({
@@ -179,6 +206,7 @@ export async function startVdiffServer(
         requestUrl.pathname === "/file" ||
         requestUrl.pathname === "/action" ||
         requestUrl.pathname === "/note" ||
+        requestUrl.pathname === "/navigate" ||
         requestUrl.pathname === "/blame" ||
         requestUrl.pathname === "/sources" ||
         requestUrl.pathname === "/source" ||
@@ -325,12 +353,71 @@ export async function startVdiffServer(
         }
         return;
       }
+      if (requestUrl.pathname === "/navigate") {
+        if (req.method !== "POST") {
+          writeText(res, 405, "method not allowed");
+          return;
+        }
+        const raw = await readJson(req);
+        const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : {};
+        if (bodyObj.ack === true) {
+          const commandId = typeof bodyObj.id === "string" ? bodyObj.id : "";
+          if (!commandId) {
+            writeJson(res, 400, { ok: false, error: "navigate ack requires id" });
+            return;
+          }
+          const status = bodyObj.status === "failed" ? "failed" : "applied";
+          const error = typeof bodyObj.error === "string" ? bodyObj.error : undefined;
+          if (pendingNavigate?.id === commandId) {
+            pendingNavigate = null;
+          }
+          options?.onNavigateAck?.({
+            commandId,
+            status,
+            ...(error ? { error } : {}),
+          });
+          writeJson(res, 200, { ok: true, data: { id: commandId, status } });
+          return;
+        }
+        const id = typeof bodyObj.id === "string" ? bodyObj.id : "";
+        const targetRaw = bodyObj.target && typeof bodyObj.target === "object" && !Array.isArray(bodyObj.target)
+          ? (bodyObj.target as Record<string, unknown>)
+          : null;
+        const file = typeof targetRaw?.file === "string" ? targetRaw.file.trim() : "";
+        if (!id || !file) {
+          writeJson(res, 400, { ok: false, error: "navigate requires id and target.file" });
+          return;
+        }
+        let line: number | undefined;
+        if (typeof targetRaw?.line === "number" && Number.isInteger(targetRaw.line)) {
+          line = targetRaw.line;
+        }
+        const hunkId = typeof targetRaw?.hunkId === "string" ? targetRaw.hunkId : undefined;
+        pendingNavigate = {
+          id,
+          type: "navigate",
+          status: typeof bodyObj.status === "string" ? bodyObj.status : "pending",
+          ts: typeof bodyObj.ts === "string" ? bodyObj.ts : undefined,
+          target: {
+            file,
+            ...(line !== undefined ? { line } : {}),
+            ...(hunkId ? { hunkId } : {}),
+          },
+        };
+        // Bump so Live clients that only watch revision also notice navigate.
+        liveRevision += 1;
+        writeJson(res, 200, { ok: true, data: pendingNavigate });
+        return;
+      }
       if (requestUrl.pathname === "/live") {
         // Cheap revision probe for Live poll. Does not recompute the bundle.
         writeJson(res, 200, {
           ok: true,
           liveRevision,
           watching: Boolean(fsWatch),
+          pendingNavigate: resolvePendingNavigate(),
         });
         return;
       }

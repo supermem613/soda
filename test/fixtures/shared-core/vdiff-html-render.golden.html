@@ -2366,6 +2366,7 @@ function pollLiveRevision(){
       return res.json();
     })
     .then(function(payload){
+      handlePendingNavigate(payload&&payload.pendingNavigate);
       var nextRevision=typeof payload.liveRevision==='number'?payload.liveRevision:liveServerRevision;
       if(nextRevision!==liveServerRevision){
         refreshData(true);
@@ -2378,6 +2379,83 @@ function pollLiveRevision(){
     .catch(function(){
       // Probe failures are soft; the next tick retries without turning Live off.
     });
+}
+
+// Agent navigate is independent of the Live toggle so CLI can point the UI
+// without requiring the human to enable FS refresh.
+var lastAppliedNavId='';
+var navPollTimer=null;
+function handlePendingNavigate(cmd){
+  if(!cmd||!cmd.id||!cmd.target||!cmd.target.file)return;
+  if(String(cmd.id)===lastAppliedNavId)return;
+  lastAppliedNavId=String(cmd.id);
+  var path=String(cmd.target.file);
+  var f=null;
+  for(var i=0;i<files.length;i++){
+    if(String(files[i].path||'')===path){f=files[i];break;}
+  }
+  var ok=false;
+  if(f){
+    if(document.querySelector('[data-review-stream-navigation]')){
+      jumpToReviewStreamFile(f,findFileLink(f));
+    }else{
+      showFile(f,findFileLink(f));
+    }
+    ok=true;
+    if(cmd.target.hunkId){
+      var hunkId=String(cmd.target.hunkId).replace(/"/g,'');
+      var hunk=document.querySelector('[data-hunk-id="'+hunkId+'"]');
+      if(hunk){
+        try{hunk.scrollIntoView({block:'center'});}catch(e){}
+        activeHunkEl=hunk;
+      }
+    }else if(cmd.target.line){
+      var line=String(cmd.target.line);
+      var lineEl=document.querySelector('[data-line="'+line+'"],[data-new-line="'+line+'"],[data-ln-new="'+line+'"]');
+      if(lineEl){
+        try{lineEl.scrollIntoView({block:'center'});}catch(e){}
+      }
+    }
+    toast('Navigated to '+path);
+  }else{
+    toast('Navigate missed: '+path);
+  }
+  ackAgentNavigate(String(cmd.id),ok?'applied':'failed',ok?undefined:('file not in current bundle: '+path));
+}
+function ackAgentNavigate(id,status,error){
+  if(!liveDataUrl)return;
+  var url='';
+  try{
+    var u=new URL(liveDataUrl,location.href);
+    u.pathname='/navigate';
+    url=u.pathname+u.search;
+  }catch(e){
+    url='/navigate'+location.search;
+  }
+  var payload={ack:true,id:id,status:status};
+  if(error)payload.error=error;
+  fetch(url,{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(payload),
+    cache:'no-store'
+  }).catch(function(){});
+}
+function pollAgentNavigate(){
+  if(!liveDataUrl)return;
+  // When Live is on, pollLiveRevision already carries pendingNavigate.
+  if(liveEnabled)return;
+  var probe=liveProbeUrl();
+  if(!probe)return;
+  fetch(probe,{cache:'no-store'})
+    .then(function(res){
+      if(!res.ok)throw new Error('navigate probe failed');
+      return res.json();
+    })
+    .then(function(payload){
+      handlePendingNavigate(payload&&payload.pendingNavigate);
+    })
+    .catch(function(){});
 }
 
 function beginLiveRefresh(){
@@ -2421,6 +2499,11 @@ function sendKeepAlive(){
 if(liveDataUrl){
   sendKeepAlive();
   setInterval(sendKeepAlive,15000);
+  // Measured: 1000ms matches LIVE_POLL_MS; navigate must not hang the CLI.
+  if(!navPollTimer){
+    navPollTimer=setInterval(pollAgentNavigate,LIVE_POLL_MS);
+    pollAgentNavigate();
+  }
 }
 
 

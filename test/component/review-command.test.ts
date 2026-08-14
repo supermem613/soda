@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  REVIEW_SESSION_SCHEMA_VERSION,
   createReviewSession,
   updateReviewSessionRuntime,
   writeReviewSessionStructure,
@@ -149,6 +150,83 @@ test("sd review note creates a waiting anchored task", async () => {
     "3",
   ]);
   assert.notEqual(badLine.status, 0);
+});
+
+test("sd review navigate accepts when live runtime advertises navigate", async () => {
+  const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+  const bootstrap = await repo.runSd(["status"]);
+  assert.equal(bootstrap.status, 0, bootstrap.stderr || bootstrap.stdout);
+  const workspaceDir = repoWorkspaceDir(repo.cwd);
+
+  createReviewSession({
+    workspaceDir,
+    repoRoot: repo.cwd,
+    sessionId: "rev-nav",
+    surface: "vdiff",
+    cwd: repo.cwd,
+    now: () => new Date("2026-08-14T12:30:00.000Z"),
+  });
+  updateReviewSessionRuntime({
+    workspaceDir,
+    sessionId: "rev-nav",
+    runtime: {
+      kind: "vdiff-worker",
+      pid: process.pid,
+      url: "http://127.0.0.1:9/?token=test",
+      startedAt: "2026-08-14T12:30:00.000Z",
+      heartbeatAt: "2026-08-14T12:30:00.000Z",
+      capabilities: ["navigate"],
+    },
+  });
+  writeReviewSessionStructure(workspaceDir, "rev-nav", {
+    schemaVersion: REVIEW_SESSION_SCHEMA_VERSION,
+    sessionId: "rev-nav",
+    generatedAt: "2026-08-14T12:30:00.000Z",
+    files: [
+      {
+        id: "f1",
+        path: "src/a.ts",
+        cl: "default",
+        action: "edit",
+        additions: 1,
+        deletions: 0,
+      },
+    ],
+  });
+
+  const navigated = await repo.runSd([
+    "review",
+    "navigate",
+    "rev-nav",
+    "-f",
+    "src/a.ts",
+    "-l",
+    "12",
+  ]);
+  assert.equal(navigated.status, 0, navigated.stderr || navigated.stdout);
+  const envelope = JSON.parse(navigated.stdout) as {
+    command: string;
+    data: {
+      op: string;
+      status: string;
+      capability: boolean;
+      commandId: string | null;
+      target: { file: string; line?: number } | null;
+      notifiedWorker: boolean;
+    };
+  };
+  assert.equal(envelope.command, "review");
+  assert.equal(envelope.data.op, "navigate");
+  assert.equal(envelope.data.status, "accepted");
+  assert.equal(envelope.data.capability, true);
+  assert.ok(envelope.data.commandId);
+  assert.equal(envelope.data.target?.file, "src/a.ts");
+  assert.equal(envelope.data.target?.line, 12);
+  // Worker URL is a black hole; notify is best-effort and may be false.
+  assert.equal(typeof envelope.data.notifiedWorker, "boolean");
+
+  const missingFile = await repo.runSd(["review", "navigate", "rev-nav"]);
+  assert.notEqual(missingFile.status, 0);
 });
 
 test("sd review inbox/claim/reply/resolve drains a posted task", async () => {

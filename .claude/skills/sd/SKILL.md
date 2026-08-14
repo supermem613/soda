@@ -73,6 +73,7 @@ sd review show <sessionId>
 sd review show <sessionId> -f <path-or-id>
 sd review inbox [sessionId] [-t waiting|claimed|replied|resolved]
 sd review note [sessionId] -m <text> [-f <file>] [-l <line>] [-k <hunkId>]
+sd review navigate [sessionId] -f <file> [-l <line>] [-k <hunkId>]
 sd review claim [taskId] [-s <sessionId>] [-r <rev>]
 sd review release <taskId> -m <reason> [-s <sessionId>]
 sd review reply <taskId> -m <text> [-s <sessionId>]
@@ -89,6 +90,15 @@ Human notes become waiting tasks:
 1. CLI: `sd review note -m "..." -f path [-l n] [-k hunkId]`.
 2. Browser vdiff: Shift+A posts through authenticated `/note` when a soda session is bound.
 3. `note` never claims work; agents still `claim` then `reply`/`resolve`.
+
+Navigate the live UI (no hang):
+
+1. CLI: `sd review navigate -f path [-l n] [-k hunkId]`.
+2. Returns immediately with `accepted` when the live runtime advertises `navigate`
+   (vdiff worker), or `unavailable` when the surface cannot navigate.
+3. The worker records `runtime/command.json` and best-effort POSTs `/navigate`.
+   The browser polls `/live` for `pendingNavigate`, applies, and acks. Do not wait
+   for UI apply in the agent turn.
 
 Task drain (pull loop):
 
