@@ -9,11 +9,30 @@ import {
   type ReviewSessionSnapshot,
 } from "../review/sessionStore.js";
 import { filterReviewStructureFiles } from "../review/sessionStructure.js";
+import {
+  ReviewTaskConflictError,
+  ReviewTaskNotFoundError,
+  ReviewTaskStateError,
+  claimReviewTask,
+  listReviewTasks,
+  releaseReviewTask,
+  replyReviewTask,
+  resolveReviewTask,
+  type ReviewTaskState,
+} from "../review/taskJournal.js";
 
 export interface ReviewCommandOptions {
   file?: string;
   patch?: boolean;
+  session?: string;
+  state?: string;
+  message?: string;
+  ifMatch?: string;
+  actor?: string;
 }
+
+const READ_VERBS = new Set(["list", "show", "inbox"]);
+const WRITE_VERBS = new Set(["claim", "release", "reply", "resolve"]);
 
 /**
  * Agent control plane for live and suspended review sessions.
@@ -22,15 +41,15 @@ export interface ReviewCommandOptions {
 export function registerReview(globals: SdGlobalOpts) {
   return async (
     op: string | undefined,
-    sessionId: string | undefined,
+    target: string | undefined,
     options: ReviewCommandOptions = {},
   ) => {
     return runReadCommand("review", globals, async (ctx) => {
       const verb = (op ?? "list").trim().toLowerCase();
-      if (verb !== "list" && verb !== "show") {
+      if (!READ_VERBS.has(verb) && !WRITE_VERBS.has(verb)) {
         throw new SodaError({
           sdMessage: `soda: unknown 'sd review' subcommand '${verb}'.`,
-          hint: "Use: sd review list | sd review show [session] [-f <file>] [-p]",
+          hint: "Use: sd review list | show | inbox | claim | release | reply | resolve",
         });
       }
 
@@ -39,57 +58,252 @@ export function registerReview(globals: SdGlobalOpts) {
         return new StructuredResult("review", sessions);
       }
 
-      const targetId = sessionId?.trim() || pickDefaultSessionId(ctx.workspaceDir);
-      if (!targetId) {
-        throw new SodaError({
-          sdMessage: "soda: no review session found.",
-          hint: "Start a review with `sd vdiff` or `sd tdiff`, then run `sd review list`.",
+      if (verb === "show") {
+        const targetId = resolveSessionId(ctx.workspaceDir, options.session ?? target);
+        const session = requireSession(ctx.workspaceDir, targetId);
+        const structure = readReviewSessionStructure(ctx.workspaceDir, targetId);
+        const files = structure
+          ? filterReviewStructureFiles(structure, options.file)
+          : [];
+        return new StructuredResult("review", {
+          sessionId: session.sessionId,
+          surface: session.manifest.surface,
+          status: session.manifest.status,
+          alive: session.alive,
+          openTaskCount: session.manifest.openTaskCount,
+          rev: session.manifest.rev,
+          createdAt: session.manifest.createdAt,
+          updatedAt: session.manifest.updatedAt,
+          runtime: session.runtime
+            ? {
+              kind: session.runtime.kind,
+              pid: session.runtime.pid,
+              url: session.runtime.url ?? null,
+              heartbeatAt: session.runtime.heartbeatAt,
+            }
+            : null,
+          structure: structure
+            ? {
+              schemaVersion: structure.schemaVersion,
+              generatedAt: structure.generatedAt,
+              fileCount: structure.files.length,
+              files,
+            }
+            : null,
+          // Patch bodies are opt-in later; -p currently only signals intent.
+          patch: options.patch ? { included: false, reason: "patch projection not available yet" } : undefined,
         });
       }
 
-      const session = readReviewSession(ctx.workspaceDir, targetId);
-      if (!session) {
-        throw new SodaError({
-          sdMessage: `soda: review session not found: ${targetId}`,
-          hint: "Run `sd review list` to see live and suspended sessions.",
+      if (verb === "inbox") {
+        const targetId = resolveSessionId(ctx.workspaceDir, options.session ?? target);
+        const session = requireSession(ctx.workspaceDir, targetId);
+        const state = parseStateFilter(options.state);
+        const tasks = listReviewTasks({
+          workspaceDir: ctx.workspaceDir,
+          sessionId: targetId,
+          state,
+        }).map(toTaskEntry);
+        return new StructuredResult("review", {
+          sessionId: session.sessionId,
+          rev: session.manifest.rev,
+          openTaskCount: session.manifest.openTaskCount,
+          tasks,
         });
       }
 
-      const structure = readReviewSessionStructure(ctx.workspaceDir, targetId);
-      const files = structure
-        ? filterReviewStructureFiles(structure, options.file)
-        : [];
+      const sessionId = resolveSessionId(ctx.workspaceDir, options.session);
+      requireSession(ctx.workspaceDir, sessionId);
+      const ifMatchRev = parseIfMatch(options.ifMatch);
+      const actor = options.actor?.trim() || undefined;
+      const taskId = target?.trim() || undefined;
 
-      return new StructuredResult("review", {
-        sessionId: session.sessionId,
-        surface: session.manifest.surface,
-        status: session.manifest.status,
-        alive: session.alive,
-        openTaskCount: session.manifest.openTaskCount,
-        rev: session.manifest.rev,
-        createdAt: session.manifest.createdAt,
-        updatedAt: session.manifest.updatedAt,
-        runtime: session.runtime
-          ? {
-            kind: session.runtime.kind,
-            pid: session.runtime.pid,
-            url: session.runtime.url ?? null,
-            heartbeatAt: session.runtime.heartbeatAt,
-          }
-          : null,
-        structure: structure
-          ? {
-            schemaVersion: structure.schemaVersion,
-            generatedAt: structure.generatedAt,
-            fileCount: structure.files.length,
-            files,
-          }
-          : null,
-        // Patch bodies are opt-in later; -p currently only signals intent.
-        patch: options.patch ? { included: false, reason: "patch projection not available yet" } : undefined,
-      });
+      try {
+        if (verb === "claim") {
+          const task = claimReviewTask({
+            workspaceDir: ctx.workspaceDir,
+            sessionId,
+            taskId,
+            actor,
+            ifMatchRev,
+          });
+          const session = requireSession(ctx.workspaceDir, sessionId);
+          return new StructuredResult("review", {
+            op: "claim",
+            sessionId,
+            rev: session.manifest.rev,
+            openTaskCount: session.manifest.openTaskCount,
+            task: toTaskEntry(task),
+          });
+        }
+
+        if (!taskId) {
+          throw new SodaError({
+            sdMessage: `soda: 'sd review ${verb}' requires a task id.`,
+            hint: "Use: sd review claim [task] | release <task> -m <reason> | reply <task> -m <text> | resolve <task> [-m <text>]",
+          });
+        }
+
+        if (verb === "release") {
+          const task = releaseReviewTask({
+            workspaceDir: ctx.workspaceDir,
+            sessionId,
+            taskId,
+            actor,
+            reason: options.message,
+            message: options.message,
+            ifMatchRev,
+          });
+          const session = requireSession(ctx.workspaceDir, sessionId);
+          return new StructuredResult("review", {
+            op: "release",
+            sessionId,
+            rev: session.manifest.rev,
+            openTaskCount: session.manifest.openTaskCount,
+            task: toTaskEntry(task),
+          });
+        }
+
+        if (verb === "reply") {
+          const task = replyReviewTask({
+            workspaceDir: ctx.workspaceDir,
+            sessionId,
+            taskId,
+            actor,
+            message: options.message,
+            ifMatchRev,
+          });
+          const session = requireSession(ctx.workspaceDir, sessionId);
+          return new StructuredResult("review", {
+            op: "reply",
+            sessionId,
+            rev: session.manifest.rev,
+            openTaskCount: session.manifest.openTaskCount,
+            task: toTaskEntry(task),
+          });
+        }
+
+        const task = resolveReviewTask({
+          workspaceDir: ctx.workspaceDir,
+          sessionId,
+          taskId,
+          actor,
+          message: options.message,
+          ifMatchRev,
+        });
+        const session = requireSession(ctx.workspaceDir, sessionId);
+        return new StructuredResult("review", {
+          op: "resolve",
+          sessionId,
+          rev: session.manifest.rev,
+          openTaskCount: session.manifest.openTaskCount,
+          task: toTaskEntry(task),
+        });
+      } catch (error) {
+        throw mapTaskError(error);
+      }
     });
   };
+}
+
+function mapTaskError(error: unknown): SodaError | unknown {
+  if (error instanceof ReviewTaskConflictError) {
+    return new SodaError({
+      sdMessage: `soda: ${error.message}`,
+      hint: "Re-run `sd review show` or `sd review inbox` and pass the current rev with -r.",
+    });
+  }
+  if (error instanceof ReviewTaskNotFoundError) {
+    return new SodaError({
+      sdMessage: `soda: ${error.message}`,
+      hint: "Run `sd review inbox` to list open tasks.",
+    });
+  }
+  if (error instanceof ReviewTaskStateError) {
+    return new SodaError({
+      sdMessage: `soda: ${error.message}`,
+      hint: "Run `sd review inbox` and claim a waiting task before reply/release.",
+    });
+  }
+  if (error instanceof Error && /requires -m /.test(error.message)) {
+    return new SodaError({
+      sdMessage: `soda: ${error.message}`,
+      hint: "Pass -m with the required text.",
+    });
+  }
+  if (error instanceof Error && error.message.startsWith("review session not found:")) {
+    return new SodaError({
+      sdMessage: `soda: ${error.message}`,
+      hint: "Run `sd review list` to see live and suspended sessions.",
+    });
+  }
+  return error;
+}
+
+function parseIfMatch(value: string | undefined): number | undefined {
+  if (value === undefined || value.trim() === "") {
+    return undefined;
+  }
+  const rev = Number(value);
+  if (!Number.isInteger(rev) || rev < 0) {
+    throw new SodaError({
+      sdMessage: `soda: invalid -r rev '${value}'.`,
+      hint: "Pass a non-negative integer session rev from `sd review show` or `sd review inbox`.",
+    });
+  }
+  return rev;
+}
+
+function parseStateFilter(value: string | undefined): ReviewTaskState | ReviewTaskState[] | undefined {
+  if (!value || !value.trim()) {
+    return undefined;
+  }
+  const parts = value.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean);
+  const allowed = new Set<ReviewTaskState>(["waiting", "claimed", "replied", "resolved"]);
+  const states: ReviewTaskState[] = [];
+  for (const part of parts) {
+    if (!allowed.has(part as ReviewTaskState)) {
+      throw new SodaError({
+        sdMessage: `soda: invalid inbox state '${part}'.`,
+        hint: "Use waiting, claimed, replied, resolved (comma-separated).",
+      });
+    }
+    states.push(part as ReviewTaskState);
+  }
+  return states.length === 1 ? states[0] : states;
+}
+
+function resolveSessionId(workspaceDir: string, explicit: string | undefined): string {
+  const trimmed = explicit?.trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  const picked = pickDefaultSessionId(workspaceDir);
+  if (!picked) {
+    const sessions = listReviewSessions({ workspaceDir });
+    if (sessions.length === 0) {
+      throw new SodaError({
+        sdMessage: "soda: no review session found.",
+        hint: "Start a review with `sd vdiff` or `sd tdiff`, then run `sd review list`.",
+      });
+    }
+    throw new SodaError({
+      sdMessage: "soda: multiple review sessions exist; pass a session id.",
+      hint: `Candidates: ${sessions.map((session) => session.sessionId).join(", ")}. Use -s <id> for task verbs.`,
+    });
+  }
+  return picked;
+}
+
+function requireSession(workspaceDir: string, sessionId: string): ReviewSessionSnapshot {
+  const session = readReviewSession(workspaceDir, sessionId);
+  if (!session) {
+    throw new SodaError({
+      sdMessage: `soda: review session not found: ${sessionId}`,
+      hint: "Run `sd review list` to see live and suspended sessions.",
+    });
+  }
+  return session;
 }
 
 function pickDefaultSessionId(workspaceDir: string): string | undefined {
@@ -116,5 +330,33 @@ function toListEntry(session: ReviewSessionSnapshot) {
     runtimeKind: session.runtime?.kind ?? null,
     pid: session.runtime?.pid ?? null,
     url: session.runtime?.url ?? null,
+  };
+}
+
+function toTaskEntry(task: {
+  taskId: string;
+  state: ReviewTaskState;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+  anchor?: { file?: string; line?: number; hunkId?: string };
+  actor?: string;
+  claimedBy?: string;
+  claimedAt?: string;
+  lastMessage?: string;
+  lastReason?: string;
+}) {
+  return {
+    taskId: task.taskId,
+    state: task.state,
+    body: task.body,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+    anchor: task.anchor ?? null,
+    actor: task.actor ?? null,
+    claimedBy: task.claimedBy ?? null,
+    claimedAt: task.claimedAt ?? null,
+    lastMessage: task.lastMessage ?? null,
+    lastReason: task.lastReason ?? null,
   };
 }

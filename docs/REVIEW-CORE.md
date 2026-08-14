@@ -30,6 +30,9 @@ The renderer-neutral seam has these modules:
   shared by `sd vdiff`, `sd tdiff`, and the agent-facing `sd review` control
   plane. Launchers bind through `src/review/sessionLifecycle.ts`. Doctor reclaim
   is the `review-sessions` check (`sd doctor` / `sd doctor fix`).
+- `src/review/taskJournal.ts` owns the append-only task inbox
+  (waiting/claimed/replied/resolved) used by `sd review inbox|claim|release|
+  reply|resolve`. Claims do not auto-expire until a measured lease policy lands.
 
 `src/vdiff/providerOperations.ts` is the single repository-bound adapter that
 constructs the provider operations bag. It is not part of the renderer-neutral

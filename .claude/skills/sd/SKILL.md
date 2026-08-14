@@ -71,6 +71,11 @@ plane instead:
 sd review list
 sd review show <sessionId>
 sd review show <sessionId> -f <path-or-id>
+sd review inbox [sessionId] [-t waiting|claimed|replied|resolved]
+sd review claim [taskId] [-s <sessionId>] [-r <rev>]
+sd review release <taskId> -m <reason> [-s <sessionId>]
+sd review reply <taskId> -m <text> [-s <sessionId>]
+sd review resolve <taskId> [-m <text>] [-s <sessionId>]
 ```
 
 Sessions live under `.sd/review/sessions/<id>/` (manifest, journal, structure,
@@ -78,14 +83,23 @@ runtime). Structure is the default projection; full patch bodies are not loaded
 by default (`-p` is reserved and currently reports not available). Output is the
 normal soda JSON envelope with `command: "review"`.
 
+Task drain (pull loop):
+
+1. At review-turn start and checkpoints, run `sd review inbox` (or `claim`).
+2. `claim` takes the oldest waiting task when task id is omitted.
+3. Act, then `reply` and/or `resolve`. Use `release -m` to return a claimed task.
+4. Claims do not auto-expire (lease duration is unmeasured). Ownership ends only
+   on release or resolve. Diff changes never auto-resolve a task.
+5. Do not hang waiting for annotations. Exit the turn when the inbox is empty.
+6. Public flags are single-letter only (`-s` session, `-t` state, `-r` rev, `-m` message, `-a` actor).
+
 Lifecycle:
 
 1. A live `vdiff`/`tdiff` runtime registers the session when a soda workspace exists.
 2. Clean exit disposes the session (delete when no open tasks; suspend when open tasks remain).
 3. Crashes leave residue for doctor: `sd doctor` reports `review-sessions`; `sd doctor fix` reclaims dead or malformed sessions and never kills a live pid or deletes an open-task journal.
 
-Later claim/inbox verbs will build on the same session artifact. Do not invent a
-second session store under loose `.sd-vdiff-*` diagnostic files.
+Do not invent a second session store under loose `.sd-vdiff-*` diagnostic files.
 
 ## Diagnostic bundle workflow
 

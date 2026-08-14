@@ -92,3 +92,74 @@ test("sd review list/show returns structure-first JSON envelope command review",
   };
   assert.equal(filteredEnvelope.data.structure.files.length, 1);
 });
+
+test("sd review inbox/claim/reply/resolve drains a posted task", async () => {
+  const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+  const bootstrap = await repo.runSd(["status"]);
+  assert.equal(bootstrap.status, 0, bootstrap.stderr || bootstrap.stdout);
+  const workspaceDir = repoWorkspaceDir(repo.cwd);
+
+  createReviewSession({
+    workspaceDir,
+    repoRoot: repo.cwd,
+    sessionId: "rev-tasks",
+    surface: "vdiff",
+    cwd: repo.cwd,
+    now: () => new Date("2026-08-14T11:00:00.000Z"),
+  });
+  const { postReviewTask } = await import("../../src/review/taskJournal.js");
+  postReviewTask({
+    workspaceDir,
+    sessionId: "rev-tasks",
+    body: "please tighten the null guard",
+    taskId: "t-null",
+    actor: "human",
+    now: () => new Date("2026-08-14T11:01:00.000Z"),
+  });
+
+  const inbox = await repo.runSd(["review", "inbox", "rev-tasks"]);
+  assert.equal(inbox.status, 0, inbox.stderr || inbox.stdout);
+  const inboxEnvelope = JSON.parse(inbox.stdout) as {
+    command: string;
+    data: { tasks: Array<{ taskId: string; state: string }>; openTaskCount: number };
+  };
+  assert.equal(inboxEnvelope.command, "review");
+  assert.equal(inboxEnvelope.data.openTaskCount, 1);
+  assert.equal(inboxEnvelope.data.tasks[0]?.taskId, "t-null");
+  assert.equal(inboxEnvelope.data.tasks[0]?.state, "waiting");
+
+  const claimed = await repo.runSd(["review", "claim", "-s", "rev-tasks"]);
+  assert.equal(claimed.status, 0, claimed.stderr || claimed.stdout);
+  const claimEnvelope = JSON.parse(claimed.stdout) as {
+    data: { op: string; task: { taskId: string; state: string } };
+  };
+  assert.equal(claimEnvelope.data.op, "claim");
+  assert.equal(claimEnvelope.data.task.state, "claimed");
+
+  const replied = await repo.runSd([
+    "review",
+    "reply",
+    "t-null",
+    "-s",
+    "rev-tasks",
+    "-m",
+    "guard added",
+  ]);
+  assert.equal(replied.status, 0, replied.stderr || replied.stdout);
+
+  const resolved = await repo.runSd([
+    "review",
+    "resolve",
+    "t-null",
+    "-s",
+    "rev-tasks",
+    "-m",
+    "lgtm",
+  ]);
+  assert.equal(resolved.status, 0, resolved.stderr || resolved.stdout);
+  const resolveEnvelope = JSON.parse(resolved.stdout) as {
+    data: { openTaskCount: number; task: { state: string } };
+  };
+  assert.equal(resolveEnvelope.data.openTaskCount, 0);
+  assert.equal(resolveEnvelope.data.task.state, "resolved");
+});

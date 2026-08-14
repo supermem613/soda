@@ -254,8 +254,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .command("vdiff [target]")
     .description("Open, serve, or write the standalone visual diff surface.");
   program
-    .command("review [op] [session]")
-    .description("Inspect agent-facing review sessions without launching UI.");
+    .command("review [op] [target]")
+    .description("Agent review control plane without launching UI.");
   program
     .command("tdiff [target]")
     .description("Review a diff synchronously in the terminal");
