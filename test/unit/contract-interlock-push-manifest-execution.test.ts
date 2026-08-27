@@ -16,7 +16,7 @@ type ManifestContract = {
   steps: ManifestStep[];
 };
 
-type ManifestShape = {
+type ManifestRecord = {
   contracts: ManifestContract[];
 };
 
@@ -30,7 +30,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isManifestShape(value: unknown): value is ManifestShape {
+function isManifestRecord(value: unknown): value is ManifestRecord {
   if (!isRecord(value) || !Array.isArray(value.contracts)) {
     return false;
   }
@@ -71,7 +71,7 @@ describe("push manifest execution wiring", () => {
       ),
     );
     assert.ok(
-      isManifestShape(manifestValue),
+      isManifestRecord(manifestValue),
       "m07-interlock-b.manifest.json must contain typed contract definitions",
     );
     const contract = manifestValue.contracts.find(

@@ -134,7 +134,7 @@ async function dispatchRevert(
     // File reverts always paid a failed `rev-parse <path>^{commit}` even when the
     // arg was already an opened path. Probe commits only when the token is
     // commit-shaped or names a pending CL, so path operands stay zero-spawn.
-    const probeCommit = pendingCl !== undefined || looksCommitShaped(target);
+    const probeCommit = pendingCl !== undefined || looksLikeCommitId(target);
     const resolvedCommit = probeCommit ? resolveCommit(target, ctx.repoRoot) : null;
     if ((resolvedCommit || pendingCl) && opened) {
       throw new SodaError({
@@ -153,7 +153,7 @@ async function dispatchRevert(
 }
 
 /** True when `token` is worth a commit peel (sha, HEAD, refs/, revwalk sugar). */
-function looksCommitShaped(token: string): boolean {
+function looksLikeCommitId(token: string): boolean {
   if (
     token === "HEAD" ||
     token === "FETCH_HEAD" ||

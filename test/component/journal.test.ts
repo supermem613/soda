@@ -51,7 +51,7 @@ function parseEnvelope(stdout: string): Envelope {
   return JSON.parse(stdout) as Envelope;
 }
 
-function assertOperationShape(record: JournalOperation): void {
+function assertOperationRecord(record: JournalOperation): void {
   assert.match(record.eventId, /^[0-9a-f-]{36}$/i);
   assert.match(record.recordedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(typeof record.command, "string");
@@ -73,7 +73,7 @@ describe("journal read verbs", () => {
       assert.ok(showEnvelope.data.operations.length > 0);
       assert.equal(showEnvelope.data.count, showEnvelope.data.operations.length);
       for (const record of showEnvelope.data.operations) {
-        assertOperationShape(record);
+        assertOperationRecord(record);
       }
       assert.ok(showEnvelope.data.operations.some((record) => record.command === "change"));
       const begin = showEnvelope.data.operations.find((record) => record.command === "change");

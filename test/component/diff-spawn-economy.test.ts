@@ -30,14 +30,14 @@ const isBlobRead = (args: string[]): boolean =>
 // correct output at the old cost and so is invisible to a content assertion.
 const isPatchRead = (args: string[]): boolean => args[0] === "diff" && args.includes("--no-index");
 
-interface DiffShape {
+interface DiffCall {
   staged: number;
   blobReads: number;
   patchReads: number;
   fileRecords: number;
 }
 
-async function diffCallShape(fileCount: number): Promise<DiffShape> {
+async function diffCallRecord(fileCount: number): Promise<DiffCall> {
   const seed: Array<[string, string, string]> = [];
   for (let i = 0; i < fileCount; i += 1) {
     seed.push([`f${i}.txt`, `base ${i}\n`, "c1"]);
@@ -65,8 +65,8 @@ async function diffCallShape(fileCount: number): Promise<DiffShape> {
 
 describe("sd diff spawn economy", () => {
   it("costs the same git invocations for a wide changelist as for a narrow one", async () => {
-    const narrow = await diffCallShape(1);
-    const wide = await diffCallShape(8);
+    const narrow = await diffCallRecord(1);
+    const wide = await diffCallRecord(8);
 
     // Both diffs really did cover every opened file, so the counts below are
     // being compared over genuinely different amounts of work.
@@ -91,12 +91,12 @@ describe("sd diff spawn economy", () => {
   });
 
   it("reads every patch of a wide changelist from a single invocation", async () => {
-    const wide = await diffCallShape(8);
+    const wide = await diffCallRecord(8);
     assert.equal(wide.patchReads, 1, "one diff --no-index serves every target");
   });
 
   it("runs the staged-index probe once for a diff over many opened files", async () => {
-    const wide = await diffCallShape(8);
+    const wide = await diffCallRecord(8);
     assert.equal(wide.staged, 1, "one staged-index probe serves every target");
   });
 });

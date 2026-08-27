@@ -116,7 +116,7 @@ export function inspectWorkspaceFsParity(
   const platform = deps.platform ?? process.platform;
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const excludePresent = isSdExcludePresent(repoRoot);
-  const shape = describeWorkspace(workspaceDir);
+  const workspaceInfo = describeWorkspace(workspaceDir);
   const issues: string[] = [];
 
   if (!excludePresent) {
@@ -128,9 +128,9 @@ export function inspectWorkspaceFsParity(
   const hiddenRequired =
     platform === "win32"
     && isRealHostFs()
-    && shape.workspaceExists
-    && shape.workspaceIsDirectory
-    && !shape.workspaceIsSymlink;
+    && workspaceInfo.workspaceExists
+    && workspaceInfo.workspaceIsDirectory
+    && !workspaceInfo.workspaceIsSymlink;
 
   let hiddenPresent = !hiddenRequired;
   if (hiddenRequired) {
@@ -145,7 +145,7 @@ export function inspectWorkspaceFsParity(
         issues.push(".sd is missing the Windows Hidden attribute");
       }
     }
-  } else if (platform === "win32" && isRealHostFs() && shape.workspaceIsSymlink) {
+  } else if (platform === "win32" && isRealHostFs() && workspaceInfo.workspaceIsSymlink) {
     issues.push(".sd is a symlink/reparse target; Hidden is not applied");
   }
 
@@ -154,9 +154,9 @@ export function inspectWorkspaceFsParity(
     excludePresent,
     hiddenRequired,
     hiddenPresent,
-    workspaceExists: shape.workspaceExists,
-    workspaceIsDirectory: shape.workspaceIsDirectory,
-    workspaceIsSymlink: shape.workspaceIsSymlink,
+    workspaceExists: workspaceInfo.workspaceExists,
+    workspaceIsDirectory: workspaceInfo.workspaceIsDirectory,
+    workspaceIsSymlink: workspaceInfo.workspaceIsSymlink,
     issues,
     ok: issues.length === 0,
   };
@@ -175,14 +175,14 @@ export function ensureWorkspaceFsParity(
 
   const platform = deps.platform ?? process.platform;
   const workspaceDir = repoWorkspaceDir(repoRoot);
-  const shape = describeWorkspace(workspaceDir);
+  const workspaceInfo = describeWorkspace(workspaceDir);
 
   if (
     platform === "win32"
     && isRealHostFs()
-    && shape.workspaceExists
-    && shape.workspaceIsDirectory
-    && !shape.workspaceIsSymlink
+    && workspaceInfo.workspaceExists
+    && workspaceInfo.workspaceIsDirectory
+    && !workspaceInfo.workspaceIsSymlink
   ) {
     const readAttrib = deps.readAttrib ?? defaultReadAttrib;
     const setHidden = deps.setHidden ?? defaultSetHidden;

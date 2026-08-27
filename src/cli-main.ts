@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError, type StructuredErrorEnvelopeDetails } from "./formatters/index.js";
-import { formatTopLevelHelp, renderCommandHelp, type HelpOutputShape } from "./cli/help-format.js";
+import { formatTopLevelHelp, renderCommandHelp, type HelpOutputForm } from "./cli/help-format.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
 import { applyExitOverride, createRouteOption, type CommandAction } from "./cli/route-runner.js";
 import { moduleDir, readSodaVersion } from "./platform/installRoot.js";
@@ -10,7 +10,7 @@ const VERSION = readSodaVersion(moduleDir(import.meta.url));
 
 type CommanderAction = Parameters<Command["action"]>[0];
 
-function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputShape {
+function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputForm {
   const host = globals.host as { isTTY?: boolean; columns?: number } | undefined;
   return {
     columns: host?.columns ?? process.stderr.columns,

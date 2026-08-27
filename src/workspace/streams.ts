@@ -59,7 +59,7 @@ function emptyStreams(wtName?: string, ensureDefaultStream = true): StreamsState
   };
 }
 
-function hasLegacyStreamsShape(state: LegacyStreamsState): boolean {
+function hasLegacyStreamsLayout(state: LegacyStreamsState): boolean {
   return (
     Object.prototype.hasOwnProperty.call(state, "bindings") ||
     Object.prototype.hasOwnProperty.call(state, "defaultBinding") ||
@@ -84,7 +84,7 @@ function detectLegacyStreamsSchema(state: LegacyStreamsState | null): number | n
   if (typeof state.version === "number") {
     return state.version === STREAMS_SCHEMA_VERSION ? null : state.version;
   }
-  return hasLegacyStreamsShape(state) ? 2 : null;
+  return hasLegacyStreamsLayout(state) ? 2 : null;
 }
 
 export function inspectStreamsFile(workspaceDir: string): StreamsFileInspection {
