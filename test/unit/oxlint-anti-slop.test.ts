@@ -69,4 +69,11 @@ describe("oxlint anti-slop", () => {
     assert.equal(inventory.total, total);
     assert.deepEqual(inventory.byRule, counts);
   });
+
+  it("has zero no-object-parameters findings on lint paths", () => {
+    const lint = runOxlint(["-c", "oxlint.config.ts", "-f", "json", "src/", "test/", "scripts/"]);
+    assert.equal(lint.status, 0, `lint:oxlint must stay green:\n${lint.stderr}`);
+    const counts = antiSlopCounts(lint.stdout);
+    assert.equal(counts["anti-slop(no-object-parameters)"] ?? 0, 0);
+  });
 });

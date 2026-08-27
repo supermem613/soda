@@ -57,7 +57,7 @@ function blockSnapshotRoot(repo: TestRepo): void {
   fs.writeFileSync(snapshots, "occupied\n", "utf8");
 }
 
-function sortedKeys(envelope: object): string[] {
+function sortedKeys(envelope: SuccessEnvelope): string[] {
   return Object.keys(envelope).sort();
 }
 

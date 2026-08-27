@@ -9,7 +9,7 @@ import {
 } from "../contracts/dsl/manifest.js";
 
 // Local stubs only — unit tests must not import the contract harness module.
-type GitCardRunContext = object;
+interface GitCardRunContext {}
 type GitManifestHandlersFactory = (
   ctx: GitCardRunContext,
   commands: unknown[],
