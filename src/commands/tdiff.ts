@@ -166,7 +166,7 @@ export async function presentTdiffRecords(
   return undefined;
 }
 
-function handleStandaloneError(err: unknown, host: typeof productionHost): never {
+function handleStandaloneError<TUnparsed>(err: TUnparsed, host: typeof productionHost): never {
   if (err instanceof SodaError) {
     host.out(formatErrorJson("tdiff", err));
     host.exit(err.exitCode);

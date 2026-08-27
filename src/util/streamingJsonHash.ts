@@ -133,7 +133,7 @@ function* emitJsonString(text: string): Generator<string> {
   yield '"';
 }
 
-function resolveJsonValue(value: unknown): JsonEmitValue {
+function resolveJsonValue<TUnparsed>(value: TUnparsed): JsonEmitValue {
   if (typeof value === "object" && value !== null) {
     const toJson = (value as { toJSON?: unknown }).toJSON;
     if (typeof toJson === "function") {
@@ -144,7 +144,7 @@ function resolveJsonValue(value: unknown): JsonEmitValue {
   return value;
 }
 
-function canEmitJsonValue(value: unknown, context: "top" | "array" | "object"): boolean {
+function canEmitJsonValue<TUnparsed>(value: TUnparsed, context: "top" | "array" | "object"): boolean {
   if (value instanceof LazyJsonArray) {
     return true;
   }
@@ -174,7 +174,7 @@ function canEmitJsonValue(value: unknown, context: "top" | "array" | "object"): 
  * order. Pieces are unbounded in size individually; `chunkJsonFragments` bounds
  * them for a sink.
  */
-function* emitJsonValue(value: unknown, context: "top" | "array" | "object"): Generator<string> {
+function* emitJsonValue<TUnparsed>(value: TUnparsed, context: "top" | "array" | "object"): Generator<string> {
   // Checked before resolveJsonValue, because the toJSON fallback would
   // materialize the very array this type exists to avoid materializing.
   if (value instanceof LazyJsonArray) {
@@ -310,7 +310,7 @@ function* chunkJsonFragments(source: Iterable<string>): Generator<string> {
  * document, which is what keeps a status envelope for a million-entry worktree
  * off the heap.
  */
-export function jsonFragments(value: unknown): Iterable<string> {
+export function jsonFragments<TUnparsed>(value: TUnparsed): Iterable<string> {
   return chunkJsonFragments(emitJsonValue(value, "top"));
 }
 
@@ -318,7 +318,7 @@ export function jsonFragments(value: unknown): Iterable<string> {
  * sha256 of `JSON.stringify(value)` computed without materializing that string.
  * Byte-identical to hashing the stringified value directly.
  */
-export function streamingHashJson(value: unknown): string {
+export function streamingHashJson<TUnparsed>(value: TUnparsed): string {
   const hash = createHash("sha256");
   for (const fragment of jsonFragments(value)) {
     hash.update(fragment);

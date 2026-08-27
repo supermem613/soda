@@ -46,7 +46,7 @@ export function readStdin(stream: NodeJS.ReadableStream = process.stdin): Promis
   });
 }
 
-function isDiffEnvelope(value: unknown): value is { ok: true; command: "diff"; data: VdiffRecord[] } {
+function isDiffEnvelope<TUnparsed>(value: TUnparsed): value is { ok: true; command: "diff"; data: VdiffRecord[] } {
   if (typeof value !== "object" || value === null) {
     return false;
   }

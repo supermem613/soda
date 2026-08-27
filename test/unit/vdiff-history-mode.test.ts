@@ -26,7 +26,7 @@ describe("sd vdiff ... alias resolution", () => {
   it("rejects -m without the ... alias so the flag never silently no-ops", () => {
     assert.throws(
       () => assertHistoryDepthAliasOnly(false, { m: "50" }),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError, "expected a SodaError for the -m guard");
         assert.match(String((err as SodaError).message), /sd vdiff \.\.\./);
         return true;
@@ -43,7 +43,7 @@ describe("sd vdiff ... alias resolution", () => {
   it("rejects -o combined with the ... alias with a clear live-serve error", () => {
     assert.throws(
       () => resolveVdiffEllipsisAlias("...", { html: "out.html" }),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError, "expected a SodaError for the -o guard");
         assert.match(String((err as SodaError).message), /-o/);
         return true;

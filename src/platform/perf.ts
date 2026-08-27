@@ -20,9 +20,9 @@ export interface PerfEvent {
 }
 
 export interface PerfRecorder {
-  startSpan(name: string, payload?: unknown): void;
-  endSpan(name: string, payload?: unknown): void;
-  recordEvent(name: string, payload?: unknown): void;
+  startSpan<TUnparsed>(name: string, payload?: TUnparsed): void;
+  endSpan<TUnparsed>(name: string, payload?: TUnparsed): void;
+  recordEvent<TUnparsed>(name: string, payload?: TUnparsed): void;
   toJSON(): { schemaVersion: 1; phases: PerfPhase[]; events: PerfEvent[] };
   writeReport(path?: string): string | undefined;
 }
@@ -71,7 +71,7 @@ class PerfRecorderImpl implements PerfRecorder {
     this.reportPath = reportPath;
   }
 
-  startSpan(name: string, payload?: unknown): void {
+  startSpan<TUnparsed>(name: string, payload?: TUnparsed): void {
     const phase: PerfPhase = {
       name,
       startMs: Date.now(),
@@ -83,7 +83,7 @@ class PerfRecorderImpl implements PerfRecorder {
     this.activeSpans.push({ name, phase });
   }
 
-  endSpan(name: string, payload?: unknown): void {
+  endSpan<TUnparsed>(name: string, payload?: TUnparsed): void {
     for (let i = this.activeSpans.length - 1; i >= 0; i -= 1) {
       const active = this.activeSpans[i];
       if (active.name !== name) {
@@ -106,7 +106,7 @@ class PerfRecorderImpl implements PerfRecorder {
     });
   }
 
-  recordEvent(name: string, payload?: unknown): void {
+  recordEvent<TUnparsed>(name: string, payload?: TUnparsed): void {
     const existing = this.events.find((event) => event.name === name);
     if (existing) {
       existing.payload = mergePayload(existing.payload, payload);
@@ -135,7 +135,7 @@ class PerfRecorderImpl implements PerfRecorder {
   }
 }
 
-function normalizePayload(payload: unknown): PerfPayload {
+function normalizePayload<TUnparsed>(payload: TUnparsed): PerfPayload {
   if (isPlainObject(payload)) {
     return { ...payload };
   }
@@ -145,7 +145,7 @@ function normalizePayload(payload: unknown): PerfPayload {
   return payload;
 }
 
-function clonePayload(payload: unknown): PerfPayload {
+function clonePayload<TUnparsed>(payload: TUnparsed): PerfPayload {
   if (isPlainObject(payload)) {
     return { ...payload };
   }
@@ -155,7 +155,7 @@ function clonePayload(payload: unknown): PerfPayload {
   return payload;
 }
 
-function mergePayload(existing: unknown, incoming: unknown): PerfPayload {
+function mergePayload<TUnparsed, TUnparsed1>(existing: TUnparsed, incoming: TUnparsed1): PerfPayload {
   if (incoming === undefined) {
     return existing;
   }
@@ -172,6 +172,6 @@ function mergePayload(existing: unknown, incoming: unknown): PerfPayload {
   return normalizePayload(incoming);
 }
 
-function isPlainObject(value: unknown): value is PerfPayloadValue {
+function isPlainObject<TUnparsed>(value: TUnparsed): value is PerfPayloadValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

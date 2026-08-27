@@ -86,7 +86,7 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
   };
 
   const origOut = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
+  process.stdout.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
     const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.trim().startsWith("{") || text.trim().startsWith("[")) {
       stdoutChunks.push(text);
@@ -99,7 +99,7 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
   }) as typeof process.stdout.write;
 
   const origErr = process.stderr.write.bind(process.stderr);
-  process.stderr.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
+  process.stderr.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
     const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
     stderrChunks.push(text);
     const done = typeof enc === "function" ? enc : cb;

@@ -105,7 +105,7 @@ async function inProcessRun(
   const stderrColumnsDescriptor = Object.getOwnPropertyDescriptor(process.stderr, "columns");
   const callerStderrIsTty = process.stderr.isTTY === true;
   const preservesStderrTty = args[0] === "help" && args.length > 1;
-  process.stderr.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
+  process.stderr.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
     stderrChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
     const done = typeof enc === "function" ? enc : cb;
     if (typeof done === "function") {

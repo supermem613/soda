@@ -49,6 +49,6 @@ export function snapshotNames(fixture: UndoSemanticNoopFixture): string[] {
   return snapshotDirectoryNames(fixture);
 }
 
-function writeStreams(file: string, value: unknown): void {
+function writeStreams<TUnparsed>(file: string, value: TUnparsed): void {
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }

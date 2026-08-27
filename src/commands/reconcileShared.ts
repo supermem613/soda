@@ -154,7 +154,7 @@ export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHo
   return `${JSON.stringify(payload)}\n`;
 }
 
-function attachHookData(data: unknown, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge") {
+function attachHookData<TUnparsed>(data: TUnparsed, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge") {
   if (!shouldIncludeLifecycleHookEnvelope(cwd, hookName)) {
     return data !== null && typeof data === "object" ? data : {};
   }
@@ -3022,7 +3022,7 @@ function upToDate(label: string, branch: string, upstreamLabel: string, stream?:
   return rs;
 }
 
-function mapReconcileError(err: unknown, label: string): Error {
+function mapReconcileError<TUnparsed>(err: TUnparsed, label: string): Error {
   if (!(err instanceof ReconcileError)) {
     return err instanceof Error ? err : new Error(String(err));
   }

@@ -244,7 +244,7 @@ function readJson(filePath: string) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 

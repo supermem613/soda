@@ -71,11 +71,11 @@ function parseJsonFile(filePath: string): { ok: true; value: unknown } | { ok: f
   }
 }
 
-function numericVersion(raw: unknown): number | null {
+function numericVersion<TUnparsed>(raw: TUnparsed): number | null {
   return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 

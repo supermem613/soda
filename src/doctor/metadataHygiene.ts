@@ -25,7 +25,7 @@ function utf8Bytes(text: string): number {
   return Buffer.byteLength(text, "utf8");
 }
 
-function classifyInvalid(entryName: string, metadata: unknown): MetadataHygieneFinding[] {
+function classifyInvalid<TUnparsed>(entryName: string, metadata: TUnparsed): MetadataHygieneFinding[] {
   const findings: MetadataHygieneFinding[] = [];
   if (metadata === undefined) {
     return findings;

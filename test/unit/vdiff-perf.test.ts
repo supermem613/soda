@@ -88,6 +88,6 @@ async function runDelayedCommandWithSpan(
   }
 }
 
-function isPayloadRecord(value: unknown): value is Record<string, unknown> {
+function isPayloadRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

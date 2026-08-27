@@ -35,10 +35,10 @@ export interface VdiffProviderOperations {
   expandVdiffRecords: typeof import("../vdiff/expandDiff.js").expandVdiffRecords;
   readPending: typeof import("../workspace/pending.js").readPending;
   repoRelative: typeof import("../runtime.js").repoRelative;
-  startPerfMilestone: (
+  startPerfMilestone: <TUnparsed>(
     perf: PerfRecorder | undefined,
     name: string,
-    payload?: unknown,
+    payload?: TUnparsed,
   ) => (() => void) | undefined;
   applyVdiffSourceMeta: (
     records: VdiffRecord[],

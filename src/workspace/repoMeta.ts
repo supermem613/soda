@@ -13,7 +13,7 @@ function readJsonSafe<T>(p: string, fallback: T): T {
   }
 }
 
-function writeJsonAtomic(p: string, value: unknown): void {
+function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", "utf8");
   fs.renameSync(tmp, p);

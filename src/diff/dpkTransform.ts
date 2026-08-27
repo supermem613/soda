@@ -187,7 +187,7 @@ function isCanonicalRecord(record: PackRecord): boolean {
   return record.action === "edit" || record.action === "add" || record.action === "delete";
 }
 
-function extractBundleRecords(bundle: unknown): unknown[] {
+function extractBundleRecords<TUnparsed>(bundle: TUnparsed): unknown[] {
   if (Array.isArray(bundle)) {
     return bundle;
   }
@@ -206,7 +206,7 @@ function extractBundleRecords(bundle: unknown): unknown[] {
   return [];
 }
 
-function toFieldMap(record: unknown): Record<string, unknown> {
+function toFieldMap<TUnparsed>(record: TUnparsed): Record<string, unknown> {
   if (!record || typeof record !== "object") {
     return {};
   }
@@ -225,18 +225,18 @@ function toFieldMap(record: unknown): Record<string, unknown> {
   return record as Record<string, unknown>;
 }
 
-function normalizeAction(action: unknown): PackRecord["action"] | null {
+function normalizeAction<TUnparsed>(action: TUnparsed): PackRecord["action"] | null {
   if (action === "add" || action === "edit" || action === "delete") {
     return action;
   }
   return null;
 }
 
-function normalizeType(type: unknown): PackRecord["type"] {
+function normalizeType<TUnparsed>(type: TUnparsed): PackRecord["type"] {
   return type === "binary" ? "binary" : "text";
 }
 
-function normalizeOcd(ocd: unknown, action: PackRecord["action"], type: PackRecord["type"]): string {
+function normalizeOcd<TUnparsed>(ocd: TUnparsed, action: PackRecord["action"], type: PackRecord["type"]): string {
   if (typeof ocd === "string" && ocd.length >= 2) {
     return ocd;
   }
@@ -252,7 +252,7 @@ function normalizeOcd(ocd: unknown, action: PackRecord["action"], type: PackReco
   }
 }
 
-function normalizeDepotSpec(spec: unknown): string {
+function normalizeDepotSpec<TUnparsed>(spec: TUnparsed): string {
   if (typeof spec === "string" && spec.length > 0) {
     if (spec.startsWith("//depot/")) {
       return spec;
@@ -262,14 +262,14 @@ function normalizeDepotSpec(spec: unknown): string {
   return "";
 }
 
-function normalizeBaseRev(baseRev: unknown, action: PackRecord["action"]): number {
+function normalizeBaseRev<TUnparsed>(baseRev: TUnparsed, action: PackRecord["action"]): number {
   if (typeof baseRev === "number") {
     return baseRev;
   }
   return action === "add" ? 0 : 1;
 }
 
-function describeBundle(bundle: unknown): string | undefined {
+function describeBundle<TUnparsed>(bundle: TUnparsed): string | undefined {
   if (bundle && typeof bundle === "object") {
     const container = bundle as Record<string, unknown>;
     const description = container.description;
@@ -328,7 +328,7 @@ function readFacetData(fields: Record<string, unknown>, facet: "orig" | "changed
   return null;
 }
 
-function decodeFacetValue(value: unknown): Buffer | null {
+function decodeFacetValue<TUnparsed>(value: TUnparsed): Buffer | null {
   if (value === undefined || value === null) {
     return null;
   }

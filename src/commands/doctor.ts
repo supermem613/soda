@@ -1841,7 +1841,7 @@ function createStreamEntry(name: string) {
   };
 }
 
-function writeStreamsFile(filePath: string, state: unknown): void {
+function writeStreamsFile<TUnparsed>(filePath: string, state: TUnparsed): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, "utf8");

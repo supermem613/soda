@@ -64,7 +64,7 @@ interface DiffRow {
   hunk?: string;
 }
 
-export function sanitizeTerminalText(value: unknown): string {
+export function sanitizeTerminalText<TUnparsed>(value: TUnparsed): string {
   return [...String(value ?? "")]
     .filter((character) => {
       const code = character.codePointAt(0) ?? 0;
@@ -310,7 +310,7 @@ function selectedFileRows(
   return { rows: rows.slice(0, height), scrollOffset, maxScroll };
 }
 
-function splitDiffRows(diff: unknown, width: number, focus: PaneFocus): FrameSegment[][] {
+function splitDiffRows<TUnparsed>(diff: TUnparsed, width: number, focus: PaneFocus): FrameSegment[][] {
   const gap = 1;
   const half = Math.max(8, Math.floor((width - gap) / 2));
   const rows: FrameSegment[][] = [[
@@ -350,7 +350,7 @@ function splitDiffRows(diff: unknown, width: number, focus: PaneFocus): FrameSeg
   return rows;
 }
 
-function unifiedDiffRows(diff: unknown, width: number, focus: PaneFocus): FrameSegment[][] {
+function unifiedDiffRows<TUnparsed>(diff: TUnparsed, width: number, focus: PaneFocus): FrameSegment[][] {
   const target = { kind: "pane" as const, pane: "modified" as const };
   const rows: FrameSegment[][] = [[{
     text: fit(" CHANGES", width),
@@ -411,7 +411,7 @@ function overviewRows(
   });
 }
 
-function parseUnifiedDiff(diff: unknown): DiffRow[] {
+function parseUnifiedDiff<TUnparsed>(diff: TUnparsed): DiffRow[] {
   const lines = String(diff ?? "").split(/\r?\n/);
   const rows: DiffRow[] = [];
   let oldNumber = 0;
@@ -488,7 +488,7 @@ function formatSide(number: number | undefined, text: string | undefined, width:
   return fit(`${numberText} ${sanitizeTerminalText(text ?? "")}`, width);
 }
 
-function actionBadge(action: unknown): string {
+function actionBadge<TUnparsed>(action: TUnparsed): string {
   const value = String(action ?? "edit").toLowerCase();
   if (value === "add") {
     return "A";

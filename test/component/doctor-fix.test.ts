@@ -66,7 +66,7 @@ function pendingStatePath(repo: TestRepo): string {
   return pendingPath(workspaceDir, worktreeName(repoRoot));
 }
 
-function writeStreamsState(repo: TestRepo, content: unknown): void {
+function writeStreamsState<TUnparsed>(repo: TestRepo, content: TUnparsed): void {
   const workspaceDir = path.join(repo.cwd, ".sd");
   fs.mkdirSync(workspaceDir, { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, "streams.json"), `${JSON.stringify(content, null, 2)}\n`, "utf8");

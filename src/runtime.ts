@@ -617,7 +617,7 @@ function readRecoveryMeta(repoRoot: string, workspaceDir: string, worktree: stri
   }
 }
 
-function handleError(name: string, err: unknown, capture: JournalCapture | null, io: PlatformHost): void {
+function handleError<TUnparsed>(name: string, err: TUnparsed, capture: JournalCapture | null, io: PlatformHost): void {
   if (err instanceof SodaError) {
     io.out(formatErrorJson(name, err));
     writeJournalEnd(capture, {
@@ -640,7 +640,7 @@ function handleError(name: string, err: unknown, capture: JournalCapture | null,
   io.exit(2);
 }
 
-function journalErrorMeta(err: unknown): JournalEndRecord["error"] | undefined {
+function journalErrorMeta<TUnparsed>(err: TUnparsed): JournalEndRecord["error"] | undefined {
   if (!(err instanceof Error)) {
     return undefined;
   }

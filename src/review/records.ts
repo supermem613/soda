@@ -117,7 +117,7 @@ const VDIF_RECORD_KINDS: ReadonlySet<NormalizedVdiffRecord["kind"]> = new Set([
   "mergeChunk",
 ]);
 
-export function classifyVdiffRecord(record: unknown): NormalizedVdiffRecord["kind"] | undefined {
+export function classifyVdiffRecord<TUnparsed>(record: TUnparsed): NormalizedVdiffRecord["kind"] | undefined {
   if (typeof record !== "object" || record === null) {
     return undefined;
   }

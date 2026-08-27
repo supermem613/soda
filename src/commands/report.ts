@@ -47,7 +47,7 @@ function decodeArchiveEntryText(data?: Buffer): string {
   return data.toString("utf8");
 }
 
-function readArchiveManifest(archive: unknown) {
+function readArchiveManifest<TUnparsed>(archive: TUnparsed) {
   if (!(archive instanceof Map)) {
     throw new SodaError({ sdMessage: "report inspect requires manifest.json" });
   }
@@ -130,7 +130,7 @@ function defaultReportArchivePath(worktree: string, exportedAt: string): string 
 }
 
 export function registerReport(globals: SdGlobalOpts) {
-  return async function (op?: unknown, zip?: unknown) {
+  return async function <TUnparsed, TUnparsed1>(op?: TUnparsed, zip?: TUnparsed1) {
     const opValue = typeof op === "string" && op.trim().length > 0 ? op : undefined;
     const operation = opValue ?? "summary";
     const invocationArgv = [

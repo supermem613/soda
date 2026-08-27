@@ -6,7 +6,7 @@ declare module "*.mjs" {
     writeStdout?: (chunk: string | Uint8Array) => boolean;
     writeStderr?: (chunk: string | Uint8Array) => boolean;
     discoverFiles?: (patterns: readonly string[]) => readonly string[];
-    runFileInProcess?: (file: string, opts: unknown, env: NodeJS.ProcessEnv) => Promise<RunnerFileResult>;
+    runFileInProcess?: <TUnparsed>(file: string, opts: TUnparsed, env: NodeJS.ProcessEnv) => Promise<RunnerFileResult>;
   }
 
   export interface RunnerResult {

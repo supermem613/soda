@@ -89,7 +89,7 @@ export interface ActionDecoration {
   strikeThrough: boolean;
 }
 
-export function isSchemaSummary(value: unknown): value is SchemaSummary {
+export function isSchemaSummary<TUnparsed>(value: TUnparsed): value is SchemaSummary {
   if (!isRecord(value)) {
     return false;
   }
@@ -107,7 +107,7 @@ export function parseSdEnvelope(raw: string): SdSuccessEnvelope | SdErrorEnvelop
   throw new Error("sd returned a malformed JSON envelope.");
 }
 
-export function isFileDiffRecord(value: unknown): value is FileDiffRecord {
+export function isFileDiffRecord<TUnparsed>(value: TUnparsed): value is FileDiffRecord {
   if (!isRecord(value)) {
     return false;
   }
@@ -123,7 +123,7 @@ export function isFileDiffRecord(value: unknown): value is FileDiffRecord {
     (value.cl === undefined || typeof value.cl === "string");
 }
 
-export function isStatusOpenedFile(value: unknown): value is StatusOpenedFile {
+export function isStatusOpenedFile<TUnparsed>(value: TUnparsed): value is StatusOpenedFile {
   if (!isRecord(value)) {
     return false;
   }
@@ -134,7 +134,7 @@ export function isStatusOpenedFile(value: unknown): value is StatusOpenedFile {
     (value.auto === undefined || typeof value.auto === "boolean");
 }
 
-export function isStatusSnapshot(value: unknown): value is StatusSnapshot {
+export function isStatusSnapshot<TUnparsed>(value: TUnparsed): value is StatusSnapshot {
   if (!isRecord(value)) {
     return false;
   }
@@ -157,7 +157,7 @@ export function fileDiffFromStatus(file: StatusOpenedFile): FileDiffRecord {
   };
 }
 
-export function isChunkDiffRecord(value: unknown): value is ChunkDiffRecord {
+export function isChunkDiffRecord<TUnparsed>(value: TUnparsed): value is ChunkDiffRecord {
   if (!isRecord(value)) {
     return false;
   }
@@ -171,7 +171,7 @@ export function isChunkDiffRecord(value: unknown): value is ChunkDiffRecord {
     typeof value.cl === "string";
 }
 
-export function isMaterializedFileRecord(value: unknown): value is MaterializedFileRecord {
+export function isMaterializedFileRecord<TUnparsed>(value: TUnparsed): value is MaterializedFileRecord {
   if (!isRecord(value)) {
     return false;
   }
@@ -280,7 +280,7 @@ export function chunkSpec(filePath: string, chunk: ChunkDiffRecord): string {
   return `${filePath}:${chunk.worktreeStart}-${end}`;
 }
 
-function isSdSuccessEnvelope(value: unknown): value is SdSuccessEnvelope {
+function isSdSuccessEnvelope<TUnparsed>(value: TUnparsed): value is SdSuccessEnvelope {
   if (!isRecord(value)) {
     return false;
   }
@@ -291,7 +291,7 @@ function isSdSuccessEnvelope(value: unknown): value is SdSuccessEnvelope {
     Object.prototype.hasOwnProperty.call(value, "data");
 }
 
-function isSdErrorEnvelope(value: unknown): value is SdErrorEnvelope {
+function isSdErrorEnvelope<TUnparsed>(value: TUnparsed): value is SdErrorEnvelope {
   if (!isRecord(value)) {
     return false;
   }
@@ -310,6 +310,6 @@ function formatBinaryValue(value: number | string | null | undefined, suffix = "
   return suffix ? `${value} ${suffix}` : String(value);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }

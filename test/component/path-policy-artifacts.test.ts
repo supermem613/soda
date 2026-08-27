@@ -41,7 +41,7 @@ async function runStandaloneCli(cwd: string, home: string, args: string[]): Prom
   const origOut = process.stdout.write.bind(process.stdout);
   const origExit = process.exit.bind(process);
 
-  process.stdout.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
+  process.stdout.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
     stdoutChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
     const done = typeof enc === "function" ? enc : cb;
     if (typeof done === "function") {

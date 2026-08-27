@@ -272,7 +272,7 @@ export function unsetConfigValue(config: SodaConfigFile, key: ConfigKey): SodaCo
   return pruneConfig(next);
 }
 
-export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFile {
+export function parseConfigFile<TUnparsed>(raw: TUnparsed, sourcePath: string): SodaConfigFile {
   if (!isRecord(raw)) {
     throw new Error(`config file ${sourcePath} must contain a JSON object.`);
   }
@@ -427,7 +427,7 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
   return pruneConfig(out);
 }
 
-function parseString(value: unknown, sourcePath: string, key: string): string {
+function parseString<TUnparsed>(value: TUnparsed, sourcePath: string, key: string): string {
   if (typeof value !== "string") {
     throw new Error(`config file ${sourcePath} field "${key}" must be a string.`);
   }
@@ -437,7 +437,7 @@ function parseString(value: unknown, sourcePath: string, key: string): string {
   return value;
 }
 
-function parseBooleanString(value: unknown, sourcePath: string, key: string): string {
+function parseBooleanString<TUnparsed>(value: TUnparsed, sourcePath: string, key: string): string {
   const parsed = parseString(value, sourcePath, key);
   if (parsed !== "true" && parsed !== "false") {
     throw new Error(`config file ${sourcePath} field "${key}" must be true or false.`);
@@ -445,7 +445,7 @@ function parseBooleanString(value: unknown, sourcePath: string, key: string): st
   return parsed;
 }
 
-function parseRepoDefaultConfigEntry(value: unknown, sourcePath: string, index: number): RepoDefaultConfigEntry {
+function parseRepoDefaultConfigEntry<TUnparsed>(value: TUnparsed, sourcePath: string, index: number): RepoDefaultConfigEntry {
   const prefix = `repoDefaults[${index}]`;
   if (!isRecord(value)) {
     throw new Error(`config file ${sourcePath} field "${prefix}" must be an object.`);
@@ -530,6 +530,6 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   return next;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

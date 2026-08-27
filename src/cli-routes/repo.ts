@@ -92,7 +92,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .allowExcessArguments(true)
     .action(lazyAction(async () => {
       const { registerSync } = await import("../commands/sync.js");
-      return ((cmdOpts: unknown, command: { args: string[] }) =>
+      return (<TUnparsed>(cmdOpts: TUnparsed, command: { args: string[] }) =>
         registerSync(globals)(command.args, cmdOpts as { f?: boolean; n?: boolean; r?: string; noHooks?: boolean })) as CommandAction;
     }));
 

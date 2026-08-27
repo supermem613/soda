@@ -1,9 +1,8 @@
 {
-  "total": 2529,
+  "total": 2297,
   "byRule": {
     "anti-slop(require-safety-comment-for-type-assertion)": 1417,
-    "anti-slop(no-unsafe-dictionary-type)": 251,
     "anti-slop(no-runtime-typeof)": 629,
-    "anti-slop(no-unknown-parameters)": 232
+    "anti-slop(no-unsafe-dictionary-type)": 251
   }
 }

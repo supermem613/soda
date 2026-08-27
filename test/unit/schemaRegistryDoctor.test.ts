@@ -31,7 +31,7 @@ function createHost(home: string) {
   };
 }
 
-function isDoctorFixError(err: unknown): boolean {
+function isDoctorFixError<TUnparsed>(err: TUnparsed): boolean {
   return err instanceof Error
     && /legacy schema state|legacy schema version/i.test(err.message)
     && "hint" in err

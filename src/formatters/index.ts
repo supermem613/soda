@@ -38,7 +38,7 @@ function elapsedMs(): number {
  * snapshot diff. `timingMs` is non-deterministic and is scrubbed by the golden
  * normalizer.
  */
-function buildSuccessEnvelopePayload(command: string, data: unknown, meta?: SuccessEnvelopeMeta) {
+function buildSuccessEnvelopePayload<TUnparsed>(command: string, data: TUnparsed, meta?: SuccessEnvelopeMeta) {
   const payload = {
     ok: true,
     command,
@@ -52,7 +52,7 @@ function buildSuccessEnvelopePayload(command: string, data: unknown, meta?: Succ
   return payload;
 }
 
-export function successEnvelope(command: string, data: unknown, meta?: SuccessEnvelopeMeta): string {
+export function successEnvelope<TUnparsed>(command: string, data: TUnparsed, meta?: SuccessEnvelopeMeta): string {
   return JSON.stringify(buildSuccessEnvelopePayload(command, data, meta)) + "\n";
 }
 
@@ -67,7 +67,7 @@ export function successEnvelope(command: string, data: unknown, meta?: SuccessEn
  * nothing. Rendering only reads already-built data, so the throw would have to
  * come from a `toJSON` hook.
  */
-export function* successEnvelopeFragments(command: string, data: unknown, meta?: SuccessEnvelopeMeta): Generator<string> {
+export function* successEnvelopeFragments<TUnparsed>(command: string, data: TUnparsed, meta?: SuccessEnvelopeMeta): Generator<string> {
   yield* jsonFragments(buildSuccessEnvelopePayload(command, data, meta));
   yield "\n";
 }

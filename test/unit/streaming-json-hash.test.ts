@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { streamingHashJson } from "../../src/util/streamingJsonHash.js";
 
-function referenceHashJson(value: unknown): string {
+function referenceHashJson<TUnparsed>(value: TUnparsed): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 

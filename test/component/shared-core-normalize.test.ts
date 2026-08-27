@@ -19,7 +19,7 @@ interface CapturedContent {
   size: number;
 }
 
-function capturedContent(value: unknown): CapturedContent {
+function capturedContent<TUnparsed>(value: TUnparsed): CapturedContent {
   if (!value || typeof value !== "object") {
     throw new Error("captured content must be an object");
   }
@@ -72,7 +72,7 @@ const capture = JSON.parse(readFileSync(captureUrl, "utf8")) as AssertionContrac
   return { records, renderRecords: capture.data, store };
 }
 
-function contentValue(value: unknown): object | string | number | boolean | bigint | symbol | null | undefined {
+function contentValue<TUnparsed>(value: TUnparsed): object | string | number | boolean | bigint | symbol | null | undefined {
   if (!value || typeof value !== "object" || !("content" in value)) {
     return undefined;
   }

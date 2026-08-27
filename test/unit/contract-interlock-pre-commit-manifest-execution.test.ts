@@ -26,11 +26,11 @@ type SpawnCountBaseline = {
   };
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isManifestRecord(value: unknown): value is ManifestRecord {
+function isManifestRecord<TUnparsed>(value: TUnparsed): value is ManifestRecord {
   if (!isRecord(value) || !Array.isArray(value.contracts)) {
     return false;
   }
@@ -48,7 +48,7 @@ function isManifestRecord(value: unknown): value is ManifestRecord {
   });
 }
 
-function isSpawnCountBaseline(value: unknown): value is SpawnCountBaseline {
+function isSpawnCountBaseline<TUnparsed>(value: TUnparsed): value is SpawnCountBaseline {
   if (!isRecord(value) || !isRecord(value.spawnCounts)) {
     return false;
   }

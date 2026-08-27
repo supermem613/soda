@@ -35,7 +35,7 @@ function findRecord(records: DoctorStreamRecord[], name: string): DoctorStreamRe
   return records.find((record) => record.name === name);
 }
 
-function writeStreamsState(repo: TestRepo, content: unknown): void {
+function writeStreamsState<TUnparsed>(repo: TestRepo, content: TUnparsed): void {
   const workspaceDir = path.join(repo.cwd, ".sd");
   fs.mkdirSync(workspaceDir, { recursive: true });
   const filePath = path.join(workspaceDir, "streams.json");

@@ -102,7 +102,7 @@ const opts = extractCommandOpts(args) as AssertionContract;
  * returns undefined and this is a straight pass-through with no measurable cost,
  * so the instrumentation is safe to keep on the hot path permanently.
  */
-function statusPerfSpan<T>(name: string, fn: () => T, payload?: unknown): T {
+function statusPerfSpan<T, TUnparsed>(name: string, fn: () => T, payload?: TUnparsed): T {
   const perf = getActivePerf();
   if (!perf) {
     return fn();
@@ -116,7 +116,7 @@ function statusPerfSpan<T>(name: string, fn: () => T, payload?: unknown): T {
 }
 
 /** Async twin of statusPerfSpan: the span closes when the promise settles, not when it is created. */
-async function statusPerfSpanAsync<T>(name: string, fn: () => Promise<T>, payload?: unknown): Promise<T> {
+async function statusPerfSpanAsync<T, TUnparsed>(name: string, fn: () => Promise<T>, payload?: TUnparsed): Promise<T> {
   const perf = getActivePerf();
   if (!perf) {
     return fn();
@@ -1018,6 +1018,6 @@ function liveConflictOwners(files: StatusFile[], conflictPath: string): string[]
     .map((file) => file.cl);
 }
 
-function hashJson(value: unknown): string {
+function hashJson<TUnparsed>(value: TUnparsed): string {
   return crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }

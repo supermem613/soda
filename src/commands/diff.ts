@@ -926,7 +926,7 @@ function startPerfMilestone(perf: PerfRecorder | undefined, name: string): (() =
   return () => perf.endSpan(name);
 }
 
-function asResultValue(value: unknown): string | number | boolean | null {
+function asResultValue<TUnparsed>(value: TUnparsed): string | number | boolean | null {
   return value as never;
 }
 

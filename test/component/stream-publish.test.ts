@@ -49,7 +49,7 @@ function writeStreamBinding(r: TestRepo, stream: string, remote: string, remoteB
   fs.writeFileSync(p, JSON.stringify(data));
 }
 
-function findNestedValue(root: unknown, key: string): object | string | number | boolean | bigint | symbol | null | undefined {
+function findNestedValue<TUnparsed>(root: TUnparsed, key: string): object | string | number | boolean | bigint | symbol | null | undefined {
   if (Array.isArray(root)) {
     for (const child of root) {
       const found = findNestedValue(child, key);

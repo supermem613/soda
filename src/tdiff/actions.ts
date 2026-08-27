@@ -54,7 +54,7 @@ export function buildTdiffAction(
   }
 }
 
-function requiredString(value: unknown, name: string): string {
+function requiredString<TUnparsed>(value: TUnparsed, name: string): string {
   if (typeof value !== "string" || value.trim() === "") {
     throw new Error(`${name} is required`);
   }

@@ -30,7 +30,7 @@ function utf8Bytes(text: string): number {
  * Validate an opaque metadata bag. Missing/null/empty normalizes to undefined
  * (do not persist an empty object). Any violation refuses the whole write.
  */
-export function validateSidequestMetadata(input: unknown): ValidateSidequestMetadataResult {
+export function validateSidequestMetadata<TUnparsed>(input: TUnparsed): ValidateSidequestMetadataResult {
   if (input === undefined || input === null) {
     return { ok: true, metadata: undefined };
   }

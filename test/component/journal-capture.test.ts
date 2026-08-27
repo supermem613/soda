@@ -188,7 +188,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
               throw new SodaError({ sdMessage: "boom --token secret-value", exitCode: 7 });
             }),
           ),
-          (err: unknown) => err instanceof ExitIntercept && err.code === 7,
+          <TUnparsed>(err: TUnparsed) => err instanceof ExitIntercept && err.code === 7,
         );
       });
 
@@ -255,7 +255,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       await withProcessHarness(dir, ["node", "sd", "outside"], async (writes) => {
         await assert.rejects(
           withExitIntercept(() => runCommand("outside", writes.globals, async () => new ResultSet("outside"))),
-          (err: unknown) => err instanceof ExitIntercept && err.code === 1,
+          <TUnparsed>(err: TUnparsed) => err instanceof ExitIntercept && err.code === 1,
         );
 
         assert.equal(writes.stderr, "");

@@ -5,12 +5,12 @@ import path from "node:path";
 import { fs } from "../../src/platform/hostFs.js";
 import * as doctorAudit from "../../src/doctor/audit.js";
 
-function writeJson(filePath: string, value: unknown): void {
+function writeJson<TUnparsed>(filePath: string, value: TUnparsed): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function ledgerName(entry: unknown): string | null {
+function ledgerName<TUnparsed>(entry: TUnparsed): string | null {
   if (typeof entry === "string") {
     return entry;
   }
@@ -29,7 +29,7 @@ function ledgerName(entry: unknown): string | null {
   return null;
 }
 
-function warningText(entry: unknown): string {
+function warningText<TUnparsed>(entry: TUnparsed): string {
   if (!entry || typeof entry !== "object") {
     return "";
   }

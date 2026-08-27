@@ -13,7 +13,7 @@ export interface ReviewSnapshot {
   error?: string;
 }
 
-export type ReviewActionHandler = (action: unknown) => Promise<VdiffRecord[]>;
+export type ReviewActionHandler = <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>;
 export type ReviewSubscriber = (snapshot: ReviewSnapshot) => void;
 
 export class ReviewController {
@@ -113,7 +113,7 @@ export class ReviewController {
     }
   }
 
-  async dispatch(action: unknown): Promise<void> {
+  async dispatch<TUnparsed>(action: TUnparsed): Promise<void> {
     if (!this.actionHandler) {
       throw new Error("review mutations are unavailable");
     }
@@ -209,7 +209,7 @@ export class ReviewController {
           this.error = undefined;
           this.emit();
         }
-      }, (err: unknown) => {
+      }, <TUnparsed>(err: TUnparsed) => {
         if (generation === this.generation && request === this.detailRequest) {
           this.error = err instanceof Error ? err.message : String(err);
           this.emit();

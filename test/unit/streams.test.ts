@@ -14,7 +14,7 @@ function makeWorkspaceFixture(): MakeWorkspaceFixtureResultContract {
   return { workspaceDir, streamsPath: path.join(workspaceDir, "streams.json"), root };
 }
 
-function writeStreamsState(workspaceDir: string, state: unknown): void {
+function writeStreamsState<TUnparsed>(workspaceDir: string, state: TUnparsed): void {
   fs.writeFileSync(path.join(workspaceDir, "streams.json"), `${JSON.stringify(state, null, 2)}\n`, "utf8");
 }
 
@@ -22,7 +22,7 @@ function cleanup(root: string): void {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
-function isDoctorRepairError(err: unknown): boolean {
+function isDoctorRepairError<TUnparsed>(err: TUnparsed): boolean {
   type AssertionContract = { hint?: unknown };
 return err instanceof Error
     && /legacy schema version/.test(err.message)

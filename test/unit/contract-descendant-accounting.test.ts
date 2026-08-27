@@ -15,7 +15,7 @@ function repositoryRoot(): string {
   return runningFromCompiledMirror() ? path.resolve(process.cwd(), "..", "..") : process.cwd();
 }
 
-function endsWithContract(file: unknown, suffixWithoutExt: string): boolean {
+function endsWithContract<TUnparsed>(file: TUnparsed, suffixWithoutExt: string): boolean {
   const normalized = String(file).replace(/\\/g, "/");
   return normalized.endsWith(`${suffixWithoutExt}.ts`) || normalized.endsWith(`${suffixWithoutExt}.js`);
 }

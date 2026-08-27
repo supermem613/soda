@@ -76,7 +76,7 @@ function fsError(code: string, syscall: string, p: string): FsError {
   return err;
 }
 
-function toBuffer(data: unknown, encoding?: BufferEncoding): Buffer {
+function toBuffer<TUnparsed>(data: TUnparsed, encoding?: BufferEncoding): Buffer {
   if (Buffer.isBuffer(data)) {
     return Buffer.from(data);
   }
@@ -86,7 +86,7 @@ function toBuffer(data: unknown, encoding?: BufferEncoding): Buffer {
   return Buffer.from(String(data), encoding ?? "utf8");
 }
 
-function readEncoding(opts: unknown): BufferEncoding | undefined {
+function readEncoding<TUnparsed>(opts: TUnparsed): BufferEncoding | undefined {
   if (typeof opts === "string") {
     return opts as BufferEncoding;
   }
@@ -169,7 +169,7 @@ class MemFsCore {
     }
   }
 
-  readFileSync(p: nodeFs.PathOrFileDescriptor, opts?: unknown): Buffer | string {
+  readFileSync<TUnparsed>(p: nodeFs.PathOrFileDescriptor, opts?: TUnparsed): Buffer | string {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
       return nodeFs.readFileSync(p as nodeFs.PathOrFileDescriptor, opts as never);
@@ -183,7 +183,7 @@ class MemFsCore {
     return enc ? content.toString(enc) : Buffer.from(content);
   }
 
-  writeFileSync(p: nodeFs.PathOrFileDescriptor, data: unknown, opts?: unknown): void {
+  writeFileSync<TUnparsed, TUnparsed1>(p: nodeFs.PathOrFileDescriptor, data: TUnparsed, opts?: TUnparsed1): void {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
       nodeFs.writeFileSync(p as nodeFs.PathOrFileDescriptor, data as never, opts as never);
@@ -209,7 +209,7 @@ const mode = opts && typeof opts === "object" && "mode" in opts
     });
   }
 
-  appendFileSync(p: nodeFs.PathOrFileDescriptor, data: unknown, opts?: unknown): void {
+  appendFileSync<TUnparsed, TUnparsed1>(p: nodeFs.PathOrFileDescriptor, data: TUnparsed, opts?: TUnparsed1): void {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
       nodeFs.appendFileSync(p as nodeFs.PathOrFileDescriptor, data as never, opts as never);
@@ -352,7 +352,7 @@ const mode = opts && typeof opts === "object" && "mode" in opts
     return out;
   }
 
-  readdirSync(p: nodeFs.PathLike, opts?: unknown): string[] | nodeFs.Dirent[] {
+  readdirSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): string[] | nodeFs.Dirent[] {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
       return nodeFs.readdirSync(p, opts as never) as string[] | nodeFs.Dirent[];
@@ -420,7 +420,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
     } as nodeFs.Stats;
   }
 
-  statSync(p: nodeFs.PathLike, opts?: unknown): nodeFs.Stats {
+  statSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): nodeFs.Stats {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
       return nodeFs.statSync(p, opts as never) as nodeFs.Stats;
@@ -429,7 +429,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
     return this.makeStats(node);
   }
 
-  lstatSync(p: nodeFs.PathLike, opts?: unknown): nodeFs.Stats {
+  lstatSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): nodeFs.Stats {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
       return nodeFs.lstatSync(p, opts as never) as nodeFs.Stats;
@@ -470,7 +470,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
     node.mtimeMs = mtime instanceof Date ? mtime.getTime() : Number(mtime) * 1000;
   }
 
-  realpathSync(p: nodeFs.PathLike, opts?: unknown): string {
+  realpathSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): string {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
       return nodeFs.realpathSync(p, opts as never) as string;
@@ -481,7 +481,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
     return path.resolve(String(p));
   }
 
-  mkdtempSync(prefix: nodeFs.PathLike, opts?: unknown): string {
+  mkdtempSync<TUnparsed>(prefix: nodeFs.PathLike, opts?: TUnparsed): string {
     const base = String(prefix);
     const parentKey = toKey(path.dirname(base + "x"));
     // A mkdtemp under a real dir (e.g. os.tmpdir()) becomes a new memory root so
@@ -520,7 +520,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
     });
   }
 
-  readlinkSync(p: nodeFs.PathLike, opts?: unknown): string {
+  readlinkSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): string {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
       return nodeFs.readlinkSync(p, opts as never) as string;
@@ -646,7 +646,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
   // Async callback surface. Third-party libraries such as proper-lockfile take a
   // custom `fs` and call the graceful-fs async forms; these delegate to the sync
   // implementations above so lock files under a memory root stay in memory.
-  mkdir(p: nodeFs.PathLike, a?: unknown, b?: unknown): void {
+  mkdir<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
     const cb = (typeof a === "function" ? a : b) as (err: Error | null) => void;
     const opts = typeof a === "function" ? undefined : (a as nodeFs.MakeDirectoryOptions);
     try {
@@ -666,7 +666,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
     }
   }
 
-  realpath(p: nodeFs.PathLike, a?: unknown, b?: unknown): void {
+  realpath<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
     const cb = (typeof a === "function" ? a : b) as (err: Error | null, resolved?: string) => void;
     try {
       cb(null, this.realpathSync(p));
@@ -675,7 +675,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
     }
   }
 
-  stat(p: nodeFs.PathLike, a?: unknown, b?: unknown): void {
+  stat<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
     const cb = (typeof a === "function" ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
     try {
       cb(null, this.statSync(p));
@@ -684,7 +684,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
     }
   }
 
-  lstat(p: nodeFs.PathLike, a?: unknown, b?: unknown): void {
+  lstat<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
     const cb = (typeof a === "function" ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
     try {
       cb(null, this.lstatSync(p));
@@ -693,7 +693,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
     }
   }
 
-  utimes(p: nodeFs.PathLike, _atime: unknown, mtime: unknown, cb: (err: Error | null) => void): void {
+  utimes<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, _atime: TUnparsed, mtime: TUnparsed1, cb: (err: Error | null) => void): void {
     try {
       const key = toKey(String(p));
       if (this.isMemory(key)) {

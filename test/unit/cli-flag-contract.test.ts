@@ -24,7 +24,7 @@ describe("cli flag contract v5 (preprocess)", () => {
   it("rejects public --perf (no double-dash public names)", () => {
     assert.throws(
       () => preprocessArgv(["--perf", "status"]),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError);
         assert.equal(err.code, "EFLAG");
         assert.match(err.sdMessage, /--perf/);
@@ -36,7 +36,7 @@ describe("cli flag contract v5 (preprocess)", () => {
   it("rejects public --name tokens", () => {
     assert.throws(
       () => preprocessArgv(["status", "--summary"]),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError);
         assert.equal(err.code, "EFLAG");
         assert.match(err.sdMessage, /--summary/);
@@ -48,7 +48,7 @@ describe("cli flag contract v5 (preprocess)", () => {
   it("rejects public --name tokens with EFLAG", () => {
     assert.throws(
       () => preprocessArgv(["--text", "status"]),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError);
         assert.equal(err.code, "EFLAG");
         assert.match(err.sdMessage, /--text/);
@@ -60,7 +60,7 @@ describe("cli flag contract v5 (preprocess)", () => {
   it("rejects multi-character single-dash flags (single-letter only)", () => {
     assert.throws(
       () => preprocessArgv(["status", "-summary"]),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError);
         assert.equal(err.code, "EFLAG");
         assert.match(err.sdMessage, /-summary/);
@@ -72,7 +72,7 @@ describe("cli flag contract v5 (preprocess)", () => {
   it("rejects multi-character single-dash flags with EFLAG", () => {
     assert.throws(
       () => preprocessArgv(["-ztag", "opened"]),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError);
         assert.equal(err.code, "EFLAG");
         assert.match(err.sdMessage, /-ztag/);

@@ -19,7 +19,7 @@ interface RewordCommandOpts {
 }
 
 type NormalizeRewordArgsResultContract = { commitish?: string; cmdOpts: RewordCommandOpts };
-function normalizeRewordArgs(arg1: unknown, arg2: unknown): NormalizeRewordArgsResultContract {
+function normalizeRewordArgs<TUnparsed, TUnparsed1>(arg1: TUnparsed, arg2: TUnparsed1): NormalizeRewordArgsResultContract {
   if (typeof arg1 === "string") {
     return { commitish: arg1, cmdOpts: isRewordCommandOpts(arg2) ? arg2 : {} };
   }
@@ -32,7 +32,7 @@ function normalizeRewordArgs(arg1: unknown, arg2: unknown): NormalizeRewordArgsR
   return { cmdOpts: {} };
 }
 
-function isRewordCommandOpts(value: unknown): value is RewordCommandOpts {
+function isRewordCommandOpts<TUnparsed>(value: TUnparsed): value is RewordCommandOpts {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value) && (
     Object.prototype.hasOwnProperty.call(value, "change") ||
     Object.prototype.hasOwnProperty.call(value, "c") ||
@@ -42,7 +42,7 @@ function isRewordCommandOpts(value: unknown): value is RewordCommandOpts {
 }
 
 export function registerReword(globals: SdGlobalOpts) {
-  return async (arg1: unknown, arg2: unknown) => {
+  return async <TUnparsed, TUnparsed1>(arg1: TUnparsed, arg2: TUnparsed1) => {
     const { commitish, cmdOpts } = normalizeRewordArgs(arg1, arg2);
     return runMutatingCommand("reword", globals, "rewriting", async (ctx) => {
       const description = cmdOpts.description ?? cmdOpts.d;

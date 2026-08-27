@@ -1012,7 +1012,7 @@ function snapshotStateInfo(ctx: SnapshotContext): string {
   });
 }
 
-function normalizeStateValue(value: unknown): object | string | number | boolean | bigint | symbol | null | undefined {
+function normalizeStateValue<TUnparsed>(value: TUnparsed): object | string | number | boolean | bigint | symbol | null | undefined {
   if (Array.isArray(value)) {
     return value.map((entry) => normalizeStateValue(entry));
   }
@@ -1029,7 +1029,7 @@ function normalizeStateValue(value: unknown): object | string | number | boolean
   return out;
 }
 
-function stableStringify(value: unknown): string {
+function stableStringify<TUnparsed>(value: TUnparsed): string {
   if (Array.isArray(value)) {
     return `[${value.map((entry) => stableStringify(entry)).join(",")}]`;
   }

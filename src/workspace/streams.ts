@@ -96,26 +96,26 @@ export function inspectStreamsFile(workspaceDir: string): StreamsFileInspection 
   return { filePath, parsed, legacySchemaVersion: detectLegacyStreamsSchema(parsed) };
 }
 
-function writeJsonAtomic(p: string, value: unknown): void {
+function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
   ensureDir(path.dirname(p));
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", "utf8");
   fs.renameSync(tmp, p);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function asRecord(value: unknown) {
+function asRecord<TUnparsed>(value: TUnparsed) {
   return isRecord(value) ? value : null;
 }
 
-function asString(value: unknown): string | null {
+function asString<TUnparsed>(value: TUnparsed): string | null {
   return typeof value === "string" ? value : null;
 }
 
-function normalizeTargetSource(value: unknown): StreamPrMetadata["targetSource"] {
+function normalizeTargetSource<TUnparsed>(value: TUnparsed): StreamPrMetadata["targetSource"] {
   if (value === "explicit" || value === "repo-default" || value === "provider") {
     return value;
   }
@@ -141,7 +141,7 @@ function normalizeBranchRef(ref: string | null | undefined): string | null {
   return trimmed;
 }
 
-function bindingStreamName(value: unknown): string | null {
+function bindingStreamName<TUnparsed>(value: TUnparsed): string | null {
   if (typeof value === "string") {
     return value;
   }
@@ -152,7 +152,7 @@ function bindingStreamName(value: unknown): string | null {
   return asString(record.stream) ?? asString(record.streamName) ?? asString(record.name);
 }
 
-function normalizeStringRecord(value: unknown) {
+function normalizeStringRecord<TUnparsed>(value: TUnparsed) {
   const result = {};
   const record = asRecord(value);
   if (!record) {
@@ -167,7 +167,7 @@ function normalizeStringRecord(value: unknown) {
   return result;
 }
 
-function normalizePrMetadata(value: unknown): StreamPrMetadata | undefined {
+function normalizePrMetadata<TUnparsed>(value: TUnparsed): StreamPrMetadata | undefined {
   const record = asRecord(value);
   if (!record) {
     return undefined;
@@ -192,7 +192,7 @@ function normalizePrMetadata(value: unknown): StreamPrMetadata | undefined {
   return Object.values(pr).some((field) => field !== undefined) ? pr : undefined;
 }
 
-function normalizeStream(name: string, value: unknown): Stream {
+function normalizeStream<TUnparsed>(name: string, value: TUnparsed): Stream {
   const record = asRecord(value) ?? {};
   const pr = normalizePrMetadata(record.pr);
   const stream: Stream = {

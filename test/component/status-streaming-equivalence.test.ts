@@ -94,12 +94,12 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
   });
 });
 
-function normalizeStatusPayload(payload: unknown, worktreeRoot: string, home: string): { data: Record<string, unknown> } {
+function normalizeStatusPayload<TUnparsed>(payload: TUnparsed, worktreeRoot: string, home: string): { data: Record<string, unknown> } {
   const baseName = path.basename(worktreeRoot);
   return normalizeValue(payload, worktreeRoot, home, baseName) as { data: Record<string, unknown> };
 }
 
-function normalizeValue(value: unknown, worktreeRoot: string, home: string, baseName: string): object | string | number | boolean | bigint | symbol | null | undefined {
+function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home: string, baseName: string): object | string | number | boolean | bigint | symbol | null | undefined {
   if (Array.isArray(value)) {
     return value.map((entry) => normalizeValue(entry, worktreeRoot, home, baseName));
   }

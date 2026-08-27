@@ -31,7 +31,7 @@ test("runGuarded surfaces a lock compromise as a structured ECOMPROMISED error a
         () => compromise,
         async () => "committed",
       ),
-    (err: unknown) =>
+    <TUnparsed>(err: TUnparsed) =>
       err instanceof SodaError && err.code === "ECOMPROMISED" && err.exitCode === 2,
   );
 
@@ -65,7 +65,7 @@ test("runGuarded prefers the guarded function's own error over a lock compromise
           throw boom;
         },
       ),
-    (err: unknown) => err === boom,
+    <TUnparsed>(err: TUnparsed) => err === boom,
   );
 });
 
@@ -84,7 +84,7 @@ test("safeRelease rethrows an unexpected release failure so a real stale lock is
       safeRelease(async () => {
         throw eperm;
       }, "x"),
-    (err: unknown) => err === eperm,
+    <TUnparsed>(err: TUnparsed) => err === eperm,
   );
 });
 
@@ -160,7 +160,7 @@ test("withLock contains a real proper-lockfile compromise instead of crashing th
       },
     ).then(
       (value) => ({ ok: true as const, value }),
-      (err: unknown) => ({ ok: false as const, err }),
+      <TUnparsed>(err: TUnparsed) => ({ ok: false as const, err }),
     );
 
     assert.equal(outcome.ok, false, "a compromise must surface as a rejection, not a silent success");

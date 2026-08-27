@@ -487,7 +487,7 @@ const USE_PROGRESSIVE_LAUNCHER = true;
 
 async function serveResult(
   providers: VdiffProviders,
-  handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+  handleAction?: <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>,
   perf?: PerfRecorder,
   readyChannel?: VdiffWorkerReadyChannel,
   noWindow = false,
@@ -501,7 +501,7 @@ async function serveResult(
 
 async function serveProgressive(
   providers: VdiffProviders,
-  handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+  handleAction?: <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>,
   perf?: PerfRecorder,
   readyChannel?: VdiffWorkerReadyChannel,
   noWindow = false,
@@ -592,7 +592,7 @@ async function serveProgressive(
 
 async function serveLegacy(
   providers: VdiffProviders,
-  handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+  handleAction?: <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>,
   perf?: PerfRecorder,
   extra?: Partial<VdiffServerOptions>,
 ): Promise<ResultSet> {
@@ -672,9 +672,9 @@ function windowMessage(url: string, windowLaunch: VdiffWindowLaunch, readiness?:
   return `sd vdiff serving ${url}\n${reason}\nOpen that URL manually. Press Ctrl+C to stop.`;
 }
 
-export async function handleVdiffAction(
+export async function handleVdiffAction<TUnparsed>(
   ctx: SdContext,
-  raw: unknown,
+  raw: TUnparsed,
   getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
 ): Promise<VdiffRecord[]> {
   if (!isRecord(raw)) {
@@ -908,7 +908,7 @@ async function moveChunkToDefaultChangelist(
   });
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -936,7 +936,7 @@ function numberField(record: Record<string, unknown>, key: string): number {
   return value;
 }
 
-function handleStandaloneError(err: unknown, _globals: SdGlobalOpts): never {
+function handleStandaloneError<TUnparsed>(err: TUnparsed, _globals: SdGlobalOpts): never {
   if (err instanceof SodaError) {
     process.stdout.write(formatErrorJson("vdiff", err));
     process.exit(err.exitCode);

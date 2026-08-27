@@ -45,7 +45,7 @@ export function getReviewFileAction(file: VdiffRecord): string {
   return typeof file.action === "string" ? file.action : "";
 }
 
-function coerceCount(value: unknown): number | null {
+function coerceCount<TUnparsed>(value: TUnparsed): number | null {
   if (typeof value === "number" && Number.isFinite(value)) {
     return value;
   }

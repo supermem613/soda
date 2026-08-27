@@ -217,7 +217,7 @@ function formatVerifySummary(dpkPath: string, decoded: { meta: unknown; records:
   ].join("\n");
 }
 
-function describePackageIdentity(meta: unknown): string {
+function describePackageIdentity<TUnparsed>(meta: TUnparsed): string {
   const source = (meta ?? {});
   for (const candidate of ["package", "packageName", "packageId", "identity", "name", "id"]) {
     const value = source[candidate];

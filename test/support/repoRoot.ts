@@ -56,8 +56,8 @@ function pathFailure(message: string): never {
   throw error;
 }
 
-export function assertSafeRepoRelativePath(
-  value: unknown,
+export function assertSafeRepoRelativePath<TUnparsed>(
+  value: TUnparsed,
   label = "repository path",
 ): string {
   if (typeof value !== "string" || value.length === 0) {
@@ -98,8 +98,8 @@ export function assertSafeRepoRelativePath(
   return normalized;
 }
 
-export function resolveRepositoryPath(
-  repositoryPath: unknown,
+export function resolveRepositoryPath<TUnparsed>(
+  repositoryPath: TUnparsed,
   root = getRepositoryRoot(),
 ): string {
   const safePath = assertSafeRepoRelativePath(repositoryPath);

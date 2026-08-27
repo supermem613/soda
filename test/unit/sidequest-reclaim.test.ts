@@ -194,7 +194,7 @@ describe("sd sidequest reclaim semantics", () => {
 
       await assert.rejects(
         reclaimSidequests("retained", gctx, () => false),
-        (err: unknown) => {
+        <TUnparsed>(err: TUnparsed) => {
           assert.ok(err instanceof SodaError, "command helper should reject retained orphans as SodaError");
           assert.equal(err.exitCode, 1, "retained orphan should fail with exitCode 1");
           assert.deepEqual(err.detail, {

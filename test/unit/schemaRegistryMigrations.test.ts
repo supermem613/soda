@@ -19,7 +19,7 @@ function tmpWorkspace(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-schema-registry-migrations-")));
 }
 
-function assertDoctorFixError(error: unknown, expectedStore: string): void {
+function assertDoctorFixError<TUnparsed>(error: TUnparsed, expectedStore: string): void {
   assert.ok(error instanceof SodaError, `${expectedStore} should raise a SodaError`);
   assert.match(error.sdMessage, /legacy schema/i, `${expectedStore} should report a legacy schema problem`);
   assert.ok(typeof error.hint === "string" && /sd doctor fix/i.test(error.hint), `${expectedStore} should point at doctor fix`);
@@ -106,21 +106,21 @@ describe("persistent state registry migrations", () => {
 
       assert.throws(
         () => assertCurrentPersistentStoreById("workspace-streams", { workspaceDir, wtName }),
-        (error: unknown) => {
+        <TUnparsed>(error: TUnparsed) => {
           assertDoctorFixError(error, "workspace-streams");
           return true;
         },
       );
       assert.throws(
         () => assertCurrentPersistentStoreById("worktree-conflicts", { workspaceDir, wtName }),
-        (error: unknown) => {
+        <TUnparsed>(error: TUnparsed) => {
           assertDoctorFixError(error, "worktree-conflicts");
           return true;
         },
       );
       assert.throws(
         () => assertCurrentPersistentStoreById("workspace-resolution-cache", { workspaceDir }),
-        (error: unknown) => {
+        <TUnparsed>(error: TUnparsed) => {
           assertDoctorFixError(error, "workspace-resolution-cache");
           return true;
         },

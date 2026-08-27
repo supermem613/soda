@@ -33,10 +33,10 @@ export function createVdiffProviderOperations(): VdiffProviderOperations {
   };
 }
 
-export function startPerfMilestone(
+export function startPerfMilestone<TUnparsed>(
   perf: PerfRecorder | undefined,
   name: string,
-  payload?: unknown,
+  payload?: TUnparsed,
 ): (() => void) | undefined {
   if (!perf) {
     return undefined;

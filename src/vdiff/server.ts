@@ -22,7 +22,7 @@ const LAYOUT_MIN_W = 130;
 const LAYOUT_MAX_W = 520;
 const DEFAULT_LAYOUT: VdiffLayout = { histCollapsed: false, filesCollapsed: false, histW: 240, filesW: 260 };
 
-function clampWidth(value: unknown, fallback: number): number {
+function clampWidth<TUnparsed>(value: TUnparsed, fallback: number): number {
   const n = typeof value === "number" && Number.isFinite(value) ? value : Number(value);
   if (!Number.isFinite(n)) {
     return fallback;
@@ -65,7 +65,7 @@ export interface VdiffServer {
   close: () => Promise<void>;
 }
 
-export type VdiffActionHandler = (action: unknown) => Promise<VdiffRecord[]>;
+export type VdiffActionHandler = <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>;
 
 export interface VdiffServerOptions {
   // Optional performance recorder for route timings and client perf batches.
@@ -533,7 +533,7 @@ function writeHtml(res: http.ServerResponse, html: string): void {
   res.end(html);
 }
 
-function writeJson(res: http.ServerResponse, status: number, body: unknown): void {
+function writeJson<TUnparsed>(res: http.ServerResponse, status: number, body: TUnparsed): void {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
@@ -554,7 +554,7 @@ function writeText(res: http.ServerResponse, status: number, body: string): void
   res.end(body);
 }
 
-function withClientSource(payload: unknown, source: string) {
+function withClientSource<TUnparsed>(payload: TUnparsed, source: string) {
   if (payload === undefined) {
     return { source };
   }

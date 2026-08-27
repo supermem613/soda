@@ -81,11 +81,11 @@ function fromDurableMeta(meta: DurableGitInterlockMeta): GitInterlockProvenanceR
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function assertValidDurableMeta(meta: unknown, pathHint: string): DurableGitInterlockMeta {
+function assertValidDurableMeta<TUnparsed>(meta: TUnparsed, pathHint: string): DurableGitInterlockMeta {
   if (!isRecord(meta)) {
     throw new Error(`malformed git interlock metadata at ${pathHint}: payload is not an object`);
   }

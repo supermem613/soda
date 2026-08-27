@@ -67,7 +67,7 @@ const opts = extractCommandOpts(args) as AssertionContract;
     .action(lazyAction(async () => {
       const { schemaCommand } = await import("../commands/schema.js");
       type AssertionContract2 = { summary?: boolean };
-return ((pathArgs: unknown, opts: unknown) =>
+return (<TUnparsed, TUnparsed1>(pathArgs: TUnparsed, opts: TUnparsed1) =>
         schemaCommand((pathArgs as string[] | undefined) ?? [], opts as AssertionContract2, VERSION, globals.host ?? productionHost)) as CommandAction;
     }));
 

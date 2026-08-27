@@ -121,7 +121,7 @@ describe("resolution cache (content-addressed, versioned)", () => {
       );
       assert.throws(
         () => readResolutionCache(dir),
-        (error: unknown) => error instanceof SodaError && /legacy schema state version 1/i.test(error.sdMessage) && /sd doctor fix/i.test(error.hint ?? ""),
+        <TUnparsed>(error: TUnparsed) => error instanceof SodaError && /legacy schema state version 1/i.test(error.sdMessage) && /sd doctor fix/i.test(error.hint ?? ""),
       );
       const migration = migratePersistentStore("workspace-resolution-cache", { workspaceDir: dir });
       assert.ok(migration?.changed);
