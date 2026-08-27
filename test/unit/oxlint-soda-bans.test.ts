@@ -7,14 +7,13 @@ import { getRepositoryRoot } from "../support/repoRoot.js";
 
 const LIVE_ROOT = getRepositoryRoot(import.meta.url);
 
-function intentMessagesFromEslint(): string[] {
-  const raw = fs.readFileSync(path.join(LIVE_ROOT, "eslint.config.js"), "utf8");
-  // These strings are the ESLint architecture-ban contract. Oxlint must repeat them.
-  return [...raw.matchAll(/message:\s*"([^"]+)"/g)].map((match) => match[1]);
+function intentMessagesFromSodaBans(): string[] {
+  const raw = fs.readFileSync(path.join(LIVE_ROOT, "tools/oxlint/soda-bans/index.ts"), "utf8");
+  return [...raw.matchAll(/_MESSAGE =\s*"([^"]+)"/g)].map((match) => match[1]);
 }
 
 describe("oxlint soda bans", () => {
-  it("fails intentional fixtures with the ESLint architecture-ban messages", () => {
+  it("fails intentional fixtures with the soda-bans architecture-ban messages", () => {
     const run = spawnSync(
       "npm",
       ["exec", "--", "oxlint", "-c", "oxlint.config.ts", "fixtures/soda-bans"],
@@ -26,7 +25,7 @@ describe("oxlint soda bans", () => {
     );
     const output = `${run.stdout}\n${run.stderr}`;
     assert.notEqual(run.status, 0, `oxlint must fail the bad fixtures:\n${output}`);
-    for (const message of intentMessagesFromEslint()) {
+    for (const message of intentMessagesFromSodaBans()) {
       assert.match(output, new RegExp(message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     }
   });

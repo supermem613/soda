@@ -58,7 +58,7 @@ describe("doctor", () => {
     // A non-identity hostFs backend keeps disk I/O but skips isRealHostFs attrib work.
     const realHostFs = getHostFs();
     const unitHostFs = /* SAFETY: asserted as HostFs. */ new Proxy(realHostFs, {
-      get(target, prop, recv) {
+      get(target, prop, _recv) {
         const value = target[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
         return isRuntimeFunction(value) ? value.bind(target) : value;
       },

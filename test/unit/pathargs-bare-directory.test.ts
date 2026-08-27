@@ -144,7 +144,7 @@ describe("path args bare directory rejection", () => {
   it("passes the literal through when the directory probe cannot classify it", () => {
     const workspace = createWorkspace();
     const throwingFs = new Proxy(hostFs, {
-      get(target, prop, receiver) {
+      get(target, prop, _receiver) {
         if (prop === "statSync") {
           return () => {
             const error = /* SAFETY: asserted as NodeJS.ErrnoException. */ new Error("blocked probe") as NodeJS.ErrnoException;

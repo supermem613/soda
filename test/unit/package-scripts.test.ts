@@ -86,35 +86,39 @@ describe("package scripts", () => {
     assert.deepEqual(offenders, [], `test backend routing stays inside test/run.mjs: ${offenders.join(", ")}`);
   });
 
-  it("dual-runs oxlint beside eslint while eslint still gates CI", () => {
+  it("uses oxlint as the lint gate without eslint", () => {
     const pkg = /* SAFETY: asserted as { scripts?: Record<string, string>; devDependencies?: Record<string, string>; }. */ JSON.parse(fs.readFileSync(path.join(LIVE_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
       devDependencies?: Record<string, string>;
     };
     const lint = pkg.scripts?.lint ?? "";
-    const lintEslint = pkg.scripts?.["lint:eslint"] ?? "";
     const lintOxlint = pkg.scripts?.["lint:oxlint"] ?? "";
     const configPath = path.join(LIVE_ROOT, "oxlint.config.ts");
     const config = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf8") : "";
+    const eslintConfigPath = path.join(LIVE_ROOT, "eslint.config.js");
 
-    assert.match(lintEslint, /\beslint\b/);
-    assert.match(lintEslint, /\bsrc\//);
-    assert.match(lintEslint, /\btest\//);
-    assert.match(lintEslint, /\bscripts\//);
+    assert.equal(pkg.scripts?.["lint:eslint"], undefined);
+    assert.doesNotMatch(lint, /\beslint\b/);
     assert.match(lintOxlint, /\boxlint\b/);
     assert.match(lintOxlint, /\bsrc\//);
     assert.match(lintOxlint, /\btest\//);
     assert.match(lintOxlint, /\bscripts\//);
-    assert.match(lint, /\bnpm run lint:eslint\b/);
     assert.match(lint, /\bnpm run lint:oxlint\b/);
     assert.match(lint, /\btsc --noEmit\b/);
     assert.match(lint, /\btsc --noEmit -p test\/tsconfig\.json\b/);
     assert.ok(pkg.devDependencies?.oxlint, "expected oxlint in devDependencies");
     assert.ok(pkg.devDependencies?.["@oxlint/plugins"], "expected @oxlint/plugins in devDependencies");
+    assert.equal(pkg.devDependencies?.eslint, undefined);
+    assert.equal(pkg.devDependencies?.["@eslint/js"], undefined);
+    assert.equal(pkg.devDependencies?.["typescript-eslint"], undefined);
+    assert.equal(pkg.devDependencies?.globals, undefined);
+    assert.equal(fs.existsSync(eslintConfigPath), false, "eslint.config.js must be removed");
     assert.equal(fs.existsSync(configPath), true, "expected oxlint.config.ts at repo root");
     assert.match(config, /\bdist\b/);
     assert.match(config, /\bnode_modules\b/);
     assert.match(config, /tools\/oxlint/);
+    assert.match(config, /\bcurly\b/);
+    assert.match(config, /no-unused-vars/);
 
     const run = spawnSync("npm", ["run", "lint:oxlint"], {
       cwd: LIVE_ROOT,

@@ -353,7 +353,7 @@ it("treats a concurrent unlink race as convergence under doctor fix", async () =
 
     let raced = false;
     const racingFs = /* SAFETY: asserted as HostFs. */ new Proxy(memFs, {
-      get(target, prop, receiver) {
+      get(target, prop, _receiver) {
         const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
         if (!isRuntimeFunction(value)) {
           return value;

@@ -17,9 +17,8 @@
     "test:contracts": "npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled test/contracts/**/*.test.ts",
     "ci": "npm run build && npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled",
     "update-goldens": "tsx scripts/update-goldens.ts",
-    "lint:eslint": "eslint src/ test/ scripts/",
     "lint:oxlint": "oxlint -c oxlint.config.ts src/ test/ scripts/",
-    "lint": "npm run lint:eslint && npm run lint:oxlint && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
+    "lint": "npm run lint:oxlint && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
     "vscode:install": "npm --prefix extensions/vscode install --no-audit --no-fund && npm --prefix extensions/vscode run dogfood --",
     "obsidian:install": "npm --prefix extensions/obsidian install --no-audit --no-fund && node extensions/obsidian/scripts/install-local.mjs",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
@@ -41,7 +40,6 @@
     "zod": "^3.24.4"
   },
   "devDependencies": {
-    "@eslint/js": "^9.18.0",
     "@oxlint/plugins": "^1.79.0",
     "@types/node": "^24.12.0",
     "@types/proper-lockfile": "^4.1.4",
@@ -51,14 +49,11 @@
     "@types/yazl": "^3.3.1",
     "c8": "^11.0.0",
     "esbuild": "^0.28.1",
-    "eslint": "^9.18.0",
-    "globals": "^15.14.0",
     "minimatch": "^10.0.1",
     "obsidian": "1.7.2",
     "oxlint": "^1.79.0",
     "tsx": "^4.21.0",
-    "typescript": "^5.7.0",
-    "typescript-eslint": "^8.20.0"
+    "typescript": "^5.7.0"
   },
   "overrides": {
     "js-yaml": "^5.2.2",

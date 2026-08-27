@@ -171,7 +171,7 @@ describe("undo coverage of raw worktree changes", () => {
       const snapshotRoot = path.join(repo.workspaceRepoDir(), "journal", "undo", "snapshots");
       let injected = false;
       const failingFs = /* SAFETY: asserted as HostFs. */ new Proxy(memFs, {
-        get(target, prop, receiver) {
+        get(target, prop, _receiver) {
           const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
           if (!isRuntimeFunction(value)) {
             return value;

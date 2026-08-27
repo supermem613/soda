@@ -4,9 +4,6 @@ import { SodaError } from "../errors.js";
 import { jsonFragments } from "../util/streamingJsonHash.js";
 import type { JsonObject } from "../domain/json.js";
 
-/** Matches ResultValue: scalars plus opaque string maps (e.g. sidequest metadata). */
-type JsonScalar = string | number | boolean | null | Readonly<Record<string, string>>;
-
 export interface SuccessEnvelopeMeta {
   undoCaptureGap?: {
     command: string;

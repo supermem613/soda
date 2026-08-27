@@ -731,7 +731,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (/* SAFETY: asser
 export function createMemFs(): typeof nodeFs {
   const core = new MemFsCore();
   return new Proxy(/* SAFETY: asserted as typeof nodeFs. */ core as typeof nodeFs, {
-    get(target, prop, receiver) {
+    get(target, prop, _receiver) {
       const own = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
       if (own !== undefined) {
         return isRuntimeFunction(own) ? own.bind(target) : own;

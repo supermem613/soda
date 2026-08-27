@@ -1,6 +1,5 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import type { ContractManifestContract } from "../contracts/dsl/manifest.js";
 import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 // One table replaces three sliced completeness files that rebuilt the same map.

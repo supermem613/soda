@@ -7,6 +7,11 @@ const syntaxBans = {
   "soda-bans/no-console-output": "error",
 } as const;
 
+const coreLint = {
+  curly: ["error", "all"],
+  "no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
+} as const;
+
 const antiSlopError = {
   "anti-slop/no-chained-type-assertions": "error",
   "anti-slop/no-conditional-empty-object-spread": "error",
@@ -41,7 +46,10 @@ export default defineConfig({
     "./tools/oxlint/soda-bans/index.ts",
     { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },
   ],
-  rules: antiSlopError,
+  rules: {
+    ...coreLint,
+    ...antiSlopError,
+  },
   overrides: [
     {
       files: ["src/**/*.ts", "fixtures/soda-bans/src/**/*.ts"],

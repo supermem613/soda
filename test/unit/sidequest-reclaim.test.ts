@@ -106,7 +106,7 @@ describe("sd sidequest reclaim semantics", () => {
       });
 
       const proxyHostFs = /* SAFETY: asserted as typeof originalHostFs. */ new Proxy(originalHostFs, {
-        get(target, prop, receiver) {
+        get(target, prop, _receiver) {
           const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
           if (!isRuntimeFunction(value)) {
             return value;

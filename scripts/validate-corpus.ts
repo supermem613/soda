@@ -39,7 +39,6 @@ interface Summary {
 function bucket(map: Map<string, BucketStats> | Map<number, BucketStats>, key: string | number): BucketStats {
   // Map.get is typed against the key type but Maps with mixed key
   // types compile cleanly; the helper centralizes the boilerplate.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const m = /* SAFETY: asserted as any. */ map as any;
   let b = m.get(key);
   if (!b) {

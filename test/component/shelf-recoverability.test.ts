@@ -39,7 +39,7 @@ function openCls(res: { stdout: string }): string[] {
 async function withFaultyFs<T>(overrides: Partial<HostFs>, fn: () => Promise<T>): Promise<T> {
   const real = getHostFs();
   const wrapper = /* SAFETY: asserted as HostFs. */ new Proxy(real, {
-    get(target, prop, recv) {
+    get(target, prop, _recv) {
       if (prop in overrides) {
         return (/* SAFETY: asserted as JsonObject. */ overrides as JsonObject)[prop];
       }
