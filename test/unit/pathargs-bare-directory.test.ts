@@ -152,7 +152,7 @@ describe("path args bare directory rejection", () => {
             throw error;
           };
         }
-        return Reflect.get(target, prop, receiver);
+        return target[prop as keyof typeof target];
       },
     });
     try {

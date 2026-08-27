@@ -41,7 +41,7 @@ async function withFaultyFs<T>(overrides: Partial<HostFs>, fn: () => Promise<T>)
       if (prop in overrides) {
         return (overrides as Record<string | symbol, unknown>)[prop];
       }
-      const v = Reflect.get(target as object, prop, recv);
+      const v = target[prop as keyof HostFs];
       return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
     },
   }) as HostFs;

@@ -106,7 +106,7 @@ describe("sd sidequest reclaim semantics", () => {
 
       const proxyHostFs = new Proxy(originalHostFs, {
         get(target, prop, receiver) {
-          const value = Reflect.get(target, prop, receiver);
+          const value = target[prop as keyof typeof target];
           if (typeof value !== "function") {
             return value;
           }

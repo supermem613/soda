@@ -124,7 +124,7 @@ describe("undo runtime guards", () => {
       let cleanupFailed = false;
       const failingFs = new Proxy(memFs, {
         get(target, prop, receiver) {
-          const value = Reflect.get(target, prop, receiver);
+          const value = target[prop as keyof typeof target];
           if (typeof value !== "function") {
             return value;
           }

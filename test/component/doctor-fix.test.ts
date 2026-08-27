@@ -352,7 +352,7 @@ it("treats a concurrent unlink race as convergence under doctor fix", async () =
     let raced = false;
     const racingFs = new Proxy(memFs, {
       get(target, prop, receiver) {
-        const value = Reflect.get(target, prop, receiver);
+        const value = target[prop as keyof typeof target];
         if (typeof value !== "function") {
           return value;
         }
@@ -361,7 +361,7 @@ it("treats a concurrent unlink race as convergence under doctor fix", async () =
             raced = true;
             // A concurrent doctor wins the race and removes the file first, so
             // this process observes ENOENT on its own unlink of the same temp.
-            (Reflect.get(target, "unlinkSync") as (...a: unknown[]) => unknown).apply(target, args);
+            (target.unlinkSync as (...a: unknown[]) => unknown).apply(target, args);
             const err = new Error("ENOENT: no such file or directory, unlink") as NodeJS.ErrnoException;
             err.code = "ENOENT";
             throw err;

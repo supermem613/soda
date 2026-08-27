@@ -727,11 +727,11 @@ export function createMemFs(): typeof nodeFs {
   const core = new MemFsCore();
   return new Proxy(core as unknown as typeof nodeFs, {
     get(target, prop, receiver) {
-      const own = Reflect.get(target, prop, receiver);
+      const own = target[prop as keyof typeof target];
       if (own !== undefined) {
         return typeof own === "function" ? own.bind(target) : own;
       }
-      const fallback = Reflect.get(nodeFs as object, prop);
+      const fallback = nodeFs[prop as keyof typeof nodeFs];
       return typeof fallback === "function" ? fallback.bind(nodeFs) : fallback;
     },
   });

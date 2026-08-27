@@ -57,7 +57,7 @@ describe("doctor", () => {
     const realHostFs = getHostFs();
     const unitHostFs = new Proxy(realHostFs, {
       get(target, prop, recv) {
-        const value = Reflect.get(target as object, prop, recv);
+        const value = target[prop as keyof HostFs];
         return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
       },
     }) as HostFs;

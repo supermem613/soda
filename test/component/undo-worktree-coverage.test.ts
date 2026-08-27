@@ -171,7 +171,7 @@ describe("undo coverage of raw worktree changes", () => {
       let injected = false;
       const failingFs = new Proxy(memFs, {
         get(target, prop, receiver) {
-          const value = Reflect.get(target, prop, receiver);
+          const value = target[prop as keyof typeof target];
           if (typeof value !== "function") {
             return value;
           }
