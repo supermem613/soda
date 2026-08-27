@@ -780,8 +780,10 @@ async function checkUndoHygiene(
       staleTempFiles: reclaim.scan.staleTempFiles,
       pendingTempFiles: reclaim.scan.pendingTempFiles,
       reclaimedBytes: reclaim.reclaimedBytes,
-      ...(reclaim.errors.length > 0 ? { error: reclaim.errors.join("; ") } : {}),
     };
+    if (reclaim.errors.length > 0) {
+      record.error = reclaim.errors.join("; ");
+    }
     return { name: "undo-hygiene", ok, detail: record.detail, records: [record] };
   }
   const scan = scanUndoHygiene(workspaceDir, { onProgress });

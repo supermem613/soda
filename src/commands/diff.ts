@@ -557,30 +557,59 @@ function repoRelPath(ctx: SdContext, target: { abs: string }): string {
 }
 
 function renderedClDiffToRecord(rendered: RenderedClDiff, includeKind: boolean): StreamPreviewRecord {
-  return {
-    ...(includeKind ? { kind: "file" } : {}),
+  const record: StreamPreviewRecord = {
     path: depotToRepoRel(rendered.depotPath),
     action: rendered.action,
-    ...(rendered.change ? { cl: rendered.change } : {}),
     oldPath: depotToRepoRel(rendered.oldPath),
     newPath: depotToRepoRel(rendered.newPath),
     format: rendered.format,
     additions: rendered.additions,
     deletions: rendered.deletions,
     diff: rendered.diff,
-    ...(rendered.type ? { type: rendered.type } : {}),
-    ...(rendered.ocd !== undefined ? { ocd: rendered.ocd } : {}),
-    ...(rendered.depotSpec ? { depotSpec: rendered.depotSpec } : {}),
-    ...(rendered.baseRev !== undefined ? { baseRev: rendered.baseRev } : {}),
-    ...(rendered.mappedSpec ? { mappedSpec: rendered.mappedSpec } : {}),
-    ...(rendered.orig ? { orig: rendered.orig } : {}),
-    ...(rendered.changed ? { changed: rendered.changed } : {}),
-    ...(rendered.oldContent !== undefined ? { oldContent: rendered.oldContent } : {}),
-    ...(rendered.newContent !== undefined ? { newContent: rendered.newContent } : {}),
-    ...(rendered.source ? { source: rendered.source } : {}),
-    ...(rendered.readOnly !== undefined ? { readOnly: rendered.readOnly } : {}),
-    ...(rendered.context ? { context: rendered.context } : {}),
   };
+  if (includeKind) {
+    record.kind = "file";
+  }
+  if (rendered.change) {
+    record.cl = rendered.change;
+  }
+  if (rendered.type) {
+    record.type = rendered.type;
+  }
+  if (rendered.ocd !== undefined) {
+    record.ocd = rendered.ocd;
+  }
+  if (rendered.depotSpec) {
+    record.depotSpec = rendered.depotSpec;
+  }
+  if (rendered.baseRev !== undefined) {
+    record.baseRev = rendered.baseRev;
+  }
+  if (rendered.mappedSpec) {
+    record.mappedSpec = rendered.mappedSpec;
+  }
+  if (rendered.orig) {
+    record.orig = rendered.orig;
+  }
+  if (rendered.changed) {
+    record.changed = rendered.changed;
+  }
+  if (rendered.oldContent !== undefined) {
+    record.oldContent = rendered.oldContent;
+  }
+  if (rendered.newContent !== undefined) {
+    record.newContent = rendered.newContent;
+  }
+  if (rendered.source) {
+    record.source = rendered.source;
+  }
+  if (rendered.readOnly !== undefined) {
+    record.readOnly = rendered.readOnly;
+  }
+  if (rendered.context) {
+    record.context = rendered.context;
+  }
+  return record;
 }
 
 function recordToResultFields(record: StreamPreviewRecord): { tag: string; value: ReturnType<typeof asResultValue> }[] {

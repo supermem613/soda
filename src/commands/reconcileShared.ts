@@ -951,8 +951,19 @@ function previewDefaultStreamBinding(
     { tag: "worktreeUpdated", value: false },
     { tag: "published", value: false },
   ];
-  appendReconcileDetailFields(fields, {
-    ...(action === "refuse" ? { reason: "default stream and remote branch have diverged" } : {}),
+  const reconcileDetail: {
+    reason?: string;
+    current: typeof detail.current;
+    incoming: typeof detail.incoming;
+    mergeBase: typeof detail.mergeBase;
+    ahead: typeof detail.ahead;
+    behind: typeof detail.behind;
+    publishPlan: ReturnType<typeof bindingPublishPlan>;
+    bindingRemote: string;
+    bindingRemoteBranch: string;
+    unionedPaths: typeof detail.unionedPaths;
+    conflictPaths: typeof detail.conflictPaths;
+  } = {
     current: detail.current,
     incoming: detail.incoming,
     mergeBase: detail.mergeBase,
@@ -963,7 +974,11 @@ function previewDefaultStreamBinding(
     bindingRemoteBranch: target,
     unionedPaths: detail.unionedPaths,
     conflictPaths: detail.conflictPaths,
-  });
+  };
+  if (action === "refuse") {
+    reconcileDetail.reason = "default stream and remote branch have diverged";
+  }
+  appendReconcileDetailFields(fields, reconcileDetail);
   rs.addRecord(fields, previewDefaultStreamBindingText(branch, upstream, action, {
     reason: action === "refuse" ? "default stream and remote branch have diverged" : undefined,
     current: detail.current,
@@ -1674,24 +1689,29 @@ export async function recordMerge(
     const partialTree =
       cacheTreeEdits.length > 0 ? buildTree(ctx.repoRoot, merge.tree, cacheTreeEdits, scratchIndex) : merge.tree;
 
-    const records: CarryConflict[] = unresolved.map(({ c, decisions, markerBytes }) => ({
-      path: c.path,
-      cls: ["default"],
-      base: c.base,
-      ours: c.ours,
-      theirs: c.theirs,
-      baseMode: c.baseMode,
-      oursMode: c.oursMode,
-      theirsMode: c.theirsMode,
-      materialized: markerBytes.toString("base64"),
-      viewFlushed: false,
-      createdAt: now,
-      origin: p.origin,
-      currentRef: p.currentRef,
-      otherRef: p.otherRef,
-      tripleHash: c.tripleHash,
-      ...(decisions ? { decisions } : {}),
-    }));
+    const records: CarryConflict[] = unresolved.map(({ c, decisions, markerBytes }) => {
+      const record: CarryConflict = {
+        path: c.path,
+        cls: ["default"],
+        base: c.base,
+        ours: c.ours,
+        theirs: c.theirs,
+        baseMode: c.baseMode,
+        oursMode: c.oursMode,
+        theirsMode: c.theirsMode,
+        materialized: markerBytes.toString("base64"),
+        viewFlushed: false,
+        createdAt: now,
+        origin: p.origin,
+        currentRef: p.currentRef,
+        otherRef: p.otherRef,
+        tripleHash: c.tripleHash,
+      };
+      if (decisions) {
+        record.decisions = decisions;
+      }
+      return record;
+    });
 
     // A record carrying per-chunk `decisions` (a chunk-rerere partial pre-resolve)
     // is a v3 shape, so the store must be stamped v3 to stay fail-loud: an older

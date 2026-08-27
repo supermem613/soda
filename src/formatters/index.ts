@@ -149,18 +149,26 @@ function addStructuredErrorDetails(
 }
 
 export function formatErrorJson(command: string, error: SodaError, details?: StructuredErrorEnvelopeDetails): string {
-  const payload = addStructuredErrorDetails(
-    {
-      ok: false,
-      command,
-      schemaVersion: SCHEMA_VERSION,
-      timingMs: elapsedMs(),
-      error: error.sdMessage,
-      hint: error.hint,
-      ...(error.detail !== undefined ? { detail: error.detail } : {}),
-    },
-    details,
-  );
+  const envelope: {
+    ok: false;
+    command: string;
+    schemaVersion: number;
+    timingMs: number;
+    error: string;
+    hint?: string;
+    detail?: unknown;
+  } = {
+    ok: false,
+    command,
+    schemaVersion: SCHEMA_VERSION,
+    timingMs: elapsedMs(),
+    error: error.sdMessage,
+    hint: error.hint,
+  };
+  if (error.detail !== undefined) {
+    envelope.detail = error.detail;
+  }
+  const payload = addStructuredErrorDetails(envelope, details);
   return JSON.stringify(payload) + "\n";
 }
 

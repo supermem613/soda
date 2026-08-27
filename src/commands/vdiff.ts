@@ -404,14 +404,12 @@ export function registerVdiff(globals: SdGlobalOpts) {
           // Auto-Live only for the mutable working set. Stream and commit
           // previews stay manual so a frozen review does not thrash.
           liveDefault: !activeDiffOptions.stream && !committedPreviewMode,
-          ...(ellipsisAlias
-            ? {
-              historyMode: true,
-              getSources: providers.getSources,
-              getSource: controlledProviders.getSource,
-            }
-            : {}),
         };
+        if (ellipsisAlias) {
+          liveExtras.historyMode = true;
+          liveExtras.getSources = providers.getSources;
+          liveExtras.getSource = controlledProviders.getSource;
+        }
         return serveResult(
           controlledProviders,
           async (action) => {

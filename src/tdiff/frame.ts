@@ -438,11 +438,22 @@ function parseUnifiedDiff(diff: unknown): DiffRow[] {
       }
       const count = Math.max(deleted.length, added.length);
       for (let offset = 0; offset < count; offset += 1) {
-        rows.push({
-          kind: "change",
-          ...(deleted[offset] !== undefined ? { oldNumber: oldNumber++, oldText: deleted[offset] } : {}),
-          ...(added[offset] !== undefined ? { newNumber: newNumber++, newText: added[offset] } : {}),
-        });
+        const row: {
+          kind: "change";
+          oldNumber?: number;
+          oldText?: string;
+          newNumber?: number;
+          newText?: string;
+        } = { kind: "change" };
+        if (deleted[offset] !== undefined) {
+          row.oldNumber = oldNumber++;
+          row.oldText = deleted[offset];
+        }
+        if (added[offset] !== undefined) {
+          row.newNumber = newNumber++;
+          row.newText = added[offset];
+        }
+        rows.push(row);
       }
       continue;
     }

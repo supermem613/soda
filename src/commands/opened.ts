@@ -81,10 +81,13 @@ function readOpenedBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: st
   const reason = submitBlocks
     .map((block) => block.reason)
     .find((value): value is string => typeof value === "string" && value.length > 0);
-  return {
+  const metadata: OpenedBlockMetadata = {
     blockedOperations: submitBlocks.length > 0 ? ["submit"] : [],
-    ...(reason !== undefined ? { reason } : {}),
   };
+  if (reason !== undefined) {
+    metadata.reason = reason;
+  }
+  return metadata;
 }
 
 export function registerOpened(globals: SdGlobalOpts) {

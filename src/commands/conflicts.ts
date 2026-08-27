@@ -71,7 +71,7 @@ function addChunkRecords(records: Array<Record<string, unknown>>, c: CarryConfli
       continue;
     }
     const decision = c.decisions?.[chunk.id];
-    records.push({
+    const rec: Record<string, unknown> = {
       path: c.path,
       cls: owners,
       chunk: chunk.id,
@@ -88,8 +88,11 @@ function addChunkRecords(records: Array<Record<string, unknown>>, c: CarryConfli
         `Resolve with: sd resolve ${c.path} -c ${chunk.id} -u|-i|-b.`,
       ],
       status: decision ? "resolved" : "unresolved",
-      ...(decision ? { accepted: decision.ref } : {}),
-    });
+    };
+    if (decision) {
+      rec.accepted = decision.ref;
+    }
+    records.push(rec);
     ordinal++;
   }
 }

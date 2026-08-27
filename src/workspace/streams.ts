@@ -195,7 +195,7 @@ function normalizePrMetadata(value: unknown): StreamPrMetadata | undefined {
 function normalizeStream(name: string, value: unknown): Stream {
   const record = asRecord(value) ?? {};
   const pr = normalizePrMetadata(record.pr);
-  return {
+  const stream: Stream = {
     name,
     createdAt: asString(record.createdAt) ?? new Date(0).toISOString(),
     tip: asString(record.tip) ?? undefined,
@@ -203,8 +203,11 @@ function normalizeStream(name: string, value: unknown): Stream {
     remote: asString(record.remote) ?? undefined,
     remoteBranch: asString(record.remoteBranch) ?? undefined,
     lastPushedTip: asString(record.lastPushedTip) ?? undefined,
-    ...(pr ? { pr } : {}),
   };
+  if (pr) {
+    stream.pr = pr;
+  }
+  return stream;
 }
 
 function collectCurrentPointers(parsed: LegacyStreamsState): Record<string, string> {

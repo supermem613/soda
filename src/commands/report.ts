@@ -218,8 +218,10 @@ export function registerReport(globals: SdGlobalOpts) {
         wtName,
         journalEventId: globals.journalEventId ?? null,
         entries: journalEntries.map((entry) => ({ name: entry.name, bytes: entry.bytes })),
-        ...(lastError ? { lastError } : {}),
       };
+      if (lastError) {
+        manifest.lastError = lastError;
+      }
 
       const archiveEntries: DpkEntry[] = [
         { name: "manifest.json", data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8") },

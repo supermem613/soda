@@ -32,13 +32,24 @@ export function registerRecovery(globals: SdGlobalOpts) {
           const result = ctx.staleCheckoutRefresh.refreshed
             ? ctx.staleCheckoutRefresh
             : await refreshStaleCheckout(ctx.workspaceDir, ctx.wtName, ctx.repoRoot);
-          return new StructuredResult("recovery", {
+          const data: {
+            op: "fix";
+            worktree: string;
+            refreshed: boolean;
+            action: string;
+            from?: string;
+            to?: string;
+          } = {
             op: "fix",
             worktree: ctx.wtName,
             refreshed: result.refreshed,
             action: result.refreshed ? "repaired stale checkout marker" : "no stale checkout marker",
-            ...(result.refreshed ? { from: result.from, to: result.to } : {}),
-          });
+          };
+          if (result.refreshed) {
+            data.from = result.from;
+            data.to = result.to;
+          }
+          return new StructuredResult("recovery", data);
         });
       default:
         throw new SodaError({ sdMessage: `soda: unknown recovery operation "${op}".`, hint: "Use one of: export, import, scan, fix." });

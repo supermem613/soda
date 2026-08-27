@@ -331,7 +331,17 @@ export function finishUndoCapture(
     withUndoWriterLease(ctx.workspaceDir, () => {
       const history = readUndoHistory(ctx.workspaceDir);
       discardRedoRetainingStashes(ctx, history, retention);
-      cleanupReason = enterUndoHistory(ctx, history, {
+      const historyEntry: {
+        eventId: string;
+        command: string;
+        argv: string[];
+        worktree: string;
+        status: string;
+        recordedAt: string;
+        before: unknown;
+        after: unknown;
+        worktreeExtra?: string[];
+      } = {
         eventId,
         command,
         argv,
@@ -340,10 +350,17 @@ export function finishUndoCapture(
         recordedAt: new Date().toISOString(),
         before,
         after,
-        ...(extraWorktreeRels.length > 0 ? { worktreeExtra: [...extraWorktreeRels] } : {}),
-      }, retention);
+      };
+      if (extraWorktreeRels.length > 0) {
+        historyEntry.worktreeExtra = [...extraWorktreeRels];
+      }
+      cleanupReason = enterUndoHistory(ctx, history, historyEntry, retention);
     });
-    return { eligible: true, snapshot: after, ...(cleanupReason ? { reason: cleanupReason } : {}) };
+    const result: { eligible: true; snapshot: unknown; reason?: string } = { eligible: true, snapshot: after };
+    if (cleanupReason) {
+      result.reason = cleanupReason;
+    }
+    return result;
   } catch (err) {
     cleanupEventSnapshots(ctx, eventId);
     return { eligible: false, reason: err instanceof Error ? err.message : String(err) };

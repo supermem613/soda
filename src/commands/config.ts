@@ -89,7 +89,12 @@ async function runConfig(
 }
 
 function makeResolver(ctx: SdContext | null, homeDir: string): ConfigResolver {
-  return new ConfigResolver({ ...(ctx ? { repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir } : {}), homeDir });
+  const options: { homeDir: string; repoRoot?: string; workspaceDir?: string } = { homeDir };
+  if (ctx) {
+    options.repoRoot = ctx.repoRoot;
+    options.workspaceDir = ctx.workspaceDir;
+  }
+  return new ConfigResolver(options);
 }
 
 function selectedScope(opts: ConfigOptions): ConfigScope | null {

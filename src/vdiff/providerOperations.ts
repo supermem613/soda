@@ -54,12 +54,24 @@ export function applyVdiffSourceMeta(
     return records;
   }
   const next = [...records];
-  const meta = {
+  const meta: {
+    sourceKind: string;
+    sourceId: string;
+    previewKind?: string;
+    previewStream?: string;
+    previewCommit?: string;
+  } = {
     sourceKind: source.kind,
     sourceId: source.id,
-    ...(source.kind === "stream" ? { previewKind: "stream", previewStream: source.id } : {}),
-    ...(source.kind === "commit" ? { previewKind: "commit", previewCommit: source.id } : {}),
   };
+  if (source.kind === "stream") {
+    meta.previewKind = "stream";
+    meta.previewStream = source.id;
+  }
+  if (source.kind === "commit") {
+    meta.previewKind = "commit";
+    meta.previewCommit = source.id;
+  }
   const metaIndex = next.findIndex((record) => record.kind === "meta");
   if (metaIndex >= 0) {
     next[metaIndex] = { ...next[metaIndex], ...meta };

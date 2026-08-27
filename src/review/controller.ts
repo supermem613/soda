@@ -33,15 +33,18 @@ export class ReviewController {
   ) {}
 
   snapshot(): ReviewSnapshot {
-    return {
+    const snap: ReviewSnapshot = {
       generation: this.generation,
       records: this.records,
       sources: this.sources,
       selectedFileIndex: this.selectedFileIndex,
       selectedFileId: this.selectedFileId,
       loading: this.loading,
-      ...(this.error ? { error: this.error } : {}),
     };
+    if (this.error) {
+      snap.error = this.error;
+    }
+    return snap;
   }
 
   subscribe(subscriber: ReviewSubscriber): () => void {

@@ -258,14 +258,26 @@ async function runWithDisabledState(
       : error.detail === undefined
         ? {}
         : { commandDetail: error.detail };
-    throw new SodaError({
+    const sodaError: {
+      sdMessage: string;
+      hint?: string;
+      exitCode: number;
+      code?: string;
+      detail: Record<string, unknown>;
+      cause: unknown;
+    } = {
       sdMessage: error.sdMessage,
-      ...(error.hint !== undefined ? { hint: error.hint } : {}),
       exitCode: error.exitCode,
-      ...(error.code !== undefined ? { code: error.code } : {}),
       detail: { ...existingDetail, enabled: false },
       cause: error,
-    });
+    };
+    if (error.hint !== undefined) {
+      sodaError.hint = error.hint;
+    }
+    if (error.code !== undefined) {
+      sodaError.code = error.code;
+    }
+    throw new SodaError(sodaError);
   }
 }
 
@@ -607,11 +619,15 @@ async function startSidequest(
     originStream,
     originRef,
     baseSha,
-    ...(owner !== undefined ? { owner } : {}),
-    ...(startMetadata !== undefined ? { metadata: startMetadata } : {}),
     state: sidequestState,
     createdAt,
   };
+  if (owner !== undefined) {
+    entry.owner = owner;
+  }
+  if (startMetadata !== undefined) {
+    entry.metadata = startMetadata;
+  }
   // Re-check global uniqueness UNDER THE LOCK, not just at the early read above:
   // two concurrent starts can both pass the unlocked check, so the authoritative
   // decision happens here while the registry is held. The loser rolls back every
@@ -1032,13 +1048,16 @@ async function updateSidequestMetadataCommand(
     }
   });
   if (failReason) {
-    throw new SodaError({
+    const sodaError: { sdMessage: string; hint: string; code?: string } = {
       sdMessage: `soda: ${failReason}.`,
       hint: casFailed
         ? "Re-read metadata with 'sd sidequest list' and retry with matching -i values."
         : "Run 'sd sidequest list' to inspect sidequests.",
-      ...(casFailed ? { code: "metadata-cas-failed" } : {}),
-    });
+    };
+    if (casFailed) {
+      sodaError.code = "metadata-cas-failed";
+    }
+    throw new SodaError(sodaError);
   }
 
   const rs = new ResultSet("sidequest");
@@ -1475,9 +1494,16 @@ async function closePublishedSidequest(
   entry: SidequestEntry,
   review: PublishedSidequestReviewState,
 ): Promise<StructuredResult> {
+  const pruneOpts: { leaseTip: string; mergedCommit: null; worktree?: "hollow" } = {
+    leaseTip: review.localTip,
+    mergedCommit: null,
+  };
+  if (ctx.wtName === entry.wtName) {
+    pruneOpts.worktree = "hollow";
+  }
   const pruneOutcome = await pruneSidequest(
     entry,
-    { leaseTip: review.localTip, mergedCommit: null, ...(ctx.wtName === entry.wtName ? { worktree: "hollow" as const } : {}) },
+    pruneOpts,
     ctx.homeDir,
   );
   if (pruneOutcome === "leaseFailed") {
@@ -1725,16 +1751,32 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
             path: entry.path,
             stream: entry.stream,
           },
-          finishCheck: {
-            status: finishCheck.status,
-            command: finishCheck.command,
-            cwd: entry.path,
-            exitCode: finishCheck.exitCode,
-            timedOut: finishCheck.timedOut,
-            durationMs: finishCheck.durationMs,
-            ...(finishCheck.stdout ? { stdout: finishCheck.stdout } : {}),
-            ...(finishCheck.stderr ? { stderr: finishCheck.stderr } : {}),
-          },
+          finishCheck: (() => {
+            const check: {
+              status: number;
+              command: string;
+              cwd: string;
+              exitCode: number | null;
+              timedOut: boolean;
+              durationMs: number;
+              stdout?: string;
+              stderr?: string;
+            } = {
+              status: finishCheck.status,
+              command: finishCheck.command,
+              cwd: entry.path,
+              exitCode: finishCheck.exitCode,
+              timedOut: finishCheck.timedOut,
+              durationMs: finishCheck.durationMs,
+            };
+            if (finishCheck.stdout) {
+              check.stdout = finishCheck.stdout;
+            }
+            if (finishCheck.stderr) {
+              check.stderr = finishCheck.stderr;
+            }
+            return check;
+          })(),
           next: [
             "fix the failing check in the sidequest worktree",
             `sd sidequest finish ${entry.name}`,

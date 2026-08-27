@@ -410,7 +410,6 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     streamIdentity: identity.identity,
     attachedRef: identity.attachedRef,
     remoteBranch: binding?.remoteBranch ?? "",
-    ...(prView ? { pr: prView } : {}),
     head: head.sha ?? "",
     upstream,
     remoteUrl: url,
@@ -431,6 +430,9 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     snapshotToken,
     sodaStateToken,
   };
+  if (prView) {
+    Object.assign(summaryView, { pr: prView });
+  }
   if (blockedSubmit.length > 0) {
     Object.assign(summaryView, { blockedSubmit });
   }
@@ -595,11 +597,18 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
     sidequestStream: entry.stream ?? "",
     sidequestOriginStream: entry.originStream ?? "",
     mainRepo,
-    ...(entry.baseSha ? { sidequestBase: entry.baseSha } : {}),
-    ...(entry.owner ? { sidequestOwner: entry.owner } : {}),
-    ...(mergeCommit ? { mergeCommit, mergedCommit: mergeCommit } : {}),
     reclaimHint,
   };
+  if (entry.baseSha) {
+    summaryView.sidequestBase = entry.baseSha;
+  }
+  if (entry.owner) {
+    summaryView.sidequestOwner = entry.owner;
+  }
+  if (mergeCommit) {
+    summaryView.mergeCommit = mergeCommit;
+    summaryView.mergedCommit = mergeCommit;
+  }
 
   const output = options?.summary === true
     ? { summary: summaryView }
@@ -619,10 +628,13 @@ function readStatusBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: st
   const reason = submitBlocks
     .map((block) => block.reason)
     .find((value): value is string => typeof value === "string" && value.length > 0);
-  return {
+  const metadata: StatusBlockMetadata = {
     blockedOperations: submitBlocks.length > 0 ? ["submit"] : [],
-    ...(reason !== undefined ? { reason } : {}),
   };
+  if (reason !== undefined) {
+    metadata.reason = reason;
+  }
+  return metadata;
 }
 
 function attachOrphanedSidequestSummary(summaryView: Record<string, unknown>, repoRoot: string, wtName: string, homeDir?: string): void {
@@ -634,9 +646,12 @@ function attachOrphanedSidequestSummary(summaryView: Record<string, unknown>, re
   Object.assign(summaryView, {
     sidequestState: "orphaned",
     sidequestName: sidequest.name ?? "",
-    ...(mergeCommit ? { mergeCommit, mergedCommit: mergeCommit } : {}),
     reclaimHint: "Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim this orphaned sidequest with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor fix'.",
   });
+  if (mergeCommit) {
+    summaryView.mergeCommit = mergeCommit;
+    summaryView.mergedCommit = mergeCommit;
+  }
 }
 
 function resolveStatusStreamIdentity(
@@ -830,10 +845,13 @@ async function readStatusGitState(repoRoot: string, pending: PendingState, optio
   );
 
   if (streamResult.status !== 0) {
-    return {
+    const unavailable = {
       upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], caseCollisions: [], token: "git-status-unavailable",
-      ...(summary ? { summaryCounts: { added: 0, changed: 0, deleted: 0, total: 0, pendingSeen: summaryPendingSeen } } : {}),
     };
+    if (summary) {
+      unavailable.summaryCounts = { added: 0, changed: 0, deleted: 0, total: 0, pendingSeen: summaryPendingSeen };
+    }
+    return unavailable;
   }
   // git -z terminates every entry, so a non-empty carry means trailing output
   // with no terminator. String.split would have yielded it as a final element.
