@@ -42,7 +42,7 @@ async function withFaultyFs<T>(overrides: Partial<HostFs>, fn: () => Promise<T>)
         return (overrides as Record<string | symbol, unknown>)[prop];
       }
       const v = target[prop as keyof HostFs];
-      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      return typeof v === "function" ? v.bind(target) : v;
     },
   }) as HostFs;
   setHostFs(wrapper);
@@ -72,12 +72,12 @@ describe("sd shelf recoverability under fault injection", () => {
       const real = getHostFs();
       const saved = await withFaultyFs(
         {
-          writeFileSync: ((p: unknown, data: unknown, opts: unknown) => {
+          writeFileSync: ((p, data, opts) => {
             if (typeof p === "string" && p.endsWith("a.txt")) {
               throw errno("EIO", "simulated worktree write failure");
             }
-            return (real.writeFileSync as (a: unknown, b: unknown, c: unknown) => unknown)(p, data, opts);
-          }) as unknown as HostFs["writeFileSync"],
+            return real.writeFileSync(p, data, opts);
+          }) as HostFs["writeFileSync"],
         },
         () => r.runSd(["shelf", "save", src]),
       );
@@ -105,7 +105,7 @@ describe("sd shelf recoverability under fault injection", () => {
       const real = getHostFs();
       const saved = await withFaultyFs(
         {
-          createWriteStream: ((p: unknown, opts: unknown) => {
+          createWriteStream: ((p, opts) => {
             if (typeof p === "string" && p.includes(".dpk")) {
               // Model a real streaming ENOSPC: the stream opens, then errors
               // mid-write, so writeArchive's out.on("error") wraps it as a
@@ -114,8 +114,8 @@ describe("sd shelf recoverability under fault injection", () => {
               process.nextTick(() => s.destroy(errno("ENOSPC", "no space left on device, write")));
               return s;
             }
-            return (real.createWriteStream as (a: unknown, b: unknown) => unknown)(p, opts);
-          }) as unknown as HostFs["createWriteStream"],
+            return real.createWriteStream(p, opts);
+          }) as HostFs["createWriteStream"],
         },
         () => r.runSd(["shelf", "save", src]),
       );

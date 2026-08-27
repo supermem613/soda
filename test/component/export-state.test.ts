@@ -5,8 +5,8 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { TestRepo } from "./harness.js";
 
-function dataOf(stdout: string): unknown {
-  return JSON.parse(stdout).data;
+function dataOf<T>(stdout: string): T {
+  return JSON.parse(stdout).data as T;
 }
 
 describe("sd export-state / import-state", () => {

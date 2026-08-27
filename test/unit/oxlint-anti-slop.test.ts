@@ -76,5 +76,6 @@ describe("oxlint anti-slop", () => {
     const counts = antiSlopCounts(lint.stdout);
     assert.equal(counts["anti-slop(no-object-parameters)"] ?? 0, 0);
     assert.equal(counts["anti-slop(no-reflect-get)"] ?? 0, 0);
+    assert.equal(counts["anti-slop(no-unknown-returns)"] ?? 0, 0);
   });
 });

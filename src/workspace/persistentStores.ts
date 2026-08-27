@@ -240,8 +240,8 @@ function unresolvedInspection(descriptor: Pick<PersistentStoreDescriptor, "id" |
   };
 }
 
-function readJson(filePath: string): unknown {
-  return JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+function readJson(filePath: string): object {
+  return JSON.parse(fs.readFileSync(filePath, "utf8")) as object;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

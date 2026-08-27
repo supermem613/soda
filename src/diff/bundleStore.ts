@@ -99,7 +99,7 @@ export function resolveContentReferences<T>(value: T, bundleStore?: DiffBundleSt
   return resolveContentReferencesImpl(value, bundleStore) as T;
 }
 
-function resolveContentReferencesImpl(value: unknown, bundleStore?: DiffBundleStore): unknown {
+function resolveContentReferencesImpl(value: unknown, bundleStore?: DiffBundleStore): object | string | number | boolean | bigint | symbol | null | undefined {
   if (Array.isArray(value)) {
     return value.map((item) => resolveContentReferencesImpl(item, bundleStore));
   }

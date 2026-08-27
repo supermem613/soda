@@ -991,7 +991,7 @@ function snapshotStateInfo(ctx: SnapshotContext): string {
   });
 }
 
-function normalizeStateValue(value: unknown): unknown {
+function normalizeStateValue(value: unknown): object | string | number | boolean | bigint | symbol | null | undefined {
   if (Array.isArray(value)) {
     return value.map((entry) => normalizeStateValue(entry));
   }

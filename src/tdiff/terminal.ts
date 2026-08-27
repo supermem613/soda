@@ -10,8 +10,8 @@ export interface TerminalSessionDriver {
 }
 
 export interface TerminalSignalSource {
-  once(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
-  removeListener(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+  once(event: "SIGINT" | "SIGTERM", listener: () => void): void;
+  removeListener(event: "SIGINT" | "SIGTERM", listener: () => void): void;
 }
 
 export async function withTerminalSession<T>(

@@ -361,12 +361,12 @@ it("treats a concurrent unlink race as convergence under doctor fix", async () =
             raced = true;
             // A concurrent doctor wins the race and removes the file first, so
             // this process observes ENOENT on its own unlink of the same temp.
-            (target.unlinkSync as (...a: unknown[]) => unknown).apply(target, args);
+            target.unlinkSync.apply(target, args);
             const err = new Error("ENOENT: no such file or directory, unlink") as NodeJS.ErrnoException;
             err.code = "ENOENT";
             throw err;
           }
-          return (value as (...a: unknown[]) => unknown).apply(target, args);
+          return value.apply(target, args);
         };
       },
     }) as HostFs;

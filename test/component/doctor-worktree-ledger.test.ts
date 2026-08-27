@@ -19,7 +19,7 @@ function doctorData(stdout: string): DoctorRecord[] {
   return (JSON.parse(stdout) as { data: DoctorRecord[] }).data;
 }
 
-function pendingStateFixture(repo: TestRepo): unknown {
+function pendingStateFixture(repo: TestRepo): object {
   return {
     version: 2,
     changelists: {

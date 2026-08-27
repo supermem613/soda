@@ -117,7 +117,7 @@ describe("sd sidequest reclaim semantics", () => {
                 throw new Error("injected registry read failure");
               }
             }
-            return (value as (...args: unknown[]) => unknown).apply(target, args);
+            return value.apply(target, args);
           };
         },
       }) as typeof originalHostFs;

@@ -135,7 +135,7 @@ describe("undo capture on read-only commands", () => {
           };
         }
         const value = real[prop as keyof HostFs];
-        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(real) : value;
+        return typeof value === "function" ? value.bind(real) : value;
       },
     }) as HostFs;
 
@@ -175,7 +175,7 @@ describe("undo capture on read-only commands", () => {
           };
         }
         const value = real[prop as keyof HostFs];
-        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(real) : value;
+        return typeof value === "function" ? value.bind(real) : value;
       },
     }) as HostFs;
 

@@ -3,12 +3,11 @@ import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError, type StructuredErrorEnvelopeDetails } from "./formatters/index.js";
 import { formatTopLevelHelp, renderCommandHelp, type HelpOutputShape } from "./cli/help-format.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
-import { applyExitOverride, createRouteOption } from "./cli/route-runner.js";
+import { applyExitOverride, createRouteOption, type CommandAction } from "./cli/route-runner.js";
 import { moduleDir, readSodaVersion } from "./platform/installRoot.js";
 
 const VERSION = readSodaVersion(moduleDir(import.meta.url));
 
-type CommandAction = (...args: unknown[]) => unknown;
 type CommanderAction = Parameters<Command["action"]>[0];
 
 function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputShape {

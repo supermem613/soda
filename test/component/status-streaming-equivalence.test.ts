@@ -99,7 +99,7 @@ function normalizeStatusPayload(payload: unknown, worktreeRoot: string, home: st
   return normalizeValue(payload, worktreeRoot, home, baseName) as { data: Record<string, unknown> };
 }
 
-function normalizeValue(value: unknown, worktreeRoot: string, home: string, baseName: string): unknown {
+function normalizeValue(value: unknown, worktreeRoot: string, home: string, baseName: string): object | string | number | boolean | bigint | symbol | null | undefined {
   if (Array.isArray(value)) {
     return value.map((entry) => normalizeValue(entry, worktreeRoot, home, baseName));
   }

@@ -7,6 +7,17 @@ import { createHash } from "node:crypto";
 // transient memory.
 const CHUNK_SIZE = 64 * 1024;
 
+export type JsonEmitValue =
+  | string
+  | number
+  | boolean
+  | bigint
+  | symbol
+  | null
+  | undefined
+  | JsonEmitValue[]
+  | { readonly [key: string]: JsonEmitValue };
+
 /**
  * A JSON array whose elements are projected on demand. Emitting one of these
  * produces exactly the bytes of the equivalent materialized array, but only one
@@ -15,7 +26,7 @@ const CHUNK_SIZE = 64 * 1024;
  */
 export class LazyJsonArray<T> {
   readonly items: (T | undefined)[];
-  readonly project: (item: T) => unknown;
+  readonly project: (item: T) => JsonEmitValue;
   /**
    * When set, each element is dropped from `items` as soon as it is emitted, so
    * the source it was projected from becomes collectible while the rest of the
@@ -27,7 +38,7 @@ export class LazyJsonArray<T> {
   readonly drain: boolean;
   private consumed = false;
 
-  constructor(items: readonly T[], project: (item: T) => unknown, drain = false) {
+  constructor(items: readonly T[], project: (item: T) => JsonEmitValue, drain = false) {
     this.items = items as (T | undefined)[];
     this.project = project;
     this.drain = drain;
@@ -122,7 +133,7 @@ function* emitJsonString(text: string): Generator<string> {
   yield '"';
 }
 
-function resolveJsonValue(value: unknown): unknown {
+function resolveJsonValue(value: unknown): JsonEmitValue {
   if (typeof value === "object" && value !== null) {
     const toJson = (value as { toJSON?: unknown }).toJSON;
     if (typeof toJson === "function") {

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { createReviewFsWatch, type ReviewFsWatchHandle } from "../review/fsWatch.js";
+import type { BlameRecord } from "./blame.js";
 import { renderVdiffHtml, type VdiffRecord, type VdiffSource } from "./html.js";
 import { createPerfSink, type PerfRecorder } from "../platform/perf.js";
 
@@ -87,7 +88,7 @@ export interface VdiffServerOptions {
   // Lazy blame content for the requested file path/changelist/side. It is only
   // consulted when /blame is requested so the server can stay cheap during /data
   // startup or the initial page render.
-  getBlame?: (path: string, cl: string, side: string) => unknown | Promise<unknown>;
+  getBlame?: (path: string, cl: string, side: string) => BlameRecord[] | Promise<BlameRecord[]>;
   // Selectable diff sources for the history pane. When present, "/sources"
   // advertises the list and "/source?id=" lazily builds that source's bundle so
   // the viewer can swap the diff without recomputing anything at server start.
@@ -503,7 +504,7 @@ function close(server: http.Server, opts?: { force?: boolean }): Promise<void> {
   });
 }
 
-function readJson(req: http.IncomingMessage): Promise<unknown> {
+function readJson(req: http.IncomingMessage): Promise<object> {
   return new Promise((resolve, reject) => {
     let body = "";
     req.setEncoding("utf8");
@@ -553,7 +554,7 @@ function writeText(res: http.ServerResponse, status: number, body: string): void
   res.end(body);
 }
 
-function withClientSource(payload: unknown, source: string): unknown {
+function withClientSource(payload: unknown, source: string): object {
   if (payload === undefined) {
     return { source };
   }

@@ -70,7 +70,7 @@ function readCapture(): {
   return { records, renderRecords: capture.data, store };
 }
 
-function contentValue(value: unknown): unknown {
+function contentValue(value: unknown): object | string | number | boolean | bigint | symbol | null | undefined {
   if (!value || typeof value !== "object" || !("content" in value)) {
     return undefined;
   }

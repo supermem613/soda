@@ -6,8 +6,8 @@ import { moduleDir, readSodaVersion } from "../platform/installRoot.js";
 
 export const VERSION = readSodaVersion(moduleDir(import.meta.url));
 
-export type CommandAction = (...args: unknown[]) => unknown;
 type CommanderAction = Parameters<Command["action"]>[0];
+export type CommandAction = CommanderAction;
 
 // Route modules must not statically import their sibling command modules. If
 // they did, running any one command in a route would load every command in that

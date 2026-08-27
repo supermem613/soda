@@ -32,6 +32,17 @@ export interface CreatePerfSinkOptions {
   reportPath?: string;
 }
 
+type PerfPayload =
+  | PerfPayloadValue
+  | readonly unknown[]
+  | string
+  | number
+  | boolean
+  | bigint
+  | symbol
+  | null
+  | undefined;
+
 const perfStore = new AsyncLocalStorage<PerfRecorder>();
 
 export function createPerfSink(options: CreatePerfSinkOptions = {}): PerfRecorder | undefined {
@@ -123,7 +134,7 @@ class PerfRecorderImpl implements PerfRecorder {
   }
 }
 
-function normalizePayload(payload: unknown): unknown {
+function normalizePayload(payload: unknown): PerfPayload {
   if (isPlainObject(payload)) {
     return { ...payload };
   }
@@ -133,7 +144,7 @@ function normalizePayload(payload: unknown): unknown {
   return payload;
 }
 
-function clonePayload(payload: unknown): unknown {
+function clonePayload(payload: unknown): PerfPayload {
   if (isPlainObject(payload)) {
     return { ...payload };
   }
@@ -143,7 +154,7 @@ function clonePayload(payload: unknown): unknown {
   return payload;
 }
 
-function mergePayload(existing: unknown, incoming: unknown): unknown {
+function mergePayload(existing: unknown, incoming: unknown): PerfPayload {
   if (incoming === undefined) {
     return existing;
   }

@@ -15,9 +15,9 @@ function declaredSchema(command: string): string {
   return entry!.output?.schema ?? "";
 }
 
-function dataOf(res: { status: number; stdout: string; stderr: string }, command: string): unknown {
+function dataOf<T>(res: { status: number; stdout: string; stderr: string }, command: string): T {
   assert.equal(res.status, 0, `${command} failed: ${res.stderr}\n${res.stdout}`);
-  const parsed = JSON.parse(res.stdout) as { ok: boolean; command: string; data: unknown };
+  const parsed = JSON.parse(res.stdout) as { ok: boolean; command: string; data: T };
   assert.equal(parsed.ok, true, `${command} not ok: ${res.stdout}`);
   return parsed.data;
 }

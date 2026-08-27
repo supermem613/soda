@@ -17,7 +17,7 @@ function createWorkspace(): string {
   return workspace;
 }
 
-function assertDirectoryError(fn: () => unknown, hint: string): void {
+function assertDirectoryError(fn: () => void, hint: string): void {
   assert.throws(fn, (error: unknown) => {
     const candidate = error as { message?: string; hint?: string };
     assert.match(candidate.message ?? "", /is a directory, not a file selector/);

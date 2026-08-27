@@ -17,8 +17,8 @@ import {
 
 const ALL_ZERO_COMMIT = "0000000000000000000000000000000000000000";
 
-function readJson(rel: string): unknown {
-  return JSON.parse(fs.readFileSync(path.resolve(process.cwd(), rel), "utf8"));
+function readJson<T>(rel: string): T {
+  return JSON.parse(fs.readFileSync(path.resolve(process.cwd(), rel), "utf8")) as T;
 }
 
 function relocatedContract(lifecycleId: string): ContractManifestContract {

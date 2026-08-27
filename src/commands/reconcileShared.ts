@@ -154,9 +154,9 @@ export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHo
   return `${JSON.stringify(payload)}\n`;
 }
 
-function attachHookData(data: unknown, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): unknown {
+function attachHookData(data: unknown, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): object {
   if (!shouldIncludeLifecycleHookEnvelope(cwd, hookName)) {
-    return data;
+    return data !== null && typeof data === "object" ? data : {};
   }
   if (Array.isArray(data)) {
     const merged: Record<string, unknown> = { hooks: hookEntries, length: data.length };
@@ -2999,9 +2999,9 @@ function upToDate(label: string, branch: string, upstreamLabel: string, stream?:
   return rs;
 }
 
-function mapReconcileError(err: unknown, label: string): unknown {
+function mapReconcileError(err: unknown, label: string): Error {
   if (!(err instanceof ReconcileError)) {
-    return err;
+    return err instanceof Error ? err : new Error(String(err));
   }
   switch (err.code) {
     case "conflict": {

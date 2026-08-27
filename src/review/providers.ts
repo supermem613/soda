@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { SdContext } from "../context.js";
 import type { PerfRecorder } from "../platform/perf.js";
+import type { BlameRecord } from "../vdiff/blame.js";
 import type { VdiffRecord } from "./records.js";
 
 export interface VdiffProviderOptions {
@@ -52,7 +53,7 @@ export interface VdiffProviders {
   getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>;
   getManifest: () => VdiffRecord[] | Promise<VdiffRecord[]>;
   getFile: ((path: string, cl: string) => VdiffRecord[] | Promise<VdiffRecord[]>) | undefined;
-  getBlame: ((path: string, cl: string, side: string) => unknown | Promise<unknown>) | undefined;
+  getBlame: ((path: string, cl: string, side: string) => BlameRecord[] | Promise<BlameRecord[]>) | undefined;
   getSources: (() => VdiffSource[] | Promise<VdiffSource[]>) | undefined;
   getSource: ((id: string) => VdiffRecord[] | Promise<VdiffRecord[]>) | undefined;
 }
@@ -146,7 +147,7 @@ export function createVdiffProviders(options: VdiffProviderOptions): VdiffProvid
 
   const getBlame = committedPreviewMode
     ? undefined
-    : async (filePath: string, cl: string, side: string): Promise<unknown> => {
+    : async (filePath: string, cl: string, side: string): Promise<BlameRecord[]> => {
       const files = await getFile?.(filePath, cl);
       const record = files?.find((entry) => entry.kind === "file" && String(entry.path ?? "") === filePath);
       if (!record || record.kind !== "file") {
