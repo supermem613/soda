@@ -5,7 +5,8 @@ import { runMutatingCommand } from "../runtime.js";
 import { redoLast, undoLast, type UndoHistoryMoveOutcome } from "../journal/undo.js";
 import { productionHost } from "../platform/host.js";
 
-function parseUndoRedoArgs(args: unknown[]): { eventId: string; dryRun: boolean } {
+type ParseUndoRedoArgsResultContract = { eventId: string; dryRun: boolean };
+function parseUndoRedoArgs(args: unknown[]): ParseUndoRedoArgsResultContract {
   const commandLike = args[1] as { opts?: () => Record<string, unknown> } | undefined;
   const opts = (commandLike && typeof commandLike.opts === "function" ? commandLike.opts() : args[1]) as Record<string, unknown> | undefined;
   const dryRun = opts?.dryRun === true;
@@ -15,7 +16,8 @@ function parseUndoRedoArgs(args: unknown[]): { eventId: string; dryRun: boolean 
     return { eventId: first, dryRun };
   }
   if (first && typeof first === "object" && !Array.isArray(first)) {
-    const candidate = (first as { eventId?: unknown }).eventId;
+    type AssertionContract = { eventId?: unknown };
+    const candidate = (first as AssertionContract).eventId;
     if (typeof candidate === "string") {
       return { eventId: candidate, dryRun };
     }

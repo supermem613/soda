@@ -43,11 +43,12 @@ export interface BenchReport {
   sizes: SizeMeasurement[];
 }
 
-function parseArgs(argv: string[]): {
+type ParseArgsResultContract = {
   json: boolean;
   sizes: number[];
   baselineOut: string | null;
-} {
+};
+function parseArgs(argv: string[]): ParseArgsResultContract {
   let json = false;
   let sizes = DEFAULT_SIZES.slice();
   let baselineOut: string | null = null;

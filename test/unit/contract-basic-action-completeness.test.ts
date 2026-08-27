@@ -18,7 +18,7 @@ const BASIC_IDS = [
 describe("basic contract action completeness", () => {
   it("relocated contracts keep frozen step tuples", async () => {
     const cards = await import("../contracts/git/basic-contract-cards.js");
-    const byId: Record<string, ContractManifestContract> = {
+    const byId = {
       "basic-blame": cards.basicBlameContract,
       "basic-conflict": cards.basicConflictContract,
       "basic-exec-bit": cards.basicExecBitContract,

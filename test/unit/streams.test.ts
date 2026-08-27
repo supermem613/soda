@@ -6,7 +6,8 @@ import path from "node:path";
 import { DEFAULT_STREAM } from "../../src/domain/types.js";
 import { readStreams, repairStreamsState } from "../../src/workspace/streams.js";
 
-function makeWorkspaceFixture(): { workspaceDir: string; streamsPath: string; root: string } {
+type MakeWorkspaceFixtureResultContract = { workspaceDir: string; streamsPath: string; root: string };
+function makeWorkspaceFixture(): MakeWorkspaceFixtureResultContract {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-streams-")));
   const workspaceDir = path.join(root, ".sd");
   fs.mkdirSync(workspaceDir, { recursive: true });
@@ -22,10 +23,11 @@ function cleanup(root: string): void {
 }
 
 function isDoctorRepairError(err: unknown): boolean {
-  return err instanceof Error
+  type AssertionContract = { hint?: unknown };
+return err instanceof Error
     && /legacy schema version/.test(err.message)
     && "hint" in err
-    && /sd doctor fix/.test(String((err as { hint?: unknown }).hint));
+    && /sd doctor fix/.test(String((err as AssertionContract).hint));
 }
 
 describe("workspace stream migrations", () => {

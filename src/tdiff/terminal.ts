@@ -229,7 +229,7 @@ function stylePainter(term: typeof terminal, style: FrameStyle) {
 }
 
 export function terminalCommand(name: string): TdiffTerminalCommand | undefined {
-  const commands: Record<string, TdiffTerminalCommand> = {
+  const commands = {
     q: "exit",
     ESCAPE: "exit",
     CTRL_C: "exit",

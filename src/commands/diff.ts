@@ -556,8 +556,8 @@ function repoRelPath(ctx: SdContext, target: { abs: string }): string {
   return path.relative(ctx.repoRoot, target.abs).split(path.sep).join("/");
 }
 
-function renderedClDiffToRecord(rendered: RenderedClDiff, includeKind: boolean): StreamPreviewRecord {
-  const record: StreamPreviewRecord = {
+function renderedClDiffToRecord(rendered: RenderedClDiff, includeKind: boolean) {
+  const record = {
     path: depotToRepoRel(rendered.depotPath),
     action: rendered.action,
     oldPath: depotToRepoRel(rendered.oldPath),
@@ -820,7 +820,8 @@ async function resolveRequestedStreamName(ctx: SdContext, streamName: string): P
   return streamName;
 }
 
-function resolveStreamOrigin(ctx: SdContext, streamName: string): { baseSha: string | null; originRef: string | null } {
+type ResolveStreamOriginResultContract = { baseSha: string | null; originRef: string | null };
+function resolveStreamOrigin(ctx: SdContext, streamName: string): ResolveStreamOriginResultContract {
   const registry = readGlobalSidequests(ctx.homeDir);
   const entry = Object.values(registry.sidequests).find(
     (sidequest) => sidequest.stream === streamName && sidequest.state !== "orphaned",

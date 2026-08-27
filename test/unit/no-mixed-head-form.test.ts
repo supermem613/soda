@@ -26,7 +26,7 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 // entry records how many occurrences of that line are accounted for.
 type SiteCounts = Record<string, Record<string, number>>;
 
-const INTENTIONAL_BLOB: SiteCounts = {
+const INTENTIONAL_BLOB = {
   // Both read HEAD raw and then immediately convert with
   // worktreeFormAsync(repoRoot, rel, { bytes }) before comparing, which is the
   // documented way to compare against the checkout form just written. They use
@@ -79,7 +79,7 @@ const RAW_HEAD_DECL = /\bfunction\s+readHeadBlob(?:Buf|Async)?\b/;
 // copy-paste.
 const INLINE_HEAD_BLOB = /["'`]HEAD:/;
 
-const INTENTIONAL_INLINE: SiteCounts = {
+const INTENTIONAL_INLINE = {
   // The shared reader itself, and its uncapped async twin for blobs past the
   // synchronous git buffer cap.
   "src/chunks/reconstruct.ts": {

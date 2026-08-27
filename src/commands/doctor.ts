@@ -85,7 +85,8 @@ function summarizeStructureIssues(label: string, issues: AuditIssue[]): string {
   return `${issues.length} ${label} issue(s): ${describeStructureIssues(issues)}`;
 }
 
-function summarizeStructureRepair(label: string, issues: AuditIssue[], repair: RepairResult): { detail: string; hint?: string } {
+type SummarizeStructureRepairResultContract = { detail: string; hint?: string };
+function summarizeStructureRepair(label: string, issues: AuditIssue[], repair: RepairResult): SummarizeStructureRepairResultContract {
   const detailParts = [`${label}: removed ${repair.removed.length}, retained ${repair.retained.length}, skipped ${repair.skipped.length}`];
   const issueByPath = new Map(issues.map((issue) => [issue.path, issue]));
   const removedDetails = repair.removed.map((issuePath) => {
@@ -1830,7 +1831,7 @@ function normalizeBranchRef(ref: string | null | undefined): string | null {
   return trimmed;
 }
 
-function createStreamEntry(name: string): Record<string, unknown> {
+function createStreamEntry(name: string) {
   return {
     name,
     createdAt: new Date(0).toISOString(),

@@ -60,6 +60,7 @@ export function getActivePerf(): PerfRecorder | undefined {
   return perfStore.getStore();
 }
 
+type ToJSONResultContract = { schemaVersion: 1; phases: PerfPhase[]; events: PerfEvent[] };
 class PerfRecorderImpl implements PerfRecorder {
   private readonly phases: PerfPhase[] = [];
   private readonly events: PerfEvent[] = [];
@@ -114,7 +115,7 @@ class PerfRecorderImpl implements PerfRecorder {
     this.events.push({ name, payload: normalizePayload(payload) });
   }
 
-  toJSON(): { schemaVersion: 1; phases: PerfPhase[]; events: PerfEvent[] } {
+  toJSON(): ToJSONResultContract {
     return {
       schemaVersion: 1,
       phases: this.phases.map((phase) => ({ ...phase, payload: clonePayload(phase.payload) })),

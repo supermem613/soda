@@ -16,7 +16,7 @@ const expectedStderrEmitterCounts: Array<[string, number]> = [
   ["src/workspace/pending.ts", 1],
 ];
 
-const emitterPatterns: Record<DirectEmitterKind, RegExp> = {
+const emitterPatterns = {
   "process.stderr.write": /\bprocess\.stderr\.write\s*\(/g,
   "console.log": /\bconsole\.log\s*\(/g,
   "console.error": /\bconsole\.error\s*\(/g,

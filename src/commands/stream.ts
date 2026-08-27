@@ -54,13 +54,14 @@ export function registerStream(globals: SdGlobalOpts) {
     // Legacy positional name is rejected at the CLI layer; keep handler strict.
     let verb: StreamVerb = "list";
     let name: string | undefined;
-    let cmdOpts: {
+    type CmdOptsValueContract = {
       noHooks?: boolean;
       n?: boolean;
       reason?: string;
       base?: string;
       threshold?: string;
-    } = {};
+    };
+let cmdOpts: CmdOptsValueContract = {};
 
     if (verbOrName === undefined) {
       cmdOpts = (typeof nameOrOpts === "object" && nameOrOpts !== null ? nameOrOpts : {}) as typeof cmdOpts;

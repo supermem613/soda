@@ -38,8 +38,8 @@ function elapsedMs(): number {
  * snapshot diff. `timingMs` is non-deterministic and is scrubbed by the golden
  * normalizer.
  */
-function buildSuccessEnvelopePayload(command: string, data: unknown, meta?: SuccessEnvelopeMeta): Record<string, unknown> {
-  const payload: Record<string, unknown> = {
+function buildSuccessEnvelopePayload(command: string, data: unknown, meta?: SuccessEnvelopeMeta) {
+  const payload = {
     ok: true,
     command,
     schemaVersion: SCHEMA_VERSION,
@@ -83,9 +83,9 @@ export function formatResult(rs: ResultSet, meta?: SuccessEnvelopeMeta): string 
   return successEnvelope(rs.command, resultSetData(rs), meta);
 }
 
-function resultSetData(rs: ResultSet): Record<string, JsonScalar | JsonScalar[]>[] {
+function resultSetData(rs: ResultSet) {
   return rs.records.map((rec) => {
-    const obj: Record<string, JsonScalar | JsonScalar[]> = {};
+    const obj = {};
     for (const f of rec.fields) {
       // Repeated tags within a record (e.g. several depotFile entries) must not
       // overwrite each other. Last-write-wins silently drops data an agent
@@ -135,7 +135,7 @@ export interface StructuredErrorEnvelopeDetails {
 function addStructuredErrorDetails(
   payload: Record<string, unknown>,
   details?: StructuredErrorEnvelopeDetails,
-): Record<string, unknown> {
+) {
   if (details?.missingParameter !== undefined) {
     payload.missingParameter = details.missingParameter;
   }
@@ -149,7 +149,7 @@ function addStructuredErrorDetails(
 }
 
 export function formatErrorJson(command: string, error: SodaError, details?: StructuredErrorEnvelopeDetails): string {
-  const envelope: {
+  type EnvelopeValueContract = {
     ok: false;
     command: string;
     schemaVersion: number;
@@ -157,7 +157,8 @@ export function formatErrorJson(command: string, error: SodaError, details?: Str
     error: string;
     hint?: string;
     detail?: unknown;
-  } = {
+  };
+const envelope: EnvelopeValueContract = {
     ok: false,
     command,
     schemaVersion: SCHEMA_VERSION,

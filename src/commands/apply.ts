@@ -323,7 +323,8 @@ function preflightAll(
  * For DPK record-format versions 1, 2, and 3 (which lack an OCD field),
  * infer facet presence directly from which entries the archive contains.
  */
-function presenceFromEntries(r: PackRecord, entries: Map<string, Buffer>): { orig: boolean; changed: boolean; diff: boolean } {
+type PresenceFromEntriesResultContract = { orig: boolean; changed: boolean; diff: boolean };
+function presenceFromEntries(r: PackRecord, entries: Map<string, Buffer>): PresenceFromEntriesResultContract {
   const stem = facetStem(r.seqno, r.depotSpec, r.baseRev);
   const names = facetNames(stem);
   return {

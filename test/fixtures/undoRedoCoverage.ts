@@ -18,7 +18,7 @@ export interface UndoRedoCoverageGroup {
   commands: UndoRedoCoverageSpec[];
 }
 
-export const UNDO_REDO_COVERAGE: Record<UndoRedoCoverageCategory, UndoRedoCoverageGroup> = {
+export const UNDO_REDO_COVERAGE = {
   "cycle-covered": {
     commands: [
       { command: "submit", test: { file: "test/component/undo-redo.test.ts", name: "undoes and redoes a submitted changelist by restoring HEAD and pending state" } },

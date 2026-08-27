@@ -116,7 +116,8 @@ export function repoStructuralCanonicalDirs(workspaceDir: string, repoRoot?: str
   return collectStructuralCanonicalDirs(resolvedWorkspaceDir, ctx, "workspace");
 }
 
-function describeStructuralIssue(absPath: string, direntName: string, childNames: string[]): { detail: string; safeToFix: boolean } {
+type DescribeStructuralIssueResultContract = { detail: string; safeToFix: boolean };
+function describeStructuralIssue(absPath: string, direntName: string, childNames: string[]): DescribeStructuralIssueResultContract {
   const hasContent = childNames.length > 0;
   const isLegacyBlackbox = direntName === "blackbox";
   if (isLegacyBlackbox) {

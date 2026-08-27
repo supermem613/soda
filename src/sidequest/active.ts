@@ -20,7 +20,8 @@ export type { SidequestRegistryEntry };
 
 function findSidequestRegistryEntry(repoRoot: string, wtName: string, homeDir?: string, expectedState?: string): SidequestRegistryEntry | undefined {
   const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
-  const registry = readGlobalSidequests(homeDir) as { sidequests?: Record<string, SidequestRegistryEntry> };
+  type AssertionContract = { sidequests?: Record<string, SidequestRegistryEntry> };
+const registry = readGlobalSidequests(homeDir) as AssertionContract;
   return Object.values(registry.sidequests ?? {}).find(
     (entry) =>
       entry.wtName === wtName &&
@@ -52,7 +53,8 @@ export async function publishActiveSidequestFor(repoRoot: string, wtName: string
   return transitioned;
 }
 
-export function remoteCommandBlockedInSidequest(entry: SidequestRegistryEntry, command: string): { sdMessage: string; hint: string } {
+type RemoteCommandBlockedInSidequestResultContract = { sdMessage: string; hint: string };
+export function remoteCommandBlockedInSidequest(entry: SidequestRegistryEntry, command: string): RemoteCommandBlockedInSidequestResultContract {
   if (entry.state === "published") {
     const name = entry.name ?? "<name>";
     return {
@@ -81,7 +83,8 @@ export function sidequestEntryForWorktree(repoRoot: string, wtName: string, home
  */
 export function orphanedSidequestEntryByPath(dirPath: string, homeDir?: string): SidequestRegistryEntry | undefined {
   const resolved = path.resolve(dirPath);
-  const registry = readGlobalSidequests(homeDir) as { sidequests?: Record<string, SidequestRegistryEntry> };
+  type AssertionContract2 = { sidequests?: Record<string, SidequestRegistryEntry> };
+const registry = readGlobalSidequests(homeDir) as AssertionContract2;
   return Object.values(registry.sidequests ?? {}).find(
     (entry) => entry.state === "orphaned" && typeof entry.path === "string" && path.resolve(entry.path) === resolved,
   );

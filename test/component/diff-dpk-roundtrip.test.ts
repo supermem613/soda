@@ -50,12 +50,12 @@ async function buildCanonicalBundleFromDpk(repoRoot: string, dpkPath: string): P
   const manifestText = archive.get("_MANIFEST")?.toString("utf8");
   assert.ok(manifestText, "pack manifest is present");
   const manifest = decodeManifest(manifestText);
-  const bundle: Record<string, unknown>[] = [];
+  const bundle = [];
   for (const record of manifest.records) {
     const stem = facetStem(record.seqno, record.depotSpec, record.baseRev);
     const names = facetNames(stem);
     const pathValue = record.depotSpec.replace(/^\/\/depot\//, "");
-    const bundleRecord: Record<string, unknown> = {
+    const bundleRecord = {
       kind: "file",
       path: pathValue,
       action: record.action,

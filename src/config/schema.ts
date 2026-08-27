@@ -74,13 +74,13 @@ export interface ConfigEntry {
   scope: ConfigSourceType;
 }
 
-export const CONFIG_DEFAULTS: Partial<Record<ConfigKey, string>> = {
+export const CONFIG_DEFAULTS = {
   "user.name": "soda",
   "pack.client": "SODA-CLIENT",
   "sidequest.enabled": "true",
   "sidequest.setup": "auto",
   "lifecycleHooks.enabled": "true",
-};
+} as const satisfies Partial<Record<ConfigKey, string>>;
 
 export function isConfigKey(key: string): key is ConfigKey {
   return (CONFIG_KEYS as readonly string[]).includes(key);

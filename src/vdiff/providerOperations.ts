@@ -54,13 +54,14 @@ export function applyVdiffSourceMeta(
     return records;
   }
   const next = [...records];
-  const meta: {
+  type MetaValueContract = {
     sourceKind: string;
     sourceId: string;
     previewKind?: string;
     previewStream?: string;
     previewCommit?: string;
-  } = {
+  };
+const meta: MetaValueContract = {
     sourceKind: source.kind,
     sourceId: source.id,
   };

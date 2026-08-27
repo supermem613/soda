@@ -331,7 +331,7 @@ export function finishUndoCapture(
     withUndoWriterLease(ctx.workspaceDir, () => {
       const history = readUndoHistory(ctx.workspaceDir);
       discardRedoRetainingStashes(ctx, history, retention);
-      const historyEntry: {
+      type HistoryEntryValueContract = {
         eventId: string;
         command: string;
         argv: string[];
@@ -341,7 +341,8 @@ export function finishUndoCapture(
         before: unknown;
         after: unknown;
         worktreeExtra?: string[];
-      } = {
+      };
+const historyEntry: HistoryEntryValueContract = {
         eventId,
         command,
         argv,
@@ -356,7 +357,8 @@ export function finishUndoCapture(
       }
       cleanupReason = enterUndoHistory(ctx, history, historyEntry, retention);
     });
-    const result: { eligible: true; snapshot: unknown; reason?: string } = { eligible: true, snapshot: after };
+    type ResultValueContract = { eligible: true; snapshot: unknown; reason?: string };
+const result: ResultValueContract = { eligible: true, snapshot: after };
     if (cleanupReason) {
       result.reason = cleanupReason;
     }
@@ -442,10 +444,11 @@ export function reclaimUndoHygiene(
   };
 }
 
+type InspectUndoHygieneResultContract = { scan: UndoHygieneScan; candidates: UndoHygieneCandidate[] };
 function inspectUndoHygiene(
   workspaceDir: string,
   options: UndoHygieneScanOptions,
-): { scan: UndoHygieneScan; candidates: UndoHygieneCandidate[] } {
+): InspectUndoHygieneResultContract {
   const nowMs = options.nowMs ?? Date.now();
   const graceMs = options.graceMs ?? 5 * 60_000;
   if (![nowMs, graceMs].every((value) => Number.isFinite(value) && value >= 0)) {
@@ -609,18 +612,19 @@ async function moveHistoryEntry(
   });
 }
 
-function prepareHistoryMove(
-  ctx: SnapshotContext,
-  direction: "undo" | "redo",
-  eventId: string,
-): {
+type PrepareHistoryMoveResultContract = {
   history: UndoHistory;
   from: UndoOperation[];
   to: UndoOperation[];
   op: UndoOperation;
   target: UndoSnapshotRef;
   drift: boolean;
-} {
+};
+function prepareHistoryMove(
+  ctx: SnapshotContext,
+  direction: "undo" | "redo",
+  eventId: string,
+): PrepareHistoryMoveResultContract {
   const history = readUndoHistory(ctx.workspaceDir);
   const from = direction === "undo" ? history.undo : history.redo;
   const to = direction === "undo" ? history.redo : history.undo;
@@ -1040,7 +1044,8 @@ function snapshotCreatedAtMs(snapshotPath: string): number {
   const manifestPath = path.join(snapshotPath, MANIFEST);
   if (fs.existsSync(manifestPath)) {
     try {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as { createdAt?: unknown };
+      type AssertionContract = { createdAt?: unknown };
+const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as AssertionContract;
       const createdAtMs = typeof manifest.createdAt === "string" ? Date.parse(manifest.createdAt) : Number.NaN;
       if (Number.isFinite(createdAtMs)) {
         return createdAtMs;
@@ -1408,12 +1413,13 @@ function evictUndoHistory(workspaceDir: string, history: UndoHistory, retention:
   return history.undo.splice(0, evictCount);
 }
 
+type MeasureOperationSnapshotBytesResultContract = { bytes: number; exceeded: boolean };
 function measureOperationSnapshotBytes(
   workspaceDir: string,
   operation: UndoOperation,
   remainingBytes: number,
   budget: { files: number },
-): { bytes: number; exceeded: boolean } {
+): MeasureOperationSnapshotBytesResultContract {
   if (remainingBytes < 0) {
     return { bytes: 0, exceeded: true };
   }

@@ -515,7 +515,8 @@ function readFlatTreeEntries(gitDir: string, treeOid: string): TreeEntry[] {
   return entries;
 }
 
-function resolveBranchTip(repoRoot: string): { gitDir: string; branchRef: string; parent: string } {
+type ResolveBranchTipResultContract = { gitDir: string; branchRef: string; parent: string };
+function resolveBranchTip(repoRoot: string): ResolveBranchTipResultContract {
   const gitDir = path.join(repoRoot, ".git");
   const headRaw = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
   const headMatch = /^ref:\s*(.+)$/.exec(headRaw);
@@ -577,12 +578,13 @@ export function refreshIndexFromHeadTreeViaFs(repoRoot: string): void {
  * Zero-git SETUP: commit root-level worktree files onto the current HEAD.
  * Parent tree must be flat (no subtrees).
  */
+type CommitRootWorktreeFilesOntoHeadViaFsResultContract = { parent: string; tip: string; blobs: Record<string, string> };
 export function commitRootWorktreeFilesOntoHeadViaFs(
   repoRoot: string,
   relPaths: readonly string[],
   message: string,
   opts: CommitRootWorktreeFilesOpts = {},
-): { parent: string; tip: string; blobs: Record<string, string> } {
+): CommitRootWorktreeFilesOntoHeadViaFsResultContract {
   if (relPaths.length === 0) {
     throw new Error("commitRootWorktreeFilesOntoHeadViaFs needs at least one path");
   }
@@ -657,12 +659,13 @@ export function commitRootWorktreeFilesOntoHeadViaFs(
  * Zero-git SETUP: commit one root-level worktree file onto the current HEAD.
  * Parent tree must be flat (no subtrees).
  */
+type CommitRootWorktreeFileOntoHeadViaFsResultContract = { parent: string; tip: string; blob: string };
 export function commitRootWorktreeFileOntoHeadViaFs(
   repoRoot: string,
   relPath: string,
   message: string,
   opts: CommitRootWorktreeFilesOpts = {},
-): { parent: string; tip: string; blob: string } {
+): CommitRootWorktreeFileOntoHeadViaFsResultContract {
   // Large-blob product paths read commit objects only — skip index by default.
   const sealed = commitRootWorktreeFilesOntoHeadViaFs(repoRoot, [relPath], message, {
     refreshIndex: false,

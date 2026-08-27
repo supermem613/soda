@@ -265,13 +265,14 @@ function fileSidebarRows(
   return rows;
 }
 
+type SelectedFileRowsResultContract = { rows: FrameSegment[][]; scrollOffset: number; maxScroll: number };
 function selectedFileRows(
   file: VdiffFileRecord,
   width: number,
   height: number,
   requestedOffset: number,
   focus: PaneFocus,
-): { rows: FrameSegment[][]; scrollOffset: number; maxScroll: number } {
+): SelectedFileRowsResultContract {
   const rows: FrameSegment[][] = [];
   const path = sanitizeTerminalText(file.path || file.newPath || file.oldPath || "(unknown)");
   const action = sanitizeTerminalText(file.action || "edit").toUpperCase();
@@ -438,13 +439,14 @@ function parseUnifiedDiff(diff: unknown): DiffRow[] {
       }
       const count = Math.max(deleted.length, added.length);
       for (let offset = 0; offset < count; offset += 1) {
-        const row: {
+        type RowValueContract = {
           kind: "change";
           oldNumber?: number;
           oldText?: string;
           newNumber?: number;
           newText?: string;
-        } = { kind: "change" };
+        };
+const row: RowValueContract = { kind: "change" };
         if (deleted[offset] !== undefined) {
           row.oldNumber = oldNumber++;
           row.oldText = deleted[offset];

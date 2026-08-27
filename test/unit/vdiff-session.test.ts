@@ -15,7 +15,8 @@ function withTempDir<T>(fn: (dir: string) => T): T {
   }
 }
 
-function sessionDiagnosticsPath(sessionId: string, cwd: string): { sessionPath: string; logPath: string } {
+type SessionDiagnosticsPathResultContract = { sessionPath: string; logPath: string };
+function sessionDiagnosticsPath(sessionId: string, cwd: string): SessionDiagnosticsPathResultContract {
   const suffix = sessionId.replace(/[^a-z0-9._-]+/gi, "-").toLowerCase();
   return {
     sessionPath: path.join(cwd, `.sd-vdiff-${suffix}.json`),
@@ -54,7 +55,7 @@ describe("vdiff session lifecycle diagnostics", () => {
           cwd: dir,
           repoRoot: dir,
           idleCloseReason: status === "idle-closed" ? "heartbeat" : undefined,
-        } as Record<string, unknown>;
+        };
 
         emitWorkerReadiness(channel, payload);
 

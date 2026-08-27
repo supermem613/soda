@@ -5,7 +5,8 @@ import { git, resolveCommit } from "./plumbing.js";
  * path with no `@` yields a null rev. An empty path (the `@<rev>` form) yields
  * an empty-string path so the caller can supply its own default.
  */
-export function splitPathRev(raw: string): { path: string; rev: string | null } {
+type SplitPathRevResultContract = { path: string; rev: string | null };
+export function splitPathRev(raw: string): SplitPathRevResultContract {
   const at = raw.indexOf("@");
   if (at < 0) {
     return { path: raw, rev: null };

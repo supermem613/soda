@@ -16,7 +16,8 @@ export interface RepairResult {
   errors: Record<string, string>;
 }
 
-function removeDirectory(absPath: string): { ok: boolean; error?: string } {
+type RemoveDirectoryResultContract = { ok: boolean; error?: string };
+function removeDirectory(absPath: string): RemoveDirectoryResultContract {
   if (!fs.existsSync(absPath)) {
     return { ok: true };
   }

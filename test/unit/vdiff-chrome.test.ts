@@ -498,7 +498,8 @@ describe("vdiff / toolbar controls", () => {
 });
 
 describe("vdiff / full file context", () => {
-  function bigFile(): { oldText: string; newText: string } {
+  type BigFileResultContract = { oldText: string; newText: string };
+function bigFile(): BigFileResultContract {
     const oldLines: string[] = [];
     for (let i = 1; i <= 20; i++) {
       oldLines.push("line" + i);

@@ -93,7 +93,8 @@ export async function runJournal(globals: SdGlobalOpts, op: string | undefined, 
   }
 }
 
-function listJournalOperations(journalRoot: string, opts: JournalOptions): { count: number; operations: JournalOperation[] } {
+type ListJournalOperationsResultContract = { count: number; operations: JournalOperation[] };
+function listJournalOperations(journalRoot: string, opts: JournalOptions): ListJournalOperationsResultContract {
   const operations = buildOperationsFromRecords(journalRoot);
   const filtered = applyFilters(operations, opts);
   return {
@@ -102,7 +103,8 @@ function listJournalOperations(journalRoot: string, opts: JournalOptions): { cou
   };
 }
 
-function listUndoableOperations(journalRoot: string, opts: JournalOptions): { count: number; operations: JournalOperation[] } {
+type ListUndoableOperationsResultContract = { count: number; operations: JournalOperation[] };
+function listUndoableOperations(journalRoot: string, opts: JournalOptions): ListUndoableOperationsResultContract {
   const operations = buildOperationsFromRecords(journalRoot).filter((operation) => operation.undoable);
   const filtered = applyFilters(operations, opts);
   return {
@@ -111,7 +113,8 @@ function listUndoableOperations(journalRoot: string, opts: JournalOptions): { co
   };
 }
 
-function listRedoableOperations(journalRoot: string, workspaceDir: string, opts: JournalOptions): { count: number; operations: JournalOperation[] } {
+type ListRedoableOperationsResultContract = { count: number; operations: JournalOperation[] };
+function listRedoableOperations(journalRoot: string, workspaceDir: string, opts: JournalOptions): ListRedoableOperationsResultContract {
   const history = readUndoHistory(workspaceDir);
   const operations = buildOperationsFromRecords(journalRoot);
   const byEventId = new Map(operations.map((operation) => [operation.eventId, operation]));
@@ -144,7 +147,8 @@ function listRedoableOperations(journalRoot: string, workspaceDir: string, opts:
   };
 }
 
-function detailJournalOperation(journalRoot: string, eventId: string): { eventId: string; operation: JournalOperation | null } {
+type DetailJournalOperationResultContract = { eventId: string; operation: JournalOperation | null };
+function detailJournalOperation(journalRoot: string, eventId: string): DetailJournalOperationResultContract {
   const operations = buildOperationsFromRecords(journalRoot);
   const operation = operations.find((entry) => entry.eventId === eventId) ?? null;
   return { eventId, operation };
@@ -223,7 +227,8 @@ function parseOutputPreviewDetail(outputPreview: string | undefined): Record<str
     if (typeof parsed !== "object" || parsed === null) {
       return undefined;
     }
-    const payload = parsed as { data?: unknown };
+    type AssertionContract = { data?: unknown };
+const payload = parsed as AssertionContract;
     if (Array.isArray(payload.data) && payload.data.length > 0) {
       const item = payload.data[0];
       if (item && typeof item === "object" && !Array.isArray(item)) {

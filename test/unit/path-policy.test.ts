@@ -8,7 +8,7 @@ import {
   type PathPolicyFamily,
 } from "../../src/commands/pathPolicy.js";
 
-const expectedFamilyMeanings: Record<PathPolicyFamily, { dotMeaning: string; ellipsisMeaning: string; bareDirectoryMeaning: string }> = {
+const expectedFamilyMeanings = {
   "opened-file-set": {
     dotMeaning: "opened files under the invocation working directory",
     ellipsisMeaning: "opened files recursively under the invocation working directory",

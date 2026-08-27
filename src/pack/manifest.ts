@@ -109,7 +109,7 @@ const SUPPORTED_TYPES: ReadonlySet<PackType> = new Set([
 ]);
 
 const OCD_ABSENT = new Set(["_", "-", "~"]);
-const OCD_PRESENT_AT: Record<number, string> = { 0: "o", 1: "c", 2: "d" };
+const OCD_PRESENT_AT = { 0: "o", 1: "c", 2: "d" };
 
 export function encodeManifest(meta: PackMeta, records: PackRecord[]): string {
   if (meta.versionRead !== SODA_WRITE_VERSION) {
@@ -156,7 +156,7 @@ export function decodeManifest(text: string): DecodedManifest {
   let user = "";
   let client = "";
   let datime = 0;
-  const provenance: Record<string, string> = {};
+  const provenance = {};
   const descParts: string[] = [];
   let descSeen = false;
 
@@ -370,7 +370,8 @@ function validateOcdString(ocd: string, where: string): void {
   }
 }
 
-export function ocdPresent(ocd: string): { orig: boolean; changed: boolean; diff: boolean } {
+type OcdPresentResultContract = { orig: boolean; changed: boolean; diff: boolean };
+export function ocdPresent(ocd: string): OcdPresentResultContract {
   validateOcdString(ocd, "ocdPresent");
   return {
     orig: ocd.charAt(0) === "o",
@@ -422,7 +423,8 @@ export function facetStem(seqno: number, depotSpec: string, baseRev: number): st
   return `${padSeqno(seqno)}_${leaf}_v${baseRev}`;
 }
 
-export function facetNames(stem: string): { orig: string; changed: string; diff: string } {
+type FacetNamesResultContract = { orig: string; changed: string; diff: string };
+export function facetNames(stem: string): FacetNamesResultContract {
   return {
     orig: stem,
     changed: `${stem}_changed`,

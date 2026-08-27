@@ -25,10 +25,10 @@ import { orphanedSidequestEntryByPath, sidequestEntryForWorktree, type Sidequest
 import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
 
-function extractCommandOpts(args: unknown[]): Record<string, unknown> {
+function extractCommandOpts(args: unknown[]) {
   const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
   if (maybeCommand && typeof maybeCommand.opts === "function") {
-    const merged: Record<string, unknown> = {};
+    const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
     while (current) {
       if (typeof current.opts === "function") {
@@ -41,7 +41,7 @@ function extractCommandOpts(args: unknown[]): Record<string, unknown> {
   }
   const first = args[0];
   if (first && typeof first === "object" && !Array.isArray(first)) {
-    return first as Record<string, unknown>;
+    return first;
   }
   return {};
 }
@@ -64,7 +64,8 @@ function extractCommandOpts(args: unknown[]): Record<string, unknown> {
  */
 export function registerStatus(globals: SdGlobalOpts) {
   return async (...args: unknown[]) => {
-    const opts = extractCommandOpts(args) as { summary?: boolean };
+    type AssertionContract = { summary?: boolean };
+const opts = extractCommandOpts(args) as AssertionContract;
     const summary = opts.summary === true;
     const io = globals.host ?? productionHost;
     // Status skips withContext/buildContext; still clear the shared empty-hooks
@@ -218,7 +219,7 @@ function statusMainRepoRoot(repoRoot: string): string {
  * been released when buildStatus returned. Declaring them at module scope means
  * they capture nothing and the builder frame dies on return.
  */
-const projectFileRecord = (file: StatusFile): Record<string, unknown> => ({
+const projectFileRecord = (file: StatusFile) => ({
   cl: file.cl,
   action: file.action,
   path: file.path,
@@ -584,7 +585,7 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
   // A terminal husk carries its full sidequest state and nothing that pretends the
   // worktree is a live line of work. `terminal`/`sidequestState` are the
   // discriminators a prompt or agent checks before reading any other field.
-  const summaryView: Record<string, unknown> = {
+  const summaryView = {
     repoRoot,
     worktree: wtName,
     initialized: true,
@@ -987,7 +988,8 @@ function classifyStatusAction(xy: string): "add" | "edit" | "delete" {
   return "edit";
 }
 
-function countActions(files: Array<{ action: string }>): { added: number; changed: number; deleted: number } {
+type CountActionsResultContract = { added: number; changed: number; deleted: number };
+function countActions(files: Array<{ action: string }>): CountActionsResultContract {
   let added = 0;
   let changed = 0;
   let deleted = 0;

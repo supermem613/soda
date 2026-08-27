@@ -47,7 +47,7 @@ function decodeArchiveEntryText(data?: Buffer): string {
   return data.toString("utf8");
 }
 
-function readArchiveManifest(archive: unknown): Record<string, unknown> {
+function readArchiveManifest(archive: unknown) {
   if (!(archive instanceof Map)) {
     throw new SodaError({ sdMessage: "report inspect requires manifest.json" });
   }
@@ -67,7 +67,7 @@ function readArchiveManifest(archive: unknown): Record<string, unknown> {
     throw new SodaError({ sdMessage: "report inspect archive entry is invalid" });
   }
 
-  let manifest: unknown;
+  let manifest;
   try {
     manifest = JSON.parse(manifestText);
   } catch {
@@ -78,7 +78,7 @@ function readArchiveManifest(archive: unknown): Record<string, unknown> {
     throw new SodaError({ sdMessage: "report inspect manifest.json is invalid" });
   }
 
-  const manifestRecord = manifest as Record<string, unknown>;
+  const manifestRecord = manifest;
   if (typeof manifestRecord.kind !== "string" || typeof manifestRecord.version !== "number" || typeof manifestRecord.command !== "string") {
     throw new SodaError({ sdMessage: "report inspect manifest.json is invalid" });
   }
@@ -152,12 +152,12 @@ export function registerReport(globals: SdGlobalOpts) {
       const result = {
         ok: true,
         op: operation,
-        lastError: undefined as unknown,
+        lastError: undefined,
         file: undefined as string | undefined,
         path: undefined as string | undefined,
         entries: 0,
         records: 0,
-        manifest: null as unknown,
+        manifest: null,
       };
 
       if (operation === "inspect") {
@@ -176,7 +176,8 @@ export function registerReport(globals: SdGlobalOpts) {
         const archiveEntryNames = Array.from(archive.keys());
         const journalEntries = Array.isArray(manifest.entries) ? (manifest.entries as Array<Record<string, unknown>>) : [];
 
-        return new StructuredResult("report", {
+        type AssertionContract = { name?: unknown };
+return new StructuredResult("report", {
           ...result,
           archivePath,
           file: archivePath,
@@ -186,9 +187,9 @@ export function registerReport(globals: SdGlobalOpts) {
           records: journalEntries.length,
           journalEntries,
           journalEntryCount: journalEntries.length,
-          journalEntrySummary: journalEntries.map((entry) => String((entry as { name?: unknown }).name ?? "")).filter(Boolean).join(", "),
+          journalEntrySummary: journalEntries.map((entry) => String((entry as AssertionContract).name ?? "")).filter(Boolean).join(", "),
           manifest,
-          lastError: (manifest.lastError as unknown) ?? undefined,
+          lastError: (manifest.lastError) ?? undefined,
         });
       }
 
@@ -238,7 +239,7 @@ export function registerReport(globals: SdGlobalOpts) {
         entries: archiveEntries.length,
         records: journalEntries.length,
         manifest,
-        lastError: (manifest.lastError as unknown) ?? undefined,
+        lastError: (manifest.lastError) ?? undefined,
       });
     });
   };

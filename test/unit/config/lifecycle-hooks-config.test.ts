@@ -40,7 +40,7 @@ describe("lifecycle hook config schema", () => {
    * that class of silent loss impossible to reintroduce for any future section.
    */
   it("preserves every configured key when a later key is set", () => {
-    const sample: Record<ConfigKey, string> = {
+    const sample = {
       "user.name": "someone",
       "user.email": "someone@example.test",
       "pack.client": "CLIENT",

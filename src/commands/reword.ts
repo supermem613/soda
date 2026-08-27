@@ -18,7 +18,8 @@ interface RewordCommandOpts {
   d?: string;
 }
 
-function normalizeRewordArgs(arg1: unknown, arg2: unknown): { commitish?: string; cmdOpts: RewordCommandOpts } {
+type NormalizeRewordArgsResultContract = { commitish?: string; cmdOpts: RewordCommandOpts };
+function normalizeRewordArgs(arg1: unknown, arg2: unknown): NormalizeRewordArgsResultContract {
   if (typeof arg1 === "string") {
     return { commitish: arg1, cmdOpts: isRewordCommandOpts(arg2) ? arg2 : {} };
   }

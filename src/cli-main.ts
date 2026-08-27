@@ -18,10 +18,10 @@ function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputForm {
   };
 }
 
-function extractCommandOpts(args: unknown[]): Record<string, unknown> {
+function extractCommandOpts(args: unknown[]) {
   const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
   if (maybeCommand && typeof maybeCommand.opts === "function") {
-    const merged: Record<string, unknown> = {};
+    const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
     while (current) {
       if (typeof current.opts === "function") {
@@ -34,7 +34,7 @@ function extractCommandOpts(args: unknown[]): Record<string, unknown> {
   }
   const first = args[0];
   if (first && typeof first === "object" && !Array.isArray(first)) {
-    return first as Record<string, unknown>;
+    return first;
   }
   return {};
 }
@@ -119,7 +119,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { devCommand } = await import("./commands/dev.js");
       return (...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { reason?: string };
+        type AssertionContract = { reason?: string };
+const opts = extractCommandOpts(args) as AssertionContract;
         return devCommand({ kind: "git-interlock", action: "disable", reason: opts.reason }, globals);
       };
     }));
@@ -180,7 +181,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerHooksIntegrate } = await import("./commands/hooks.js");
       return (...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { preview?: boolean; yes?: boolean; rollback?: boolean };
+        type AssertionContract2 = { preview?: boolean; yes?: boolean; rollback?: boolean };
+const opts = extractCommandOpts(args) as AssertionContract2;
         return registerHooksIntegrate(globals)({ preview: opts.preview === true, yes: opts.yes === true, rollback: opts.rollback === true });
       };
     }));
@@ -471,7 +473,8 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     if (err instanceof ExitSignal) {
       throw err;
     }
-    const e = err as { code?: string; exitCode?: number; message?: string };
+    type AssertionContract3 = { code?: string; exitCode?: number; message?: string };
+const e = err as AssertionContract3;
     const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
     if (isCommanderError && TEXT_EXEMPT_CODES.has(e.code!)) {
     // Help / version text was already written by commander.

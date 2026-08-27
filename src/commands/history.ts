@@ -121,21 +121,25 @@ export function registerHistory(globals: SdGlobalOpts) {
   };
 }
 
-function extractHistoryArgs(args: unknown[]): { cmdOpts: { m?: string } } {
+type ExtractHistoryArgsResultContract = { cmdOpts: { m?: string } };
+function extractHistoryArgs(args: unknown[]): ExtractHistoryArgsResultContract {
   if (args.length >= 2 && Array.isArray(args[0]) && typeof args[1] === "object" && args[1] !== null) {
-    return { cmdOpts: args[1] as { m?: string } };
+    type AssertionContract = { m?: string };
+return { cmdOpts: args[1] as AssertionContract };
   }
   if (args.length >= 1 && typeof args[0] === "object" && args[0] !== null && !Array.isArray(args[0])) {
-    return { cmdOpts: args[0] as { m?: string } };
+    type AssertionContract2 = { m?: string };
+return { cmdOpts: args[0] as AssertionContract2 };
   }
   return { cmdOpts: {} };
 }
 
+type ResolveHistoryStreamIdentityResultContract = { branch: string | null; attachedRef: string | null };
 function resolveHistoryStreamIdentity(
   streamsState: ReturnType<typeof readStreams>,
   stream: string,
   head: ReturnType<typeof readHeadDirect>,
-): { branch: string | null; attachedRef: string | null } {
+): ResolveHistoryStreamIdentityResultContract {
   const binding = streamsState.streams[stream] as StreamBindingState | undefined;
   const attachedRef = binding?.attachedRef ?? binding?.branch ?? (stream === DEFAULT_STREAM && head.ref ? head.ref.replace(/^refs\/heads\//, "") : null);
   const normalized = attachedRef ? attachedRef.replace(/^refs\/heads\//, "") : null;

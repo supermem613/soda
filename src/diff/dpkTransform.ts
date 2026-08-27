@@ -388,7 +388,8 @@ function describeFacetPresence(archive: Map<string, Buffer>, record: PackRecord)
   return present.join(",");
 }
 
-function findManifestEntry(archive: Map<string, Buffer>, archivePath: string): { buffer: Buffer } {
+type FindManifestEntryResultContract = { buffer: Buffer };
+function findManifestEntry(archive: Map<string, Buffer>, archivePath: string): FindManifestEntryResultContract {
   for (const [, buffer] of archive.entries()) {
     try {
       decodeManifest(buffer.toString("utf8"));

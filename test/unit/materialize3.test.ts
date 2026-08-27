@@ -12,7 +12,8 @@ import {
 const repoRoot = process.cwd();
 
 /** Run git merge-file --diff3 over a triple and parse it into chunks. */
-function chunksOf(base: string, ours: string, theirs: string): { regions: Chunk[]; markerSize: number } {
+type ChunksOfResultContract = { regions: Chunk[]; markerSize: number };
+function chunksOf(base: string, ours: string, theirs: string): ChunksOfResultContract {
   const r = threeWayMergeBlob(repoRoot, Buffer.from(ours), Buffer.from(base), Buffer.from(theirs), { diff3: true });
   return { regions: parseDiff3Markers(r.bytes, r.markerSize), markerSize: r.markerSize };
 }

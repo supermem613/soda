@@ -48,7 +48,8 @@ describe("vdiff subprocess smoke", () => {
       assert.equal(path.dirname(firstRecord.sessionPath), path.join(repo.cwd, ".sd", "vdiff"));
       assert.ok(firstPid > 0);
       assert.equal(await waitForHealthz(firstRecord.url), true, `worker healthz failed for ${firstRecord.url}`);
-      const sessionRecord = JSON.parse(fs.readFileSync(firstRecord.sessionPath, "utf8")) as { pid?: unknown };
+      type AssertionContract = { pid?: unknown };
+const sessionRecord = JSON.parse(fs.readFileSync(firstRecord.sessionPath, "utf8")) as AssertionContract;
       assert.equal(Number(sessionRecord.pid), discoveredPid);
 
       // Graceful shutdown only for workers we still own on the URL list. The
@@ -82,10 +83,11 @@ describe("vdiff subprocess smoke", () => {
         .filter((entry) => entry.startsWith(".sd-vdiff-") && entry.endsWith(".json"))
         .flatMap((entry) => {
           try {
-            const record = JSON.parse(fs.readFileSync(path.join(sessionDir, entry), "utf8")) as {
+            type AssertionContract2 = {
               workerPid?: unknown;
               pid?: unknown;
             };
+const record = JSON.parse(fs.readFileSync(path.join(sessionDir, entry), "utf8")) as AssertionContract2;
             const pid = Number(record.workerPid ?? record.pid);
             return Number.isInteger(pid) && pid > 0 ? [pid] : [];
           } catch {
@@ -98,12 +100,13 @@ describe("vdiff subprocess smoke", () => {
   }
 });
 
-function parseFirstRecord(stdout: string): Record<string, string> {
-  const parsed = JSON.parse(stdout) as { data?: Array<Record<string, unknown>> };
+function parseFirstRecord(stdout: string) {
+  type AssertionContract3 = { data?: Array<Record<string, unknown>> };
+const parsed = JSON.parse(stdout) as AssertionContract3;
   const record = parsed.data?.[0];
   assert.ok(record, `expected a vdiff record in ${stdout}`);
 
-  const out: Record<string, string> = {};
+  const out = {};
   for (const [key, value] of Object.entries(record)) {
     out[key] = String(value);
   }
@@ -122,12 +125,13 @@ function requireWorkerUrl(url: string, label: string): string {
 async function healthz(url: string): Promise<boolean> {
   const healthUrl = new URL("/healthz", url);
   const response = await fetch(healthUrl, { signal: AbortSignal.timeout(2_000) });
-  return response.ok && (await response.json() as { ok?: boolean }).ok === true;
+  type AssertionContract4 = { ok?: boolean };
+return response.ok && (await response.json() as AssertionContract4).ok === true;
 }
 
 async function waitForHealthz(url: string): Promise<boolean> {
   const deadline = Date.now() + 5_000;
-  let lastError: unknown;
+  let lastError;
   while (Date.now() < deadline) {
     try {
       if (await healthz(url)) {

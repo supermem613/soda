@@ -63,13 +63,14 @@ export function markerSizeForBlobs(sides: readonly Buffer[]): number {
  * git's own `--marker-size` collision handling and keeps a materialized conflict
  * unambiguously parseable.
  */
+type ThreeWayMergeBlobResultContract = { clean: boolean; bytes: Buffer; markerSize: number };
 export function threeWayMergeBlob(
   _repoRoot: string,
   ours: Buffer,
   base: Buffer,
   theirs: Buffer,
   opts: { diff3?: boolean } = {},
-): { clean: boolean; bytes: Buffer; markerSize: number } {
+): ThreeWayMergeBlobResultContract {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-carry-"));
   try {
     const ourPath = path.join(dir, "ours");

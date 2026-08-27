@@ -173,7 +173,8 @@ async function inspectOrVerifyPack(workingDir: string, inspectFile: string | und
   if (!manifestText) {
     throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${inspectFile ?? verifyFile}: missing _MANIFEST` });
   }
-  let decoded: { meta: unknown; records: PackRecord[] };
+  type DecodedValueContract = { meta: unknown; records: PackRecord[] };
+let decoded: DecodedValueContract;
   try {
     decoded = decodeManifest(manifestText.toString("utf8"));
   } catch (err) {
@@ -217,7 +218,7 @@ function formatVerifySummary(dpkPath: string, decoded: { meta: unknown; records:
 }
 
 function describePackageIdentity(meta: unknown): string {
-  const source = (meta ?? {}) as Record<string, unknown>;
+  const source = (meta ?? {});
   for (const candidate of ["package", "packageName", "packageId", "identity", "name", "id"]) {
     const value = source[candidate];
     if (typeof value === "string" && value.trim().length > 0) {
@@ -275,7 +276,7 @@ function validateArchivePayloads(records: PackRecord[], archiveEntries: Map<stri
   }
 }
 
-function buildProvenance(repoRoot: string, workspaceDir: string, wtName: string, journalEventId: string | undefined): Record<string, string> {
+function buildProvenance(repoRoot: string, workspaceDir: string, wtName: string, journalEventId: string | undefined) {
   const head = readHeadDirect(repoRoot);
   const stream = currentStream(readStreams(workspaceDir), wtName);
   return {

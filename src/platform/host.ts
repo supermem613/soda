@@ -92,7 +92,8 @@ export function makeCaptureHost(opts: { homeDir: string }): CaptureHost {
  * must rewrite its own envelope after the fact, for example to attach lifecycle
  * hook results that are only known once the command body has finished.
  */
-export function createCapturingHost(base: PlatformHost): { host: PlatformHost; output: () => string } {
+type CreateCapturingHostResultContract = { host: PlatformHost; output: () => string };
+export function createCapturingHost(base: PlatformHost): CreateCapturingHostResultContract {
   let captured = "";
   return {
     host: {

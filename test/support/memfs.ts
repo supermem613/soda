@@ -52,7 +52,7 @@ interface FsError extends Error {
 }
 
 function fsError(code: string, syscall: string, p: string): FsError {
-  const messages: Record<string, string> = {
+  const messages = {
     ENOENT: "no such file or directory",
     EEXIST: "file already exists",
     ENOTDIR: "not a directory",
@@ -60,7 +60,7 @@ function fsError(code: string, syscall: string, p: string): FsError {
     ENOTEMPTY: "directory not empty",
     EINVAL: "invalid argument",
   };
-  const errnos: Record<string, number> = {
+  const errnos = {
     ENOENT: -4058,
     EEXIST: -4075,
     ENOTDIR: -4052,
@@ -91,12 +91,14 @@ function readEncoding(opts: unknown): BufferEncoding | undefined {
     return opts as BufferEncoding;
   }
   if (opts && typeof opts === "object" && "encoding" in opts) {
-    const enc = (opts as { encoding?: unknown }).encoding;
+    type AssertionContract = { encoding?: unknown };
+const enc = (opts as AssertionContract).encoding;
     return typeof enc === "string" ? (enc as BufferEncoding) : undefined;
   }
   return undefined;
 }
 
+type ResolveSymlinkResultContract = { key: string; node: Node };
 class MemFsCore {
   private nodes = new Map<string, Node>();
   private roots = new Set<string>();
@@ -116,7 +118,7 @@ class MemFsCore {
     return { kind: "dir", mode: 0o40777, mtimeMs: now, birthtimeMs: now, name };
   }
 
-  private resolveSymlink(key: string, originalPath: string): { key: string; node: Node } {
+  private resolveSymlink(key: string, originalPath: string): ResolveSymlinkResultContract {
     let curKey = key;
     let curPath = originalPath;
     for (let i = 0; i < 40; i += 1) {
@@ -193,8 +195,9 @@ class MemFsCore {
       throw fsError("EISDIR", "open", String(p));
     }
     const now = Date.now();
-    const mode = opts && typeof opts === "object" && "mode" in opts
-      ? Number((opts as { mode?: unknown }).mode) || 0o100666
+    type AssertionContract2 = { mode?: unknown };
+const mode = opts && typeof opts === "object" && "mode" in opts
+      ? Number((opts as AssertionContract2).mode) || 0o100666
       : 0o100666;
     this.nodes.set(key, {
       kind: "file",
@@ -361,7 +364,8 @@ class MemFsCore {
     const children = this.childKeys(realKey)
       .map((k) => this.nodes.get(k)!)
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const withFileTypes = typeof opts === "object" && opts !== null && (opts as { withFileTypes?: boolean }).withFileTypes === true;
+    type AssertionContract3 = { withFileTypes?: boolean };
+const withFileTypes = typeof opts === "object" && opts !== null && (opts as AssertionContract3).withFileTypes === true;
     if (!withFileTypes) {
       return children.map((c) => c.name);
     }

@@ -85,7 +85,8 @@ describe("vdiff server lifecycle", () => {
       const dataUrl = new URL(server.url);
       dataUrl.pathname = "/data";
       const dataRes = await fetch(dataUrl);
-      const data = await dataRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      type AssertionContract = { ok: boolean; data: Array<Record<string, unknown>> };
+const data = await dataRes.json() as AssertionContract;
       assert.equal(data.ok, true);
       assert.ok(data.data.some((r) => r.path === "f.txt"), "/data carries the bundle");
     } finally {
@@ -108,7 +109,8 @@ describe("vdiff server lifecycle", () => {
     try {
       const dataUrl = new URL(server.url);
       dataUrl.pathname = "/data";
-      const data = await (await fetch(dataUrl)).json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      type AssertionContract2 = { ok: boolean; data: Array<Record<string, unknown>> };
+const data = await (await fetch(dataUrl)).json() as AssertionContract2;
       assert.ok(data.data.some((r) => r.path === "f.txt"), "/data carries the cheap manifest");
       const manifestRecord = data.data.find((r) => r.path === "f.txt");
       assert.ok(manifestRecord && manifestRecord.kind === "file", "/data carries the manifest row for the file");
@@ -120,7 +122,8 @@ describe("vdiff server lifecycle", () => {
       fileUrl.searchParams.set("cl", "default");
       const fileRes = await fetch(fileUrl);
       assert.equal(fileRes.status, 200);
-      const filePayload = await fileRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      type AssertionContract3 = { ok: boolean; data: Array<Record<string, unknown>> };
+const filePayload = await fileRes.json() as AssertionContract3;
       assert.equal(filePayload.ok, true);
       const rec = filePayload.data.find((r) => r.path === "f.txt");
       assert.ok(rec && rec.oldContent === "a\nb\n", "/file carries the full file content");
@@ -162,7 +165,8 @@ describe("vdiff server lifecycle", () => {
       blameUrl.searchParams.set("side", "new");
       const blameRes = await fetch(blameUrl);
       assert.equal(blameRes.status, 200);
-      const payload = await blameRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      type AssertionContract4 = { ok: boolean; data: Array<Record<string, unknown>> };
+const payload = await blameRes.json() as AssertionContract4;
       assert.equal(payload.ok, true);
       assert.deepEqual(payload.data, [{ line: 1, commit: "abc123" }]);
       assert.equal(callCount, 1, "blame provider is consulted only after /blame is requested");
@@ -256,7 +260,8 @@ describe("vdiff server lifecycle", () => {
 
       const readRes = await fetch(perfUrl);
       assert.equal(readRes.status, 200, "/perf exposes recorded perf events");
-      const payload = await readRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      type AssertionContract5 = { ok: boolean; data: Array<Record<string, unknown>> };
+const payload = await readRes.json() as AssertionContract5;
       assert.equal(payload.ok, true);
       assert.ok(payload.data.some((event) => event.name === "client:load" && event.source === "client"), "GET /perf exposes the posted client perf event");
     } finally {
@@ -297,7 +302,7 @@ describe("vdiff server source endpoints", () => {
     { id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", label: "commit one" },
     { id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", label: "commit two" },
   ];
-  const bundles: Record<string, VdiffRecord[]> = {
+  const bundles = {
     aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: [
       { kind: "meta", head: "aaaaaaa" },
       { kind: "file", path: "a.txt", cl: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", action: "edit" },
@@ -323,7 +328,8 @@ describe("vdiff server source endpoints", () => {
       url.pathname = "/sources";
       const res = await fetch(url);
       assert.equal(res.status, 200);
-      const body = (await res.json()) as { ok: boolean; data: Array<{ id: string; label: string }> };
+      type AssertionContract6 = { ok: boolean; data: Array<{ id: string; label: string }> };
+const body = (await res.json()) as AssertionContract6;
       assert.equal(body.ok, true);
       assert.ok(Array.isArray(body.data));
       assert.ok(body.data.length >= 1);
@@ -339,7 +345,8 @@ describe("vdiff server source endpoints", () => {
       url.searchParams.set("id", sources[0].id);
       const res = await fetch(url);
       assert.equal(res.status, 200);
-      const body = (await res.json()) as { ok: boolean; data: VdiffRecord[] };
+      type AssertionContract7 = { ok: boolean; data: VdiffRecord[] };
+const body = (await res.json()) as AssertionContract7;
       assert.equal(body.ok, true);
       assert.deepEqual(body.data, bundles[sources[0].id]);
     });
@@ -352,7 +359,8 @@ describe("vdiff server source endpoints", () => {
       url.searchParams.set("id", "not-a-real-sha");
       const res = await fetch(url);
       assert.equal(res.status, 200);
-      const body = (await res.json()) as { ok: boolean; error?: string };
+      type AssertionContract8 = { ok: boolean; error?: string };
+const body = (await res.json()) as AssertionContract8;
       assert.equal(body.ok, false);
       assert.equal(typeof body.error, "string");
     });
@@ -364,7 +372,8 @@ describe("vdiff server layout persistence", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "vdiff-layout-"));
     try {
       const first = await startVdiffServer(() => records, undefined, { layoutDir: dir });
-      let posted: { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+      type PostedValueContract = { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+let posted: PostedValueContract;
       try {
         const postUrl = new URL(first.url);
         postUrl.pathname = "/layout";
@@ -374,7 +383,8 @@ describe("vdiff server layout persistence", () => {
           body: JSON.stringify({ histCollapsed: true, filesCollapsed: false, histW: 180, filesW: 300 }),
         });
         assert.equal(post.status, 200);
-        posted = (await post.json()) as { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+        type AssertionContract9 = { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+posted = (await post.json()) as AssertionContract9;
         assert.equal(posted.ok, true);
         assert.equal(posted.data.histCollapsed, true);
       } finally {
@@ -387,7 +397,8 @@ describe("vdiff server layout persistence", () => {
         getUrl.pathname = "/layout";
         const res = await fetch(getUrl);
         assert.equal(res.status, 200);
-        const body = (await res.json()) as { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+        type AssertionContract10 = { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+const body = (await res.json()) as AssertionContract10;
         assert.equal(body.ok, true);
         assert.equal(body.data.histCollapsed, true);
         assert.equal(body.data.filesCollapsed, false);
@@ -414,7 +425,8 @@ describe("vdiff server layout persistence", () => {
           body: JSON.stringify({ histW: 5, filesW: 99999, bogus: "x" }),
         });
         assert.equal(post.status, 200);
-        const body = (await post.json()) as { ok: boolean; data: Record<string, unknown> };
+        type AssertionContract11 = { ok: boolean; data: Record<string, unknown> };
+const body = (await post.json()) as AssertionContract11;
         assert.equal(body.ok, true);
         assert.ok((body.data.histW as number) >= 130, "narrow width is clamped to the minimum");
         assert.ok((body.data.filesW as number) <= 520, "wide width is clamped to the maximum");

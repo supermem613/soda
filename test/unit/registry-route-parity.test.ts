@@ -47,7 +47,7 @@ function registryFlagsFor(command: string): Map<string, FlagType> {
 
 type ProgramBuilder = (globals: SdGlobalOpts) => Command;
 
-const routeBuilders: Record<CliRoute, ProgramBuilder> = {
+const routeBuilders = {
   artifacts: buildArtifactsProgram,
   change: buildChangeProgram,
   history: buildHistoryProgram,

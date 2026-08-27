@@ -75,7 +75,8 @@ function createWorkerReadyChannel(state: LiveWorkerBootstrapState): VdiffWorkerR
   };
 }
 
-function createWorkerDiagnosticPaths(sessionId: string, baseDir = process.cwd()): { logPath: string; sessionPath: string } {
+type CreateWorkerDiagnosticPathsResultContract = { logPath: string; sessionPath: string };
+function createWorkerDiagnosticPaths(sessionId: string, baseDir = process.cwd()): CreateWorkerDiagnosticPathsResultContract {
   const suffix = sessionId.replace(/[^a-z0-9._-]+/gi, "-").toLowerCase();
   return {
     logPath: path.join(baseDir, `.sd-vdiff-${suffix}.log`),

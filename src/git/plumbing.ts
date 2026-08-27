@@ -199,7 +199,8 @@ export async function gitStreamAsync(
   return result;
 }
 
-export function gitBuf(args: string[], opts: GitRunOptions): { status: number; stdout: Buffer; stderr: string } {
+type GitBufResultContract = { status: number; stdout: Buffer; stderr: string };
+export function gitBuf(args: string[], opts: GitRunOptions): GitBufResultContract {
   const stdin = typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
   const r = runGitRaw(args, { cwd: opts.cwd, stdin, env: opts.env });
   return {
@@ -874,7 +875,8 @@ export function statusBranchV2ZViaFs(cwd: string): GitResult | null {
     return null;
   }
   ensureCapturedPriorHooks(cwd);
-  let head: { sha: string | null; ref: string | null };
+  type HeadValueContract = { sha: string | null; ref: string | null };
+let head: HeadValueContract;
   try {
     head = readHeadDirect(cwd);
   } catch {

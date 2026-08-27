@@ -28,7 +28,8 @@ export interface WorkspaceFsParityReport {
   ok: boolean;
 }
 
-function defaultReadAttrib(targetPath: string): { ok: boolean; stdout: string; error?: string } {
+type DefaultReadAttribResultContract = { ok: boolean; stdout: string; error?: string };
+function defaultReadAttrib(targetPath: string): DefaultReadAttribResultContract {
   // Route through the production process seam. Direct process-creation imports
   // fail the no-spawn-bypass guard.
   const result = runWindowsAttrib([targetPath]);
@@ -41,7 +42,8 @@ function defaultReadAttrib(targetPath: string): { ok: boolean; stdout: string; e
   return { ok: true, stdout: result.stdout };
 }
 
-function defaultSetHidden(targetPath: string): { ok: boolean; error?: string } {
+type DefaultSetHiddenResultContract = { ok: boolean; error?: string };
+function defaultSetHidden(targetPath: string): DefaultSetHiddenResultContract {
   // +H sets Hidden only; attrib preserves other attribute bits.
   const result = runWindowsAttrib(["+H", targetPath]);
   if (result.error) {
@@ -81,11 +83,12 @@ export function isSdExcludePresent(repoRoot: string): boolean {
   return body.split(/\r?\n/).some((line) => line.trim() === EXCLUDE_LINE);
 }
 
-function describeWorkspace(workspaceDir: string): {
+type DescribeWorkspaceResultContract = {
   workspaceExists: boolean;
   workspaceIsDirectory: boolean;
   workspaceIsSymlink: boolean;
-} {
+};
+function describeWorkspace(workspaceDir: string): DescribeWorkspaceResultContract {
   try {
     const stat = fs.lstatSync(workspaceDir);
     return {

@@ -44,7 +44,7 @@ export function readVdiffLayout(stateDir: string): VdiffLayout {
     const raw = fs.readFileSync(path.join(stateDir, LAYOUT_FILE), "utf8");
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return sanitizeLayout(DEFAULT_LAYOUT, parsed as Record<string, unknown>);
+      return sanitizeLayout(DEFAULT_LAYOUT, parsed);
     }
   } catch {
     // Missing or malformed layout falls back to defaults so a first launch and a
@@ -224,7 +224,7 @@ export async function startVdiffServer(
         }
         try {
           const body = await readJson(req);
-          const incoming = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
+          const incoming = body && typeof body === "object" && !Array.isArray(body) ? (body) : undefined;
           const events = Array.isArray(incoming?.events) ? incoming.events : [];
           for (const entry of events) {
             if (typeof entry === "string") {
@@ -232,7 +232,7 @@ export async function startVdiffServer(
               continue;
             }
             if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-              const event = entry as Record<string, unknown>;
+              const event = entry;
               const name = typeof event.name === "string" ? event.name : undefined;
               if (!name) {
                 continue;
@@ -390,7 +390,7 @@ export async function startVdiffServer(
         }
         if (req.method === "POST") {
           const body = await readJson(req);
-          const partial = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+          const partial = body && typeof body === "object" && !Array.isArray(body) ? (body) : {};
           writeJson(res, 200, { ok: true, data: writeVdiffLayout(options.layoutDir, partial) });
           return;
         }
@@ -554,20 +554,21 @@ function writeText(res: http.ServerResponse, status: number, body: string): void
   res.end(body);
 }
 
-function withClientSource(payload: unknown, source: string): object {
+function withClientSource(payload: unknown, source: string) {
   if (payload === undefined) {
     return { source };
   }
   if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-    return { ...(payload as Record<string, unknown>), source };
+    return { ...(payload), source };
   }
   return { source, value: payload };
 }
 
-function exposePerfEventSource(event: { name: string; payload?: unknown }): { name: string; payload?: unknown; source?: string } {
+type ExposePerfEventSourceResultContract = { name: string; payload?: unknown; source?: string };
+function exposePerfEventSource(event: { name: string; payload?: unknown }): ExposePerfEventSourceResultContract {
   const payload = event.payload;
   if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-    const source = (payload as Record<string, unknown>).source;
+    const source = (payload).source;
     if (typeof source === "string") {
       return { ...event, source };
     }

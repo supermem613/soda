@@ -32,7 +32,7 @@ describe("sidequest metadata doctor hygiene", () => {
       await mutateGlobalSidequests(homeDir, (registry) => {
         registry.sidequests["bad-pair"] = makeEntry("bad-pair", {
           // force invalid value type through cast
-          metadata: { k: 1 } as Record<string, string>,
+          metadata: { k: 1 },
         });
         registry.sidequests["empty-bag"] = makeEntry("empty-bag", {
           metadata: {},
@@ -64,7 +64,7 @@ describe("sidequest metadata doctor hygiene", () => {
     try {
       await mutateGlobalSidequests(homeDir, (registry) => {
         registry.sidequests["bad-pair"] = makeEntry("bad-pair", {
-          metadata: { k: 1 } as Record<string, string>,
+          metadata: { k: 1 },
         });
         registry.sidequests["orphan-husk"] = makeEntry("orphan-husk", {
           state: "orphaned",

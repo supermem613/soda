@@ -36,7 +36,8 @@ function readJournalRecords(repo: TestRepo): JournalRecord[] {
     );
 }
 
-function beginRecordFor(repo: TestRepo, command: string): { eventId: string; reason: string; eligible: boolean } {
+type BeginRecordForResultContract = { eventId: string; reason: string; eligible: boolean };
+function beginRecordFor(repo: TestRepo, command: string): BeginRecordForResultContract {
   const begins = readJournalRecords(repo).filter((r): r is Extract<JournalRecord, { type: "begin" }> => r.type === "begin" && r.command === command);
   const begin = begins[begins.length - 1];
   assert.ok(begin, `expected a journal begin record for ${command}`);

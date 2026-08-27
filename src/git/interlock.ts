@@ -143,7 +143,8 @@ export function hookBody(blockedVerb: string, guidance: string): string {
   ].join("\n");
 }
 
-function inspectDeveloperDisabledState(hooksDir: string): { disabled: boolean; reason: string | null; markerPath: string | null } {
+type InspectDeveloperDisabledStateResultContract = { disabled: boolean; reason: string | null; markerPath: string | null };
+function inspectDeveloperDisabledState(hooksDir: string): InspectDeveloperDisabledStateResultContract {
   for (const marker of DEVELOPER_DISABLED_MARKERS) {
     const markerPath = path.join(hooksDir, marker);
     if (fs.existsSync(markerPath)) {

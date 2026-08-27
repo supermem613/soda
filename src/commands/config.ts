@@ -89,7 +89,8 @@ async function runConfig(
 }
 
 function makeResolver(ctx: SdContext | null, homeDir: string): ConfigResolver {
-  const options: { homeDir: string; repoRoot?: string; workspaceDir?: string } = { homeDir };
+  type OptionsValueContract = { homeDir: string; repoRoot?: string; workspaceDir?: string };
+const options: OptionsValueContract = { homeDir };
   if (ctx) {
     options.repoRoot = ctx.repoRoot;
     options.workspaceDir = ctx.workspaceDir;

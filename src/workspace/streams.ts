@@ -107,7 +107,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
+function asRecord(value: unknown) {
   return isRecord(value) ? value : null;
 }
 
@@ -152,8 +152,8 @@ function bindingStreamName(value: unknown): string | null {
   return asString(record.stream) ?? asString(record.streamName) ?? asString(record.name);
 }
 
-function normalizeStringRecord(value: unknown): Record<string, string> {
-  const result: Record<string, string> = {};
+function normalizeStringRecord(value: unknown) {
+  const result = {};
   const record = asRecord(value);
   if (!record) {
     return result;
@@ -210,7 +210,7 @@ function normalizeStream(name: string, value: unknown): Stream {
   return stream;
 }
 
-function collectCurrentPointers(parsed: LegacyStreamsState): Record<string, string> {
+function collectCurrentPointers(parsed: LegacyStreamsState) {
   const direct = normalizeStringRecord(parsed.current);
   if (Object.keys(direct).length > 0) {
     return direct;

@@ -43,6 +43,10 @@ export interface RunStatusOptions {
   collectOutput?: boolean;
 }
 
+type AttachUntrackedTieredFixtureResultContract = {
+    highRel: string;
+    lowRel: string;
+  };
 export class ChildCliHarness {
   readonly repoRoot: string;
   worktreeRoot = "";
@@ -109,7 +113,8 @@ export class ChildCliHarness {
     // repoPath, but keeping it honest is cheap.
     const metaPath = path.join(this.worktreeRoot, ".sd", "meta.json");
     if (fs.existsSync(metaPath)) {
-      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { repoPath?: string };
+      type AssertionContract = { repoPath?: string };
+const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as AssertionContract;
       meta.repoPath = this.worktreeRoot;
       fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
     }
@@ -288,10 +293,7 @@ export class ChildCliHarness {
    * highCount entries; `sd opened <long>/low` sees lowCount. Microbench: 10k
    * pooled writes ~10s, junction attach ~4ms once the shared cache exists.
    */
-  attachUntrackedTieredFixture(lowCount: number, highCount: number): {
-    highRel: string;
-    lowRel: string;
-  } {
+  attachUntrackedTieredFixture(lowCount: number, highCount: number): AttachUntrackedTieredFixtureResultContract {
     if (!Number.isInteger(lowCount) || !Number.isInteger(highCount) || lowCount < 1 || highCount <= lowCount) {
       throw new Error(`attachUntrackedTieredFixture expects 1 <= low < high (got low=${lowCount}, high=${highCount})`);
     }
@@ -350,10 +352,11 @@ export class ChildCliHarness {
  * Worktree has seed.txt committed and `sd init` already applied; home has the
  * matching isolated fixture env files. prepare-tests warms this pair.
  */
-export function ensureSeededChildCliTemplates(repoRoot: string): {
+type EnsureSeededChildCliTemplatesResultContract = {
   worktree: string;
   home: string;
-} {
+};
+export function ensureSeededChildCliTemplates(repoRoot: string): EnsureSeededChildCliTemplatesResultContract {
   const dir = path.join(repoRoot, "test-results", "fixtures", "childcli-seeded-v1");
   const worktree = path.join(dir, "worktree");
   const home = path.join(dir, "home");
@@ -472,7 +475,8 @@ function resolveRepoRoot(startDir = process.cwd()): string {
       const packageJsonPath = path.join(current, "package.json");
       if (fs.existsSync(packageJsonPath)) {
         try {
-          const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as { name?: string };
+          type AssertionContract2 = { name?: string };
+const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as AssertionContract2;
           if (packageJson.name === "soda") {
             return current;
           }

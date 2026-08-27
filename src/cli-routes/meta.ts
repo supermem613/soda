@@ -5,10 +5,10 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, VERSION, type CommandAction } from "../cli/route-runner.js";
 import { productionHost } from "../platform/host.js";
 
-function extractCommandOpts(args: unknown[]): Record<string, unknown> {
+function extractCommandOpts(args: unknown[]) {
   const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
   if (maybeCommand && typeof maybeCommand.opts === "function") {
-    const merged: Record<string, unknown> = {};
+    const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
     while (current) {
       if (typeof current.opts === "function") {
@@ -21,7 +21,7 @@ function extractCommandOpts(args: unknown[]): Record<string, unknown> {
   }
   const first = args[0];
   if (first && typeof first === "object" && !Array.isArray(first)) {
-    return first as Record<string, unknown>;
+    return first;
   }
   return {};
 }
@@ -54,7 +54,8 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerRepair } = await import("../commands/repair.js");
       return ((...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { preview?: boolean; publish?: boolean };
+        type AssertionContract = { preview?: boolean; publish?: boolean };
+const opts = extractCommandOpts(args) as AssertionContract;
         return registerRepair(globals)(undefined, { preview: opts.preview === true, publish: opts.publish === true });
       }) as CommandAction;
     }));
@@ -65,8 +66,9 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-s", "Return only version, command count, and command paths", "summary"))
     .action(lazyAction(async () => {
       const { schemaCommand } = await import("../commands/schema.js");
-      return ((pathArgs: unknown, opts: unknown) =>
-        schemaCommand((pathArgs as string[] | undefined) ?? [], opts as { summary?: boolean }, VERSION, globals.host ?? productionHost)) as CommandAction;
+      type AssertionContract2 = { summary?: boolean };
+return ((pathArgs: unknown, opts: unknown) =>
+        schemaCommand((pathArgs as string[] | undefined) ?? [], opts as AssertionContract2, VERSION, globals.host ?? productionHost)) as CommandAction;
     }));
 
   program

@@ -109,6 +109,8 @@ function lcsMatch(a: string[], b: string[]): number[] {
   return result;
 }
 
+type IndexForResultContract = { entries: Map<string, IndexEntry>; scratch: boolean };
+type ReadHeadResultContract = { sha: string | null; ref: string | null };
 export class MemGitBackend {
   private readonly repos = new Map<string, MemGitRepo>();
   /** Scratch indexes keyed by their GIT_INDEX_FILE path. */
@@ -211,7 +213,7 @@ export class MemGitBackend {
   }
 
   /** Resolve a repo's HEAD for head.ts (sha + symref name), without disk. */
-  readHead(repoRoot: string): { sha: string | null; ref: string | null } {
+  readHead(repoRoot: string): ReadHeadResultContract {
     const repo = this.repos.get(this.repoKey(repoRoot));
     if (!repo) {
       // Unborn repo: HEAD points at the default branch with no commit yet.
@@ -676,7 +678,7 @@ export class MemGitBackend {
 
   // --- scratch index helpers ---------------------------------------------
 
-  private indexFor(repo: MemGitRepo, opts: BackendOpts): { entries: Map<string, IndexEntry>; scratch: boolean } {
+  private indexFor(repo: MemGitRepo, opts: BackendOpts): IndexForResultContract {
     const idxFile = opts.env?.GIT_INDEX_FILE;
     if (idxFile) {
       let m = this.scratchIndexes.get(idxFile);
@@ -2702,7 +2704,7 @@ export class MemGitBackend {
     const c = repo.parseCommit(oid);
     const subject = c.message.split("\n")[0];
     const body = c.message.replace(/\n+$/, "");
-    const map: Record<string, string> = {
+    const map = {
       H: oid,
       h: oid.slice(0, 7),
       s: subject,

@@ -138,7 +138,7 @@ function recordHookEntry(
 
 export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): string {
   const warning = hookEntries.find((entry) => entry.ran && entry.exitCode !== 0);
-  const payload: Record<string, unknown> = {
+  const payload = {
     ok: true,
     command,
     schemaVersion: 2,
@@ -154,19 +154,19 @@ export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHo
   return `${JSON.stringify(payload)}\n`;
 }
 
-function attachHookData(data: unknown, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): object {
+function attachHookData(data: unknown, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge") {
   if (!shouldIncludeLifecycleHookEnvelope(cwd, hookName)) {
     return data !== null && typeof data === "object" ? data : {};
   }
   if (Array.isArray(data)) {
-    const merged: Record<string, unknown> = { hooks: hookEntries, length: data.length };
+    const merged = { hooks: hookEntries, length: data.length };
     for (let index = 0; index < data.length; index += 1) {
       merged[String(index)] = data[index];
     }
     return merged;
   }
   if (data && typeof data === "object") {
-    return { ...(data as Record<string, unknown>), hooks: hookEntries };
+    return { ...(data), hooks: hookEntries };
   }
   return { hooks: hookEntries };
 }
@@ -179,8 +179,8 @@ export function buildLifecycleEnvelopeFromBase(command: string, baseEnvelope: st
     .filter((line) => line.length > 0)
     .pop();
   try {
-    const parsed = JSON.parse(candidate ?? baseEnvelope.trim()) as Record<string, unknown>;
-    const payload: Record<string, unknown> = {
+    const parsed = JSON.parse(candidate ?? baseEnvelope.trim());
+    const payload = {
       ...parsed,
       data: attachHookData(parsed.data, hookEntries, cwd, hookName),
     };
@@ -951,7 +951,7 @@ function previewDefaultStreamBinding(
     { tag: "worktreeUpdated", value: false },
     { tag: "published", value: false },
   ];
-  const reconcileDetail: {
+  type ReconcileDetailValueContract = {
     reason?: string;
     current: typeof detail.current;
     incoming: typeof detail.incoming;
@@ -963,7 +963,8 @@ function previewDefaultStreamBinding(
     bindingRemoteBranch: string;
     unionedPaths: typeof detail.unionedPaths;
     conflictPaths: typeof detail.conflictPaths;
-  } = {
+  };
+const reconcileDetail: ReconcileDetailValueContract = {
     current: detail.current,
     incoming: detail.incoming,
     mergeBase: detail.mergeBase,
@@ -995,12 +996,13 @@ function previewDefaultStreamBinding(
   return rs;
 }
 
+type ResolveDefaultStreamBindingResultContract = { remote: string; target: string; usingBinding: boolean };
 function resolveDefaultStreamBinding(
   ctx: SdContext,
   stream: string,
   opts: ReconcileRunOpts,
   branch: string,
-): { remote: string; target: string; usingBinding: boolean } {
+): ResolveDefaultStreamBindingResultContract {
   const binding = stream === DEFAULT_STREAM ? readStreams(ctx.workspaceDir).streams[DEFAULT_STREAM] : undefined;
   const target = stream === DEFAULT_STREAM && binding?.remoteBranch ? binding.remoteBranch : branch;
   const remote = !opts.remoteExplicit && binding?.remote ? binding.remote : (opts.remote ?? "origin");
@@ -2441,10 +2443,11 @@ function toB64(b: Buffer | null): string | null {
  * Returns the structured conflicts (empty when every carry re-applied cleanly)
  * and the deferred marker writes the caller must flush after the record.
  */
-function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): {
+type ReapplyCarriedResultContract = {
   conflicts: CarryConflict[];
   markerWrites: Array<{ abs: string; bytes: Buffer }>;
-} {
+};
+function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): ReapplyCarriedResultContract {
   const conflicts: CarryConflict[] = [];
   const markerWrites: Array<{ abs: string; bytes: Buffer }> = [];
   const now = new Date().toISOString();

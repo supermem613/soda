@@ -240,8 +240,8 @@ function unresolvedInspection(descriptor: Pick<PersistentStoreDescriptor, "id" |
   };
 }
 
-function readJson(filePath: string): object {
-  return JSON.parse(fs.readFileSync(filePath, "utf8")) as object;
+function readJson(filePath: string) {
+  return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -315,8 +315,8 @@ function migrateConflicts(ctx: PersistentStoreContext): PersistentStoreMigration
   return { changed: true, detail: `migrated conflicts store to version ${CONFLICTS_VERSION}.`, path: filePath };
 }
 
-function namespaceResolutionEntries(entries: Record<string, unknown>): Record<string, unknown> {
-  const next: Record<string, unknown> = {};
+function namespaceResolutionEntries(entries: Record<string, unknown>) {
+  const next = {};
   for (const [key, value] of Object.entries(entries)) {
     const normalizedKey = key.startsWith("file:") || key.startsWith("chunk:") ? key : `file:${key}`;
     next[normalizedKey] = value;
@@ -407,7 +407,7 @@ function inspectStreamsStore(ctx: PersistentStoreContext): PersistentStoreInspec
       detail: `workspace streams store is schema version ${STREAMS_SCHEMA_VERSION}.`,
     };
   }
-  const record = info.parsed as Record<string, unknown>;
+  const record = info.parsed;
   const hasVersion = Object.prototype.hasOwnProperty.call(record, "version");
   const hasSchemaVersion = Object.prototype.hasOwnProperty.call(record, "schemaVersion");
   if (info.legacySchemaVersion > STREAMS_SCHEMA_VERSION) {

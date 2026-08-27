@@ -44,12 +44,14 @@ function capturedContent(value: unknown): CapturedContent {
   };
 }
 
-function readCapture(): {
+type ReadCaptureResultContract = {
   records: VdiffRecord[];
   renderRecords: VdiffRecord[];
   store: ReturnType<typeof createBundleStore>;
-  } {
-  const capture = JSON.parse(readFileSync(captureUrl, "utf8")) as { data: VdiffRecord[] };
+  };
+function readCapture(): ReadCaptureResultContract {
+  type AssertionContract = { data: VdiffRecord[] };
+const capture = JSON.parse(readFileSync(captureUrl, "utf8")) as AssertionContract;
   const records = structuredClone(capture.data);
   const store = createBundleStore();
   const file = records.find((record) => record.kind === "file");

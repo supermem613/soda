@@ -32,14 +32,15 @@ export function registerRecovery(globals: SdGlobalOpts) {
           const result = ctx.staleCheckoutRefresh.refreshed
             ? ctx.staleCheckoutRefresh
             : await refreshStaleCheckout(ctx.workspaceDir, ctx.wtName, ctx.repoRoot);
-          const data: {
+          type DataValueContract = {
             op: "fix";
             worktree: string;
             refreshed: boolean;
             action: string;
             from?: string;
             to?: string;
-          } = {
+          };
+const data: DataValueContract = {
             op: "fix",
             worktree: ctx.wtName,
             refreshed: result.refreshed,

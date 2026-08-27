@@ -71,7 +71,7 @@ function addChunkRecords(records: Array<Record<string, unknown>>, c: CarryConfli
       continue;
     }
     const decision = c.decisions?.[chunk.id];
-    const rec: Record<string, unknown> = {
+    const rec = {
       path: c.path,
       cls: owners,
       chunk: chunk.id,

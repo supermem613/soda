@@ -261,7 +261,8 @@ export async function publishStream(
       });
     }
 
-    let pushed: { kind: "ok" | "retry" | "fatal"; stderr: string };
+    type PushedValueContract = { kind: "ok" | "retry" | "fatal"; stderr: string };
+let pushed: PushedValueContract;
     if (action === "up-to-date") {
       pushed = { kind: "ok", stderr: "" };
     } else if (action === "lease") {

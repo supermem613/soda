@@ -38,7 +38,7 @@ export function validateSidequestMetadata(input: unknown): ValidateSidequestMeta
     return { ok: false, reason: "sidequest metadata must be an object of string pairs" };
   }
 
-  const entries = Object.entries(input as Record<string, unknown>);
+  const entries = Object.entries(input);
   if (entries.length === 0) {
     return { ok: true, metadata: undefined };
   }
@@ -85,7 +85,8 @@ export function validateSidequestMetadata(input: unknown): ValidateSidequestMeta
 }
 
 /** Parse one CLI `key=value` token. First `=` separates key from value. */
-export function parseMetadataAssignment(raw: string): { key: string; value: string } {
+type ParseMetadataAssignmentResultContract = { key: string; value: string };
+export function parseMetadataAssignment(raw: string): ParseMetadataAssignmentResultContract {
   const eq = raw.indexOf("=");
   if (eq <= 0) {
     throw new Error(`invalid metadata pair '${raw}'; expected key=value`);
@@ -109,7 +110,7 @@ export function metadataFromAssignments(rawPairs: string[]): ValidateSidequestMe
 }
 
 /** Read path: missing field is an empty bag. Never throws on absence. */
-export function readSidequestMetadata(entry: { metadata?: SidequestMetadata } | null | undefined): SidequestMetadata {
+export function readSidequestMetadata(entry: { metadata?: SidequestMetadata } | null | undefined) {
   if (!entry || entry.metadata === undefined || entry.metadata === null) {
     return {};
   }
@@ -173,7 +174,7 @@ export function applyMetadataMutation(
     }
   }
   if (mutation.set) {
-    next = { ...next, ...mutation.set };
+    Object.assign(next, mutation.set);
   }
   const validated = validateSidequestMetadata(next);
   if (!validated.ok) {

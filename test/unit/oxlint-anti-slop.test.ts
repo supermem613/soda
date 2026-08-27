@@ -34,8 +34,11 @@ function runOxlint(args: string[]) {
   });
 }
 
-function antiSlopCounts(stdout: string): Record<string, number> {
-  const parsed = JSON.parse(stdout) as { diagnostics?: Array<{ code?: string }> };
+type AntiSlopLintJson = { diagnostics?: Array<{ code?: string }> };
+type AntiSlopBaseline = { total: number; byRule: Record<string, number> };
+
+function antiSlopCounts(stdout: string) {
+  const parsed = JSON.parse(stdout) as AntiSlopLintJson;
   const counts: Record<string, number> = {};
   for (const item of parsed.diagnostics ?? []) {
     const code = item.code ?? "";
@@ -61,10 +64,7 @@ describe("oxlint anti-slop", () => {
     assert.equal(lint.status, 0, `anti-slop warn must not fail lint:oxlint:\n${lint.stderr}`);
     const counts = antiSlopCounts(lint.stdout);
     const inventoryPath = path.join(LIVE_ROOT, "tools/oxlint/anti-slop-baseline.json");
-    const inventory = JSON.parse(fs.readFileSync(inventoryPath, "utf8")) as {
-      total: number;
-      byRule: Record<string, number>;
-    };
+    const inventory = JSON.parse(fs.readFileSync(inventoryPath, "utf8")) as AntiSlopBaseline;
     const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
     assert.equal(inventory.total, total);
     assert.deepEqual(inventory.byRule, counts);
@@ -80,5 +80,6 @@ describe("oxlint anti-slop", () => {
     assert.equal(counts["anti-slop(no-chained-type-assertions)"] ?? 0, 0);
     assert.equal(counts["anti-slop(no-conditional-empty-object-spread)"] ?? 0, 0);
     assert.equal(counts["anti-slop(no-shape-in-symbol-names)"] ?? 0, 0);
+    assert.equal(counts["anti-slop(no-known-value-widening)"] ?? 0, 0);
   });
 });

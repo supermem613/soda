@@ -258,14 +258,15 @@ async function runWithDisabledState(
       : error.detail === undefined
         ? {}
         : { commandDetail: error.detail };
-    const sodaError: {
+    type SodaErrorValueContract = {
       sdMessage: string;
       hint?: string;
       exitCode: number;
       code?: string;
       detail: Record<string, unknown>;
       cause: unknown;
-    } = {
+    };
+const sodaError: SodaErrorValueContract = {
       sdMessage: error.sdMessage,
       exitCode: error.exitCode,
       detail: { ...existingDetail, enabled: false },
@@ -1048,7 +1049,8 @@ async function updateSidequestMetadataCommand(
     }
   });
   if (failReason) {
-    const sodaError: { sdMessage: string; hint: string; code?: string } = {
+    type SodaErrorValueContract2 = { sdMessage: string; hint: string; code?: string };
+const sodaError: SodaErrorValueContract2 = {
       sdMessage: `soda: ${failReason}.`,
       hint: casFailed
         ? "Re-read metadata with 'sd sidequest list' and retry with matching -i values."
@@ -1149,7 +1151,7 @@ function diagnoseSidequests(gctx: GlobalCtx, name: string | undefined): Structur
   return structured("sidequest", scoped.map((entry) => diagnoseOne(entry)));
 }
 
-function diagnoseOne(entry: SidequestEntry): Record<string, unknown> {
+function diagnoseOne(entry: SidequestEntry) {
   const tip = safeStreamTip(entry);
   const originTip = revParse(entry.originRef, entry.repoRoot);
   const mergeBase = tip && originTip ? pal.history.mergeBase(tip, originTip, entry.repoRoot).stdout.trim() || null : null;
@@ -1390,7 +1392,7 @@ function statusSidequest(ctx: SdContext, name: string | undefined): StructuredRe
   return structured("sidequest", [inspectSidequestStatus(entry)]);
 }
 
-function inspectSidequestStatus(entry: SidequestEntry): Record<string, unknown> {
+function inspectSidequestStatus(entry: SidequestEntry) {
   const localTip = safeStreamTip(entry);
   if (entry.state !== "published") {
     return {
@@ -1450,7 +1452,7 @@ function resolvePublishedSidequestReview(entry: SidequestEntry): PublishedSidequ
     localTip,
     remoteTip,
     drift: classifyPublishedSidequestDrift(localTip, remoteTip, entry.repoRoot),
-    pr: stream.pr ? { ...stream.pr } as Record<string, unknown> : null,
+    pr: stream.pr ? { ...stream.pr } : null,
   };
 }
 
@@ -1494,7 +1496,8 @@ async function closePublishedSidequest(
   entry: SidequestEntry,
   review: PublishedSidequestReviewState,
 ): Promise<StructuredResult> {
-  const pruneOpts: { leaseTip: string; mergedCommit: null; worktree?: "hollow" } = {
+  type PruneOptsValueContract = { leaseTip: string; mergedCommit: null; worktree?: "hollow" };
+const pruneOpts: PruneOptsValueContract = {
     leaseTip: review.localTip,
     mergedCommit: null,
   };
@@ -1752,7 +1755,7 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
             stream: entry.stream,
           },
           finishCheck: (() => {
-            const check: {
+            type CheckValueContract = {
               status: number;
               command: string;
               cwd: string;
@@ -1761,7 +1764,8 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
               durationMs: number;
               stdout?: string;
               stderr?: string;
-            } = {
+            };
+const check: CheckValueContract = {
               status: finishCheck.status,
               command: finishCheck.command,
               cwd: entry.path,
@@ -2363,7 +2367,8 @@ function pathEqualsHead(repoRoot: string, rel: string): boolean {
 /** Outcome of a prune: the husk was removed, left orphaned, or the lease failed. */
 type PruneOutcome = "removed" | "orphaned" | "leaseFailed";
 
-export function finishCleanup(outcome: PruneOutcome): { cleanup: "pruned" | "orphaned" | "finishing"; reason: string | null } {
+type FinishCleanupResultContract = { cleanup: "pruned" | "orphaned" | "finishing"; reason: string | null };
+export function finishCleanup(outcome: PruneOutcome): FinishCleanupResultContract {
   switch (outcome) {
     case "removed":
       return { cleanup: "pruned", reason: null };

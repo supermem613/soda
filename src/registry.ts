@@ -122,7 +122,7 @@ function normalizeExitCodes(spec: RawCommandSpec): HelpExitCodeSpec[] {
   ];
 }
 
-const POSITIONAL_REQUIRED_BY_PATH: Record<string, boolean[]> = {
+const POSITIONAL_REQUIRED_BY_PATH = {
   doctor: [],
   schema: [false],
   update: [],
@@ -190,7 +190,7 @@ const POSITIONAL_REQUIRED_BY_PATH: Record<string, boolean[]> = {
 // source of truth for docs/GIT-COVERAGE.md; renderGitCoverage() projects it
 // and scripts/generate-git-coverage.mjs writes the projection into the doc's
 // generated region. Add rows here, never by hand-editing the doc.
-const GIT_EQUIVALENCE_BY_PATH: Record<string, GitEquivalenceEntry[]> = {
+const GIT_EQUIVALENCE_BY_PATH = {
   status: [
     { git: "git status", intent: "See the current branch, upstream divergence, and changed files.", coverage: "full" },
     { git: "git rev-parse HEAD", intent: "Resolve the current commit to a full sha via data.summary.head.", coverage: "full" },
@@ -636,7 +636,7 @@ export const commandSpecs: CommandSpec[] = rawCommandSpecs.map(completeCommandSp
 const GIT_COVERAGE_BEGIN = "<!-- BEGIN GENERATED git-coverage -->";
 const GIT_COVERAGE_END = "<!-- END GENERATED git-coverage -->";
 
-const GIT_COVERAGE_SYMBOL: Record<GitEquivalenceCoverage, string> = {
+const GIT_COVERAGE_SYMBOL = {
   full: "✅ full",
   partial: "🟡 partial",
   none: "🔁 raw git",

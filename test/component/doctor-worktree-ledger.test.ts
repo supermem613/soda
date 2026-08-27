@@ -16,10 +16,11 @@ interface DoctorRecord {
 }
 
 function doctorData(stdout: string): DoctorRecord[] {
-  return (JSON.parse(stdout) as { data: DoctorRecord[] }).data;
+  type AssertionContract = { data: DoctorRecord[] };
+return (JSON.parse(stdout) as AssertionContract).data;
 }
 
-function pendingStateFixture(repo: TestRepo): object {
+function pendingStateFixture(repo: TestRepo) {
   return {
     version: 2,
     changelists: {

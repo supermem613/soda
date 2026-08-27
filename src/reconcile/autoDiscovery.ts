@@ -55,18 +55,19 @@ interface DiscoveredEntry {
  *    are skipped with a stderr warning. Directories (untracked dir
  *    reported as `dir/`) and other non-regular-files are skipped silently.
  */
+type PreviewAutoDiscoveredPendingResultContract = {
+  pending: PendingState;
+  warnings: string[];
+  addedCount: number;
+  large: boolean;
+};
 export function previewAutoDiscoveredPending(
   pending: PendingState,
   repoRoot: string,
   scopeRepoRel?: string,
   onProgress?: (message: string) => void,
   opts: { persistExplicitRebase?: boolean } = {},
-): {
-  pending: PendingState;
-  warnings: string[];
-  addedCount: number;
-  large: boolean;
-} {
+): PreviewAutoDiscoveredPendingResultContract {
   const discovery = collectAutoDiscovery(repoRoot, scopeRepoRel, onProgress);
   if (!discovery) {
     return { pending: structuredClone(pending), warnings: [], addedCount: 0, large: false };
@@ -274,13 +275,14 @@ function collectAutoDiscovery(
   return { byKey, headBlobs, warnings, large: largeBatch };
 }
 
+type ApplyAutoDiscoveryResultContract = { changed: boolean; rebasedExplicit: boolean; addedCount: number };
 function applyAutoDiscovery(
   state: PendingState,
   repoRoot: string,
   byKey: Map<string, DiscoveredEntry>,
   headBlobs: Map<string, string | null>,
   options: { preserveMissingAuto?: boolean } = {},
-): { changed: boolean; rebasedExplicit: boolean; addedCount: number } {
+): ApplyAutoDiscoveryResultContract {
   void repoRoot;
   const explicit = new Set<string>();
   const discoveredByDepot = new Map<string, DiscoveredEntry>();

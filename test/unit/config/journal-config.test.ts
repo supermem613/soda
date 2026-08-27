@@ -64,7 +64,7 @@ describe("journal config schema", () => {
 
 describe("journalLimitsFromConfig", () => {
   it("maps valid numeric strings to limits fields", () => {
-    const values: Partial<Record<ConfigKey, string>> = {
+    const values = {
       "journal.ringMaxBytes": "123",
       "journal.segmentMaxBytes": "456",
       "journal.outputPreviewCapBytes": "789",

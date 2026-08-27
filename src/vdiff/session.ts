@@ -94,7 +94,7 @@ export function sendVdiffWorkerReadiness(readyChannel: VdiffWorkerReadyChannel, 
   }
 }
 
-function sessionRecord(payload: VdiffWorkerReadiness): Record<string, unknown> {
+function sessionRecord(payload: VdiffWorkerReadiness) {
   return {
     pid: payload.workerPid,
     cwd: payload.cwd ?? path.dirname(payload.sessionPath),
@@ -111,7 +111,7 @@ function sessionRecord(payload: VdiffWorkerReadiness): Record<string, unknown> {
   };
 }
 
-function logRecord(payload: VdiffWorkerReadiness): Record<string, unknown> {
+function logRecord(payload: VdiffWorkerReadiness) {
   return {
     sessionId: payload.sessionId,
     workerPid: payload.workerPid,

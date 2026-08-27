@@ -9,10 +9,12 @@ import { strict as assert } from "node:assert";
 import { buildSchema } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
 
-function declaredEnvelopes(): { success: string[]; error: string[] } {
-  const schema = buildSchema("1.0.0") as {
+type DeclaredEnvelopesResultContract = { success: string[]; error: string[] };
+function declaredEnvelopes(): DeclaredEnvelopesResultContract {
+  type AssertionContract = {
     envelope: { successEnvelope: string[]; errorEnvelope: string[] };
   };
+const schema = buildSchema("1.0.0") as AssertionContract;
   return { success: schema.envelope.successEnvelope, error: schema.envelope.errorEnvelope };
 }
 

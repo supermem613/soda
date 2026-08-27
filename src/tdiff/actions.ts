@@ -24,7 +24,7 @@ export function buildTdiffAction(
   command: TdiffMutationCommand,
   selected: VdiffRecord,
   input: TdiffActionInput,
-): Record<string, unknown> {
+) {
   const file = requiredString(selected.path, "selected file path");
   switch (command) {
     case "assign":
