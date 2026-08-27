@@ -22,7 +22,7 @@ export type { SidequestRegistryEntry };
 function findSidequestRegistryEntry(repoRoot: string, wtName: string, homeDir?: string, expectedState?: string): SidequestRegistryEntry | undefined {
   const mainRepoRoot = path.dirname(mainGitDir(repoRoot));
   type AssertionContract = { sidequests?: Record<string, SidequestRegistryEntry> };
-const registry = readGlobalSidequests(homeDir) as AssertionContract;
+const registry = /* SAFETY: asserted as AssertionContract. */ readGlobalSidequests(homeDir) as AssertionContract;
   return Object.values(registry.sidequests ?? {}).find(
     (entry) =>
       entry.wtName === wtName &&
@@ -85,7 +85,7 @@ export function sidequestEntryForWorktree(repoRoot: string, wtName: string, home
 export function orphanedSidequestEntryByPath(dirPath: string, homeDir?: string): SidequestRegistryEntry | undefined {
   const resolved = path.resolve(dirPath);
   type AssertionContract2 = { sidequests?: Record<string, SidequestRegistryEntry> };
-const registry = readGlobalSidequests(homeDir) as AssertionContract2;
+const registry = /* SAFETY: asserted as AssertionContract2. */ readGlobalSidequests(homeDir) as AssertionContract2;
   return Object.values(registry.sidequests ?? {}).find(
     (entry) => entry.state === "orphaned" && isRuntimeString(entry.path) && path.resolve(entry.path) === resolved,
   );

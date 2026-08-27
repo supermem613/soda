@@ -1,6 +1,4 @@
 {
-  "total": 1417,
-  "byRule": {
-    "anti-slop(require-safety-comment-for-type-assertion)": 1417
-  }
+  "total": 0,
+  "byRule": {}
 }

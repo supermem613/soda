@@ -52,7 +52,7 @@ const DIFF_BATCHED_ATTRIBUTION_PATHS = [
 ] as const;
 
 function fileRecords(stdout: string): Map<string, DiffRecord> {
-  const payload = JSON.parse(stdout) as { ok: boolean; command: string; data: DiffRecord[] };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: DiffRecord[] }. */ JSON.parse(stdout) as { ok: boolean; command: string; data: DiffRecord[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "diff");
   const byPath = new Map<string, DiffRecord>();

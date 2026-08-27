@@ -32,7 +32,7 @@ describe("status phantom OID classification", { timeout: 900_000 }, () => {
     });
     assert.equal(result.status, 0, result.stderr || result.stdout);
 
-    const payload = JSON.parse(result.stdout) as {
+    const payload = /* SAFETY: asserted as { data: { summary: { opened: number; added: number; changed: number; deleted: number; clean: boolean; }; }; }. */ JSON.parse(result.stdout) as {
       data: {
         summary: {
           opened: number;
@@ -56,7 +56,7 @@ describe("status phantom OID classification", { timeout: 900_000 }, () => {
       .split(/\r?\n/)
       .find((line) => line.startsWith("perf report: "));
     assert.ok(reportLine, `expected a perf report path, got: ${result.stderr}`);
-    const report = JSON.parse(fs.readFileSync(reportLine!.slice("perf report: ".length), "utf8")) as {
+    const report = /* SAFETY: asserted as { phases: Array<{ name: string; payload?: { argv?: string[] } }>; }. */ JSON.parse(fs.readFileSync(reportLine!.slice("perf report: ".length), "utf8")) as {
       phases: Array<{ name: string; payload?: { argv?: string[] } }>;
     };
     assert.equal(

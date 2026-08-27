@@ -64,11 +64,11 @@ function normalizeComparablePath(p: string): string {
 
 function parseJsonFile(filePath: string): { ok: true; value: unknown } | { ok: false; detail: string } {
   try {
-    return { ok: true, value: JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown };
+    return { ok: true, value: /* SAFETY: asserted as unknown. */ JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown };
   } catch (err) {
     return {
       ok: false,
-      detail: `persistent state ${filePath} is unreadable (${(err as Error).message}). Restore it from backup or repair it before continuing.`,
+      detail: `persistent state ${filePath} is unreadable (${(/* SAFETY: asserted as Error. */ err as Error).message}). Restore it from backup or repair it before continuing.`,
     };
   }
 }

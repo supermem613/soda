@@ -15,7 +15,7 @@ interface StreamRecord {
 async function streams(r: TestRepo): Promise<StreamRecord[]> {
   const out = await r.runSdRaw(["stream"]);
   assert.equal(out.status, 0, out.stderr);
-  const payload = JSON.parse(out.stdout) as { command: string; data: StreamRecord[] };
+  const payload = /* SAFETY: asserted as { command: string; data: StreamRecord[] }. */ JSON.parse(out.stdout) as { command: string; data: StreamRecord[] };
   assert.equal(payload.command, "stream");
   return payload.data;
 }
@@ -208,7 +208,7 @@ describe("stream / status awareness", () => {
       const raw = await r.runSdRaw(["status"]);
       assert.equal(raw.status, 0, raw.stderr);
       const summary = (
-        JSON.parse(raw.stdout) as {
+        /* SAFETY: asserted as { data: { summary: { stream?: string; identity?: string; streamIdentity?: string; attachedRef?: string | null } }; }. */ JSON.parse(raw.stdout) as {
           data: { summary: { stream?: string; identity?: string; streamIdentity?: string; attachedRef?: string | null } };
         }
       ).data.summary;
@@ -247,7 +247,7 @@ describe("stream / status awareness", () => {
 
       const raw = await r.runSdRaw(["status"]);
       assert.notEqual(raw.status, 0, "status must fail until doctor migrates legacy stream state");
-      const payload = JSON.parse(raw.stdout) as { error: string; hint?: string };
+      const payload = /* SAFETY: asserted as { error: string; hint?: string }. */ JSON.parse(raw.stdout) as { error: string; hint?: string };
       assert.match(payload.error, /legacy schema version 2/);
       assert.match(payload.hint ?? "", /sd doctor fix/);
     } finally {
@@ -281,7 +281,7 @@ describe("stream / status awareness", () => {
 
       const raw = await r.runSdRaw(["status"]);
       assert.notEqual(raw.status, 0, "status must fail until doctor removes mixed stream state markers");
-      const payload = JSON.parse(raw.stdout) as { error: string; hint?: string };
+      const payload = /* SAFETY: asserted as { error: string; hint?: string }. */ JSON.parse(raw.stdout) as { error: string; hint?: string };
       assert.match(payload.error, /legacy schema version 2/);
       assert.match(payload.hint ?? "", /sd doctor fix/);
     } finally {

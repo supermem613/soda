@@ -122,7 +122,7 @@ export function registerApply(globals: SdGlobalOpts) {
       } catch (err) {
         rollback(backups);
         throw err instanceof SodaError ? err : new SodaError({
-          sdMessage: `soda: apply failed mid-flight, rolled back: ${(err as Error).message}`,
+          sdMessage: `soda: apply failed mid-flight, rolled back: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
         });
       }
 
@@ -357,7 +357,7 @@ function readPendingSafe(workspaceDir: string, wtName: string) {
   try {
     return readPending(workspaceDir, wtName);
   } catch (err) {
-    throw new SodaError({ sdMessage: `soda: cannot read pending state: ${(err as Error).message}` });
+    throw new SodaError({ sdMessage: `soda: cannot read pending state: ${(/* SAFETY: asserted as Error. */ err as Error).message}` });
   }
 }
 

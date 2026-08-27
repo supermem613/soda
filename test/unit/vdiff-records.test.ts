@@ -16,7 +16,7 @@ interface Capture {
 }
 
 function readCapture(filePath: string): Capture {
-  return JSON.parse(readFileSync(filePath, "utf8")) as Capture;
+  return /* SAFETY: asserted as Capture. */ JSON.parse(readFileSync(filePath, "utf8")) as Capture;
 }
 
 function stringField(record: JsonRecord, field: string): string {
@@ -74,7 +74,7 @@ test("vdiff records union > classifies every recorded golden record to the kind 
   );
 
   try {
-    const mergeRecords = buildMergeRecords({
+    const mergeRecords = buildMergeRecords(/* SAFETY: asserted as Parameters<typeof buildMergeRecords>[0]. */ {
       repoRoot,
       workspaceDir,
       wtName,

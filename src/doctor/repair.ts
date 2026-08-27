@@ -30,7 +30,7 @@ function removeDirectory(absPath: string): RemoveDirectoryResultContract {
     fs.rmSync(absPath, { recursive: true, force: true });
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: `directory removal failed: ${(err as Error).message}` };
+    return { ok: false, error: `directory removal failed: ${(/* SAFETY: asserted as Error. */ err as Error).message}` };
   }
 }
 

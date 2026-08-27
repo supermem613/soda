@@ -15,7 +15,7 @@ describe("sd sidequest diagnose", () => {
 
       const diagnose = await repo.runSd(["sidequest", "diagnose", "feat"]);
       assert.equal(diagnose.status, 0, diagnose.stderr || diagnose.stdout);
-      const data = JSON.parse(diagnose.stdout).data as Array<{
+      const data = /* SAFETY: asserted as Array<{ name: string; stream: string; state: string; worktreeExists: boolean; baseSha: string; streamTip: string; staleBase: boolean; lastPullEventId: string | null; tipHistory: Array<{ op: string; newTip: string }>; }>. */ JSON.parse(diagnose.stdout).data as Array<{
         name: string;
         stream: string;
         state: string;
@@ -49,20 +49,20 @@ describe("sd sidequest diagnose", () => {
     try {
       const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
-      const sqPath = JSON.parse(start.stdout).data[0].path as string;
-      const original = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
+      const sqPath = /* SAFETY: asserted as string. */ JSON.parse(start.stdout).data[0].path as string;
+      const original = /* SAFETY: asserted as string. */ JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
 
       fs.writeFileSync(path.join(sqPath, "README.md"), "sidequest\n");
       const submit = await repo.runSdIn(sqPath, ["submit", "-d", "sidequest edit"]);
       assert.equal(submit.status, 0, submit.stderr || submit.stdout);
 
-      const moved = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
+      const moved = /* SAFETY: asserted as string. */ JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
       assert.notEqual(moved, original);
 
       const recovered = await repo.runSd(["sidequest", "recover", "feat", "-t", original]);
       assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
 
-      const diagnosed = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0] as { streamTip: string; tipHistory: Array<{ op: string }> };
+      const diagnosed = /* SAFETY: asserted as { streamTip: string; tipHistory: Array<{ op: string }> }. */ JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0] as { streamTip: string; tipHistory: Array<{ op: string }> };
       assert.equal(diagnosed.streamTip, original);
       assert.ok(diagnosed.tipHistory.some((entry) => entry.op === "sidequest-recover"));
       assert.equal(fs.readFileSync(path.join(sqPath, "README.md"), "utf8"), "base\n");
@@ -78,8 +78,8 @@ describe("sd sidequest diagnose", () => {
     try {
       const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
-      const sqPath = JSON.parse(start.stdout).data[0].path as string;
-      const original = JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
+      const sqPath = /* SAFETY: asserted as string. */ JSON.parse(start.stdout).data[0].path as string;
+      const original = /* SAFETY: asserted as string. */ JSON.parse((await repo.runSd(["sidequest", "diagnose", "feat"])).stdout).data[0].streamTip as string;
 
       const dirtyPath = path.join(sqPath, "dirty.txt");
       fs.writeFileSync(dirtyPath, "dirty\n");

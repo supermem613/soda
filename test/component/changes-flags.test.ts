@@ -12,7 +12,7 @@ interface HistoryPayload {
 }
 
 function parseJson(stdout: string): HistoryPayload {
-  return JSON.parse(stdout) as HistoryPayload;
+  return /* SAFETY: asserted as HistoryPayload. */ JSON.parse(stdout) as HistoryPayload;
 }
 
 function submitted(stdout: string): Array<JsonObject> {

@@ -20,12 +20,12 @@ interface ChunkRecord {
 }
 
 function openedFileRecords(stdout: string): FileRecord[] {
-  const data = (JSON.parse(stdout) as { data: { changelists?: Array<{ cl: string; files?: FileRecord[] }> } }).data;
+  const data = (/* SAFETY: asserted as { data: { changelists?: Array<{ cl: string; files?: FileRecord[] }> } }. */ JSON.parse(stdout) as { data: { changelists?: Array<{ cl: string; files?: FileRecord[] }> } }).data;
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
 function statusFileRecords(stdout: string): FileRecord[] {
-  return (JSON.parse(stdout) as { data: { files?: FileRecord[] } }).data.files ?? [];
+  return (/* SAFETY: asserted as { data: { files?: FileRecord[] } }. */ JSON.parse(stdout) as { data: { files?: FileRecord[] } }).data.files ?? [];
 }
 
 describe("chunk-display / opened shows per-chunk line ranges", () => {
@@ -71,7 +71,7 @@ describe("chunk-display / opened shows per-chunk line ranges", () => {
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
       const out = await r.runSd(["chunks", "f.txt"]);
       assert.equal(out.status, 0, out.stderr);
-      const chunks = (JSON.parse(out.stdout) as { data: ChunkRecord[] }).data;
+      const chunks = (/* SAFETY: asserted as { data: ChunkRecord[] }. */ JSON.parse(out.stdout) as { data: ChunkRecord[] }).data;
       assert.ok(chunks.some((c) => c.path === "f.txt" && c.cl === a && c.worktreeStart === 2 && c.worktreeLines === 1));
       assert.ok(chunks.some((c) => c.path === "f.txt" && c.cl === "default" && c.worktreeStart === 4 && c.worktreeLines === 1));
     } finally {

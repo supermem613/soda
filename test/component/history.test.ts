@@ -43,7 +43,7 @@ describe("history", () => {
 
       const out = await r.runSdRaw(["history", "-m", "2"]);
       assert.equal(out.status, 0, out.stderr);
-      const payload = JSON.parse(out.stdout) as HistoryPayload;
+      const payload = /* SAFETY: asserted as HistoryPayload. */ JSON.parse(out.stdout) as HistoryPayload;
       assert.equal(payload.command, "history");
       assert.ok(Array.isArray(payload.data.streams));
       assert.ok(Array.isArray(payload.data.submitted));

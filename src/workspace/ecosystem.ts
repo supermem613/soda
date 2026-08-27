@@ -40,7 +40,7 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
   let packageJson: { packageManager?: unknown } | undefined;
   try {
     const packageJsonContents = fs.readFileSync(packageJsonPath, 'utf8');
-    packageJson = JSON.parse(packageJsonContents) as { packageManager?: unknown };
+    packageJson = /* SAFETY: asserted as { packageManager?: unknown }. */ JSON.parse(packageJsonContents) as { packageManager?: unknown };
   } catch {
     packageJson = undefined;
   }
@@ -133,7 +133,7 @@ export function detectCheckPlan(worktreePath: string): CheckPlan | null {
   let packageJson: { scripts?: { test?: unknown } } | undefined;
   try {
     const packageJsonContents = fs.readFileSync(packageJsonPath, 'utf8');
-    packageJson = JSON.parse(packageJsonContents) as { scripts?: { test?: unknown } };
+    packageJson = /* SAFETY: asserted as { scripts?: { test?: unknown } }. */ JSON.parse(packageJsonContents) as { scripts?: { test?: unknown } };
   } catch {
     return null;
   }

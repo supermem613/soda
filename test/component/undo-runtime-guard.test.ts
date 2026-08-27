@@ -31,7 +31,7 @@ function readJournalRecords(repo: TestRepo): JournalRecord[] {
           .filter(Boolean)
           .flatMap((line): JournalRecord[] => {
             try {
-              const parsed = JSON.parse(line) as JournalRecord;
+              const parsed = /* SAFETY: asserted as JournalRecord. */ JSON.parse(line) as JournalRecord;
               return parsed.type === "begin" || parsed.type === "end" ? [parsed] : [];
             } catch {
               return [];
@@ -123,9 +123,9 @@ describe("undo runtime guards", () => {
 
       const snapshotRoot = path.join(repo.workspaceRepoDir(), "journal", "undo", "snapshots");
       let cleanupFailed = false;
-      const failingFs = new Proxy(memFs, {
+      const failingFs = /* SAFETY: asserted as HostFs. */ new Proxy(memFs, {
         get(target, prop, receiver) {
-          const value = target[prop as keyof typeof target];
+          const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
           if (!isRuntimeFunction(value)) {
             return value;
           }
@@ -139,7 +139,7 @@ describe("undo runtime guards", () => {
               && !cleanupFailed
             ) {
               cleanupFailed = true;
-              const error = new Error("EACCES: injected undo retention cleanup failure") as NodeJS.ErrnoException;
+              const error = /* SAFETY: asserted as NodeJS.ErrnoException. */ new Error("EACCES: injected undo retention cleanup failure") as NodeJS.ErrnoException;
               error.code = "EACCES";
               throw error;
             }

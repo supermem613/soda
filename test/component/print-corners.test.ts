@@ -6,7 +6,7 @@ import type { JsonObject } from "../../src/domain/json.js";
 type JsonRecord = JsonObject;
 
 function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[] } {
-  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
+  return /* SAFETY: asserted as { ok: boolean; command: string; data?: JsonRecord[] }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
 }
 
 function data(stdout: string): JsonRecord[] {
@@ -14,7 +14,7 @@ function data(stdout: string): JsonRecord[] {
   assert.equal(json.ok, true);
   assert.equal(json.command, "print");
   assert.ok(Array.isArray(json.data));
-  return json.data as JsonRecord[];
+  return /* SAFETY: asserted as JsonRecord[]. */ json.data as JsonRecord[];
 }
 
 describe("print / current contents and history", () => {

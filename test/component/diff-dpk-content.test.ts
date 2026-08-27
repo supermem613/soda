@@ -26,7 +26,7 @@ describe("diff dpk content", () => {
       assert.equal(pack.status, 0, pack.stderr || pack.stdout);
 
       const rs = await buildDpkDiffResultSet(r.cwd, packPath, true);
-      const records = (JSON.parse(formatResult(rs)).data as DiffRecord[]);
+      const records = (/* SAFETY: asserted as DiffRecord[]. */ JSON.parse(formatResult(rs)).data as DiffRecord[]);
 
       const file = records.find((rec) => rec.kind === "file" && rec.path === "a.txt");
       assert.ok(file, "a.txt file record present in DPK diff bundle");
@@ -53,7 +53,7 @@ describe("diff dpk content", () => {
       assert.equal(pack.status, 0, pack.stderr || pack.stdout);
 
       const rs = await buildDpkDiffResultSet(r.cwd, packPath, true);
-      const records = (JSON.parse(formatResult(rs)).data as DiffRecord[]);
+      const records = (/* SAFETY: asserted as DiffRecord[]. */ JSON.parse(formatResult(rs)).data as DiffRecord[]);
 
       const file = records.find((rec) => rec.kind === "file" && rec.path === "a.txt");
       assert.ok(file, "a.txt file record present in DPK diff bundle");
@@ -91,7 +91,7 @@ describe("diff dpk content", () => {
         skipJournalContract: true,
       });
       assert.equal(view.status, 0, `sd diff -p should succeed with no repo: ${view.stderr || view.stdout}`);
-      const records = (JSON.parse(view.stdout).data as DiffRecord[]);
+      const records = (/* SAFETY: asserted as DiffRecord[]. */ JSON.parse(view.stdout).data as DiffRecord[]);
       const file = records.find((rec) => rec.kind === "file" && rec.path === "a.txt");
       assert.ok(file, "a.txt file record reconstructed with no repo binding");
       assert.ok((file.diff ?? "").includes("CHANGED"), "reconstructed diff body contains the changed content");

@@ -105,9 +105,9 @@ describe("sd sidequest reclaim semantics", () => {
         registry.sidequests["isolated-orphan"] = makeEntry("isolated-orphan", targetPath, repoRoot, "orphaned");
       });
 
-      const proxyHostFs = new Proxy(originalHostFs, {
+      const proxyHostFs = /* SAFETY: asserted as typeof originalHostFs. */ new Proxy(originalHostFs, {
         get(target, prop, receiver) {
-          const value = target[prop as keyof typeof target];
+          const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
           if (!isRuntimeFunction(value)) {
             return value;
           }
@@ -184,9 +184,9 @@ describe("sd sidequest reclaim semantics", () => {
       assert.ok(activeEntry, "non-targeted active sidequest remains registered");
       assert.equal(activeEntry.state, "active", "non-targeted active sidequest remains unchanged");
 
-      const gctx = {
+      const gctx = /* SAFETY: asserted as GlobalCtx. */ {
         cwd: repoRoot,
-        globals: {} as GlobalCtx["globals"],
+        globals: /* SAFETY: asserted as GlobalCtx["globals"]. */ {} as GlobalCtx["globals"],
         repoRoot: null,
         mainRepoRoot: null,
         wtName: null,

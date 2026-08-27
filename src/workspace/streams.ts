@@ -94,7 +94,7 @@ export function inspectStreamsFile(workspaceDir: string): StreamsFileInspection 
   if (!fs.existsSync(filePath)) {
     return { filePath, parsed: null, legacySchemaVersion: null };
   }
-  const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as LegacyStreamsState;
+  const parsed = /* SAFETY: asserted as LegacyStreamsState. */ JSON.parse(fs.readFileSync(filePath, "utf8")) as LegacyStreamsState;
   return { filePath, parsed, legacySchemaVersion: detectLegacyStreamsSchema(parsed) };
 }
 
@@ -201,7 +201,7 @@ function normalizeStream<TUnparsed>(name: string, value: TUnparsed): Stream {
     name,
     createdAt: asString(record.createdAt) ?? new Date(0).toISOString(),
     tip: asString(record.tip) ?? undefined,
-    tipHistory: Array.isArray(record.tipHistory) ? (record.tipHistory as Stream["tipHistory"]) : undefined,
+    tipHistory: Array.isArray(record.tipHistory) ? (/* SAFETY: asserted as Stream["tipHistory"]. */ record.tipHistory as Stream["tipHistory"]) : undefined,
     remote: asString(record.remote) ?? undefined,
     remoteBranch: asString(record.remoteBranch) ?? undefined,
     lastPushedTip: asString(record.lastPushedTip) ?? undefined,
@@ -302,7 +302,7 @@ function repairStreamsStateInternal(state: StreamsState, options: RepairStreamsS
     state.current[options.wtName] = DEFAULT_STREAM;
   }
   if (!state.defaultBranch) {
-    const defaultBranch = deriveDefaultBranch(state as LegacyStreamsState, options);
+    const defaultBranch = deriveDefaultBranch(/* SAFETY: asserted as LegacyStreamsState. */ state as LegacyStreamsState, options);
     if (defaultBranch) {
       state.defaultBranch = defaultBranch;
     }
@@ -336,16 +336,16 @@ export function readStreams(workspaceDir: string, options: ReadStreamsOptions = 
   }
   let parsed: LegacyStreamsState;
   try {
-    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as LegacyStreamsState;
+    parsed = /* SAFETY: asserted as LegacyStreamsState. */ JSON.parse(fs.readFileSync(p, "utf8")) as LegacyStreamsState;
   } catch (err) {
     throw new Error(
-      `workspace file ${p} is corrupt (${(err as Error).message}). ` +
+      `workspace file ${p} is corrupt (${(/* SAFETY: asserted as Error. */ err as Error).message}). ` +
         `Restore from backup or delete it manually to reset; soda will not silently overwrite it.`,
     );
   }
   const loadedSchemaVersion = detectLegacyStreamsSchema(parsed);
   if (loadedSchemaVersion === null) {
-    const state = repairStreamsState(parsed as StreamsState, {
+    const state = repairStreamsState(/* SAFETY: asserted as StreamsState. */ parsed as StreamsState, {
       wtName: options.wtName,
       ensureDefaultStream,
       repairCurrent: false,

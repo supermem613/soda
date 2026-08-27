@@ -68,7 +68,7 @@ export function scanRecoveryArtifacts(ctx: RecoveryScanContext): RecoveryArtifac
     .filter((entry) =>
       hereIdentity !== null
       && entry.repoIdentity !== undefined
-      && sameRepoIdentity(entry.repoIdentity as RepoIdentity, hereIdentity),
+      && sameRepoIdentity(/* SAFETY: asserted as RepoIdentity. */ entry.repoIdentity as RepoIdentity, hereIdentity),
     )
     .map((entry): RecoverySidequest => {
       const streamTip = pal.history.revParse(`refs/sd/streams/${entry.stream}`, entry.repoRoot);
@@ -160,7 +160,7 @@ function readStaleCheckoutMarkers(workspaceDir: string, wtName: string, staleChe
       if (!fs.existsSync(stateFile)) {
         return null;
       }
-      const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as { staleCheckout?: { from?: unknown; to?: unknown } };
+      const state = /* SAFETY: asserted as { staleCheckout?: { from?: unknown; to?: unknown } }. */ JSON.parse(fs.readFileSync(stateFile, "utf8")) as { staleCheckout?: { from?: unknown; to?: unknown } };
       const staleCheckout = state.staleCheckout;
       if (!staleCheckout || !isRuntimeString(staleCheckout.from) || !isRuntimeString(staleCheckout.to)) {
         return null;

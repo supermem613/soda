@@ -128,7 +128,7 @@ function parseAttrZ(stdout: Buffer, wanted: readonly Payload[]): Map<string, Att
     }
     const attrs = out.get(file);
     if (attrs) {
-      attrs[name as keyof Attrs] = value;
+      attrs[/* SAFETY: asserted as keyof Attrs. */ name as keyof Attrs] = value;
     }
   }
   return out;

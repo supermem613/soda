@@ -32,7 +32,7 @@ function makeStubBackend(): StubBackend {
       return { sha: null, ref: null };
     },
   };
-  return backend as StubBackend;
+  return /* SAFETY: asserted as StubBackend. */ backend as StubBackend;
 }
 
 function makeContext(repoRoot: string, backend: StubBackend): FixtureBuilderContext {

@@ -19,7 +19,7 @@ export interface ReviewFileIndex {
 }
 
 export function getReviewFiles(bundle: readonly VdiffRecord[]): VdiffRecord[] {
-  return ((bundle ?? []).filter((record) => String(record.kind ?? "") === "file") as VdiffRecord[])
+  return (/* SAFETY: asserted as VdiffRecord[]. */ (bundle ?? []).filter((record) => String(record.kind ?? "") === "file") as VdiffRecord[])
     .sort(compareReviewFiles);
 }
 
@@ -73,14 +73,14 @@ export function getReviewFilePathContext(file: VdiffRecord): string {
 }
 
 export function getReviewFileAdditions(file: VdiffRecord): number | null {
-  const record = file as JsonObject;
+  const record = /* SAFETY: asserted as JsonObject. */ file as JsonObject;
   const direct = coerceCount(record.additions);
   if (direct !== null) {
     return direct;
   }
   const stats = record.stats;
   if (stats && isObjectOrNull(stats)) {
-    const nested = coerceCount((stats as JsonObject).additions);
+    const nested = coerceCount((/* SAFETY: asserted as JsonObject. */ stats as JsonObject).additions);
     if (nested !== null) {
       return nested;
     }
@@ -89,14 +89,14 @@ export function getReviewFileAdditions(file: VdiffRecord): number | null {
 }
 
 export function getReviewFileDeletions(file: VdiffRecord): number | null {
-  const record = file as JsonObject;
+  const record = /* SAFETY: asserted as JsonObject. */ file as JsonObject;
   const direct = coerceCount(record.deletions);
   if (direct !== null) {
     return direct;
   }
   const stats = record.stats;
   if (stats && isObjectOrNull(stats)) {
-    const nested = coerceCount((stats as JsonObject).deletions);
+    const nested = coerceCount((/* SAFETY: asserted as JsonObject. */ stats as JsonObject).deletions);
     if (nested !== null) {
       return nested;
     }

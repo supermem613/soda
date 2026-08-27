@@ -37,7 +37,7 @@ describe("sd merge lifecycle — abort / continue", () => {
 
       // The conflict record and the transaction are gone.
       assert.deepEqual(
-        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
+        (/* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
         [],
         "abort clears the conflict records",
       );
@@ -87,7 +87,7 @@ describe("sd merge lifecycle — abort / continue", () => {
       assert.equal(r.runGit(["show", `${newTip}:conf.txt`]).stdout, "AAA\n", "the resolved side is committed");
       // The transaction is gone.
       assert.deepEqual(
-        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
+        (/* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
         [],
         "no records remain after continue",
       );

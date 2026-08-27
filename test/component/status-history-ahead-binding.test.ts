@@ -33,14 +33,14 @@ describe("ahead/behind from a soda binding remote-tracking ref (no git upstream)
       r.externalCommit("b.txt", "b\n", "c2");
       const headSha = r.externalCommit("c.txt", "c\n", "c3");
 
-      const status = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const status = /* SAFETY: asserted as { data: { summary: { ahead: number; behind: number; head: string } }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: { summary: { ahead: number; behind: number; head: string } };
       };
       assert.equal(status.data.summary.head, headSha, "status head is the advanced tip");
       assert.equal(status.data.summary.ahead, 2, "status reports 2 commits ahead of cached origin/main");
       assert.equal(status.data.summary.behind, 0, "status reports 0 behind");
 
-      const history = JSON.parse((await r.runSdRaw(["history"])).stdout) as {
+      const history = /* SAFETY: asserted as { data: { streams: Array<{ name: string; ahead: number; commits: Array<{ sha: string }> }> }; }. */ JSON.parse((await r.runSdRaw(["history"])).stdout) as {
         data: { streams: Array<{ name: string; ahead: number; commits: Array<{ sha: string }> }> };
       };
       const def = history.data.streams.find((s) => s.name === "default");

@@ -51,7 +51,7 @@ describe("have-revision forms under MemoryPal", () => {
       assert.equal((await r.runSd(["revert", "-a"])).status, 0);
       const ap = await r.runSd(["apply", dpk]);
       assert.equal(ap.status, 0, ap.stderr || ap.stdout);
-      const cl = JSON.parse(ap.stdout).data[0].cl as string;
+      const cl = /* SAFETY: asserted as string. */ JSON.parse(ap.stdout).data[0].cl as string;
       assert.ok(isRuntimeString(cl) && cl.length > 0);
       const applied = pendingHaveRevs(r);
       assert.ok(applied.length >= 3, "applied pack should reopen at least three files");

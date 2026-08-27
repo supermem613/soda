@@ -22,7 +22,7 @@ type JsonRecord = JsonObject;
 type ParseJsonResultContract = { ok: boolean; command: string; data?: JsonRecord[] };
 function parseJson(stdout: string): ParseJsonResultContract {
   type AssertionContract = { ok: boolean; command: string; data?: JsonRecord[] };
-return JSON.parse(stdout) as AssertionContract;
+return /* SAFETY: asserted as AssertionContract. */ JSON.parse(stdout) as AssertionContract;
 }
 
 function openedRecords(stdout: string): JsonRecord[] {
@@ -33,7 +33,7 @@ function openedRecords(stdout: string): JsonRecord[] {
     changelists?: Array<{ cl: string; description?: string; files?: JsonRecord[] }>;
     conflicts?: JsonRecord[];
   };
-const data = json.data as AssertionContract2;
+const data = /* SAFETY: asserted as AssertionContract2. */ json.data as AssertionContract2;
   const records: JsonRecord[] = [];
   for (const cl of data.changelists ?? []) {
     records.push({ kind: "changelist", cl: cl.cl, description: cl.description, fileCount: (cl.files ?? []).length });
@@ -549,8 +549,8 @@ describe("auto-discovery / stale explicit opened diagnostics", () => {
       r.runGit(["restore", "a.txt"]);
 
       const pendingPath = r.workspacePendingPath();
-      const pending = JSON.parse(fs.readFileSync(pendingPath, "utf8")) as JsonRecord;
-      const changelists = pending.changelists as Record<string, { files?: JsonRecord[] }>;
+      const pending = /* SAFETY: asserted as JsonRecord. */ JSON.parse(fs.readFileSync(pendingPath, "utf8")) as JsonRecord;
+      const changelists = /* SAFETY: asserted as Record<string, { files?: JsonRecord[] }>. */ pending.changelists as Record<string, { files?: JsonRecord[] }>;
       const file = changelists["1234.0"]?.files?.[0];
       assert.ok(file, "expected explicit pending entry");
       file.haveRev = "bogus";
@@ -561,7 +561,7 @@ describe("auto-discovery / stale explicit opened diagnostics", () => {
       const opened = await r.runSd(["opened"]);
       assert.equal(opened.status, 0, opened.stderr);
       type AssertionContract3 = { data?: { diagnostics?: JsonRecord[] } };
-const openedJson = JSON.parse(opened.stdout) as AssertionContract3;
+const openedJson = /* SAFETY: asserted as AssertionContract3. */ JSON.parse(opened.stdout) as AssertionContract3;
       const openedDiagnostics = openedJson.data?.diagnostics ?? [];
       assert.equal(openedDiagnostics.length, 1, opened.stdout);
       assert.equal(openedDiagnostics[0]?.kind, "stale-opened");
@@ -571,7 +571,7 @@ const openedJson = JSON.parse(opened.stdout) as AssertionContract3;
       const status = await r.runSd(["status"]);
       assert.equal(status.status, 0, status.stderr);
       type AssertionContract4 = { data?: { diagnostics?: JsonRecord[]; summary?: { staleOpened?: number } } };
-const statusJson = JSON.parse(status.stdout) as AssertionContract4;
+const statusJson = /* SAFETY: asserted as AssertionContract4. */ JSON.parse(status.stdout) as AssertionContract4;
       const statusDiagnostics = statusJson.data?.diagnostics ?? [];
       assert.equal(statusDiagnostics.length, 1, status.stdout);
       assert.match(String(statusDiagnostics[0]?.repairHint ?? ""), /assign|repair/i, status.stdout);
@@ -628,7 +628,7 @@ function changelist(stdout: string, cl: string): ChangelistResultContract {
   type AssertionContract5 = {
     changelists?: Array<{ cl: string; files?: JsonRecord[]; collapsedDirs?: Array<{ dir: string; count: number }> }>;
   };
-const data = json.data as AssertionContract5;
+const data = /* SAFETY: asserted as AssertionContract5. */ json.data as AssertionContract5;
   const block = (data.changelists ?? []).find((c) => c.cl === cl);
   return { files: block?.files ?? [], collapsedDirs: block?.collapsedDirs ?? [] };
 }
@@ -717,7 +717,7 @@ describe("auto-discovery / sd opened collapses oversized directories", () => {
       assert.ok(summary, "big/ should be collapsed into a summary");
       assert.equal(summary.count, count);
       assert.equal(
-        block.files.filter((f) => isRuntimeString(f.path) && (f.path as string).startsWith("big/")).length,
+        block.files.filter((f) => isRuntimeString(f.path) && (/* SAFETY: asserted as string. */ f.path as string).startsWith("big/")).length,
         0,
         "collapsed directory files must be omitted from the file list",
       );

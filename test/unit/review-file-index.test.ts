@@ -60,9 +60,9 @@ test("buildReviewFileIndex exposes dual-consumer entries with stats and complete
   assert.equal(index.files[2]?.name, "beta.ts");
   assert.equal(index.files[2]?.pathContext, "src");
   assert.equal(index.files[2]?.additions, 3);
-  assert.equal(getReviewFileName(bundle[2] as VdiffRecord), "alpha.ts");
-  assert.equal(getReviewFilePathContext(bundle[2] as VdiffRecord), "src");
-  assert.equal(getReviewFileAction(bundle[2] as VdiffRecord), "edit");
-  assert.equal(getReviewFileAdditions(bundle[2] as VdiffRecord), 1);
-  assert.equal(getReviewFileDeletions(bundle[3] as VdiffRecord), 4);
+  assert.equal(getReviewFileName(/* SAFETY: asserted as VdiffRecord. */ bundle[2] as VdiffRecord), "alpha.ts");
+  assert.equal(getReviewFilePathContext(/* SAFETY: asserted as VdiffRecord. */ bundle[2] as VdiffRecord), "src");
+  assert.equal(getReviewFileAction(/* SAFETY: asserted as VdiffRecord. */ bundle[2] as VdiffRecord), "edit");
+  assert.equal(getReviewFileAdditions(/* SAFETY: asserted as VdiffRecord. */ bundle[2] as VdiffRecord), 1);
+  assert.equal(getReviewFileDeletions(/* SAFETY: asserted as VdiffRecord. */ bundle[3] as VdiffRecord), 4);
 });

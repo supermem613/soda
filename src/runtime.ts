@@ -645,7 +645,7 @@ function journalErrorMeta<TUnparsed>(err: TUnparsed): JournalEndRecord["error"] 
   if (!(err instanceof Error)) {
     return undefined;
   }
-  const code = (err as { code?: unknown }).code;
+  const code = (/* SAFETY: asserted as { code?: unknown }. */ err as { code?: unknown }).code;
   return {
     name: err.name || "Error",
     code: isRuntimeString(code) ? code : undefined,

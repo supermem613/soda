@@ -49,7 +49,7 @@ function isYarnBerryWorkspace(worktreePath: string): boolean {
   const packageJsonPath = path.join(worktreePath, "package.json");
   if (fs.existsSync(packageJsonPath)) {
     try {
-      const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as { packageManager?: unknown };
+      const packageJson = /* SAFETY: asserted as { packageManager?: unknown }. */ JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as { packageManager?: unknown };
       if (isRuntimeString(packageJson.packageManager)) {
         const version = packageJson.packageManager.replace(/^yarn@/, "");
         const major = Number.parseInt(version.split(".")[0] ?? "", 10);

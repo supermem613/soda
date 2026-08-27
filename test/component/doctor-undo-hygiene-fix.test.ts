@@ -27,7 +27,7 @@ test("sd doctor fix reclaims only grace-expired unreachable undo orphans", async
     const fixture = seedUndoHygieneFixFixture(repo);
 
     const result = await repo.runSd(["doctor", "fix"]);
-    const records = (JSON.parse(result.stdout) as { data: DoctorRecord[] }).data;
+    const records = (/* SAFETY: asserted as { data: DoctorRecord[] }. */ JSON.parse(result.stdout) as { data: DoctorRecord[] }).data;
     const fix = records.find((record) => record.name === "undo-hygiene");
 
     assert.ok(fix, "no undo-hygiene fix record present");

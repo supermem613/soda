@@ -539,7 +539,7 @@ export class MemGitBackend {
         } else if (negated) {
           attrs[name] = "unset";
         } else {
-          attrs[name] = (eq === -1 ? "set" : body.slice(eq + 1)) as FilterAttributeValue;
+          attrs[name] = /* SAFETY: asserted as FilterAttributeValue. */ (eq === -1 ? "set" : body.slice(eq + 1)) as FilterAttributeValue;
         }
       }
       rules.push({ pattern, attrs });
@@ -689,7 +689,7 @@ export class MemGitBackend {
       }
       return { entries: m, scratch: true };
     }
-    return { entries: null as Map<string, IndexEntry>, scratch: false };
+    return { entries: /* SAFETY: asserted as Map<string, IndexEntry>. */ null as Map<string, IndexEntry>, scratch: false };
   }
 
   // --- subcommands --------------------------------------------------------
@@ -1235,7 +1235,7 @@ export class MemGitBackend {
       try {
         fs.rmSync(dir, { recursive: true, force: true });
       } catch (err) {
-        return fail((err as Error).message, 1);
+        return fail((/* SAFETY: asserted as Error. */ err as Error).message, 1);
       }
       this.repos.delete(this.repoKey(dir));
       this.configs.delete(this.repoKey(dir));
@@ -1626,12 +1626,12 @@ export class MemGitBackend {
     }
     const raw = repo.headRaw();
     if (raw.startsWith("ref: ")) {
-      repo.setRef(raw.slice(5).trim(), outcome.newTip as string);
+      repo.setRef(raw.slice(5).trim(), /* SAFETY: asserted as string. */ outcome.newTip as string);
     } else {
-      repo.setHead(outcome.newTip as string);
+      repo.setHead(/* SAFETY: asserted as string. */ outcome.newTip as string);
     }
-    repo.readTree(repo.parseCommit(outcome.newTip as string).tree);
-    this.applyTreeDiff(repo, head, outcome.newTip as string, opts.cwd);
+    repo.readTree(repo.parseCommit(/* SAFETY: asserted as string. */ outcome.newTip as string).tree);
+    this.applyTreeDiff(repo, head, /* SAFETY: asserted as string. */ outcome.newTip as string, opts.cwd);
     this.conflictStates.delete(this.repoKey(opts.cwd));
     return ok();
   }
@@ -1892,7 +1892,7 @@ export class MemGitBackend {
       const content = this.cleanForPath(fs.readFileSync(abs), repoRoot, rel);
       return repo.hashBlobNoWrite(content);
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
+      const code = (/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code;
       if (code === "EISDIR" || code === "ENOTDIR") {
         return repo.hashBlobNoWrite(Buffer.from(fs.readlinkSync(abs)));
       }

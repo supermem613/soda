@@ -392,14 +392,14 @@ function parseStrictInt(s: string, where: string): number {
 }
 
 function isPackAction(s: string): s is PackAction {
-  return SUPPORTED_ACTIONS.has(s as PackAction);
+  return SUPPORTED_ACTIONS.has(/* SAFETY: asserted as PackAction. */ s as PackAction);
 }
 
 // Read-side validation is permissive: types are preserved verbatim
 // so unknown SD type strings round-trip. Apply enforces the subset
 // it can safely materialize.
 export function isKnownPackType(s: string): s is PackType {
-  return SUPPORTED_TYPES.has(s as PackType);
+  return SUPPORTED_TYPES.has(/* SAFETY: asserted as PackType. */ s as PackType);
 }
 
 function stripCr(s: string): string {

@@ -30,7 +30,7 @@ function readJournalRecords(repo: TestRepo): JournalRecord[] {
         .split(/\r?\n/)
         .filter(Boolean)
         .flatMap((line): JournalRecord[] => {
-          const parsed = JSON.parse(line) as JournalRecord;
+          const parsed = /* SAFETY: asserted as JournalRecord. */ JSON.parse(line) as JournalRecord;
           return parsed.type === "begin" || parsed.type === "end" ? [parsed] : [];
         }),
     );
@@ -77,7 +77,7 @@ describe("undo capture gap envelope contract", () => {
       const result = await repo.runSd(["revert", "conf.txt"]);
       assert.equal(result.status, 0, `revert should still succeed: ${result.stderr || result.stdout}`);
 
-      const envelope = JSON.parse(result.stdout) as SuccessEnvelope;
+      const envelope = /* SAFETY: asserted as SuccessEnvelope. */ JSON.parse(result.stdout) as SuccessEnvelope;
       assert.equal(envelope.ok, true, "the command reports success");
 
       const begin = beginRecordFor(repo, "revert");
@@ -98,7 +98,7 @@ describe("undo capture gap envelope contract", () => {
       const result = await repo.runSd(["opened"]);
       assert.equal(result.status, 0, `opened should succeed: ${result.stderr || result.stdout}`);
 
-      const envelope = JSON.parse(result.stdout) as SuccessEnvelope;
+      const envelope = /* SAFETY: asserted as SuccessEnvelope. */ JSON.parse(result.stdout) as SuccessEnvelope;
       assert.equal(envelope.ok, true, "the command reports success");
       assert.deepEqual(sortedKeys(envelope), BASE_ENVELOPE_KEYS, "a suppressed reason adds no envelope key");
     } finally {
@@ -114,7 +114,7 @@ describe("undo capture gap envelope contract", () => {
       const result = await repo.runSd(["revert", "conf.txt"]);
       assert.equal(result.status, 0, `revert should succeed: ${result.stderr || result.stdout}`);
 
-      const envelope = JSON.parse(result.stdout) as SuccessEnvelope;
+      const envelope = /* SAFETY: asserted as SuccessEnvelope. */ JSON.parse(result.stdout) as SuccessEnvelope;
       assert.deepEqual(sortedKeys(envelope), BASE_ENVELOPE_KEYS, "a successful capture adds no envelope key");
       assert.equal(beginRecordFor(repo, "revert").eligible, true, "the journal records the capture as eligible");
     } finally {

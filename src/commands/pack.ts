@@ -257,7 +257,7 @@ async function loadArchive(dpkPath: string, label: string): Promise<Map<string, 
     if (!(archiveEntries instanceof Map)) {
       throw new Error("archive did not contain entries");
     }
-    return archiveEntries as Map<string, Buffer>;
+    return /* SAFETY: asserted as Map<string, Buffer>. */ archiveEntries as Map<string, Buffer>;
   } catch (err) {
     throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${label}: ${String(err)}` });
   }

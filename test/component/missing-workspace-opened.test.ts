@@ -16,7 +16,7 @@ function json(res: { stdout: string }): {
 }
 
 function openedPaths(res: { stdout: string }): string[] {
-  const data = json(res).data as {
+  const data = /* SAFETY: asserted as { changelists?: Array<{ files?: Array<{ path?: string }> }>; }. */ json(res).data as {
     changelists?: Array<{ files?: Array<{ path?: string }> }>;
   };
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => f.path ?? ""));
@@ -33,8 +33,8 @@ type DoctorRow = {
 };
 
 function doctorRows(res: { stdout: string }, name: string): DoctorRow[] {
-  const data = json(res).data as Array<JsonObject>;
-  return data.filter((row) => row.name === name) as DoctorRow[];
+  const data = /* SAFETY: asserted as Array<JsonObject>. */ json(res).data as Array<JsonObject>;
+  return /* SAFETY: asserted as DoctorRow[]. */ data.filter((row) => row.name === name) as DoctorRow[];
 }
 
 function poisonPending(

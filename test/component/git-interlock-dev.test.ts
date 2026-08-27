@@ -7,7 +7,7 @@ function combineOutput(result: { stdout: string; stderr: string }): string {
 }
 
 function doctorData(stdout: string): Array<{ name?: string; ok?: boolean; detail?: string; hint?: string }> {
-  return (JSON.parse(stdout) as { data: Array<{ name?: string; ok?: boolean; detail?: string; hint?: string }> }).data;
+  return (/* SAFETY: asserted as { data: Array<{ name?: string; ok?: boolean; detail?: string; hint?: string }> }. */ JSON.parse(stdout) as { data: Array<{ name?: string; ok?: boolean; detail?: string; hint?: string }> }).data;
 }
 
 describe("git interlock developer bypass", () => {

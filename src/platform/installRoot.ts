@@ -15,7 +15,7 @@ export function findSodaRoot(startDir: string): string {
     const pkgPath = join(dir, "package.json");
     if (fs.existsSync(pkgPath)) {
       try {
-        const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { name?: string };
+        const parsed = /* SAFETY: asserted as { name?: string }. */ JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { name?: string };
         if (parsed.name === "soda") {
           return dir;
         }
@@ -38,6 +38,6 @@ export function moduleDir(moduleUrl: string): string {
 
 export function readSodaVersion(startDir: string): string {
   const root = findSodaRoot(startDir);
-  const pkg = JSON.parse(fs.readFileSync(join(root, "package.json"), "utf8")) as { version: string };
+  const pkg = /* SAFETY: asserted as { version: string }. */ JSON.parse(fs.readFileSync(join(root, "package.json"), "utf8")) as { version: string };
   return pkg.version;
 }

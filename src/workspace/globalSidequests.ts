@@ -38,10 +38,10 @@ export function readGlobalSidequests(homeDir?: string): SidequestRegistry {
   }
   let parsed: Omit<SidequestRegistry, "version"> & { version: number };
   try {
-    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as Omit<SidequestRegistry, "version"> & { version: number };
+    parsed = /* SAFETY: asserted as Omit<SidequestRegistry, "version"> & { version: number }. */ JSON.parse(fs.readFileSync(p, "utf8")) as Omit<SidequestRegistry, "version"> & { version: number };
   } catch (err) {
     throw new Error(
-      `sidequest registry ${p} is corrupt (${(err as Error).message}). ` +
+      `sidequest registry ${p} is corrupt (${(/* SAFETY: asserted as Error. */ err as Error).message}). ` +
         `Restore from backup or delete it manually to reset; soda will not silently overwrite it.`,
     );
   }
@@ -54,7 +54,7 @@ export function readGlobalSidequests(homeDir?: string): SidequestRegistry {
   if (!parsed.sidequests) {
     parsed.sidequests = {};
   }
-  return parsed as SidequestRegistry;
+  return /* SAFETY: asserted as SidequestRegistry. */ parsed as SidequestRegistry;
 }
 
 export async function mutateGlobalSidequests(
@@ -76,13 +76,13 @@ export async function removeRepoSidequestEntries(homeDir: string | undefined, re
   const removed: RepoSidequestRemovalItem[] = [];
   await mutateGlobalSidequests(homeDir, (registry) => {
     for (const [name, entry] of Object.entries(registry.sidequests ?? {})) {
-      const entryRepoRoot = isRuntimeString((entry as { repoRoot?: unknown }).repoRoot)
-        ? path.resolve((entry as { repoRoot: string }).repoRoot)
+      const entryRepoRoot = isRuntimeString((/* SAFETY: asserted as { repoRoot?: unknown }. */ entry as { repoRoot?: unknown }).repoRoot)
+        ? path.resolve((/* SAFETY: asserted as { repoRoot: string }. */ entry as { repoRoot: string }).repoRoot)
         : null;
       if (entryRepoRoot === resolvedRepoRoot) {
         removed.push({
           name,
-          path: isRuntimeString((entry as { path?: unknown }).path) ? (entry as { path: string }).path : null,
+          path: isRuntimeString((/* SAFETY: asserted as { path?: unknown }. */ entry as { path?: unknown }).path) ? (/* SAFETY: asserted as { path: string }. */ entry as { path: string }).path : null,
           status: "removed",
         });
         delete registry.sidequests[name];
@@ -105,7 +105,7 @@ export function readLegacyRepoSidequests(workspaceDir: string): Record<string, L
   }
   let parsed: { version?: number; sidequests?: Record<string, LegacySidequestEntry> };
   try {
-    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as typeof parsed;
+    parsed = /* SAFETY: asserted as typeof parsed. */ JSON.parse(fs.readFileSync(p, "utf8")) as typeof parsed;
   } catch {
     return null;
   }

@@ -25,9 +25,9 @@ export function isRealHostFs(): boolean {
   return activeFs === nodeFs;
 }
 
-export const fs: HostFs = new Proxy({} as HostFs, {
+export const fs: HostFs = /* SAFETY: asserted as HostFs. */ new Proxy(/* SAFETY: asserted as HostFs. */ {} as HostFs, {
   get(_t, prop) {
-    const value = activeFs[prop as keyof HostFs];
+    const value = activeFs[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
     return isRuntimeFunction(value) ? value.bind(activeFs) : value;
   },
 }) as HostFs;

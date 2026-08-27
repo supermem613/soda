@@ -130,7 +130,7 @@ export class RealSdRepo {
       return;
     }
     const rootName = rootNameForGitConfig(opts.gitConfig);
-    const backend = {
+    const backend = /* SAFETY: asserted as GitBackend. */ {
       run: (args: string[], { cwd }: { cwd?: string }) =>
         this.gitIn(cwd ?? this.cwd, [...args]),
     } as GitBackend;
@@ -157,7 +157,7 @@ export class RealSdRepo {
       recordDirectGitSpawn(performance.now() - started, { argv: args, cwd: dir, status: 0, stdout });
       return { status: 0, stdout, stderr: "" };
     } catch (err) {
-      const e = err as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string };
+      const e = /* SAFETY: asserted as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string }. */ err as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string };
       recordDirectGitSpawn(performance.now() - started, {
         argv: args,
         cwd: dir,

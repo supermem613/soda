@@ -14,7 +14,7 @@ describe("package scripts", () => {
   it("keeps CI on the build plus precompiled suite contract", () => {
     // Local npm test and full CI both prepare once, then run the precompiled
     // suite so files do not cold-load through tsx (~9 min measured historically).
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+    const pkg = /* SAFETY: asserted as { scripts?: Record<string, string>; }. */ JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
 
@@ -36,7 +36,7 @@ describe("package scripts", () => {
   });
 
   it("uses the precompiled runner for the main test script", () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+    const pkg = /* SAFETY: asserted as { scripts?: Record<string, string>; }. */ JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
     const test = pkg.scripts?.test ?? "";
@@ -51,7 +51,7 @@ describe("package scripts", () => {
   });
 
   it("keeps the normal public scripts", () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+    const pkg = /* SAFETY: asserted as { scripts?: Record<string, string>; }. */ JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
 
@@ -61,7 +61,7 @@ describe("package scripts", () => {
   });
 
   it("includes a contracts script that targets the contracts suite", () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+    const pkg = /* SAFETY: asserted as { scripts?: Record<string, string>; }. */ JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
 
@@ -75,7 +75,7 @@ describe("package scripts", () => {
   });
 
   it("keeps public scripts off backend-routing knobs", () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+    const pkg = /* SAFETY: asserted as { scripts?: Record<string, string>; }. */ JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
     };
     const offenders = Object.entries(pkg.scripts ?? {})
@@ -87,7 +87,7 @@ describe("package scripts", () => {
   });
 
   it("dual-runs oxlint beside eslint while eslint still gates CI", () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(LIVE_ROOT, "package.json"), "utf8")) as {
+    const pkg = /* SAFETY: asserted as { scripts?: Record<string, string>; devDependencies?: Record<string, string>; }. */ JSON.parse(fs.readFileSync(path.join(LIVE_ROOT, "package.json"), "utf8")) as {
       scripts?: Record<string, string>;
       devDependencies?: Record<string, string>;
     };

@@ -9,7 +9,7 @@ function referenceHashJson<TUnparsed>(value: TUnparsed): string {
 
 describe("streaming json hash", () => {
   it("reproduces hashJson byte-for-byte across representative inputs", () => {
-    const cases = [
+    const cases = /* SAFETY: asserted as Array<[string, unknown]>. */ [
       [
         "git porcelain stdout",
         {

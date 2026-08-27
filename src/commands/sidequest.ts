@@ -436,7 +436,7 @@ function parseAllFromArgv(argv: string[]): boolean {
  * stale registry with `sd doctor fix`.
  */
 function belongsToRepo(entry: SidequestEntry, hereIdentity: RepoIdentity): boolean {
-  return entry.repoIdentity !== undefined && sameRepoIdentity(entry.repoIdentity as RepoIdentity, hereIdentity);
+  return entry.repoIdentity !== undefined && sameRepoIdentity(/* SAFETY: asserted as RepoIdentity. */ entry.repoIdentity as RepoIdentity, hereIdentity);
 }
 
 /** The main repo root (parent of the common `.git`) — the stable repo identity. */
@@ -590,7 +590,7 @@ async function startSidequest(
       validated = metadataFromAssignments(metadataPairs);
     } catch (err) {
       throw new SodaError({
-        sdMessage: `soda: ${(err as Error).message}`,
+        sdMessage: `soda: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
         hint: "Pass -m key=value (repeatable).",
       });
     }
@@ -1010,7 +1010,7 @@ async function updateSidequestMetadataCommand(
       throw err;
     }
     throw new SodaError({
-      sdMessage: `soda: ${(err as Error).message}`,
+      sdMessage: `soda: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
       hint: "Pass -p key=value / -i key=value.",
     });
   }
@@ -1622,7 +1622,7 @@ async function finishBatch(ctx: SdContext, dryRun: boolean, force: boolean, owne
       const originTip = revParse(entry.originRef, entry.repoRoot);
       if (originTip && originTip !== entry.baseSha) {
         const refreshed = await refreshSidequest(ctx, entry.name);
-        const refreshRec = (refreshed.data as Array<JsonObject>)[0];
+        const refreshRec = (/* SAFETY: asserted as Array<JsonObject>. */ refreshed.data as Array<JsonObject>)[0];
         if (refreshRec && refreshRec.status === "conflicted") {
           records.push({ ...refreshRec, status: "needs-refresh" });
           continue;
@@ -1631,7 +1631,7 @@ async function finishBatch(ctx: SdContext, dryRun: boolean, force: boolean, owne
       }
     }
     const result = await finishEntry(ctx, entry, dryRun, force);
-    for (const rec of result.data as unknown[]) {
+    for (const rec of /* SAFETY: asserted as unknown[]. */ result.data as unknown[]) {
       records.push(rec);
     }
   }

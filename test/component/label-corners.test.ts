@@ -12,7 +12,7 @@ type JsonEnvelope = {
 };
 
 function parseJson(stdout: string): JsonEnvelope {
-  return JSON.parse(stdout) as JsonEnvelope;
+  return /* SAFETY: asserted as JsonEnvelope. */ JSON.parse(stdout) as JsonEnvelope;
 }
 
 describe("label", () => {
@@ -25,7 +25,7 @@ describe("label", () => {
       const envelope = parseJson(out.stdout);
       assert.equal(envelope.ok, true);
       assert.equal(envelope.command, "label");
-      assert.equal((envelope.data?.[0] as JsonObject | undefined)?.action, "created");
+      assert.equal((/* SAFETY: asserted as JsonObject | undefined. */ envelope.data?.[0] as JsonObject | undefined)?.action, "created");
 
       const tagName = r.runGit(["tag", "--list", "release-1"]).stdout.trim();
       assert.equal(tagName, "release-1");
@@ -52,7 +52,7 @@ describe("label", () => {
 
       const envelope = parseJson(deleteOut.stdout);
       assert.equal(envelope.ok, true);
-      assert.equal((envelope.data?.[0] as JsonObject | undefined)?.action, "deleted");
+      assert.equal((/* SAFETY: asserted as JsonObject | undefined. */ envelope.data?.[0] as JsonObject | undefined)?.action, "deleted");
       assert.equal(r.runGit(["tag", "--list", "release-2"]).stdout.trim(), "");
     } finally {
       r.destroy();

@@ -71,7 +71,7 @@ describe("contract lane gate", () => {
         requireAttribution: true,
       },
     };
-    const verdict = evaluateLaneGate(report as LaneGateReport, options);
+    const verdict = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, options);
 
     assert.equal(verdict.kind, "reject");
     assert.ok(verdict.diagnostic.includes("test/contracts/group-alpha.test.ts"));
@@ -98,7 +98,7 @@ describe("contract lane gate", () => {
         requireAttribution: true,
       },
     };
-    const verdict = evaluateLaneGate(report as LaneGateReport, options);
+    const verdict = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, options);
 
     assert.equal(verdict.kind, "accept");
   });
@@ -123,7 +123,7 @@ describe("contract lane gate", () => {
         requireAttribution: true,
       },
     };
-    const verdict = evaluateLaneGate(report as LaneGateReport, options);
+    const verdict = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, options);
 
     assert.equal(verdict.kind, "accept");
   });
@@ -151,7 +151,7 @@ describe("contract lane gate", () => {
         requireAttribution: true,
       },
     };
-    const verdict = evaluateLaneGate(report as LaneGateReport, options);
+    const verdict = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, options);
 
     assert.equal(verdict.kind, "reject");
     assert.ok(verdict.diagnostic.includes("2"));

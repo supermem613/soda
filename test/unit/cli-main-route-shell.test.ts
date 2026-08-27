@@ -22,7 +22,7 @@ function optionTokens(command: Command): string[] {
 }
 
 function hasActionHandler(command: Command): boolean {
-  return isRuntimeFunction((command as Command & { _actionHandler?: unknown })._actionHandler);
+  return isRuntimeFunction((/* SAFETY: asserted as Command & { _actionHandler?: unknown }. */ command as Command & { _actionHandler?: unknown })._actionHandler);
 }
 
 test("action detection fails closed when commander registers a handler", () => {

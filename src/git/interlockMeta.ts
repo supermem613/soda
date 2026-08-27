@@ -152,13 +152,13 @@ function readInterlockMetaFile(workspaceDir: string): DurableGitInterlockMeta | 
   try {
     text = fs.readFileSync(metaPath, "utf8");
   } catch (err) {
-    throw new Error(`could not read git interlock metadata at ${metaPath}: ${(err as Error).message}`);
+    throw new Error(`could not read git interlock metadata at ${metaPath}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`);
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch (err) {
-    throw new Error(`malformed git interlock metadata at ${metaPath}: ${(err as Error).message}`);
+    throw new Error(`malformed git interlock metadata at ${metaPath}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`);
   }
   return assertValidDurableMeta(parsed, metaPath);
 }

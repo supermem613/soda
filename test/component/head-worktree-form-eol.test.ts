@@ -33,7 +33,7 @@ function commitFixture(repo: TestRepo, relpath: string, content: string, message
 }
 
 function parsedData<T>(result: { stdout: string }): T[] {
-  return (JSON.parse(result.stdout) as { data: T[] }).data;
+  return (/* SAFETY: asserted as { data: T[] }. */ JSON.parse(result.stdout) as { data: T[] }).data;
 }
 
 // `sd diff` emits a heterogeneous stream whose records are tagged meta, file and

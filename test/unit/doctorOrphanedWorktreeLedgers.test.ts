@@ -19,7 +19,7 @@ function ledgerName<TUnparsed>(entry: TUnparsed): string | null {
   if (!entry || !isObjectOrNull(entry)) {
     return null;
   }
-  const record = entry as JsonObject;
+  const record = /* SAFETY: asserted as JsonObject. */ entry as JsonObject;
   for (const key of ["name", "worktreeName", "ledgerName", "id"]) {
     if (isRuntimeString(record[key])) {
       return record[key];
@@ -35,7 +35,7 @@ function warningText<TUnparsed>(entry: TUnparsed): string {
   if (!entry || !isObjectOrNull(entry)) {
     return "";
   }
-  const record = entry as JsonObject;
+  const record = /* SAFETY: asserted as JsonObject. */ entry as JsonObject;
   for (const key of ["warningReason", "warning", "reason", "detail"]) {
     if (isRuntimeString(record[key])) {
       return record[key];

@@ -31,7 +31,7 @@ function writeDefaultBinding(repo: TestRepo, remote: string, remoteBranch: strin
   const streamsPath = path.join(repo.workspaceRepoDir(), "streams.json");
   const wtName = path.basename(repo.workspaceWorktreeDir());
   const reg = fs.existsSync(streamsPath)
-    ? (JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
+    ? (/* SAFETY: asserted as { schemaVersion?: number; streams?: Record<string, { name?: string; createdAt?: string; remote?: string; remoteBranch?: string }>; current?: Record<string, string>; defaultBranch?: string; }. */ JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
         schemaVersion?: number;
         streams?: Record<string, { name?: string; createdAt?: string; remote?: string; remoteBranch?: string }>;
         current?: Record<string, string>;
@@ -100,7 +100,7 @@ describe("bound default-stream divergence repair", () => {
 
       const preview = await repo.runSdRaw(["pull", "-n"]);
       assert.equal(preview.status, 0, preview.stderr || preview.stdout);
-      const previewRecord = (JSON.parse(preview.stdout) as { data: Array<JsonObject> }).data[0]!;
+      const previewRecord = (/* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(preview.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(previewRecord.status, "preview");
       assert.equal(previewRecord.branch, "main");
       assert.equal(previewRecord.branchTarget, "main");
@@ -111,12 +111,12 @@ describe("bound default-stream divergence repair", () => {
       assert.equal(previewRecord.ahead, 1);
       assert.equal(previewRecord.behind, 1);
       assert.equal(runtimeTypeName(previewRecord.mergeBase), "string");
-      assert.deepEqual(asArray(previewRecord.conflictPath as string | string[] | undefined), ["conf.txt"]);
+      assert.deepEqual(asArray(/* SAFETY: asserted as string | string[] | undefined. */ previewRecord.conflictPath as string | string[] | undefined), ["conf.txt"]);
       assert.match(String(previewRecord.publishPlan ?? ""), /sd continue/i);
 
       const pull = await repo.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, pull.stderr || pull.stdout);
-      const pullRecord = (JSON.parse(pull.stdout) as { data: Array<JsonObject> }).data[0]!;
+      const pullRecord = (/* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(pull.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(pullRecord.status, "conflicted");
       assert.equal(pullRecord.bindingRemote, "origin");
       assert.equal(pullRecord.bindingRemoteBranch, "main");
@@ -127,7 +127,7 @@ describe("bound default-stream divergence repair", () => {
       assert.equal(pullRecord.published, false);
       const transactionId = String(pullRecord.transactionId ?? "");
       assert.ok(transactionId.length > 0, "pull should surface the durable transaction id");
-      assert.deepEqual(asArray(pullRecord.conflictPath as string | string[] | undefined), ["conf.txt"]);
+      assert.deepEqual(asArray(/* SAFETY: asserted as string | string[] | undefined. */ pullRecord.conflictPath as string | string[] | undefined), ["conf.txt"]);
 
       const markered = fs.readFileSync(path.join(repo.cwd, "conf.txt"), "utf8");
       assert.equal((markered.match(/<{7}/g) ?? []).length, 1, "pull writes a single-level conflict view");
@@ -136,7 +136,7 @@ describe("bound default-stream divergence repair", () => {
 
       const journal = await repo.runSdRaw(["journal", "-c", "pull", "-m", "1"]);
       assert.equal(journal.status, 0, journal.stderr || journal.stdout);
-      const operation = (JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: JsonObject }> } }).data.operations[0]!;
+      const operation = (/* SAFETY: asserted as { data: { operations: Array<{ detail?: JsonObject }> } }. */ JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: JsonObject }> } }).data.operations[0]!;
       assert.equal(operation.detail?.status, "conflicted");
       assert.equal(operation.detail?.reason, "default-stream-binding-diverged");
       assert.equal(operation.detail?.current, localTip);
@@ -144,7 +144,7 @@ describe("bound default-stream divergence repair", () => {
       assert.equal(operation.detail?.bindingRemote, "origin");
       assert.equal(operation.detail?.bindingRemoteBranch, "main");
       assert.equal(operation.detail?.transactionId, transactionId);
-      assert.deepEqual(asArray(operation.detail?.conflictPath as string | string[] | undefined), ["conf.txt"]);
+      assert.deepEqual(asArray(/* SAFETY: asserted as string | string[] | undefined. */ operation.detail?.conflictPath as string | string[] | undefined), ["conf.txt"]);
 
       assert.equal((await repo.runSdRaw(["resolve", "conf.txt", "-a", "origin/main"])).status, 0);
       const cont = await repo.runSdRaw(["continue"]);
@@ -170,14 +170,14 @@ describe("bound default-stream divergence repair", () => {
 
       const preview = await repo.runSdRaw(["sync", "-n"]);
       assert.equal(preview.status, 0, preview.stderr || preview.stdout);
-      const previewRecord = (JSON.parse(preview.stdout) as { data: Array<JsonObject> }).data[0]!;
+      const previewRecord = (/* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(preview.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(previewRecord.status, "preview");
       assert.match(String(previewRecord.publishPlan ?? ""), /publish/i);
-      assert.deepEqual(asArray(previewRecord.conflictPath as string | string[] | undefined), ["conf.txt"]);
+      assert.deepEqual(asArray(/* SAFETY: asserted as string | string[] | undefined. */ previewRecord.conflictPath as string | string[] | undefined), ["conf.txt"]);
 
       const sync = await repo.runSdRaw(["sync"]);
       assert.equal(sync.status, 0, sync.stderr || sync.stdout);
-      const syncRecord = (JSON.parse(sync.stdout) as { data: Array<JsonObject> }).data[0]!;
+      const syncRecord = (/* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(sync.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(syncRecord.status, "conflicted");
       assert.equal(syncRecord.published, false);
       assert.equal(syncRecord.current, localTip);
@@ -186,7 +186,7 @@ describe("bound default-stream divergence repair", () => {
       assert.equal((await repo.runSdRaw(["resolve", "conf.txt", "-a", "origin/main"])).status, 0);
       const cont = await repo.runSdRaw(["continue"]);
       assert.equal(cont.status, 0, cont.stderr || cont.stdout);
-      const contRecord = (JSON.parse(cont.stdout) as { data: Array<JsonObject> }).data[0]!;
+      const contRecord = (/* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(cont.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(contRecord.status, "synced");
       assert.equal(contRecord.pushed, true);
 

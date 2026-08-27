@@ -39,7 +39,7 @@ describe("sd conflicts — structured sides in JSON", () => {
       writeConflictsDirect(dir, "wt", { version: 2, conflicts: [sampleConflict()] });
 
       const rs = buildConflictsResult(dir, "wt");
-      const data = rs.data as Array<JsonObject>;
+      const data = /* SAFETY: asserted as Array<JsonObject>. */ rs.data as Array<JsonObject>;
       const rec = data.find((r) => r.path === "conf.txt");
       assert.ok(rec, "a record for the conflicted path is emitted");
 

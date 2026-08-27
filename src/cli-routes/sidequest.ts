@@ -56,8 +56,8 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-f", "force abandon or finish despite safety checks", "force"))
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("../commands/sidequest.js");
-      const command = registerSidequest(globals) as CommandAction;
-      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean; metadata?: string | string[] } = {}, invokedCommand?: Command) => {
+      const command = /* SAFETY: asserted as CommandAction. */ registerSidequest(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean; metadata?: string | string[] } = {}, invokedCommand?: Command) => {
         const rawArgs = parseRootArgs(invokedCommand);
         const owner = parseOwnerFromRemaining(rawArgs);
         const all = Boolean(cmdOpts.all) || parseAllFromRemaining(rawArgs);

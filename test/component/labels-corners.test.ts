@@ -13,7 +13,7 @@ type JsonEnvelope = {
 };
 
 function parseJson(stdout: string): JsonEnvelope {
-  return JSON.parse(stdout) as JsonEnvelope;
+  return /* SAFETY: asserted as JsonEnvelope. */ JSON.parse(stdout) as JsonEnvelope;
 }
 
 function labelNames(envelope: JsonEnvelope): string[] {

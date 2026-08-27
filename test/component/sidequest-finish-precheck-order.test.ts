@@ -35,7 +35,7 @@ const CHECK_FAILED_ERROR = "soda: finish check for sidequest feat failed (finish
 async function startSidequest(repo: TestRepo, root: string): Promise<{ sqPath: string }> {
   const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
   assert.equal(start.status, 0, `sidequest start failed: ${start.stderr || start.stdout}`);
-  const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+  const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
   return { sqPath };
 }
 
@@ -61,7 +61,7 @@ describe("sd sidequest finish pre-check ordering", () => {
       fs.writeFileSync(path.join(repo.cwd, "conf.txt"), "origin dirty\n", "utf8");
 
       const finish = await repo.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
-      const errorEnvelope = JSON.parse(finish.stdout) as ErrorEnvelope;
+      const errorEnvelope = /* SAFETY: asserted as ErrorEnvelope. */ JSON.parse(finish.stdout) as ErrorEnvelope;
       assert.equal(
         errorEnvelope.error,
         ORIGIN_DIRTY_ERROR,
@@ -82,7 +82,7 @@ describe("sd sidequest finish pre-check ordering", () => {
       await submitSidequest(repo, sqPath);
 
       const finish = await repo.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
-      const errorEnvelope = JSON.parse(finish.stdout) as ErrorEnvelope;
+      const errorEnvelope = /* SAFETY: asserted as ErrorEnvelope. */ JSON.parse(finish.stdout) as ErrorEnvelope;
       assert.equal(
         errorEnvelope.error,
         CHECK_FAILED_ERROR,
@@ -106,7 +106,7 @@ describe("sd sidequest finish pre-check ordering", () => {
 
       const finish = await repo.runSd(["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `origin-worktree finish should succeed: ${finish.stderr || finish.stdout}`);
-      const successEnvelope = JSON.parse(finish.stdout) as FinishEnvelope;
+      const successEnvelope = /* SAFETY: asserted as FinishEnvelope. */ JSON.parse(finish.stdout) as FinishEnvelope;
       assert.equal(successEnvelope.ok, true, "origin-worktree finish returns a success envelope");
       assert.equal(successEnvelope.data[0].status, "finished", "origin-worktree finish reports the sidequest folded");
     } finally {

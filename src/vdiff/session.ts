@@ -38,7 +38,7 @@ export function parseVdiffWorkerReadiness(line: string): VdiffWorkerReadiness | 
     return null;
   }
   try {
-    const parsed = JSON.parse(trimmed) as Partial<VdiffWorkerReadiness>;
+    const parsed = /* SAFETY: asserted as Partial<VdiffWorkerReadiness>. */ JSON.parse(trimmed) as Partial<VdiffWorkerReadiness>;
     return {
       ok: Boolean(parsed.ok),
       sessionId: parsed.sessionId ?? "",

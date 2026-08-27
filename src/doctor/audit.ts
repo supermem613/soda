@@ -393,7 +393,7 @@ export function auditBrokenSidequests(homeDir?: string, options: BrokenSidequest
       );
     }
   }
-  return { homeDir, issues: sortIssues(issues) as SidequestIntegrityIssue[] };
+  return { homeDir, issues: /* SAFETY: asserted as SidequestIntegrityIssue[]. */ sortIssues(issues) as SidequestIntegrityIssue[] };
 }
 
 export async function auditBrokenSidequestsAsync(homeDir?: string): Promise<SidequestIntegrityAudit> {

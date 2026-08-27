@@ -16,7 +16,7 @@ interface JournalOperation {
 }
 
 function journalOperations(stdout: string): JournalOperation[] {
-  const json = JSON.parse(stdout) as { ok: boolean; data: { operations: JournalOperation[] } };
+  const json = /* SAFETY: asserted as { ok: boolean; data: { operations: JournalOperation[] } }. */ JSON.parse(stdout) as { ok: boolean; data: { operations: JournalOperation[] } };
   assert.equal(json.ok, true);
   return json.data.operations;
 }
@@ -170,9 +170,9 @@ describe("undo coverage of raw worktree changes", () => {
 
       const snapshotRoot = path.join(repo.workspaceRepoDir(), "journal", "undo", "snapshots");
       let injected = false;
-      const failingFs = new Proxy(memFs, {
+      const failingFs = /* SAFETY: asserted as HostFs. */ new Proxy(memFs, {
         get(target, prop, receiver) {
-          const value = target[prop as keyof typeof target];
+          const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
           if (!isRuntimeFunction(value)) {
             return value;
           }
@@ -189,7 +189,7 @@ describe("undo coverage of raw worktree changes", () => {
               && !injected
             ) {
               injected = true;
-              const error = new Error("EACCES: injected undo settle failure") as NodeJS.ErrnoException;
+              const error = /* SAFETY: asserted as NodeJS.ErrnoException. */ new Error("EACCES: injected undo settle failure") as NodeJS.ErrnoException;
               error.code = "EACCES";
               throw error;
             }

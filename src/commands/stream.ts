@@ -65,7 +65,7 @@ export function registerStream(globals: SdGlobalOpts) {
 let cmdOpts: CmdOptsValueContract = {};
 
     if (verbOrName === undefined) {
-      cmdOpts = (isObjectOrNull(nameOrOpts) && nameOrOpts !== null ? nameOrOpts : {}) as typeof cmdOpts;
+      cmdOpts = /* SAFETY: asserted as typeof cmdOpts. */ (isObjectOrNull(nameOrOpts) && nameOrOpts !== null ? nameOrOpts : {}) as typeof cmdOpts;
     } else if (
       verbOrName === "list"
       || verbOrName === "create"

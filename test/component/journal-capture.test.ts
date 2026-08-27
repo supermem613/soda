@@ -62,7 +62,7 @@ async function withProcessHarness<T>(
   let stderr = "";
 
   process.argv.splice(0, process.argv.length, ...argv);
-  process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+  process.stdout.write = /* SAFETY: asserted as typeof process.stdout.write. */ ((chunk: string | Uint8Array): boolean => {
     const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.startsWith("{")) {
       stdout += text;
@@ -70,7 +70,7 @@ async function withProcessHarness<T>(
     }
     return originalStdoutWrite.call(process.stdout, chunk);
   }) as typeof process.stdout.write;
-  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+  process.stderr.write = /* SAFETY: asserted as typeof process.stderr.write. */ ((chunk: string | Uint8Array): boolean => {
     const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.startsWith("soda:")) {
       stderr += text;
@@ -114,7 +114,7 @@ async function withProcessHarness<T>(
 
 async function withExitIntercept<T>(fn: () => Promise<T>): Promise<T> {
   const originalExit = process.exit;
-  process.exit = ((code?: string | number | null | undefined): never => {
+  process.exit = /* SAFETY: asserted as typeof process.exit. */ ((code?: string | number | null | undefined): never => {
     throw new ExitIntercept(code);
   }) as typeof process.exit;
   try {

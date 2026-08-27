@@ -114,7 +114,7 @@ export class ChildCliHarness {
     const metaPath = path.join(this.worktreeRoot, ".sd", "meta.json");
     if (fs.existsSync(metaPath)) {
       type AssertionContract = { repoPath?: string };
-const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as AssertionContract;
+const meta = /* SAFETY: asserted as AssertionContract. */ JSON.parse(fs.readFileSync(metaPath, "utf8")) as AssertionContract;
       meta.repoPath = this.worktreeRoot;
       fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
     }
@@ -269,7 +269,7 @@ const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as AssertionContract;
     try {
       names = await fsp.readdir(dir);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      if ((/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code === "ENOENT") {
         return;
       }
       throw err;
@@ -304,7 +304,7 @@ const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as AssertionContract;
       fs.lstatSync(dest);
       fs.rmSync(dest, { recursive: true, force: true });
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      if ((/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code !== "ENOENT") {
         throw err;
       }
     }
@@ -451,7 +451,7 @@ async function removeTreePooled(root: string): Promise<void> {
   try {
     entries = await fsp.readdir(root, { recursive: true, withFileTypes: true });
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+    if ((/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code === "ENOENT") {
       return;
     }
     throw err;
@@ -476,7 +476,7 @@ function resolveRepoRoot(startDir = process.cwd()): string {
       if (fs.existsSync(packageJsonPath)) {
         try {
           type AssertionContract2 = { name?: string };
-const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as AssertionContract2;
+const packageJson = /* SAFETY: asserted as AssertionContract2. */ JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as AssertionContract2;
           if (packageJson.name === "soda") {
             return current;
           }

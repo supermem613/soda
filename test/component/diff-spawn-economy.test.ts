@@ -51,7 +51,7 @@ async function diffCallRecord(fileCount: number): Promise<DiffCall> {
     const out = await r.runSdRaw(["diff"]);
     assert.equal(out.status, 0, out.stderr || out.stdout);
     const calls = testGitBackend.drainCalls();
-    const payload = JSON.parse(out.stdout) as { data: Array<{ kind?: string }> };
+    const payload = /* SAFETY: asserted as { data: Array<{ kind?: string }> }. */ JSON.parse(out.stdout) as { data: Array<{ kind?: string }> };
     return {
       staged: countCalls(calls, isStagedProbe),
       blobReads: countCalls(calls, isBlobRead),

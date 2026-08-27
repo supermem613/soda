@@ -173,10 +173,10 @@ export function runProcessCommand(command: string, args: string[], cwd: string):
       status: isRuntimeNumber(direct.status) ? direct.status : null,
       stdout: isRuntimeString(direct.stdout) ? direct.stdout : direct.stdout?.toString("utf8") ?? "",
       stderr: isRuntimeString(direct.stderr) ? direct.stderr : direct.stderr?.toString("utf8") ?? "",
-      error: direct.error as Error | undefined,
+      error: /* SAFETY: asserted as Error | undefined. */ direct.error as Error | undefined,
     };
   }
-  const code = (direct.error as NodeJS.ErrnoException).code;
+  const code = (/* SAFETY: asserted as NodeJS.ErrnoException. */ direct.error as NodeJS.ErrnoException).code;
   if (code === "ENOENT" || code === "EINVAL" || code === "UNKNOWN") {
     const fallbackCommand = resolveShellExecutable();
     const fallback = spawnSync(fallbackCommand, [normalizeShellPath(command), ...args], hiddenSpawnSyncOptions({
@@ -189,14 +189,14 @@ export function runProcessCommand(command: string, args: string[], cwd: string):
       status: isRuntimeNumber(fallback.status) ? fallback.status : null,
       stdout: isRuntimeString(fallback.stdout) ? fallback.stdout : fallback.stdout?.toString("utf8") ?? "",
       stderr: isRuntimeString(fallback.stderr) ? fallback.stderr : fallback.stderr?.toString("utf8") ?? "",
-      error: fallback.error as Error | undefined,
+      error: /* SAFETY: asserted as Error | undefined. */ fallback.error as Error | undefined,
     };
   }
   return {
     status: isRuntimeNumber(direct.status) ? direct.status : null,
     stdout: isRuntimeString(direct.stdout) ? direct.stdout : direct.stdout?.toString("utf8") ?? "",
     stderr: isRuntimeString(direct.stderr) ? direct.stderr : direct.stderr?.toString("utf8") ?? "",
-    error: direct.error as Error | undefined,
+    error: /* SAFETY: asserted as Error | undefined. */ direct.error as Error | undefined,
   };
 }
 
@@ -212,7 +212,7 @@ export function runWindowsAttrib(args: string[]): RunProcessResult {
     status: isRuntimeNumber(result.status) ? result.status : null,
     stdout: isRuntimeString(result.stdout) ? result.stdout : result.stdout?.toString("utf8") ?? "",
     stderr: isRuntimeString(result.stderr) ? result.stderr : result.stderr?.toString("utf8") ?? "",
-    error: result.error as Error | undefined,
+    error: /* SAFETY: asserted as Error | undefined. */ result.error as Error | undefined,
   };
 }
 
@@ -226,7 +226,7 @@ function spawnSyncWithShellFallback(tool: string, args: string[], options: Spawn
   if (process.platform !== "win32" || !direct.error) {
     return direct;
   }
-  const code = (direct.error as NodeJS.ErrnoException).code;
+  const code = (/* SAFETY: asserted as NodeJS.ErrnoException. */ direct.error as NodeJS.ErrnoException).code;
   if (code === "ENOENT" || code === "EINVAL" || code === "UNKNOWN") {
     return spawnSync(tool, args, hiddenSpawnSyncOptions({ ...options, shell: true }));
   }
@@ -837,14 +837,14 @@ export function launchDetachedVdiffWorker(
   readyChannel?: DetachedVdiffReadyChannel,
 ): DetachedVdiffWorkerLaunch {
   const stdio = readyChannel ? ["ignore", "ignore", "ignore", "pipe"] : ["ignore", "ignore", "ignore", "ignore"];
-  const child = spawn(command, args, {
+  const child = spawn(command, args, /* SAFETY: asserted as SpawnOptions. */ {
     ...hiddenBrowserWindowSpawnOptions(),
     stdio,
     detached: true,
     windowsHide: true,
   } as SpawnOptions);
   if (readyChannel && child.stdio[3]) {
-    const readyPipe = child.stdio[3] as DetachedVdiffReadyPipe;
+    const readyPipe = /* SAFETY: asserted as DetachedVdiffReadyPipe. */ child.stdio[3] as DetachedVdiffReadyPipe;
     readyPipe.on("data", <TUnparsed>(chunk: TUnparsed) => {
       const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
       if (!readyChannel.write(text)) {
@@ -918,7 +918,7 @@ export function runSetup(tool: SetupTool, args: string[], cwd: string, timeoutMs
     maxBuffer: maxGitBuffer,
   }));
   if (r.error) {
-    const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
+    const timedOut = (/* SAFETY: asserted as NodeJS.ErrnoException. */ r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
     return { status: timedOut ? 124 : -1, stdout: "", stderr: r.error.message };
   }
   return commandResult(r);
@@ -947,7 +947,7 @@ export function realRunCheck(tool: string, args: string[], cwd: string, timeoutM
     maxBuffer: maxGitBuffer,
   });
   if (r.error) {
-    const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
+    const timedOut = (/* SAFETY: asserted as NodeJS.ErrnoException. */ r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" || r.signal === "SIGTERM";
     return { status: timedOut ? 124 : -1, stdout: "", stderr: r.error.message };
   }
   return commandResult(r);

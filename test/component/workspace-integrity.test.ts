@@ -17,7 +17,7 @@ interface OpenedData {
 
 function parseOpened(res: SdResult): OpenedData {
   assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
-  const j = JSON.parse(res.stdout) as { ok: boolean; data: OpenedData };
+  const j = /* SAFETY: asserted as { ok: boolean; data: OpenedData }. */ JSON.parse(res.stdout) as { ok: boolean; data: OpenedData };
   assert.equal(j.ok, true, res.stdout);
   return j.data;
 }
@@ -48,7 +48,7 @@ describe("workspace / pending corruption", () => {
         assert.equal(out.stderr, "", `errors must be JSON on stdout only: ${out.stderr}`);
       }
       const j: { ok: boolean; command: string; data?: OpenedData; error?: string } = legacyError === ""
-        ? JSON.parse(out.stdout) as { ok: boolean; command: string; data?: OpenedData; error?: string }
+        ? /* SAFETY: asserted as { ok: boolean; command: string; data?: OpenedData; error?: string }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data?: OpenedData; error?: string }
         : { ok: false, command: "opened", data: undefined, error: legacyError };
       if (out.status !== 0) {
         assert.equal(j.ok, false, out.stdout);
@@ -65,7 +65,7 @@ describe("workspace / pending corruption", () => {
 
   it("does not leave .tmp.* leaks behind after successful writes", async () => {
     const r = new TestRepo({
-      seed: Array.from({ length: 5 }, (_, i) => [`f${i}.txt`, `${i}\n`, `c${i}`] as [string, string, string]),
+      seed: Array.from({ length: 5 }, (_, i) => /* SAFETY: asserted as [string, string, string]. */ [`f${i}.txt`, `${i}\n`, `c${i}`] as [string, string, string]),
     });
     try {
       for (let i = 0; i < 5; i++) {

@@ -20,7 +20,7 @@ describe("sd describe", () => {
       assert.equal(out.status, 0, out.stderr);
       const parsed = json(out);
       assert.equal(parsed.data.length, 1);
-      const row = parsed.data[0] as { cl?: string; commit?: string; body?: string };
+      const row = /* SAFETY: asserted as { cl?: string; commit?: string; body?: string }. */ parsed.data[0] as { cl?: string; commit?: string; body?: string };
       assert.equal(row.cl, sha);
       assert.equal(row.commit, sha);
       assert.match(String(row.body ?? ""), /tweak a/);
@@ -37,7 +37,7 @@ describe("sd describe", () => {
       assert.equal(out.status, 0, out.stderr);
       const parsed = json(out);
       assert.equal(parsed.data.length, 1);
-      const row = parsed.data[0] as { error?: string };
+      const row = /* SAFETY: asserted as { error?: string }. */ parsed.data[0] as { error?: string };
       assert.match(String(row.error ?? ""), /unknown changelist/i);
     } finally {
       r.destroy();

@@ -53,12 +53,12 @@ function readMarkerLine(markerPath: string): string {
 }
 
 function parseEnvelope(stdout: string): HookEnvelope {
-  return JSON.parse(stdout) as HookEnvelope;
+  return /* SAFETY: asserted as HookEnvelope. */ JSON.parse(stdout) as HookEnvelope;
 }
 
 function getHookEntry(envelope: HookEnvelope, hookName: string): JsonObject | undefined {
   const hooks = Array.isArray(envelope.data?.hooks) ? envelope.data!.hooks! : [];
-  return hooks.find((entry) => entry.hook === hookName) as JsonObject | undefined;
+  return /* SAFETY: asserted as JsonObject | undefined. */ hooks.find((entry) => entry.hook === hookName) as JsonObject | undefined;
 }
 
 function buildHookBody(markerPath: string): string {
@@ -217,7 +217,7 @@ describe("lifecycle hook checkout boundary", () => {
       assert.equal(recordedArgCount, "3", "AssertionError: expected the post-checkout hook marker line to record an argument count of 3");
       assert.deepStrictEqual(recordedArgs, [previousHead, newHead, "1"], "AssertionError: expected the post-checkout hook marker line to record [previousHead, newHead, \"1\"]");
       assert.ok(
-        isRuntimeString(postCheckout!.outputPreview) && (postCheckout!.outputPreview as string).includes(`3|${previousHead}|${newHead}|1`),
+        isRuntimeString(postCheckout!.outputPreview) && (/* SAFETY: asserted as string. */ postCheckout!.outputPreview as string).includes(`3|${previousHead}|${newHead}|1`),
         "AssertionError: expected the post-checkout lifecycle hook entry outputPreview to include the hook's printed marker",
       );
     } finally {

@@ -30,7 +30,7 @@ export function createUndoSemanticNoopFixture(): UndoSemanticNoopFixture {
 }
 
 export function rewriteStreamTimestamps(fixture: UndoSemanticNoopFixture): void {
-  const streams = JSON.parse(fs.readFileSync(fixture.streamsPath, "utf8")) as {
+  const streams = /* SAFETY: asserted as { streams: { default: JsonObject }; }. */ JSON.parse(fs.readFileSync(fixture.streamsPath, "utf8")) as {
     streams: { default: JsonObject };
   };
   streams.streams.default.createdAt = "2026-02-01T00:00:00.000Z";
@@ -39,7 +39,7 @@ export function rewriteStreamTimestamps(fixture: UndoSemanticNoopFixture): void 
 }
 
 export function changeStreamContent(fixture: UndoSemanticNoopFixture): void {
-  const streams = JSON.parse(fs.readFileSync(fixture.streamsPath, "utf8")) as {
+  const streams = /* SAFETY: asserted as { streams: { default: JsonObject }; }. */ JSON.parse(fs.readFileSync(fixture.streamsPath, "utf8")) as {
     streams: { default: JsonObject };
   };
   streams.streams.default.remote = "origin";

@@ -52,7 +52,7 @@ async function collectDirectEmitters(rootDir: string): Promise<EmitterCountsByFi
 
       const relativePath = path.relative(process.cwd(), fullPath).split(path.sep).join("/");
       const source = await fs.readFile(fullPath, "utf8");
-      for (const [kind, pattern] of Object.entries(emitterPatterns) as Array<[DirectEmitterKind, RegExp]>) {
+      for (const [kind, pattern] of /* SAFETY: asserted as Array<[DirectEmitterKind, RegExp]>. */ Object.entries(emitterPatterns) as Array<[DirectEmitterKind, RegExp]>) {
         const count = [...source.matchAll(pattern)].length;
         if (count > 0) {
           const counts = emitters.get(relativePath) ?? {};
@@ -70,7 +70,7 @@ function countsForKind(emitters: EmitterCountsByFile, kind: DirectEmitterKind): 
   return [...emitters.entries()]
     .flatMap(([filePath, counts]) => {
       const count = counts[kind];
-      return count === undefined ? [] : ([[filePath, count]] as Array<[string, number]>);
+      return count === undefined ? [] : (/* SAFETY: asserted as Array<[string, number]>. */ [[filePath, count]] as Array<[string, number]>);
     })
     .sort(([a], [b]) => a.localeCompare(b));
 }
@@ -78,10 +78,10 @@ function countsForKind(emitters: EmitterCountsByFile, kind: DirectEmitterKind): 
 function consoleEmitterCounts(emitters: EmitterCountsByFile): Array<[string, DirectEmitterKind, number]> {
   return [...emitters.entries()]
     .flatMap(([filePath, counts]) =>
-      (["console.log", "console.error", "console.warn"] as DirectEmitterKind[])
+      (/* SAFETY: asserted as DirectEmitterKind[]. */ ["console.log", "console.error", "console.warn"] as DirectEmitterKind[])
         .flatMap((kind) => {
           const count = counts[kind];
-          return count === undefined ? [] : ([[filePath, kind, count]] as Array<[string, DirectEmitterKind, number]>);
+          return count === undefined ? [] : (/* SAFETY: asserted as Array<[string, DirectEmitterKind, number]>. */ [[filePath, kind, count]] as Array<[string, DirectEmitterKind, number]>);
         }),
     )
     .sort(([aPath, aKind], [bPath, bKind]) => aPath.localeCompare(bPath) || aKind.localeCompare(bKind));

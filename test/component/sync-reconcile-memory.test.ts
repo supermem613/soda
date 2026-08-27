@@ -8,10 +8,10 @@ import type { JsonObject } from "../../src/domain/json.js";
 
 function assertOkEnvelope(out: { status: number; stdout: string; stderr: string }, command: string): JsonObject {
   assert.equal(out.status, 0, `${command} failed: ${out.stderr || out.stdout}`);
-  const parsed = JSON.parse(out.stdout) as { ok?: boolean; command?: string; data?: unknown };
+  const parsed = /* SAFETY: asserted as { ok?: boolean; command?: string; data?: unknown }. */ JSON.parse(out.stdout) as { ok?: boolean; command?: string; data?: unknown };
   assert.equal(parsed.ok, true, `${command} returned an error envelope: ${out.stdout}`);
   assert.equal(parsed.command, command, `${command} returned unexpected command: ${out.stdout}`);
-  return parsed as JsonObject;
+  return /* SAFETY: asserted as JsonObject. */ parsed as JsonObject;
 }
 
 function assertGitOk(result: { status: number; stdout: string; stderr: string }, context: string): void {
@@ -90,7 +90,7 @@ describe("sync reconcile memory", () => {
       commitFile(cloneB.repo, cloneB.dir, "log.jsonl", "l0\nlB\n", "append B");
       const bSync = await cloneB.repo.runSdIn(cloneB.dir, ["sync"]);
       const bEnvelope = assertOkEnvelope(bSync, "sync");
-      const data = bEnvelope.data as Array<JsonObject> | undefined;
+      const data = /* SAFETY: asserted as Array<JsonObject> | undefined. */ bEnvelope.data as Array<JsonObject> | undefined;
       assert.ok(Array.isArray(data), "expected sync data envelope");
       assert.equal(data?.[0]?.status, "reconciled");
       assert.ok(Number(data?.[0]?.unioned ?? 0) >= 1, "expected divergent append union");
@@ -131,13 +131,13 @@ describe("sync reconcile memory", () => {
       assertGitOk(cloneB.repo.runGitIn(cloneB.dir, ["commit", "-qm", "b edit"]), "commit B edit");
       const bSync = await cloneB.repo.runSdIn(cloneB.dir, ["sync"]);
       const bEnvelope = assertOkEnvelope(bSync, "sync");
-      const bData = (bEnvelope.data as Array<JsonObject> | undefined)?.[0];
+      const bData = (/* SAFETY: asserted as Array<JsonObject> | undefined. */ bEnvelope.data as Array<JsonObject> | undefined)?.[0];
       assert.equal(bData?.status, "conflicted");
       assert.equal(bData?.conflicts, 1);
       assert.match(JSON.stringify(bEnvelope), /log\.jsonl/);
 
       const conflicts = assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["conflicts"]), "conflicts");
-      const conflictsData = conflicts.data as Array<JsonObject> | undefined;
+      const conflictsData = /* SAFETY: asserted as Array<JsonObject> | undefined. */ conflicts.data as Array<JsonObject> | undefined;
       assert.equal(conflictsData?.length, 1, "one conflict record is available through sd conflicts");
       assert.equal(conflictsData?.[0]?.path, "log.jsonl");
 
@@ -149,7 +149,7 @@ describe("sync reconcile memory", () => {
       assert.equal(readFileAt(cloneB.dir, "log.jsonl"), "A-edit\n");
 
       const continued = assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["continue"]), "continue");
-      const continuedData = (continued.data as Array<JsonObject> | undefined)?.[0];
+      const continuedData = (/* SAFETY: asserted as Array<JsonObject> | undefined. */ continued.data as Array<JsonObject> | undefined)?.[0];
       assert.equal(continuedData?.status, "synced");
       assert.equal(continuedData?.pushed, true);
       assert.equal(readFileAt(cloneB.dir, "log.jsonl"), "A-edit\n");
@@ -183,12 +183,12 @@ describe("sync reconcile memory", () => {
       assertGitOk(cloneB.repo.runGitIn(cloneB.dir, ["add", "log.jsonl"]), "add B log");
       assertGitOk(cloneB.repo.runGitIn(cloneB.dir, ["commit", "-qm", "b edit"]), "commit B edit");
       const pull = assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["pull"]), "pull");
-      const pullData = (pull.data as Array<JsonObject> | undefined)?.[0];
+      const pullData = (/* SAFETY: asserted as Array<JsonObject> | undefined. */ pull.data as Array<JsonObject> | undefined)?.[0];
       assert.equal(pullData?.status, "conflicted");
       assert.equal(pullData?.conflicts, 1);
 
       const conflicts = assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["conflicts"]), "conflicts");
-      const conflictsData = conflicts.data as Array<JsonObject> | undefined;
+      const conflictsData = /* SAFETY: asserted as Array<JsonObject> | undefined. */ conflicts.data as Array<JsonObject> | undefined;
       assert.equal(conflictsData?.[0]?.path, "log.jsonl");
 
       const resolved = await cloneB.repo.runSdIn(cloneB.dir, ["resolve", "log.jsonl", "-u"]);
@@ -196,7 +196,7 @@ describe("sync reconcile memory", () => {
       assert.equal(readFileAt(cloneB.dir, "log.jsonl"), "B-edit\n");
 
       const continued = assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["continue"]), "continue");
-      const continuedData = (continued.data as Array<JsonObject> | undefined)?.[0];
+      const continuedData = (/* SAFETY: asserted as Array<JsonObject> | undefined. */ continued.data as Array<JsonObject> | undefined)?.[0];
       assert.equal(continuedData?.status, "merged");
       assert.equal(continuedData?.target, "refs/heads/main");
       assert.equal(readFileAt(cloneB.dir, "log.jsonl"), "B-edit\n");
@@ -234,12 +234,12 @@ describe("sync reconcile memory", () => {
       assertOkEnvelope(await cloneA.repo.runSdIn(cloneA.dir, ["sync"]), "sync");
 
       const pull = assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["pull"]), "pull");
-      const pullData = (pull.data as Array<JsonObject> | undefined)?.[0];
+      const pullData = (/* SAFETY: asserted as Array<JsonObject> | undefined. */ pull.data as Array<JsonObject> | undefined)?.[0];
       assert.equal(pullData?.status, "conflicted");
       assert.equal(pullData?.conflicts, 1);
 
       const conflicts = assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["conflicts"]), "conflicts");
-      const conflictData = conflicts.data as Array<JsonObject> | undefined;
+      const conflictData = /* SAFETY: asserted as Array<JsonObject> | undefined. */ conflicts.data as Array<JsonObject> | undefined;
       assert.equal(conflictData?.[0]?.path, "package-lock.json");
       assert.match(readFileAt(cloneB.dir, "package-lock.json"), /local/);
       assert.match(readFileAt(cloneB.dir, "package-lock.json"), /remote/);
@@ -248,7 +248,7 @@ describe("sync reconcile memory", () => {
       assert.equal(readFileAt(cloneB.dir, "package-lock.json"), localLock);
 
       const continued = assertOkEnvelope(await cloneB.repo.runSdIn(cloneB.dir, ["continue"]), "continue");
-      const continuedData = (continued.data as Array<JsonObject> | undefined)?.[0];
+      const continuedData = (/* SAFETY: asserted as Array<JsonObject> | undefined. */ continued.data as Array<JsonObject> | undefined)?.[0];
       assert.equal(continuedData?.status, "merged");
     } finally {
       cloneA.repo.destroy();

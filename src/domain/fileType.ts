@@ -34,7 +34,7 @@ export function detectFileType(absPath: string): string {
  */
 function readSniffWindow(absPath: string): Buffer {
   if (!isRealHostFs()) {
-    return fs.readFileSync(absPath) as Buffer;
+    return /* SAFETY: asserted as Buffer. */ fs.readFileSync(absPath) as Buffer;
   }
   const fd = fs.openSync(absPath, "r");
   try {

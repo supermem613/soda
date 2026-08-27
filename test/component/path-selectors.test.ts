@@ -4,7 +4,7 @@ import { TestRepo } from "../support/testRepo.js";
 import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function parseData<T>(stdout: string): T {
-  return (JSON.parse(stdout) as { data: T }).data;
+  return (/* SAFETY: asserted as { data: T }. */ JSON.parse(stdout) as { data: T }).data;
 }
 
 function pathsFromRows(stdout: string): string[] {

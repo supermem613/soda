@@ -12,7 +12,7 @@ interface ShelfRow {
 async function shelfIdForSource(repo: TestRepo, sourceCl: string): Promise<string> {
   const listed = await repo.runSdRaw(["shelf", "list"]);
   assert.equal(listed.status, 0, listed.stderr || listed.stdout);
-  const parsed = JSON.parse(listed.stdout) as { data: ShelfRow[] };
+  const parsed = /* SAFETY: asserted as { data: ShelfRow[] }. */ JSON.parse(listed.stdout) as { data: ShelfRow[] };
   const row = parsed.data.find((e) => e.sourceCl === sourceCl);
   assert.ok(row, `no shelf for source ${sourceCl}: ${listed.stdout}`);
   return row.id;

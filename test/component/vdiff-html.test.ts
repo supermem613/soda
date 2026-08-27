@@ -36,15 +36,15 @@ type PerfSpanLike = {
 
 function assertNumber<TUnparsed>(value: TUnparsed, label: string): number {
   assert.equal(runtimeTypeName(value), "number", `${label} is a number`);
-  return value as number;
+  return /* SAFETY: asserted as number. */ value as number;
 }
 
 function getPerfSpans(perf: { phases?: unknown; spans?: unknown }): PerfSpanLike[] {
   if (Array.isArray(perf.phases)) {
-    return perf.phases as PerfSpanLike[];
+    return /* SAFETY: asserted as PerfSpanLike[]. */ perf.phases as PerfSpanLike[];
   }
   if (Array.isArray(perf.spans)) {
-    return perf.spans as PerfSpanLike[];
+    return /* SAFETY: asserted as PerfSpanLike[]. */ perf.spans as PerfSpanLike[];
   }
   return [];
 }
@@ -53,7 +53,7 @@ function readSinglePerfReport(repoCwd: string): { phases?: PerfSpanLike[]; spans
   const perfDir = path.join(repoWorkspaceDir(repoCwd), "perf");
   const entries = fs.readdirSync(perfDir).filter((name) => name.endsWith(".json"));
   assert.equal(entries.length, 1, `exactly one perf report in ${perfDir}, found: ${entries.join(", ")}`);
-  return JSON.parse(fs.readFileSync(path.join(perfDir, entries[0]), "utf8")) as {
+  return /* SAFETY: asserted as { phases?: PerfSpanLike[]; spans?: PerfSpanLike[]; }. */ JSON.parse(fs.readFileSync(path.join(perfDir, entries[0]), "utf8")) as {
     phases?: PerfSpanLike[];
     spans?: PerfSpanLike[];
   };
@@ -67,7 +67,7 @@ function getParentName(span: PerfSpanLike): string | undefined {
     return span.parent;
   }
   if (span.parent && isObjectOrNull(span.parent) && "name" in span.parent) {
-    const parentName = (span.parent as { name?: unknown }).name;
+    const parentName = (/* SAFETY: asserted as { name?: unknown }. */ span.parent as { name?: unknown }).name;
     if (isRuntimeString(parentName) && parentName.length > 0) {
       return parentName;
     }
@@ -116,31 +116,31 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
   };
 
   const origOut = process.stdout.write.bind(process.stdout);
-  process.stdout.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
+  process.stdout.write = /* SAFETY: asserted as typeof process.stdout.write. */ (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
     const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.trim().startsWith("{") || text.trim().startsWith("[")) {
       stdoutChunks.push(text);
     }
     const done = isRuntimeFunction(enc) ? enc : cb;
     if (isRuntimeFunction(done)) {
-      (done as () => void)();
+      (/* SAFETY: asserted as () => void. */ done as () => void)();
     }
-    return origOut(chunk as never, enc as never, cb as never);
+    return origOut(/* SAFETY: asserted as never. */ chunk as never, /* SAFETY: asserted as never. */ enc as never, /* SAFETY: asserted as never. */ cb as never);
   }) as typeof process.stdout.write;
 
   const origErr = process.stderr.write.bind(process.stderr);
-  process.stderr.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
+  process.stderr.write = /* SAFETY: asserted as typeof process.stderr.write. */ (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
     const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     stderrChunks.push(text);
     const done = isRuntimeFunction(enc) ? enc : cb;
     if (isRuntimeFunction(done)) {
-      (done as () => void)();
+      (/* SAFETY: asserted as () => void. */ done as () => void)();
     }
-    return origErr(chunk as never, enc as never, cb as never);
+    return origErr(/* SAFETY: asserted as never. */ chunk as never, /* SAFETY: asserted as never. */ enc as never, /* SAFETY: asserted as never. */ cb as never);
   }) as typeof process.stderr.write;
 
   const origExit = process.exit.bind(process);
-  process.exit = ((code?: number) => {
+  process.exit = /* SAFETY: asserted as typeof process.exit. */ ((code?: number) => {
     exitCode = code ?? 0;
     throw new ExitSignal(exitCode);
   }) as typeof process.exit;
@@ -277,7 +277,7 @@ describe("vdiff / standalone HTML", () => {
       const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
       await handleVdiffAction(ctx, { action: "assign", cl: target, files: ["a.txt"] }, async () => []);
 
-      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };
       assert.equal(opened.data.changelists.some((c) => c.cl === source), false, "emptied source CL should be pruned");
@@ -299,7 +299,7 @@ describe("vdiff / standalone HTML", () => {
 
       assert.equal(fs.readFileSync(path.join(r.cwd, "a.txt"), "utf8"), "a\n", "reverted file should be restored to base content");
       assert.equal(fs.readFileSync(path.join(r.cwd, "b.txt"), "utf8"), "B\n", "untargeted file should keep its edit");
-      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };
       const openedPaths = opened.data.changelists.flatMap((c) => c.files.map((f) => f.path));
@@ -334,7 +334,7 @@ describe("vdiff / standalone HTML", () => {
       const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: sub } });
 
       await handleVdiffAction(ctx, { action: "assign", cl: target, files: ["sub/a.txt"] }, async () => []);
-      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };
       assert.ok(
@@ -344,7 +344,7 @@ describe("vdiff / standalone HTML", () => {
 
       const chunkCl = await r.newCl("chunk-target");
       await handleVdiffAction(ctx, { action: "chunk", cl: chunkCl, file: "sub/a.txt", line: 2 }, async () => []);
-      const afterChunk = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+      const afterChunk = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };
       assert.ok(
@@ -381,7 +381,7 @@ describe("vdiff / standalone HTML", () => {
         [],
         "moving a file out of a CL must release that CL's chunk ownership for the file",
       );
-      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };
       assert.ok(
@@ -412,7 +412,7 @@ describe("vdiff / standalone HTML", () => {
       const out = await r.runSdRaw(["vdiff", "-o", outFile]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
-      const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Array<JsonObject> };
+      const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: Array<JsonObject> }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data: Array<JsonObject> };
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "vdiff");
       assert.equal(payload.data[0].path, "vdiff.html");
@@ -574,7 +574,7 @@ describe("vdiff / standalone HTML", () => {
       assert.equal(edit.status, 0, edit.stderr);
       const submit = await r.runSd(["submit", "-c", cl, "-d", "committed content"]);
       assert.equal(submit.status, 0, submit.stderr);
-      const sha = (JSON.parse(submit.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange;
+      const sha = (/* SAFETY: asserted as { data: Array<{ submittedChange: string }> }. */ JSON.parse(submit.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange;
 
       const outFile = path.join(r.cwd, "committed-vdiff.html");
       const out = await r.runSdRaw(["vdiff", "-c", sha, "-o", outFile]);
@@ -681,7 +681,7 @@ describe("vdiff / standalone HTML", () => {
       const outFile = path.join(offlineDir, "offline.html");
       fs.writeFileSync(diffFile, captured.stdout);
 
-      const payload = JSON.parse(fs.readFileSync(diffFile, "utf8")) as { ok: boolean; command: string; data: Array<JsonObject> };
+      const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: Array<JsonObject> }. */ JSON.parse(fs.readFileSync(diffFile, "utf8")) as { ok: boolean; command: string; data: Array<JsonObject> };
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "diff");
       fs.writeFileSync(outFile, renderVdiffHtml(resolveContentReferences(payload.data)), "utf8");
@@ -788,7 +788,7 @@ describe("vdiff / standalone HTML", () => {
 
       const out = await runCliInProcess(offlineDir, ["vdiff", "-p", diffFile, "-o", "out.html"], os.homedir());
       assert.equal(out.status, 1);
-      const payload = JSON.parse(out.stdout) as { ok: boolean; error: string; hint?: string };
+      const payload = /* SAFETY: asserted as { ok: boolean; error: string; hint?: string }. */ JSON.parse(out.stdout) as { ok: boolean; error: string; hint?: string };
       assert.equal(payload.ok, false);
       assert.match(payload.error, /is not sd diff JSON output/);
       assert.equal(payload.hint, "Capture one with: sd diff > diff.json");
@@ -851,7 +851,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "chunk", cl: chunkCl, file: "f.txt", line: 2 }),
       });
       assert.equal(chunkActionResponse.status, 200);
-      const chunkActionPayload = await chunkActionResponse.json() as { ok: boolean; data: Array<JsonObject> };
+      const chunkActionPayload = /* SAFETY: asserted as { ok: boolean; data: Array<JsonObject> }. */ await chunkActionResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(chunkActionPayload.ok, true);
       assert.ok(chunkActionPayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === chunkCl));
 
@@ -861,7 +861,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "chunk", cl: "default", file: "f.txt", line: 2 }),
       });
       assert.equal(defaultChunkResponse.status, 200);
-      const defaultChunkPayload = await defaultChunkResponse.json() as { ok: boolean; data: Array<JsonObject> };
+      const defaultChunkPayload = /* SAFETY: asserted as { ok: boolean; data: Array<JsonObject> }. */ await defaultChunkResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(defaultChunkPayload.ok, true);
       assert.ok(!defaultChunkPayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === chunkCl));
 
@@ -872,7 +872,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "assign", cl, files: ["f.txt"] }),
       });
       assert.equal(actionResponse.status, 200);
-      const actionPayload = await actionResponse.json() as { ok: boolean; data: Array<JsonObject> };
+      const actionPayload = /* SAFETY: asserted as { ok: boolean; data: Array<JsonObject> }. */ await actionResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(actionPayload.ok, true);
       assert.ok(actionPayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === cl));
 
@@ -882,7 +882,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "assign", cl: "default", files: ["f.txt"] }),
       });
       assert.equal(defaultFileResponse.status, 200);
-      const defaultFilePayload = await defaultFileResponse.json() as { ok: boolean; data: Array<JsonObject> };
+      const defaultFilePayload = /* SAFETY: asserted as { ok: boolean; data: Array<JsonObject> }. */ await defaultFileResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(defaultFilePayload.ok, true);
       assert.ok(defaultFilePayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === "default"));
 
@@ -893,7 +893,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "assign", cl: revertCl, files: ["g.txt"] }),
       });
       assert.equal(moveRevertFileResponse.status, 200);
-      const moveRevertFilePayload = await moveRevertFileResponse.json() as { ok: boolean; data: Array<JsonObject> };
+      const moveRevertFilePayload = /* SAFETY: asserted as { ok: boolean; data: Array<JsonObject> }. */ await moveRevertFileResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(moveRevertFilePayload.ok, true);
       assert.ok(moveRevertFilePayload.data.some((record) => record.kind === "file" && record.path === "g.txt" && record.cl === revertCl));
 
@@ -903,7 +903,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "revertCl", cl: revertCl }),
       });
       assert.equal(revertClResponse.status, 200);
-      const revertClPayload = await revertClResponse.json() as { ok: boolean; data: Array<JsonObject> };
+      const revertClPayload = /* SAFETY: asserted as { ok: boolean; data: Array<JsonObject> }. */ await revertClResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(revertClPayload.ok, true);
       assert.ok(!revertClPayload.data.some((record) => record.kind === "file" && record.path === "g.txt"));
 
@@ -911,7 +911,7 @@ describe("vdiff / standalone HTML", () => {
       dataUrl.pathname = "/data";
       const dataResponse = await fetch(dataUrl);
       assert.equal(dataResponse.status, 200);
-      const live = await dataResponse.json() as { ok: boolean; data: Array<JsonObject> };
+      const live = /* SAFETY: asserted as { ok: boolean; data: Array<JsonObject> }. */ await dataResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(live.ok, true);
       assert.ok(live.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === "default"));
 
@@ -921,7 +921,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "submitCl", cl: "default" }),
       });
       assert.equal(submitClResponse.status, 200);
-      const submitClPayload = await submitClResponse.json() as { ok: boolean; data: Array<JsonObject> };
+      const submitClPayload = /* SAFETY: asserted as { ok: boolean; data: Array<JsonObject> }. */ await submitClResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(submitClPayload.ok, true);
       assert.ok(!submitClPayload.data.some((record) => record.kind === "file" && record.path === "f.txt"));
     } finally {

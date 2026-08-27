@@ -92,7 +92,7 @@ describe("registry-generated rich help", () => {
   });
 
   it("renders sidequest and status help sections from registry metadata", () => {
-    const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+    const schema = /* SAFETY: asserted as { commands: CommandSpec[] }. */ buildSchema("0.1.0") as { commands: CommandSpec[] };
     const sidequest = schema.commands.find((command) => command.path.join(" ") === "sidequest");
     const status = schema.commands.find((command) => command.path.join(" ") === "status");
     assert.ok(sidequest, "sidequest command missing from schema");

@@ -13,14 +13,14 @@ import {
 import { materializePlainBare, materializePlainSeed, stageRootWorktreeFileViaFs, writeOriginRemote } from "./plain-seed.js";
 
 const interlockManifest = validateContractManifest(
-  JSON.parse(
+  /* SAFETY: asserted as ContractManifest. */ JSON.parse(
     fs.readFileSync(
       path.resolve(process.cwd(), "test/contracts/dsl/manifests/m06-interlock-a.manifest.json"),
       "utf8",
     ),
   ) as ContractManifest,
 );
-const pushManifest = validateContractManifest(
+const pushManifest = /* SAFETY: asserted as ContractManifest. */ validateContractManifest(
   JSON.parse(
     fs.readFileSync(
       path.resolve(process.cwd(), "test/contracts/dsl/manifests/m07-interlock-b.manifest.json"),

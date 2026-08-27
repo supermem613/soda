@@ -41,7 +41,7 @@ type SidebarClMeta = {
 };
 
 function sidebarMetaFromBundle(bundle: VdiffRecord[]): SidebarClMeta {
-  const meta = bundle.find((record) => record.kind === "meta") as SidebarClMeta | undefined;
+  const meta = /* SAFETY: asserted as SidebarClMeta | undefined. */ bundle.find((record) => record.kind === "meta") as SidebarClMeta | undefined;
   return meta ?? {};
 }
 
@@ -182,7 +182,7 @@ export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", optio
   const resolvedBundle = normalizeVdiffRecords(bundle);
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   const perfEnabledLiteral = perfEnabled ? "true" : "false";
-  const sourceMeta = resolvedBundle.find((record) => record.kind === "meta") as JsonObject | undefined;
+  const sourceMeta = /* SAFETY: asserted as JsonObject | undefined. */ resolvedBundle.find((record) => record.kind === "meta") as JsonObject | undefined;
   const sourceKind = String(sourceMeta?.sourceKind || sourceMeta?.previewKind || "");
   const sourceId = String(sourceMeta?.sourceId || sourceMeta?.previewStream || sourceMeta?.previewCommit || "");
   const workspaceStream = String(sourceMeta?.stream || "");

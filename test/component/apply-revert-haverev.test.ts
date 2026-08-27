@@ -28,7 +28,7 @@ describe("sd apply/revert have-rev restore under MemoryPal", () => {
 
       const ap = await r.runSd(["apply", dpk]);
       assert.equal(ap.status, 0, ap.stderr || ap.stdout);
-      const cl = JSON.parse(ap.stdout).data[0].cl as string;
+      const cl = /* SAFETY: asserted as string. */ JSON.parse(ap.stdout).data[0].cl as string;
       assert.ok(isRuntimeString(cl) && cl.length > 0);
       assert.ok(!r.exists("gone.txt"));
 

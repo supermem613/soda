@@ -39,7 +39,7 @@ test("a failed before-snapshot preserves the pre-op reachable set", () => {
   try {
     seedReachableUndoPair(fixture);
     const reachableBefore = snapshotDirectoryNames(fixture);
-    backend.copyFileSync = (() => {
+    backend.copyFileSync = /* SAFETY: asserted as typeof backend.copyFileSync. */ (() => {
       throw new Error("injected before-snapshot copy failure");
     }) as typeof backend.copyFileSync;
 
@@ -61,7 +61,7 @@ test("a failed after-snapshot preserves the pre-op reachable set", () => {
     seedReachableUndoPair(fixture);
     const reachableBefore = snapshotDirectoryNames(fixture);
     const handle = beginUndoCapture(fixture, "submit", [], "after-failure");
-    backend.copyFileSync = (() => {
+    backend.copyFileSync = /* SAFETY: asserted as typeof backend.copyFileSync. */ (() => {
       throw new Error("injected after-snapshot copy failure");
     }) as typeof backend.copyFileSync;
 

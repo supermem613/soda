@@ -15,7 +15,7 @@ function declaredEnvelopes(): DeclaredEnvelopesResultContract {
   type AssertionContract = {
     envelope: { successEnvelope: string[]; errorEnvelope: string[] };
   };
-const schema = buildSchema("1.0.0") as AssertionContract;
+const schema = /* SAFETY: asserted as AssertionContract. */ buildSchema("1.0.0") as AssertionContract;
   return { success: schema.envelope.successEnvelope, error: schema.envelope.errorEnvelope };
 }
 
@@ -25,7 +25,7 @@ describe("envelope contract: schema declaration matches actual output", () => {
     try {
       const res = await r.runSd(["opened"]);
       assert.equal(res.status, 0, res.stderr);
-      const parsed = JSON.parse(res.stdout) as JsonObject;
+      const parsed = /* SAFETY: asserted as JsonObject. */ JSON.parse(res.stdout) as JsonObject;
       assert.equal(parsed.ok, true);
       const declared = declaredEnvelopes().success;
       assert.deepEqual(
@@ -45,7 +45,7 @@ describe("envelope contract: schema declaration matches actual output", () => {
       // sets `hint`, so every declared error key is present.
       const res = await r.runSd(["doctor", "--text"]);
       assert.notEqual(res.status, 0, "--text is not a valid flag");
-      const parsed = JSON.parse(res.stdout) as JsonObject;
+      const parsed = /* SAFETY: asserted as JsonObject. */ JSON.parse(res.stdout) as JsonObject;
       assert.equal(parsed.ok, false);
       const declared = declaredEnvelopes().error;
       assert.deepEqual(

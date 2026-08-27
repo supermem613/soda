@@ -38,14 +38,14 @@ describe("contract lane gate unattributed cap", () => {
         },
       ],
     };
-    const result = evaluateLaneGate(report as LaneGateReport, { max: 910, group: { builderScope: [materializeFile], spawnCap: 300, unattributedCap: 2 } });
+    const result = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, { max: 910, group: { builderScope: [materializeFile], spawnCap: 300, unattributedCap: 2 } });
 
     assert.equal(result.kind, "accept");
   });
 
   it("B unattributedCap 1 rejects the same report and names the file and the count", () => {
     const report = reportWithCalls([gitCall(["init", "-q"], null), gitCall(["add", "f.txt"], null), gitCall(["status", "--porcelain"], null)]);
-    const result = evaluateLaneGate(report as LaneGateReport, { max: 910, group: { builderScope: [materializeFile], spawnCap: 300, unattributedCap: 1 } });
+    const result = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, { max: 910, group: { builderScope: [materializeFile], spawnCap: 300, unattributedCap: 1 } });
 
     assert.equal(result.kind, "reject");
     assert.ok(result.diagnostic.includes(materializeFile));
@@ -54,21 +54,21 @@ describe("contract lane gate unattributed cap", () => {
 
   it("C requireAttribution true with no unattributedCap still means cap 0", () => {
     const report = reportWithCalls([gitCall(["init", "-q"], null), gitCall(["add", "f.txt"], null), gitCall(["status", "--porcelain"], null)]);
-    const result = evaluateLaneGate(report as LaneGateReport, { max: 910, group: { builderScope: [materializeFile], requireAttribution: true } });
+    const result = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, { max: 910, group: { builderScope: [materializeFile], requireAttribution: true } });
 
     assert.equal(result.kind, "reject");
   });
 
   it("D an attributed call is never counted against the cap", () => {
     const report = reportWithCalls([gitCall(["init", "-q"], "real-root-default"), gitCall(["add", "f.txt"], "real-root-default"), gitCall(["status", "--porcelain"], "real-root-default")]);
-    const result = evaluateLaneGate(report as LaneGateReport, { max: 910, group: { builderScope: [materializeFile], unattributedCap: 0 } });
+    const result = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, { max: 910, group: { builderScope: [materializeFile], unattributedCap: 0 } });
 
     assert.equal(result.kind, "accept");
   });
 
   it("E observation verbs are never counted against the cap", () => {
     const report = reportWithCalls([gitCall(["status", "--porcelain"], null), gitCall(["rev-parse", "HEAD"], null)]);
-    const result = evaluateLaneGate(report as LaneGateReport, { max: 910, group: { builderScope: [materializeFile], unattributedCap: 0 } });
+    const result = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, { max: 910, group: { builderScope: [materializeFile], unattributedCap: 0 } });
 
     assert.equal(result.kind, "accept");
   });

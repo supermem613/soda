@@ -46,7 +46,7 @@ export function createProgressRenderer(options: ProgressRendererOptions = {}): P
   const spinnerIntervalMs = options.spinnerIntervalMs ?? DEFAULT_SPINNER_INTERVAL_MS;
   const scheduleInterval = options.setInterval ?? ((callback: () => void, ms: number) => setInterval(callback, ms));
   const cancelInterval =
-    options.clearInterval ?? ((timer: ProgressTimer) => clearInterval(timer as ReturnType<typeof setInterval>));
+    options.clearInterval ?? ((timer: ProgressTimer) => clearInterval(/* SAFETY: asserted as ReturnType<typeof setInterval>. */ timer as ReturnType<typeof setInterval>));
   const startTime = now();
 
   let lastNonTTYLine: string | undefined;

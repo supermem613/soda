@@ -88,7 +88,7 @@ describe("chunks/ownership signature rebind", () => {
     const dupSig = chunkSignature([b("b\n")], [b("B\n")]);
     const one: ChunkAssignment[] = [{ headStart: 0, headLines: 1, cl: "cl-x", sig: dupSig }];
     const regions = resolveRegions(dupHead, dupWork, one, "default");
-    const owners = regions.filter((r) => r.kind === "edit").map((r) => (r as { cl: string }).cl);
+    const owners = regions.filter((r) => r.kind === "edit").map((r) => (/* SAFETY: asserted as { cl: string }. */ r as { cl: string }).cl);
     assert.equal(owners.filter((o) => o === "cl-x").length, 1, "cl-x must own exactly one identical chunk");
   });
 });

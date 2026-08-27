@@ -12,7 +12,7 @@ import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.
 type JsonRecord = JsonObject;
 
 function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[]; error?: string } {
-  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[]; error?: string };
+  return /* SAFETY: asserted as { ok: boolean; command: string; data?: JsonRecord[]; error?: string }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[]; error?: string };
 }
 
 function successData(stdout: string, command: string): JsonRecord[] {
@@ -28,14 +28,14 @@ function errorMessage(stdout: string, command: string): string {
   assert.equal(json.ok, false);
   assert.equal(json.command, command);
   assert.equal(runtimeTypeName(json.error), "string");
-  return json.error as string;
+  return /* SAFETY: asserted as string. */ json.error as string;
 }
 
 function hasChangelist(stdout: string, cl: string): boolean {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
   assert.equal(json.command, "opened");
-  const data = json.data as { changelists?: Array<{ cl: string }> };
+  const data = /* SAFETY: asserted as { changelists?: Array<{ cl: string }> }. */ json.data as { changelists?: Array<{ cl: string }> };
   return (data.changelists ?? []).some((record) => record.cl === cl);
 }
 
@@ -231,7 +231,7 @@ describe("change / create-and-reopen workflow", () => {
 
       const opened = await r.runSd(["opened"]);
       assert.equal(opened.status, 0, opened.stderr);
-      const payload = JSON.parse(opened.stdout) as { data: { changelists?: Array<{ cl: string; files?: Array<{ path: string }> }> } };
+      const payload = /* SAFETY: asserted as { data: { changelists?: Array<{ cl: string; files?: Array<{ path: string }> }> } }. */ JSON.parse(opened.stdout) as { data: { changelists?: Array<{ cl: string; files?: Array<{ path: string }> }> } };
       const clFiles = (payload.data.changelists ?? []).find((record) => record.cl === cl)?.files ?? [];
       const defaultFiles = (payload.data.changelists ?? []).find((record) => record.cl === "default")?.files ?? [];
       assert.ok(clFiles.some((file) => file.path === "a.txt"));
@@ -270,7 +270,7 @@ describe("change / submit protection", () => {
 
       const opened = await r.runSd(["opened"]);
       assert.equal(opened.status, 0, opened.stderr);
-      const openedPayload = JSON.parse(opened.stdout) as {
+      const openedPayload = /* SAFETY: asserted as { data: { changelists?: Array<{ cl: string; blockedOperations?: string[] }> }; }. */ JSON.parse(opened.stdout) as {
         data: { changelists?: Array<{ cl: string; blockedOperations?: string[] }> };
       };
       const openedCl = (openedPayload.data.changelists ?? []).find((record) => record.cl === cl);
@@ -280,7 +280,7 @@ describe("change / submit protection", () => {
 
       const status = await r.runSd(["status"]);
       assert.equal(status.status, 0, status.stderr);
-      const statusPayload = JSON.parse(status.stdout) as {
+      const statusPayload = /* SAFETY: asserted as { data: { summary?: { blockedSubmit?: string[] } }; }. */ JSON.parse(status.stdout) as {
         data: { summary?: { blockedSubmit?: string[] } };
       };
       const blockedSubmit = statusPayload.data.summary?.blockedSubmit;

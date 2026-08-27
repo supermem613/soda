@@ -14,14 +14,14 @@ interface RewindRecord {
 
 function parseRecords(res: SdResult): RewindRecord[] {
   assert.equal(res.status, 0, res.stderr);
-  const parsed = JSON.parse(res.stdout) as { ok: boolean; data?: RewindRecord[] };
+  const parsed = /* SAFETY: asserted as { ok: boolean; data?: RewindRecord[] }. */ JSON.parse(res.stdout) as { ok: boolean; data?: RewindRecord[] };
   assert.equal(parsed.ok, true, res.stdout);
   return parsed.data ?? [];
 }
 
 function errorOf(res: SdResult): string {
   assert.notEqual(res.status, 0, "command must fail");
-  const parsed = JSON.parse(res.stdout) as { ok: boolean; error?: string; hint?: string };
+  const parsed = /* SAFETY: asserted as { ok: boolean; error?: string; hint?: string }. */ JSON.parse(res.stdout) as { ok: boolean; error?: string; hint?: string };
   assert.equal(parsed.ok, false, res.stdout);
   return `${parsed.error ?? ""}${parsed.hint ? ` (${parsed.hint})` : ""}`;
 }
@@ -86,7 +86,7 @@ describe("sd rewind", () => {
   });
 
   it("expands dir/ and glob pathspecs across matched tracked files, with and without @rev", async () => {
-    for (const [spec, expected] of [
+    for (const [spec, expected] of /* SAFETY: asserted as Array<[string, string[]]>. */ [
       ["src/", ["src/a.ts", "src/b.ts"]],
       ["*.ts", ["a.ts", "b.ts"]],
     ] as Array<[string, string[]]>) {

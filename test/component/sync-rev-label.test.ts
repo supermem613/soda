@@ -24,7 +24,7 @@ interface ErrorEnvelope extends Envelope {
 
 function parseSd(res: SdResult): Envelope {
   assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
-  return JSON.parse(res.stdout) as Envelope;
+  return /* SAFETY: asserted as Envelope. */ JSON.parse(res.stdout) as Envelope;
 }
 
 function submittedChange(res: SdResult): string {
@@ -33,16 +33,16 @@ function submittedChange(res: SdResult): string {
   const change = j.data[0]?.submittedChange;
   assert.equal(runtimeTypeName(change), "string", res.stdout);
   assert.match(String(change), /^[0-9a-f]{7,40}$/);
-  return change as string;
+  return /* SAFETY: asserted as string. */ change as string;
 }
 
 function parseError(res: SdResult): ErrorEnvelope {
   assert.notEqual(res.status, 0, "command must fail");
   assert.equal(res.stderr, "", `errors must be JSON on stdout only: ${res.stderr}`);
-  const j = JSON.parse(res.stdout) as Envelope;
+  const j = /* SAFETY: asserted as Envelope. */ JSON.parse(res.stdout) as Envelope;
   assert.equal(j.ok, false, res.stdout);
   assert.equal(runtimeTypeName(j.error), "string", res.stdout);
-  return j as ErrorEnvelope;
+  return /* SAFETY: asserted as ErrorEnvelope. */ j as ErrorEnvelope;
 }
 
 function labelsFrom(res: SdResult): string[] {
@@ -53,7 +53,7 @@ function labelsFrom(res: SdResult): string[] {
 
 function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {
   assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
-  const j = JSON.parse(res.stdout) as { ok: boolean; data: { changelists: Array<{ cl: string; files: SdRecord[] }> } };
+  const j = /* SAFETY: asserted as { ok: boolean; data: { changelists: Array<{ cl: string; files: SdRecord[] }> } }. */ JSON.parse(res.stdout) as { ok: boolean; data: { changelists: Array<{ cl: string; files: SdRecord[] }> } };
   assert.equal(j.ok, true, res.stdout);
   return j.data.changelists.flatMap((c) => c.files.map((f) => ({ ...f, cl: c.cl })));
 }

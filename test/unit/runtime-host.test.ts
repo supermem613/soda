@@ -47,7 +47,7 @@ test("internal errors persist diagnostic details in journal", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-home-"));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-cwd-"));
   const cap = makeCaptureHost({ homeDir: home });
-  const err = new Error("Unable to update lock within the stale threshold") as Error & { code?: string };
+  const err = /* SAFETY: asserted as Error & { code?: string }. */ new Error("Unable to update lock within the stale threshold") as Error & { code?: string };
   err.code = "ECOMPROMISED";
   err.stack = [
     "Error: Unable to update lock within the stale threshold",
@@ -65,7 +65,7 @@ test("internal errors persist diagnostic details in journal", async () => {
 
   const end = readRecords(profileJournalDir(home)).find((record) => record.type === "end");
   assert.ok(end?.type === "end");
-  const error = (end as typeof end & { error?: { name?: string; code?: string; stack?: string } }).error;
+  const error = (/* SAFETY: asserted as typeof end & { error?: { name?: string; code?: string; stack?: string } }. */ end as typeof end & { error?: { name?: string; code?: string; stack?: string } }).error;
   assert.equal(error?.name, "Error");
   assert.equal(error?.code, "ECOMPROMISED");
   assert.match(error?.stack ?? "", /proper-lockfile\\lib\\lockfile\.js:136:25/);

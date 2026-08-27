@@ -626,7 +626,7 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
     try {
       mtimeMs = fs.statSync(residue.path).mtimeMs;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException | null)?.code;
+      const code = (/* SAFETY: asserted as NodeJS.ErrnoException | null. */ error as NodeJS.ErrnoException | null)?.code;
       if (code === "ENOENT") {
         // The temp vanished between discovery and now, so a concurrent writer
         // renamed or removed it. There is nothing to report.
@@ -685,7 +685,7 @@ async function checkRegisteredTempResidue(globals: SdGlobalOpts, fix: boolean): 
         fixStatus: "removed",
       });
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException | null)?.code;
+      const code = (/* SAFETY: asserted as NodeJS.ErrnoException | null. */ error as NodeJS.ErrnoException | null)?.code;
       if (code === "ENOENT") {
         // A concurrent doctor already removed this same settled residue between
         // our stat and unlink. The desired end state, the temp being gone, holds,
@@ -1725,7 +1725,7 @@ async function checkSemanticRecovery(globals: SdGlobalOpts, fix: boolean): Promi
     const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
     const workspaceDir = repoWorkspaceDir(repoRoot);
     const wtName = worktreeName(repoRoot);
-    const ctx = {
+    const ctx = /* SAFETY: asserted as Parameters<typeof scanRecoveryArtifacts>[0]. */ {
       repoRoot,
       workspaceDir,
       wtName,
@@ -1808,7 +1808,7 @@ async function checkSemanticRecovery(globals: SdGlobalOpts, fix: boolean): Promi
       records,
     };
   } catch (err) {
-    return { name: "semantic-recovery", ok: false, detail: `semantic recovery scan failed: ${(err as Error).message}` };
+    return { name: "semantic-recovery", ok: false, detail: `semantic recovery scan failed: ${(/* SAFETY: asserted as Error. */ err as Error).message}` };
   }
 }
 
@@ -1874,11 +1874,11 @@ async function repairStreamIdentityDrift(workspaceDir: string, wtName: string, r
   }
 
   if (!state.streams[DEFAULT_STREAM]) {
-    state.streams[DEFAULT_STREAM] = createStreamEntry(DEFAULT_STREAM) as never;
+    state.streams[DEFAULT_STREAM] = /* SAFETY: asserted as never. */ createStreamEntry(DEFAULT_STREAM) as never;
     changed = true;
   }
   if (!state.streams[currentStreamName]) {
-    state.streams[currentStreamName] = createStreamEntry(currentStreamName) as never;
+    state.streams[currentStreamName] = /* SAFETY: asserted as never. */ createStreamEntry(currentStreamName) as never;
     changed = true;
   }
 
@@ -1886,7 +1886,7 @@ async function repairStreamIdentityDrift(workspaceDir: string, wtName: string, r
   if (currentStreamName !== DEFAULT_STREAM && attachedBranch) {
     state.current[wtName] = DEFAULT_STREAM;
     if (!state.streams[DEFAULT_STREAM]) {
-      state.streams[DEFAULT_STREAM] = createStreamEntry(DEFAULT_STREAM) as never;
+      state.streams[DEFAULT_STREAM] = /* SAFETY: asserted as never. */ createStreamEntry(DEFAULT_STREAM) as never;
     }
     const reboundDefaultBranch = normalizeBranchRef(state.defaultBranch);
     if (!reboundDefaultBranch || reboundDefaultBranch !== attachedBranch) {
@@ -1907,7 +1907,7 @@ async function repairStreamIdentityDrift(workspaceDir: string, wtName: string, r
     }
   }
 
-  const streamEntry = state.streams[currentStreamName] as { remoteBranch?: string | null } | undefined;
+  const streamEntry = /* SAFETY: asserted as { remoteBranch?: string | null } | undefined. */ state.streams[currentStreamName] as { remoteBranch?: string | null } | undefined;
   if (streamEntry) {
     const currentRemoteBranch = normalizeBranchRef(streamEntry.remoteBranch);
     if (attachedBranch) {

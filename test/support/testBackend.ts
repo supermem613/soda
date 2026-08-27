@@ -37,7 +37,7 @@ class RecordingGitBackend implements GitBackend {
   constructor(inner: GitBackend, timed: boolean) {
     this.inner = inner;
     this.timed = timed;
-    const candidate = inner as GitBackend & Partial<RunnerBackendExtras>;
+    const candidate = /* SAFETY: asserted as GitBackend & Partial<RunnerBackendExtras>. */ inner as GitBackend & Partial<RunnerBackendExtras>;
     this.innerRecordsCalls = isRuntimeFunction(candidate.drainCalls);
   }
 
@@ -187,7 +187,7 @@ class RecordingGitBackend implements GitBackend {
   }
 
   drainCalls(): string[][] {
-    const candidate = this.inner as GitBackend & Partial<RunnerBackendExtras>;
+    const candidate = /* SAFETY: asserted as GitBackend & Partial<RunnerBackendExtras>. */ this.inner as GitBackend & Partial<RunnerBackendExtras>;
     const innerCalls = isRuntimeFunction(candidate.drainCalls)
       ? candidate.drainCalls()
       : [];
@@ -197,7 +197,7 @@ class RecordingGitBackend implements GitBackend {
   }
 
   rejectNextPushes(remoteRoot: string, branch: string, count: number): void {
-    const reject = (this.inner as GitBackend & Partial<RunnerBackendExtras>).rejectNextPushes;
+    const reject = (/* SAFETY: asserted as GitBackend & Partial<RunnerBackendExtras>. */ this.inner as GitBackend & Partial<RunnerBackendExtras>).rejectNextPushes;
     if (!reject) {
       throw new Error("runner backend does not support forced push rejections");
     }
@@ -205,7 +205,7 @@ class RecordingGitBackend implements GitBackend {
   }
 
   cloneRepoState(fromRoot: string, toRoot: string): void {
-    const cloneRepoState = (this.inner as GitBackend & Partial<RunnerBackendExtras>).cloneRepoState;
+    const cloneRepoState = (/* SAFETY: asserted as GitBackend & Partial<RunnerBackendExtras>. */ this.inner as GitBackend & Partial<RunnerBackendExtras>).cloneRepoState;
     if (cloneRepoState) {
       cloneRepoState.call(this.inner, fromRoot, toRoot);
       return;

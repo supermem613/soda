@@ -29,7 +29,7 @@ interface StreamsFixture {
 }
 
 function parseDoctorStreamData(stdout: string): DoctorStreamRecord[] {
-  return (JSON.parse(stdout) as { data: DoctorStreamRecord[] }).data;
+  return (/* SAFETY: asserted as { data: DoctorStreamRecord[] }. */ JSON.parse(stdout) as { data: DoctorStreamRecord[] }).data;
 }
 
 function findRecord(records: DoctorStreamRecord[], name: string): DoctorStreamRecord | undefined {
@@ -74,13 +74,13 @@ describe("sd doctor stream diagnostics", () => {
       const currentPointer = findRecord(records, "streams-current-pointer");
       assert.ok(currentPointer, "doctor reports the current-pointer issue");
       assert.equal(currentPointer!.ok, false);
-      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string> };
+      const afterRead = /* SAFETY: asserted as { current: Record<string, string> }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string> };
       assert.equal(afterRead.current.main, undefined, "plain doctor reports missing current binding without repairing it");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string> };
+      const persisted = /* SAFETY: asserted as { current: Record<string, string> }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string> };
       assert.equal(persisted.current.main, "default");
     } finally {
       repo.destroy();
@@ -100,13 +100,13 @@ describe("sd doctor stream diagnostics", () => {
       const defaultBinding = findRecord(records, "streams-default-binding");
       assert.ok(defaultBinding, "doctor reports the missing default binding");
       assert.equal(defaultBinding!.ok, false);
-      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { defaultBranch?: string };
+      const afterRead = /* SAFETY: asserted as { defaultBranch?: string }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { defaultBranch?: string };
       assert.equal(afterRead.defaultBranch, undefined, "plain doctor reports missing default binding without repairing it");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { defaultBranch?: string };
+      const persisted = /* SAFETY: asserted as { defaultBranch?: string }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { defaultBranch?: string };
       assert.equal(persisted.defaultBranch, "main");
     } finally {
       repo.destroy();
@@ -131,13 +131,13 @@ describe("sd doctor stream diagnostics", () => {
       const streamEntry = findRecord(records, "streams-stream-entry");
       assert.ok(streamEntry, "doctor reports the missing stream entry");
       assert.equal(streamEntry!.ok, false);
-      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: JsonObject };
+      const afterRead = /* SAFETY: asserted as { streams: JsonObject }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: JsonObject };
       assert.equal(afterRead.streams.default, undefined, "plain doctor reports missing stream entry without repairing it");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: JsonObject };
+      const persisted = /* SAFETY: asserted as { streams: JsonObject }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: JsonObject };
       assert.ok(persisted.streams.default, "doctor fix restores the missing current stream entry");
     } finally {
       repo.destroy();
@@ -157,13 +157,13 @@ describe("sd doctor stream diagnostics", () => {
       const branchMismatch = findRecord(records, "streams-branch-mismatch");
       assert.ok(branchMismatch, "doctor reports a branch mismatch");
       assert.equal(branchMismatch!.ok, false);
-      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { defaultBranch?: string };
+      const afterRead = /* SAFETY: asserted as { defaultBranch?: string }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { defaultBranch?: string };
       assert.equal(afterRead.defaultBranch, "feature", "plain doctor reports branch mismatch without repairing it");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { defaultBranch?: string };
+      const persisted = /* SAFETY: asserted as { defaultBranch?: string }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { defaultBranch?: string };
       assert.equal(persisted.defaultBranch, "main");
     } finally {
       repo.destroy();
@@ -188,13 +188,13 @@ describe("sd doctor stream diagnostics", () => {
       const remoteMismatch = findRecord(records, "streams-remote-upstream");
       assert.ok(remoteMismatch, "doctor reports a remote/upstream mismatch");
       assert.equal(remoteMismatch!.ok, false);
-      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, { remoteBranch?: string }> };
+      const afterRead = /* SAFETY: asserted as { streams: Record<string, { remoteBranch?: string }> }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, { remoteBranch?: string }> };
       assert.equal(afterRead.streams.default.remoteBranch, "feature", "plain doctor reports remote branch mismatch without repairing it");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, { remoteBranch?: string }> };
+      const persisted = /* SAFETY: asserted as { streams: Record<string, { remoteBranch?: string }> }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, { remoteBranch?: string }> };
       assert.equal(persisted.streams.default.remoteBranch, "main");
     } finally {
       repo.destroy();
@@ -223,13 +223,13 @@ describe("sd doctor stream diagnostics", () => {
       const schemaRecord = findRecord(records, "streams-schema");
       assert.ok(schemaRecord, "doctor reports the legacy schema issue");
       assert.equal(schemaRecord!.ok, false);
-      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
+      const afterRead = /* SAFETY: asserted as { schemaVersion?: number; version?: number }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
       assert.equal(afterRead.version, 2, "plain doctor reports legacy schema without migrating it");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
+      const persisted = /* SAFETY: asserted as { schemaVersion?: number; version?: number }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
       assert.equal(persisted.schemaVersion, 4);
       assert.equal("version" in persisted, false);
     } finally {
@@ -259,13 +259,13 @@ describe("sd doctor stream diagnostics", () => {
       const schemaRecord = findRecord(records, "streams-schema");
       assert.ok(schemaRecord, "doctor reports the missing-schemaVersion issue");
       assert.equal(schemaRecord!.ok, false);
-      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
+      const afterRead = /* SAFETY: asserted as { schemaVersion?: number; version?: number }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
       assert.equal(afterRead.schemaVersion, undefined, "plain doctor reports missing schemaVersion without migrating it");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
+      const persisted = /* SAFETY: asserted as { schemaVersion?: number; version?: number }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
       assert.equal(persisted.schemaVersion, 4);
       assert.equal("version" in persisted, false);
     } finally {
@@ -287,13 +287,13 @@ describe("sd doctor stream diagnostics", () => {
       const schemaRecord = findRecord(records, "streams-schema");
       assert.ok(schemaRecord, "doctor reports the mixed-schema issue");
       assert.equal(schemaRecord!.ok, false);
-      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
+      const afterRead = /* SAFETY: asserted as { schemaVersion?: number; version?: number }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
       assert.equal(afterRead.version, 2, "plain doctor reports mixed stream schema markers without repairing them");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
+      const persisted = /* SAFETY: asserted as { schemaVersion?: number; version?: number }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
       assert.equal(persisted.schemaVersion, 4);
       assert.equal("version" in persisted, false);
     } finally {
@@ -320,13 +320,13 @@ describe("sd doctor stream diagnostics", () => {
       const attachedNamed = findRecord(records, "streams-named-attached-head");
       assert.ok(attachedNamed, "doctor reports the named-stream attached-head issue");
       assert.equal(attachedNamed!.ok, false);
-      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string> };
+      const afterRead = /* SAFETY: asserted as { current: Record<string, string> }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string> };
       assert.equal(afterRead.current.main, "main", "plain doctor reports the issue without repairing it");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string>; defaultBranch?: string };
+      const persisted = /* SAFETY: asserted as { current: Record<string, string>; defaultBranch?: string }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { current: Record<string, string>; defaultBranch?: string };
       assert.equal(persisted.current.main, "default", "doctor fix rebinds the worktree to the default stream");
       assert.equal(persisted.defaultBranch, "main");
     } finally {

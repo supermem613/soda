@@ -27,7 +27,7 @@ function isDoctorRepairError<TUnparsed>(err: TUnparsed): boolean {
 return err instanceof Error
     && /legacy schema version/.test(err.message)
     && "hint" in err
-    && /sd doctor fix/.test(String((err as AssertionContract).hint));
+    && /sd doctor fix/.test(String((/* SAFETY: asserted as AssertionContract. */ err as AssertionContract).hint));
 }
 
 describe("workspace stream migrations", () => {

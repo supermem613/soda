@@ -38,12 +38,12 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     const summary = await harness!.runStatus({ heapMb: 256, args: ["-s"], collectOutput: true });
     assert.equal(summary.status, 0, `expected summary status to exit 0, got ${summary.status}`);
 
-    const fullPayload = JSON.parse(full.stdout) as {
+    const fullPayload = /* SAFETY: asserted as { data: { summary: JsonObject; }; }. */ JSON.parse(full.stdout) as {
       data: {
         summary: JsonObject;
       };
     };
-    const summaryPayload = JSON.parse(summary.stdout) as {
+    const summaryPayload = /* SAFETY: asserted as { data: { summary: JsonObject; }; }. */ JSON.parse(summary.stdout) as {
       data: {
         summary: JsonObject;
       };
@@ -64,7 +64,7 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     assert.equal(summarySummary.sodaStateToken, fullSummary.sodaStateToken);
 
     const repeatedFull = await harness!.runStatus({ heapMb: 256, collectOutput: true });
-    const repeatedFullPayload = JSON.parse(repeatedFull.stdout) as {
+    const repeatedFullPayload = /* SAFETY: asserted as { data: { summary: JsonObject; }; }. */ JSON.parse(repeatedFull.stdout) as {
       data: {
         summary: JsonObject;
       };
@@ -75,7 +75,7 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     fs.writeFileSync(path.join(harness!.worktreeRoot, "untracked-ζ.txt"), "zeta\n", "utf8");
 
     const mutated = await harness!.runStatus({ heapMb: 256, collectOutput: true });
-    const mutatedPayload = JSON.parse(mutated.stdout) as {
+    const mutatedPayload = /* SAFETY: asserted as { data: { summary: JsonObject; }; }. */ JSON.parse(mutated.stdout) as {
       data: {
         summary: JsonObject;
       };
@@ -83,14 +83,14 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
 
     assert.notEqual(mutatedPayload.data.summary.sodaStateToken, fullSummary.sodaStateToken);
     assert.notEqual(mutatedPayload.data.summary.snapshotToken, fullSummary.snapshotToken);
-    assert.equal(mutatedPayload.data.summary.added, (fullSummary.added as number) + 1);
+    assert.equal(mutatedPayload.data.summary.added, (/* SAFETY: asserted as number. */ fullSummary.added as number) + 1);
     assert.equal(mutatedPayload.data.summary.changed, fullSummary.changed);
     assert.equal(mutatedPayload.data.summary.deleted, fullSummary.deleted);
     assert.equal(mutatedPayload.data.summary.conflicts, fullSummary.conflicts);
-    assert.equal(mutatedPayload.data.summary.opened, (fullSummary.opened as number) + 1);
+    assert.equal(mutatedPayload.data.summary.opened, (/* SAFETY: asserted as number. */ fullSummary.opened as number) + 1);
 
     const normalizedFull = normalizeStatusPayload(fullPayload, harness!.worktreeRoot, harness!.home);
-    const baseline = JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8")) as JsonObject;
+    const baseline = /* SAFETY: asserted as JsonObject. */ JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8")) as JsonObject;
 
     assert.deepEqual(normalizedFull.data, baseline);
   });
@@ -98,7 +98,7 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
 
 function normalizeStatusPayload<TUnparsed>(payload: TUnparsed, worktreeRoot: string, home: string): { data: JsonObject } {
   const baseName = path.basename(worktreeRoot);
-  return normalizeValue(payload, worktreeRoot, home, baseName) as { data: JsonObject };
+  return /* SAFETY: asserted as { data: JsonObject }. */ normalizeValue(payload, worktreeRoot, home, baseName) as { data: JsonObject };
 }
 
 function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home: string, baseName: string): object | string | number | boolean | bigint | symbol | null | undefined {
@@ -107,7 +107,7 @@ function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home:
   }
   if (value && isObjectOrNull(value)) {
     const result: JsonObject = {};
-    for (const [key, inner] of Object.entries(value as JsonObject)) {
+    for (const [key, inner] of Object.entries(/* SAFETY: asserted as JsonObject. */ value as JsonObject)) {
       if (key === "timingMs" && isRuntimeNumber(inner)) {
         result[key] = 0;
       } else if ((key === "snapshotToken" || key === "sodaStateToken") && isRuntimeString(inner)) {

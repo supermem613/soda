@@ -198,7 +198,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
 
       const sync = await r.runSd(["sync"]);
       assert.notEqual(sync.status, 0, "sd sync on a stream must not succeed silently");
-      const response = JSON.parse(sync.stdout) as { error?: string; hint?: string };
+      const response = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(sync.stdout) as { error?: string; hint?: string };
       // Exact message literals belong to sync-bound-named-stream.test.ts; do not repeat them here.
       assert.deepEqual(
         {
@@ -351,7 +351,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
         "uncommitted\n",
         "pending file carried across the rebase",
       );
-      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> }; }. */ JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       assert.ok(

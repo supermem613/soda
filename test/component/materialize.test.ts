@@ -32,7 +32,7 @@ async function materialize(r: TestRepo, args: string[]): Promise<{ status: numbe
   const out = await r.runSdRaw(["materialize", ...args]);
   let rec: MaterializeRecord | undefined;
   if (out.status === 0) {
-    const js = JSON.parse(out.stdout) as { data: MaterializeRecord[] };
+    const js = /* SAFETY: asserted as { data: MaterializeRecord[] }. */ JSON.parse(out.stdout) as { data: MaterializeRecord[] };
     rec = js.data[0];
   }
   return { status: out.status, rec, stdout: out.stdout, stderr: out.stderr };

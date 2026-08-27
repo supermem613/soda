@@ -49,7 +49,7 @@ interface JournalOperation {
 };
 
 function parseEnvelope(stdout: string): Envelope {
-  return JSON.parse(stdout) as Envelope;
+  return /* SAFETY: asserted as Envelope. */ JSON.parse(stdout) as Envelope;
 }
 
 function assertOperationRecord(record: JournalOperation): void {
@@ -144,7 +144,7 @@ describe("journal read verbs", () => {
       const listEnvelope = parseEnvelope(list.stdout);
       assert.equal(listEnvelope.ok, true);
       assert.equal(listEnvelope.data.operations?.length, 1, "list returns the seeded pull end");
-      const listed = listEnvelope.data.operations![0] as JournalOperation & {
+      const listed = /* SAFETY: asserted as JournalOperation & { lifecycleHooks?: Array<{ hook: string; ran: boolean; exitCode: number }>; }. */ listEnvelope.data.operations![0] as JournalOperation & {
         lifecycleHooks?: Array<{ hook: string; ran: boolean; exitCode: number }>;
       };
       assert.ok(Array.isArray(listed.lifecycleHooks), "list projects lifecycleHooks");
@@ -156,7 +156,7 @@ describe("journal read verbs", () => {
       const detail = await repo.runSd(["journal", listed.eventId]);
       assert.equal(detail.status, 0, detail.stderr || detail.stdout);
       const detailEnvelope = parseEnvelope(detail.stdout);
-      const operation = detailEnvelope.data.operation as JournalOperation & {
+      const operation = /* SAFETY: asserted as JournalOperation & { lifecycleHooks?: Array<{ hook: string; ran: boolean; exitCode: number }>; } | null | undefined. */ detailEnvelope.data.operation as JournalOperation & {
         lifecycleHooks?: Array<{ hook: string; ran: boolean; exitCode: number }>;
       } | null | undefined;
       assert.ok(operation, "detail returns the seeded operation");

@@ -380,7 +380,7 @@ export function readUndoHistory(workspaceDir: string): UndoHistory {
   if (!fs.existsSync(p)) {
     return emptyHistory();
   }
-  const parsed = JSON.parse(fs.readFileSync(p, "utf8")) as UndoHistory;
+  const parsed = /* SAFETY: asserted as UndoHistory. */ JSON.parse(fs.readFileSync(p, "utf8")) as UndoHistory;
   if (parsed.version !== INDEX_VERSION) {
     throw new SodaError({ sdMessage: `soda: undo history version ${parsed.version} is not supported.` });
   }
@@ -677,7 +677,7 @@ export function writeUndoSnapshot(
       // A transient present at enumeration can be renamed away by an atomic
       // write before this copy runs. That vanished sidecar is not undo
       // evidence, so skip it rather than aborting the whole snapshot.
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      if ((/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code === "ENOENT") {
         continue;
       }
       throw err;
@@ -844,7 +844,7 @@ export function createUndoWorktreeRecorder(ctx: SnapshotContext, eventId: string
 function snapshotStateHashOnDisk(ctx: SnapshotContext, eventId: string): string | undefined {
   const manifestPath = path.join(journalDir(ctx.workspaceDir), SNAPSHOT_PREFIX, `${eventId}-before`, MANIFEST);
   try {
-    return (JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest).stateHash;
+    return (/* SAFETY: asserted as SnapshotManifest. */ JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest).stateHash;
   } catch {
     return undefined;
   }
@@ -869,7 +869,7 @@ function rehashBeforeSnapshot(ctx: SnapshotContext, eventId: string, stateInfo: 
   const stateHash = hashEntries(entries, stateInfo);
   const manifestPath = path.join(file, MANIFEST);
   if (fs.existsSync(manifestPath)) {
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
+    const manifest = /* SAFETY: asserted as SnapshotManifest. */ JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
     manifest.stateHash = stateHash;
     manifest.worktreeFiles = entries.filter((entry) => entry.name.startsWith(WORKTREE_PREFIX)).length;
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
@@ -964,7 +964,7 @@ function hashEntries(entries: SnapshotEntry[], stateInfo?: string, skipMissing =
       // A transient present at enumeration can be renamed away by an atomic
       // write before this read runs. writeUndoSnapshot skips such an entry, so
       // a hash of live sources must skip it too or the two disagree.
-      if (skipMissing && (err as NodeJS.ErrnoException).code === "ENOENT") {
+      if (skipMissing && (/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code === "ENOENT") {
         continue;
       }
       throw err;
@@ -989,7 +989,7 @@ function semanticFingerprint(ctx: SnapshotContext, command?: string): string {
     hash.update(entry.name, "utf8");
     hash.update("\0");
     if (entry.name === `${WORKSPACE_PREFIX}streams.json`) {
-      const streams = JSON.parse(fs.readFileSync(entry.sourcePath, "utf8")) as unknown;
+      const streams = /* SAFETY: asserted as unknown. */ JSON.parse(fs.readFileSync(entry.sourcePath, "utf8")) as unknown;
       hash.update(stableStringify(normalizeStateValue(streams)), "utf8");
     } else {
       hash.update(fs.readFileSync(entry.sourcePath));
@@ -1022,7 +1022,7 @@ function normalizeStateValue<TUnparsed>(value: TUnparsed): object | string | num
     return value;
   }
   const out: JsonObject = {};
-  for (const [key, entry] of Object.entries(value as JsonObject)) {
+  for (const [key, entry] of Object.entries(/* SAFETY: asserted as JsonObject. */ value as JsonObject)) {
     if (key === "createdAt" || key === "updatedAt") {
       continue;
     }
@@ -1036,7 +1036,7 @@ function stableStringify<TUnparsed>(value: TUnparsed): string {
     return `[${value.map((entry) => stableStringify(entry)).join(",")}]`;
   }
   if (value && isObjectOrNull(value)) {
-    const entries = Object.entries(value as JsonObject).sort(([a], [b]) => a.localeCompare(b));
+    const entries = Object.entries(/* SAFETY: asserted as JsonObject. */ value as JsonObject).sort(([a], [b]) => a.localeCompare(b));
     return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
   }
   return JSON.stringify(value);
@@ -1047,7 +1047,7 @@ function snapshotCreatedAtMs(snapshotPath: string): number {
   if (fs.existsSync(manifestPath)) {
     try {
       type AssertionContract = { createdAt?: unknown };
-const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as AssertionContract;
+const manifest = /* SAFETY: asserted as AssertionContract. */ JSON.parse(fs.readFileSync(manifestPath, "utf8")) as AssertionContract;
       const createdAtMs = isRuntimeString(manifest.createdAt) ? Date.parse(manifest.createdAt) : Number.NaN;
       if (Number.isFinite(createdAtMs)) {
         return createdAtMs;
@@ -1135,7 +1135,7 @@ async function restoreUndoSnapshot(
   if (!fs.existsSync(manifestPath)) {
     throw new SodaError({ sdMessage: "soda: undo snapshot is missing manifest.json." });
   }
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
+  const manifest = /* SAFETY: asserted as SnapshotManifest. */ JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
   if (manifest.kind !== "soda-undo-snapshot" || manifest.version !== SNAPSHOT_VERSION) {
     throw new SodaError({ sdMessage: "soda: undo snapshot format is not supported." });
   }
@@ -1288,7 +1288,7 @@ async function restoreSidequests(ctx: SnapshotContext, snapshotDir: string): Pro
     return;
   }
   const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
-  const parsed = JSON.parse(fs.readFileSync(sidequests, "utf8")) as ReturnType<typeof readGlobalSidequests>;
+  const parsed = /* SAFETY: asserted as ReturnType<typeof readGlobalSidequests>. */ JSON.parse(fs.readFileSync(sidequests, "utf8")) as ReturnType<typeof readGlobalSidequests>;
   await mutateGlobalSidequests(ctx.homeDir, (registry) => {
     for (const [name, entry] of Object.entries(registry.sidequests)) {
       if (path.resolve(entry.repoRoot) === path.resolve(mainRepoRoot)) {

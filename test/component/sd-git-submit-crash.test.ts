@@ -9,7 +9,7 @@ import { isRuntimeString } from "../../src/domain/runtime-type.js";
 type JsonRecord = JsonObject;
 
 function openedFiles(res: { stdout: string }): JsonRecord[] {
-  const parsed = JSON.parse(res.stdout) as {
+  const parsed = /* SAFETY: asserted as { data: { changelists?: Array<{ cl: string; files?: JsonRecord[] }> }; }. */ JSON.parse(res.stdout) as {
     data: { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
   };
   return (parsed.data.changelists ?? []).flatMap((cl) =>
@@ -38,7 +38,7 @@ function commitWorktreeFile(r: TestRepo, rel: string, message: string): void {
 }
 
 function movePendingEntryToCl(r: TestRepo, targetCl: string, rel: string): void {
-  const pending = r.readPending() as {
+  const pending = /* SAFETY: asserted as { version: 2; changelists: Record<string, { description: string; files: JsonRecord[]; createdAt: string; updatedAt: string }>; chunkOwnership?: Record<string, unknown[]>; }. */ r.readPending() as {
     version: 2;
     changelists: Record<string, { description: string; files: JsonRecord[]; createdAt: string; updatedAt: string }>;
     chunkOwnership?: Record<string, unknown[]>;

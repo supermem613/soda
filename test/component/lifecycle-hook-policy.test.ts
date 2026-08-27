@@ -30,7 +30,7 @@ interface HookEntry {
 }
 
 function hookEntries(res: { stdout: string }): HookEntry[] {
-  const parsed = JSON.parse(res.stdout) as { data?: { hooks?: HookEntry[] } };
+  const parsed = /* SAFETY: asserted as { data?: { hooks?: HookEntry[] } }. */ JSON.parse(res.stdout) as { data?: { hooks?: HookEntry[] } };
   return parsed.data?.hooks ?? [];
 }
 

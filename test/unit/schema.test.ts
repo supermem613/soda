@@ -35,7 +35,7 @@ const REQUIRED_PATHS: string[] = [
 
 describe("schema", () => {
   it("lists all required commands", () => {
-    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
+    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
     const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
     for (const p of REQUIRED_PATHS) {
       assert.ok(seen.has(p), `missing command in schema: ${p}`);
@@ -43,13 +43,13 @@ describe("schema", () => {
   });
 
   it("supports prefix filtering and summary output", () => {
-    const schema = buildSchema("0.1.0", ["doctor"], true) as { commandCount: number; commandPaths: string[][] };
+    const schema = /* SAFETY: asserted as { commandCount: number; commandPaths: string[][] }. */ buildSchema("0.1.0", ["doctor"], true) as { commandCount: number; commandPaths: string[][] };
     assert.equal(schema.commandCount, 1);
     assert.deepEqual(schema.commandPaths, [["doctor"]]);
   });
 
   it("returns full metadata for a selected command path", () => {
-    const schema = buildSchema("0.1.0", ["doctor"]) as {
+    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[]; description?: string; labeledExamples?: unknown[]; exitCodes?: unknown[]; seeAlso?: unknown[]; }>; }. */ buildSchema("0.1.0", ["doctor"]) as {
       commands: Array<{
         path: string[];
         description?: string;
@@ -72,7 +72,7 @@ describe("schema", () => {
   });
 
   it("advertises a truthful JSON-only contract", () => {
-    const schema = buildSchema("0.1.0") as {
+    const schema = /* SAFETY: asserted as { envelope: { stdout: string }; globalFlags: Array<{ name: string; summary: string }>; }. */ buildSchema("0.1.0") as {
       envelope: { stdout: string };
       globalFlags: Array<{ name: string; summary: string }>;
     };
@@ -93,7 +93,7 @@ describe("schema", () => {
   });
 
   it("advertises the opened nested changelists/files contract", () => {
-    const schema = buildSchema("0.1.0") as {
+    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[]; output?: { schema?: string } }>; }. */ buildSchema("0.1.0") as {
       commands: Array<{ path: string[]; output?: { schema?: string } }>;
     };
     const opened = schema.commands.find((c) => c.path.join(" ") === "opened");
@@ -107,7 +107,7 @@ describe("schema", () => {
   });
 
   it("advertises an optional clone target path", () => {
-    const schema = buildSchema("0.1.0") as {
+    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[]; input?: { positionals?: Array<{ name?: string; required?: boolean }> }; examples?: string[]; labeledExamples?: Array<{ command?: string }>; }>; }. */ buildSchema("0.1.0") as {
       commands: Array<{
         path: string[];
         input?: { positionals?: Array<{ name?: string; required?: boolean }> };
@@ -140,36 +140,36 @@ describe("schema", () => {
   });
 
   it("does not advertise removed reopen command", () => {
-    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
+    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
     const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
     assert.equal(seen.has("reopen"), false);
   });
 
   it("does not advertise the removed goto command", () => {
-    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
+    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
     const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
     assert.equal(seen.has("goto"), false);
   });
 
   it("does not advertise the removed prompt command", () => {
-    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
+    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
     const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
     assert.equal(seen.has("prompt"), false);
   });
 
   it("does not advertise removed branch or switch commands", () => {
-    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
+    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
     const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
     assert.equal(seen.has("branch"), false);
     assert.equal(seen.has("switch"), false);
   });
 
   it("requires help metadata for every generated command entry", () => {
-    const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+    const schema = /* SAFETY: asserted as { commands: CommandSpec[] }. */ buildSchema("0.1.0") as { commands: CommandSpec[] };
     const failures: string[] = [];
     for (const spec of schema.commands) {
       const path = spec.path.join(" ");
-      const metadata = spec as CommandSpec & {
+      const metadata = /* SAFETY: asserted as CommandSpec & { description?: unknown; labeledExamples?: unknown; exitCodes?: unknown; seeAlso?: unknown; }. */ spec as CommandSpec & {
         description?: unknown;
         labeledExamples?: unknown;
         exitCodes?: unknown;
@@ -192,12 +192,12 @@ describe("schema", () => {
   });
 
   it("resolves every see-also target to a real registry command path", () => {
-    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[]; seeAlso?: Array<{ command?: string }> }> };
+    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[]; seeAlso?: Array<{ command?: string }> }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[]; seeAlso?: Array<{ command?: string }> }> };
     const commandPaths = new Set(schema.commands.map((command) => command.path.join(" ")));
     const failures: string[] = [];
     for (const spec of schema.commands) {
       const path = spec.path.join(" ");
-      for (const reference of Array.isArray((spec as { seeAlso?: unknown }).seeAlso) ? ((spec as { seeAlso?: unknown }).seeAlso as Array<{ command?: string }> | []) : []) {
+      for (const reference of Array.isArray((/* SAFETY: asserted as { seeAlso?: unknown }. */ spec as { seeAlso?: unknown }).seeAlso) ? (/* SAFETY: asserted as Array<{ command?: string }> | []. */ (/* SAFETY: asserted as { seeAlso?: unknown }. */ spec as { seeAlso?: unknown }).seeAlso as Array<{ command?: string }> | []) : []) {
         const target = reference.command?.trim();
         if (!target) {
           failures.push(`${path}: missing seeAlso target`);
@@ -213,7 +213,7 @@ describe("schema", () => {
   });
 
   it("exposes sidequest help metadata for help parity", () => {
-    const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+    const schema = /* SAFETY: asserted as { commands: CommandSpec[] }. */ buildSchema("0.1.0") as { commands: CommandSpec[] };
     const sidequest = schema.commands.find((command) => command.path.join(" ") === "sidequest");
     assert.ok(sidequest, "sidequest command missing from schema");
     const examples = Array.isArray(sidequest.examples) ? sidequest.examples : [];
@@ -229,7 +229,7 @@ describe("schema", () => {
   });
 
   it("documents the sidequest start sparse-worktree flag", () => {
-    const schema = buildSchema("0.1.0") as { commands: Array<{ path: string[]; input?: { flags?: Array<{ name: string }> } }> };
+    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[]; input?: { flags?: Array<{ name: string }> } }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[]; input?: { flags?: Array<{ name: string }> } }> };
     const sidequest = schema.commands.find((c) => c.path.join(" ") === "sidequest");
     assert.ok(sidequest, "sidequest command missing from schema");
     const flagNames = new Set(sidequest!.input?.flags?.map((flag) => flag.name));

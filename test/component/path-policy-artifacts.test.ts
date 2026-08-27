@@ -42,15 +42,15 @@ async function runStandaloneCli(cwd: string, home: string, args: string[]): Prom
   const origOut = process.stdout.write.bind(process.stdout);
   const origExit = process.exit.bind(process);
 
-  process.stdout.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
+  process.stdout.write = /* SAFETY: asserted as typeof process.stdout.write. */ (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
     stdoutChunks.push(isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8"));
     const done = isRuntimeFunction(enc) ? enc : cb;
     if (isRuntimeFunction(done)) {
-      (done as () => void)();
+      (/* SAFETY: asserted as () => void. */ done as () => void)();
     }
     return true;
   }) as typeof process.stdout.write;
-  process.exit = ((code?: number) => {
+  process.exit = /* SAFETY: asserted as typeof process.exit. */ ((code?: number) => {
     throw new ExitSignal(code ?? 0);
   }) as typeof process.exit;
 
@@ -138,7 +138,7 @@ describe("path policy artifact and worktree bases", () => {
     const homeDir = path.resolve("home");
     const invocationCwd = path.join(repoRoot, "nested");
 
-    const root = (resolveSidequestRoot as (...args: unknown[]) => string)(repoRoot, workspaceDir, "sidequests", homeDir, invocationCwd);
+    const root = (/* SAFETY: asserted as (...args: unknown[]) => string. */ resolveSidequestRoot as (...args: unknown[]) => string)(repoRoot, workspaceDir, "sidequests", homeDir, invocationCwd);
 
     assert.equal(root, path.join(invocationCwd, "sidequests"));
   });

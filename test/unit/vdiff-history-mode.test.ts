@@ -28,7 +28,7 @@ describe("sd vdiff ... alias resolution", () => {
       () => assertHistoryDepthAliasOnly(false, { m: "50" }),
       <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError, "expected a SodaError for the -m guard");
-        assert.match(String((err as SodaError).message), /sd vdiff \.\.\./);
+        assert.match(String((/* SAFETY: asserted as SodaError. */ err as SodaError).message), /sd vdiff \.\.\./);
         return true;
       },
     );
@@ -45,7 +45,7 @@ describe("sd vdiff ... alias resolution", () => {
       () => resolveVdiffEllipsisAlias("...", { html: "out.html" }),
       <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError, "expected a SodaError for the -o guard");
-        assert.match(String((err as SodaError).message), /-o/);
+        assert.match(String((/* SAFETY: asserted as SodaError. */ err as SodaError).message), /-o/);
         return true;
       },
     );

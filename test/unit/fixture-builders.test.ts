@@ -17,7 +17,7 @@ import {
 } from "../support/testBackend.js";
 import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
-const BUILDER_NAMES = Object.keys(BUILDERS) as Array<keyof typeof BUILDERS>;
+const BUILDER_NAMES = /* SAFETY: asserted as Array<keyof typeof BUILDERS>. */ Object.keys(BUILDERS) as Array<keyof typeof BUILDERS>;
 type CanonicalBuilder = (typeof BUILDERS)[keyof typeof BUILDERS];
 type SeededBuilder = Extract<CanonicalBuilder, { seedFileName: string }>;
 

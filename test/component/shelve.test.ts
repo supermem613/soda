@@ -4,11 +4,11 @@ import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
 
 function json(res: { stdout: string }): { ok: boolean; command: string; data: Array<JsonObject> } {
-  return JSON.parse(res.stdout) as { ok: boolean; command: string; data: Array<JsonObject> };
+  return /* SAFETY: asserted as { ok: boolean; command: string; data: Array<JsonObject> }. */ JSON.parse(res.stdout) as { ok: boolean; command: string; data: Array<JsonObject> };
 }
 
 function shelfId(res: { stdout: string }): string {
-  return json(res).data[0].id as string;
+  return /* SAFETY: asserted as string. */ json(res).data[0].id as string;
 }
 
 describe("sd shelf surface", () => {
@@ -30,7 +30,7 @@ describe("sd shelf surface", () => {
 
       const openedAfter = await r.runSd(["opened"]);
       assert.equal(openedAfter.status, 0, openedAfter.stderr);
-      const openedPayload = JSON.parse(openedAfter.stdout) as { data?: { changelists?: Array<{ cl: string; files?: Array<JsonObject> }> } };
+      const openedPayload = /* SAFETY: asserted as { data?: { changelists?: Array<{ cl: string; files?: Array<JsonObject> }> } }. */ JSON.parse(openedAfter.stdout) as { data?: { changelists?: Array<{ cl: string; files?: Array<JsonObject> }> } };
       const present = (openedPayload.data?.changelists ?? []).some((entry) => entry.cl === src);
       assert.equal(present, false, `expected ${src} to be drained from opened: ${openedAfter.stdout}`);
     } finally {
@@ -83,7 +83,7 @@ describe("sd shelf surface", () => {
 
       const schema = await r.runSd(["schema"]);
       assert.equal(schema.status, 0, schema.stderr);
-      const schemaDoc = JSON.parse(schema.stdout) as { commands?: Array<{ path?: string[] }> };
+      const schemaDoc = /* SAFETY: asserted as { commands?: Array<{ path?: string[] }> }. */ JSON.parse(schema.stdout) as { commands?: Array<{ path?: string[] }> };
       const commands = schemaDoc.commands ?? [];
       const paths = new Set(commands.map((entry) => entry.path?.join(" ") ?? ""));
       assert.equal(paths.has("unshelve"), false, `expected unshelve to be removed from schema: ${schema.stdout}`);

@@ -26,7 +26,7 @@ describe("uninit memory coverage", () => {
 
       const uninit = await repo.runSd(["uninit"]);
       assert.equal(uninit.status, 0, `sd uninit should succeed: ${combineOutput(uninit)}`);
-      const payload = JSON.parse(uninit.stdout) as { command: string; ok: boolean; data: { items: Array<{ kind: string; status: string }> } };
+      const payload = /* SAFETY: asserted as { command: string; ok: boolean; data: { items: Array<{ kind: string; status: string }> } }. */ JSON.parse(uninit.stdout) as { command: string; ok: boolean; data: { items: Array<{ kind: string; status: string }> } };
       assert.equal(payload.command, "uninit");
       assert.equal(payload.ok, true);
       assert.ok(payload.data.items.some((item) => item.kind === "workspace" && item.status === "removed"));

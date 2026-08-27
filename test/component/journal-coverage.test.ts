@@ -44,7 +44,7 @@ function readJournalRecords(repo: TestRepo): JournalRecord[] {
             .filter(Boolean)
             .flatMap((line): JournalRecord[] => {
               try {
-                const parsed = JSON.parse(line) as JournalRecord;
+                const parsed = /* SAFETY: asserted as JournalRecord. */ JSON.parse(line) as JournalRecord;
                 return parsed.type === "begin" || parsed.type === "end" ? [parsed] : [];
               } catch {
                 return [];

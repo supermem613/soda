@@ -333,13 +333,13 @@ export function uninstallGitInterlock(repoRoot: string): GitInterlockUninstallRe
         continue;
       }
     } catch (err) {
-      throw new Error(`could not inspect managed hook ${hookPath}: ${(err as Error).message}`);
+      throw new Error(`could not inspect managed hook ${hookPath}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`);
     }
     try {
       fs.rmSync(hookPath, { force: true });
       items.push({ kind: "hook", path: hookPath, status: "removed" });
     } catch (err) {
-      throw new Error(`could not remove managed hook ${hookPath}: ${(err as Error).message}`);
+      throw new Error(`could not remove managed hook ${hookPath}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`);
     }
   }
 

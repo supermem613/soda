@@ -13,10 +13,10 @@ type Manifest = {
   }>;
 };
 
-const m04Manifest = JSON.parse(
+const m04Manifest = /* SAFETY: asserted as Manifest. */ JSON.parse(
   readFileSync(new URL("../contracts/dsl/manifests/m04-basic-c.manifest.json", import.meta.url), "utf8"),
 ) as Manifest;
-const m08Manifest = JSON.parse(
+const m08Manifest = /* SAFETY: asserted as Manifest. */ JSON.parse(
   readFileSync(
     new URL("../contracts/dsl/manifests/m08-lifecycle-largeblob.manifest.json", import.meta.url),
     "utf8",

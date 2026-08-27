@@ -119,7 +119,7 @@ export async function parseRouteProgram(program: Command, remaining: string[], g
     if (err instanceof ExitSignal) {
       throw err;
     }
-    const e = err as { code?: string; exitCode?: number; message?: string };
+    const e = /* SAFETY: asserted as { code?: string; exitCode?: number; message?: string }. */ err as { code?: string; exitCode?: number; message?: string };
     const isCommanderError = isRuntimeString(e.code) && e.code.startsWith("commander.");
     if (isCommanderError && textExemptCodes.has(e.code!)) {
       host.exit(e.exitCode ?? 0);

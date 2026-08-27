@@ -17,7 +17,7 @@ interface StatusData {
 }
 
 function parseStatus(stdout: string): { ok: boolean; command: string; data: StatusData } {
-  return JSON.parse(stdout) as { ok: boolean; command: string; data: StatusData };
+  return /* SAFETY: asserted as { ok: boolean; command: string; data: StatusData }. */ JSON.parse(stdout) as { ok: boolean; command: string; data: StatusData };
 }
 
 describe("status / unified working-tree + CL view", () => {

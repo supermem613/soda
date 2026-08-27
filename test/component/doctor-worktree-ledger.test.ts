@@ -17,7 +17,7 @@ interface DoctorRecord {
 
 function doctorData(stdout: string): DoctorRecord[] {
   type AssertionContract = { data: DoctorRecord[] };
-return (JSON.parse(stdout) as AssertionContract).data;
+return (/* SAFETY: asserted as AssertionContract. */ JSON.parse(stdout) as AssertionContract).data;
 }
 
 function pendingStateFixture(repo: TestRepo) {

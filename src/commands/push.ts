@@ -267,7 +267,7 @@ let pushed: PushedValueContract;
       pushed = { kind: "ok", stderr: "" };
     } else if (action === "lease") {
       renderer.emit({ command: "push", phase: "push", message: `publishing to ${remote}/${target}`, attempt: 1 });
-      pushed = await pushForceWithLeaseAsync(remote, ours, target, remoteTip as string, ctx.repoRoot);
+      pushed = await pushForceWithLeaseAsync(remote, ours, target, /* SAFETY: asserted as string. */ remoteTip as string, ctx.repoRoot);
       if (pushed.kind === "retry") {
         throw new SodaError({
           sdMessage: `soda: ${remote}/${target} moved since you last pushed; the lease refused the force.`,

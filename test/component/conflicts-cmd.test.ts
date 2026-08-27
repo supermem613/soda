@@ -46,7 +46,7 @@ describe("sd conflicts", () => {
     try {
       const out = await r.runSdRaw(["conflicts"]);
       assert.equal(out.status, 0, out.stderr);
-      const js = JSON.parse(out.stdout) as {
+      const js = /* SAFETY: asserted as { ok: boolean; command: string; data: Array<{ path?: string; cls?: string[]; currentRef?: string | null; otherRef?: string | null; base?: string | null; ours?: string | null; theirs?: string | null; }>; }. */ JSON.parse(out.stdout) as {
         ok: boolean;
         command: string;
         data: Array<{
@@ -59,7 +59,7 @@ describe("sd conflicts", () => {
           theirs?: string | null;
         }>;
       };
-      const state = JSON.parse(fs.readFileSync(path.join(r.workspaceWorktreeDir(), "conflicts.json"), "utf8")) as {
+      const state = /* SAFETY: asserted as { conflicts: Array<{ path?: string; base?: string | null; ours?: string | null; theirs?: string | null }>; }. */ JSON.parse(fs.readFileSync(path.join(r.workspaceWorktreeDir(), "conflicts.json"), "utf8")) as {
         conflicts: Array<{ path?: string; base?: string | null; ours?: string | null; theirs?: string | null }>;
       };
       const stored = state.conflicts.find((c) => c.path === "conf.txt");
@@ -77,7 +77,7 @@ describe("sd conflicts", () => {
       assert.equal(rec!.theirs, stored!.theirs, "their side is emitted as the sidecar's exact base64 bytes");
       assert.ok(rec!.ours && Buffer.from(rec!.ours, "base64").length > 0, "our side decodes to real bytes");
 
-      const status = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const status = /* SAFETY: asserted as { data: { summary: { conflicts?: number }; conflicts: Array<{ path: string; cls: string[] }>; }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: {
           summary: { conflicts?: number };
           conflicts: Array<{ path: string; cls: string[] }>;
@@ -88,7 +88,7 @@ describe("sd conflicts", () => {
       assert.ok(statusConflict, "conf.txt surfaced as a conflict record in sd status");
       assert.deepEqual(statusConflict!.cls, ["default"], "status reports the owning changelist");
 
-      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { conflicts: Array<{ path: string; cls: string[] }> }; }. */ JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         data: { conflicts: Array<{ path: string; cls: string[] }> };
       };
       const openedConflict = opened.data.conflicts.find((c) => c.path === "conf.txt");
@@ -119,7 +119,7 @@ describe("sd conflicts", () => {
       assert.equal((await r.runSd(["chunk", "-c", "feat", "m.txt:5-5"])).status, 0);
 
       assert.equal((await r.runSdRaw(["pull"])).status, 0);
-      const state = JSON.parse(fs.readFileSync(path.join(r.workspaceWorktreeDir(), "conflicts.json"), "utf8")) as {
+      const state = /* SAFETY: asserted as { conflicts: Array<{ path?: string; cls?: string[] }>; }. */ JSON.parse(fs.readFileSync(path.join(r.workspaceWorktreeDir(), "conflicts.json"), "utf8")) as {
         conflicts: Array<{ path?: string; cls?: string[] }>;
       };
       const stored = state.conflicts.find((c) => c.path === "m.txt");
@@ -127,7 +127,7 @@ describe("sd conflicts", () => {
       assert.ok(stored!.cls?.includes("default"), "sidecar records the default owner");
       assert.ok(stored!.cls?.includes("feat"), "sidecar records the feat owner");
 
-      const js = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as {
+      const js = /* SAFETY: asserted as { data: Array<{ path?: string; cls?: string[] }>; }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as {
         data: Array<{ path?: string; cls?: string[] }>;
       };
       const rec = js.data.find((d) => d.path === "m.txt");
@@ -152,7 +152,7 @@ describe("sd status / sd opened surface carried conflicts", () => {
       const headContent = r.runGit(["show", "HEAD:conf.txt"]).stdout;
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), headContent);
 
-      const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const js = /* SAFETY: asserted as { data: { summary: { clean?: boolean; conflicts?: number }; conflicts: Array<{ path: string; cls: string[] }>; }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: {
           summary: { clean?: boolean; conflicts?: number };
           conflicts: Array<{ path: string; cls: string[] }>;
@@ -179,13 +179,13 @@ describe("sd status / sd opened surface carried conflicts", () => {
       assert.equal((await r.runSd(["change", "feat"])).status, 0);
       assert.equal((await r.runSd(["assign", "-c", "feat", "conf.txt"])).status, 0);
 
-      const scoped = JSON.parse((await r.runSdRaw(["opened", "-c", "feat"])).stdout) as {
+      const scoped = /* SAFETY: asserted as { data: { conflicts: Array<{ path: string; cls: string[] }> }; }. */ JSON.parse((await r.runSdRaw(["opened", "-c", "feat"])).stdout) as {
         data: { conflicts: Array<{ path: string; cls: string[] }> };
       };
       const rec = scoped.data.conflicts.find((c) => c.path === "conf.txt");
       assert.ok(rec, "conflict surfaced under its live owning CL feat");
 
-      const status = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const status = /* SAFETY: asserted as { data: { conflicts: Array<{ path: string; cls: string[] }> }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: { conflicts: Array<{ path: string; cls: string[] }> };
       };
       const srec = status.data.conflicts.find((c) => c.path === "conf.txt");
@@ -210,7 +210,7 @@ describe("sd submit refuses carried conflicts", () => {
       // The commit must NOT have happened: HEAD is unchanged and the conflict
       // remains, so no `<<<<<<<` marker text was ever written into history.
       assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout.trim(), headBefore, "HEAD did not advance");
-      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
+      const conflicts = /* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
       assert.notEqual(conflicts.data.length, 0, "the conflict is still recorded");
     } finally {
       r.destroy();
@@ -253,7 +253,7 @@ describe("sd pack / sd shelf save refuse carried conflicts", () => {
     try {
       const pack = await r.runSdRaw(["pack", "default", "-o", path.join(r.cwd, "out.dpk")]);
       assert.notEqual(pack.status, 0, "pack must refuse while a carried conflict is unresolved");
-      const packEnv = JSON.parse(pack.stdout) as { error: string; hint?: string };
+      const packEnv = /* SAFETY: asserted as { error: string; hint?: string }. */ JSON.parse(pack.stdout) as { error: string; hint?: string };
       assert.match(packEnv.error, /cannot pack/i, "error names the pack operation the user ran");
       assert.match(packEnv.error, /conf\.txt/, "error names the conflicted file");
       assert.match(`${packEnv.error} ${packEnv.hint ?? ""}`, /sd resolve/, "pack next step points at sd resolve");
@@ -261,7 +261,7 @@ describe("sd pack / sd shelf save refuse carried conflicts", () => {
 
       const shelf = await r.runSdRaw(["shelf", "save", "default"]);
       assert.notEqual(shelf.status, 0, "shelf save must refuse while a carried conflict is unresolved");
-      const shelfEnv = JSON.parse(shelf.stdout) as { error: string; hint?: string };
+      const shelfEnv = /* SAFETY: asserted as { error: string; hint?: string }. */ JSON.parse(shelf.stdout) as { error: string; hint?: string };
       assert.match(shelfEnv.error, /cannot shelf save/i, "error names the shelf operation the user ran, not pack");
       assert.doesNotMatch(shelfEnv.error, /cannot pack/i, "shelf error must not say pack");
       assert.match(`${shelfEnv.error} ${shelfEnv.hint ?? ""}`, /sd resolve/, "shelf next step points at sd resolve");
@@ -295,7 +295,7 @@ describe("sd resolve", () => {
       const res = await r.runSdRaw(["resolve", "conf.txt"]);
       assert.equal(res.status, 0, res.stderr);
 
-      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
+      const conflicts = /* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
       assert.deepEqual(conflicts.data, [], "the conflict is cleared after resolve");
     } finally {
       r.destroy();

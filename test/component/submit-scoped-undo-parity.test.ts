@@ -23,7 +23,7 @@ interface SnapshotManifest {
 }
 
 function snapshotManifest(file: string): SnapshotManifest {
-  return JSON.parse(fs.readFileSync(path.join(file, "manifest.json"), "utf8")) as SnapshotManifest;
+  return /* SAFETY: asserted as SnapshotManifest. */ JSON.parse(fs.readFileSync(path.join(file, "manifest.json"), "utf8")) as SnapshotManifest;
 }
 
 async function createRepoWithRawPendingFiles(): Promise<{

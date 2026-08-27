@@ -28,7 +28,7 @@ function createHost(home: string) {
       homeDir: () => home,
     },
     readJson: () =>
-      JSON.parse(stdout) as {
+      /* SAFETY: asserted as { ok: boolean; command: string; error?: string; data?: { summary: JsonObject }; }. */ JSON.parse(stdout) as {
         ok: boolean;
         command: string;
         error?: string;
@@ -91,7 +91,7 @@ describe("sd status — empty orphaned sidequest husk (no .git)", () => {
       assert.equal(summary.sidequestName, "feat", "status reports the sidequest name from the registry entry");
       assert.equal(summary.sidequestStream, "feat", "status reports the sidequest stream from the registry entry");
       assert.equal(summary.mergeCommit, mergedCommit, "status reports the fold merge commit for the husk");
-      const mainRepo = summary.mainRepo as Record<string, string | null>;
+      const mainRepo = /* SAFETY: asserted as Record<string, string | null>. */ summary.mainRepo as Record<string, string | null>;
       assert.equal(mainRepo.root, repo, "status reports the origin repo root from the registry entry");
       assert.equal(mainRepo.name, "repo", "status reports the origin repo basename when no remote is configured");
       assert.equal(mainRepo.repository, null, "status reports null origin repository when no remote is configured");

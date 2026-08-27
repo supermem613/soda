@@ -18,7 +18,7 @@ export function readLoose(gitDir: string, oid: string): LooseObject | null {
   const nul = stored.indexOf(0);
   const header = stored.toString("utf8", 0, nul);
   const sp = header.indexOf(" ");
-  const type = header.slice(0, sp) as GitObjectType;
+  const type = /* SAFETY: asserted as GitObjectType. */ header.slice(0, sp) as GitObjectType;
   return { type, body: stored.subarray(nul + 1) };
 }
 

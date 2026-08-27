@@ -67,7 +67,7 @@ function recordsOf(bundle: VdiffRecord[], kind: string): VdiffRecord[] {
 function str(rec: VdiffRecord, key: string): string {
   const value = rec[key];
   assert.equal(runtimeTypeName(value), "string", `record.${key} should be a string`);
-  return value as string;
+  return /* SAFETY: asserted as string. */ value as string;
 }
 
 describe("vdiff / 3-way merge surface", () => {

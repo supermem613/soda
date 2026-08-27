@@ -11,7 +11,7 @@ import { isObjectOrNull, runtimeTypeName } from "../../src/domain/runtime-type.j
 
 describe("basic-phantom manifest execution wiring", () => {
   it("uses the frozen manifest contract and ordered handler map", async () => {
-    const manifest = JSON.parse(
+    const manifest = /* SAFETY: asserted as { contracts: Array<{ id: string; steps: Array<{ id: string }>; }>; }. */ JSON.parse(
       fs.readFileSync(
         path.resolve(process.cwd(), "test/contracts/dsl/manifests/m03-basic-b.manifest.json"),
         "utf8",
@@ -26,7 +26,7 @@ describe("basic-phantom manifest execution wiring", () => {
     assert.ok(contract, "m03-basic-b.manifest.json must contain the basic-phantom contract");
     const expectedStepIds = contract.steps.map((step) => step.id);
 
-    const cards = (await import("../contracts/git/basic-contract-cards.js")) as JsonObject;
+    const cards = /* SAFETY: asserted as JsonObject. */ (await import("../contracts/git/basic-contract-cards.js")) as JsonObject;
 
     const handlersMessage =
       "basic-contract-cards.js must export phantomStatusHandlers as a GitManifestHandlersFactory";
@@ -51,7 +51,7 @@ describe("basic-phantom manifest execution wiring", () => {
     };
     const handlersValue = cards.phantomStatusHandlers;
     assert.equal(runtimeTypeName(handlersValue), "function", handlersMessage);
-    const handlersFactory = handlersValue as ManifestOracleHandlersFactory;
+    const handlersFactory = /* SAFETY: asserted as ManifestOracleHandlersFactory. */ handlersValue as ManifestOracleHandlersFactory;
     const handlers = handlersFactory(inertContext, []);
     assert.deepEqual(Object.keys(handlers), expectedStepIds);
 

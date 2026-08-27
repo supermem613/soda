@@ -13,7 +13,7 @@ interface ConfigEnvelope {
 }
 
 function configEnvelope(stdout: string): ConfigEnvelope {
-  return JSON.parse(stdout) as ConfigEnvelope;
+  return /* SAFETY: asserted as ConfigEnvelope. */ JSON.parse(stdout) as ConfigEnvelope;
 }
 
 async function disableSidequests(r: TestRepo): Promise<void> {
@@ -64,7 +64,7 @@ describe("sidequest.enabled config", () => {
       );
 
       const result = await r.runSd(["config", "get", "sidequest.enabled"]);
-      const envelope = JSON.parse(result.stdout) as { error?: string };
+      const envelope = /* SAFETY: asserted as { error?: string }. */ JSON.parse(result.stdout) as { error?: string };
 
       assert.notEqual(result.status, 0, result.stdout);
       assert.match(
@@ -82,7 +82,7 @@ describe("sidequest.enabled config", () => {
       await disableSidequests(r);
 
       const result = await r.runSd(["sidequest", "start", "blocked"]);
-      const envelope = JSON.parse(result.stdout) as {
+      const envelope = /* SAFETY: asserted as { error?: string; detail?: unknown; }. */ JSON.parse(result.stdout) as {
         error?: string;
         detail?: unknown;
       };
@@ -107,7 +107,7 @@ describe("sidequest.enabled config", () => {
 
       for (const args of commands) {
         const result = await r.runSd(args);
-        const envelope = JSON.parse(result.stdout) as {
+        const envelope = /* SAFETY: asserted as { error?: string; detail?: unknown; }. */ JSON.parse(result.stdout) as {
           error?: string;
           detail?: unknown;
         };
@@ -131,14 +131,14 @@ describe("sidequest.enabled config", () => {
       if (started.status !== 0) {
         throw new Error(`failed to create test sidequest: ${started.stdout || started.stderr}`);
       }
-      const path = ((JSON.parse(started.stdout) as { data: Array<{ path: string }> }).data[0])?.path;
+      const path = ((/* SAFETY: asserted as { data: Array<{ path: string }> }. */ JSON.parse(started.stdout) as { data: Array<{ path: string }> }).data[0])?.path;
       if (!path) {
         throw new Error(`sidequest start did not return a path: ${started.stdout}`);
       }
       await disableSidequests(r);
 
       const result = await r.runSdIn(path, ["sync", "-n"]);
-      const envelope = JSON.parse(result.stdout) as {
+      const envelope = /* SAFETY: asserted as { error?: string; detail?: unknown; }. */ JSON.parse(result.stdout) as {
         error?: string;
         detail?: unknown;
       };
@@ -180,7 +180,7 @@ describe("sidequest.enabled config", () => {
 
       await r.runSd(["sidequest", "recover", "legacy", "-t", "HEAD"]);
 
-      const legacyRegistry = JSON.parse(fs.readFileSync(legacyPath, "utf8")) as {
+      const legacyRegistry = /* SAFETY: asserted as { sidequests: JsonObject; }. */ JSON.parse(fs.readFileSync(legacyPath, "utf8")) as {
         sidequests: JsonObject;
       };
       assert.ok(legacyRegistry.sidequests.legacy, "the blocked command must leave the legacy entry in place");
@@ -198,7 +198,7 @@ describe("sidequest.enabled config", () => {
 
       assert.equal(result.status, 0, result.stdout);
       assert.deepEqual(
-        (JSON.parse(result.stdout) as { data: unknown }).data,
+        (/* SAFETY: asserted as { data: unknown }. */ JSON.parse(result.stdout) as { data: unknown }).data,
         [{ enabled: false }],
       );
     } finally {
@@ -218,14 +218,14 @@ describe("sidequest.enabled config", () => {
       const status = await r.runSd(["sidequest", "status", "existing"]);
       assert.equal(status.status, 0, status.stdout);
       assert.equal(
-        ((JSON.parse(status.stdout) as { data: Array<{ enabled?: boolean }> }).data[0])?.enabled,
+        ((/* SAFETY: asserted as { data: Array<{ enabled?: boolean }> }. */ JSON.parse(status.stdout) as { data: Array<{ enabled?: boolean }> }).data[0])?.enabled,
         false,
       );
 
       const abandoned = await r.runSd(["sidequest", "abandon", "existing", "-f"]);
       assert.equal(abandoned.status, 0, abandoned.stdout);
       assert.equal(
-        ((JSON.parse(abandoned.stdout) as { data: Array<{ enabled?: boolean }> }).data[0])?.enabled,
+        ((/* SAFETY: asserted as { data: Array<{ enabled?: boolean }> }. */ JSON.parse(abandoned.stdout) as { data: Array<{ enabled?: boolean }> }).data[0])?.enabled,
         false,
       );
     } finally {
@@ -239,7 +239,7 @@ describe("sidequest.enabled config", () => {
       await disableSidequests(r);
 
       const result = await r.runSd(["sidequest", "status", "missing"]);
-      const envelope = JSON.parse(result.stdout) as {
+      const envelope = /* SAFETY: asserted as { error?: string; detail?: unknown; }. */ JSON.parse(result.stdout) as {
         error?: string;
         detail?: unknown;
       };

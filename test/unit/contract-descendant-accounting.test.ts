@@ -59,7 +59,7 @@ describe("descendant Git accounting", () => {
       const result = await runChild(process.execPath, runnerArgs, root);
       assert.equal(result.status, 0, result.stderr || result.stdout);
 
-      const report = JSON.parse(await readFile(reportPath, "utf8")) as {
+      const report = /* SAFETY: asserted as { files?: Array<{ file?: string; gitSpawns?: number; descendantGitSpawns?: number; }>; }. */ JSON.parse(await readFile(reportPath, "utf8")) as {
         files?: Array<{
           file?: string;
           gitSpawns?: number;

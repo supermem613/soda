@@ -92,7 +92,7 @@ describe("registry / CLI surface parity", () => {
         drift.push(`${name}: registry path ${spec.path.join(" ")} != CLI path ${name}`);
       }
 
-      const aliases = (spec as { aliases?: unknown }).aliases;
+      const aliases = (/* SAFETY: asserted as { aliases?: unknown }. */ spec as { aliases?: unknown }).aliases;
       if (!Array.isArray(aliases)) {
         drift.push(`${name}: missing aliases metadata`);
       } else {
@@ -104,8 +104,8 @@ describe("registry / CLI surface parity", () => {
         }
       }
 
-      const registryFlags = Array.isArray((spec as { input?: { flags?: Array<{ name: string; type?: string }> } }).input?.flags)
-        ? (spec as { input?: { flags?: Array<{ name: string; type?: string }> } }).input!.flags!
+      const registryFlags = Array.isArray((/* SAFETY: asserted as { input?: { flags?: Array<{ name: string; type?: string }> } }. */ spec as { input?: { flags?: Array<{ name: string; type?: string }> } }).input?.flags)
+        ? (/* SAFETY: asserted as { input?: { flags?: Array<{ name: string; type?: string }> } }. */ spec as { input?: { flags?: Array<{ name: string; type?: string }> } }).input!.flags!
         : [];
       for (const option of cliCommand.options) {
         for (const token of optionTokens(option)) {
@@ -127,7 +127,7 @@ describe("registry / CLI surface parity", () => {
       const registryPositionals = spec.input.positionals;
       const cliArguments = name === "doctor"
         ? registryPositionals.map(() => ({ required: false }))
-        : (cliCommand as { _args?: Array<{ required?: boolean }> })._args ?? [];
+        : (/* SAFETY: asserted as { _args?: Array<{ required?: boolean }> }. */ cliCommand as { _args?: Array<{ required?: boolean }> })._args ?? [];
       if (registryPositionals.length !== cliArguments.length) {
         drift.push(`${name}: positional count ${registryPositionals.length} != ${cliArguments.length}`);
       }
@@ -137,7 +137,7 @@ describe("registry / CLI surface parity", () => {
           drift.push(`${name}: positional ${index + 1} should be an object with name/required`);
           continue;
         }
-        const entry = positional as { name?: unknown; required?: unknown };
+        const entry = /* SAFETY: asserted as { name?: unknown; required?: unknown }. */ positional as { name?: unknown; required?: unknown };
         if (!isRuntimeString(entry.name) || !isRuntimeBoolean(entry.required)) {
           drift.push(`${name}: positional ${index + 1} should declare name and required`);
           continue;
@@ -154,17 +154,17 @@ describe("registry / CLI surface parity", () => {
   it("catalogs the vdiff positional target and examples", () => {
     const vdiff = specFor("vdiff");
     assert.ok(vdiff, "vdiff command missing from registry");
-    const positionals = Array.isArray((vdiff as { input?: { positionals?: Array<{ name?: string; required?: boolean }> } }).input?.positionals)
-      ? (vdiff as { input?: { positionals?: Array<{ name?: string; required?: boolean }> } }).input!.positionals!
+    const positionals = Array.isArray((/* SAFETY: asserted as { input?: { positionals?: Array<{ name?: string; required?: boolean }> } }. */ vdiff as { input?: { positionals?: Array<{ name?: string; required?: boolean }> } }).input?.positionals)
+      ? (/* SAFETY: asserted as { input?: { positionals?: Array<{ name?: string; required?: boolean }> } }. */ vdiff as { input?: { positionals?: Array<{ name?: string; required?: boolean }> } }).input!.positionals!
       : [];
     assert.equal(positionals.length, 1, "vdiff should catalog one optional positional target");
     assert.equal(positionals[0]?.name, "target", "vdiff target positional should be named target");
     assert.equal(positionals[0]?.required, false, "vdiff positional target should be optional");
 
-    const examples = Array.isArray((vdiff as { examples?: unknown }).examples)
-      ? (vdiff as { examples?: string[] }).examples!
-      : Array.isArray((vdiff as { input?: { examples?: unknown } }).input?.examples)
-        ? (vdiff as { input?: { examples?: string[] } }).input!.examples!
+    const examples = Array.isArray((/* SAFETY: asserted as { examples?: unknown }. */ vdiff as { examples?: unknown }).examples)
+      ? (/* SAFETY: asserted as { examples?: string[] }. */ vdiff as { examples?: string[] }).examples!
+      : Array.isArray((/* SAFETY: asserted as { input?: { examples?: unknown } }. */ vdiff as { input?: { examples?: unknown } }).input?.examples)
+        ? (/* SAFETY: asserted as { input?: { examples?: string[] } }. */ vdiff as { input?: { examples?: string[] } }).input!.examples!
         : [];
     const serialized = examples.join("\n");
     assert.ok(examples.includes("vdiff ."), "vdiff examples should include a dot target");

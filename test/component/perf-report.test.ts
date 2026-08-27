@@ -12,7 +12,7 @@ describe("perf report", () => {
     try {
       const r = await repo.runSdRaw(["status"]);
       assert.equal(r.status, 0, r.stderr);
-      const payload = JSON.parse(r.stdout) as { ok: boolean };
+      const payload = /* SAFETY: asserted as { ok: boolean }. */ JSON.parse(r.stdout) as { ok: boolean };
       assert.equal(payload.ok, true);
 
       const perfDir = path.join(repoWorkspaceDir(repo.cwd), "perf");
@@ -28,7 +28,7 @@ describe("perf report", () => {
     try {
       const r = await repo.runSdRaw(["status", "-z"]);
       assert.equal(r.status, 0, r.stderr);
-      const payload = JSON.parse(r.stdout) as { ok: boolean };
+      const payload = /* SAFETY: asserted as { ok: boolean }. */ JSON.parse(r.stdout) as { ok: boolean };
       assert.equal(payload.ok, true);
 
       assert.ok(r.stderr.includes("perf report:"), r.stderr);
@@ -38,7 +38,7 @@ describe("perf report", () => {
       const files = fs.readdirSync(perfDir);
       assert.equal(files.length, 1, `expected a single perf report, got ${files.join(",")}`);
       const reportPath = path.join(perfDir, files[0]);
-      const report = JSON.parse(fs.readFileSync(reportPath, "utf8")) as {
+      const report = /* SAFETY: asserted as { schemaVersion: number; phases: Array<{ name?: string }>; }. */ JSON.parse(fs.readFileSync(reportPath, "utf8")) as {
         schemaVersion: number;
         phases: Array<{ name?: string }>;
       };

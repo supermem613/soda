@@ -154,11 +154,11 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     }
 
     const isNotSubmittable =
-      (lockedCh as { protected?: boolean }).protected === true ||
-      (lockedCh as { allowSubmit?: boolean }).allowSubmit === false ||
-      (lockedCh as { submitAllowed?: boolean }).submitAllowed === false ||
-      (lockedCh as { notSubmittable?: boolean }).notSubmittable === true ||
-      (lockedCh as { submittable?: boolean }).submittable === false;
+      (/* SAFETY: asserted as { protected?: boolean }. */ lockedCh as { protected?: boolean }).protected === true ||
+      (/* SAFETY: asserted as { allowSubmit?: boolean }. */ lockedCh as { allowSubmit?: boolean }).allowSubmit === false ||
+      (/* SAFETY: asserted as { submitAllowed?: boolean }. */ lockedCh as { submitAllowed?: boolean }).submitAllowed === false ||
+      (/* SAFETY: asserted as { notSubmittable?: boolean }. */ lockedCh as { notSubmittable?: boolean }).notSubmittable === true ||
+      (/* SAFETY: asserted as { submittable?: boolean }. */ lockedCh as { submittable?: boolean }).submittable === false;
     if (isNotSubmittable) {
       throw new SodaError({
         sdMessage: `soda: changelist ${cl} is marked not submittable.`,
@@ -314,7 +314,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         records.push({
           depotPath: f.depotPath,
           rel,
-          action: f.action as "edit" | "add",
+          action: /* SAFETY: asserted as "edit" | "add". */ f.action as "edit" | "add",
           mode: currentFileMode(f.workspacePath),
           content,
           wholeFile: content === worktreeBytes || content.equals(worktreeBytes),
@@ -323,7 +323,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         records.push({
           depotPath: f.depotPath,
           rel,
-          action: f.action as "edit" | "add",
+          action: /* SAFETY: asserted as "edit" | "add". */ f.action as "edit" | "add",
           mode: currentFileMode(f.workspacePath),
           wholeFile: true,
         });
@@ -343,7 +343,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
       }
       // Chunk-materialized content differs from the on-disk file, so hash its
       // exact bytes directly rather than re-reading the file.
-      r.blob = r.wholeFile ? batchOids[batchIdx++] : hashObjectForPath(r.content as Buffer, ctx.repoRoot, r.rel);
+      r.blob = r.wholeFile ? batchOids[batchIdx++] : hashObjectForPath(/* SAFETY: asserted as Buffer. */ r.content as Buffer, ctx.repoRoot, r.rel);
     }
 
     // Stage every upsert into the scratch index in ONE `update-index

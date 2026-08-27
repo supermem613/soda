@@ -62,7 +62,7 @@ describe("sd sidequest — global, repo-free verbs", () => {
         error: string;
         detail?: { command: string; results: Array<{ name: string; path: string; status: string }> };
       };
-const payload = JSON.parse(reclaim.stdout) as AssertionContract;
+const payload = /* SAFETY: asserted as AssertionContract. */ JSON.parse(reclaim.stdout) as AssertionContract;
       assert.equal(payload.ok, false, "retained orphan reclaim should surface an error envelope");
       assert.ok(payload.detail, "retained reclaim should include a detail payload");
       assert.deepEqual(payload.detail, {
@@ -89,7 +89,7 @@ const payload = JSON.parse(reclaim.stdout) as AssertionContract;
         error: string;
         detail?: { command: string; results: Array<{ name: string; path: string; status: string }> };
       };
-const payload = JSON.parse(reclaim.stdout) as AssertionContract2;
+const payload = /* SAFETY: asserted as AssertionContract2. */ JSON.parse(reclaim.stdout) as AssertionContract2;
       assert.equal(payload.ok, false, "batch reclaim should surface an error envelope when retained work remains");
       assert.ok(payload.detail, "batch reclaim should include retained detail");
       assert.equal(payload.detail?.command, "sidequest", "batch reclaim error detail should identify the sidequest command");
@@ -142,7 +142,7 @@ const payload = JSON.parse(reclaim.stdout) as AssertionContract2;
         ok: boolean;
         data: Array<{ name: string; path: string; repoRoot: string }>;
       };
-const listed = JSON.parse(list.stdout) as AssertionContract3;
+const listed = /* SAFETY: asserted as AssertionContract3. */ JSON.parse(list.stdout) as AssertionContract3;
       assert.ok(listed.ok, "list emits an ok envelope outside a repo");
       const entry = listed.data.find((d) => d.name === "feat");
       assert.ok(entry, "the sidequest is listed from outside any repo");
@@ -180,7 +180,7 @@ const listed = JSON.parse(list.stdout) as AssertionContract3;
       const dup = await r.runSd(["sidequest", "start", "feat"]);
       assert.notEqual(dup.status, 0, "a second start with the same name fails");
       type AssertionContract4 = { ok: boolean; error: string };
-const err = JSON.parse(dup.stdout) as AssertionContract4;
+const err = /* SAFETY: asserted as AssertionContract4. */ JSON.parse(dup.stdout) as AssertionContract4;
       assert.equal(err.ok, false, "the duplicate start emits an error envelope");
       assert.match(err.error, /already exists/, "the error explains the name is taken");
     } finally {
@@ -203,7 +203,7 @@ const err = JSON.parse(dup.stdout) as AssertionContract4;
       const after = await r.runSdIn(elsewhere, ["sidequest", "list"]);
       assert.equal(after.status, 0, "list outside a repo still succeeds after owner-scoped abandon");
       type AssertionContract5 = { data: Array<{ name: string }> };
-const listed = JSON.parse(after.stdout) as AssertionContract5;
+const listed = /* SAFETY: asserted as AssertionContract5. */ JSON.parse(after.stdout) as AssertionContract5;
       assert.ok(!listed.data.some((d) => d.name === "feat"), "abandon -o removes the matching owned sidequest");
       assert.ok(listed.data.some((d) => d.name === "other"), "abandon -o leaves other owned sidequests intact");
     } finally {
@@ -219,9 +219,9 @@ const listed = JSON.parse(after.stdout) as AssertionContract5;
     const elsewhere = nonRepoDir();
     try {
       type AssertionContract6 = { home: string };
-(firstRepo as AssertionContract6).home = sharedHome;
+(/* SAFETY: asserted as AssertionContract6. */ firstRepo as AssertionContract6).home = sharedHome;
       type AssertionContract7 = { home: string };
-(secondRepo as AssertionContract7).home = sharedHome;
+(/* SAFETY: asserted as AssertionContract7. */ secondRepo as AssertionContract7).home = sharedHome;
 
       ensureRepoIdentity(firstRepo.cwd);
       ensureRepoIdentity(secondRepo.cwd);

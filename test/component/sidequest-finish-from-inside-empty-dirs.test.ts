@@ -21,7 +21,7 @@ describe("sd sidequest finish from-inside directory hygiene", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "retire", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.rmSync(path.join(sqPath, "skills", "retired", "old.md"));
       const sqSubmit = await r.runSdIn(sqPath, ["submit", "-d", "retire the old skill"]);

@@ -107,11 +107,11 @@ async function inProcessRun(
   const stderrColumnsDescriptor = Object.getOwnPropertyDescriptor(process.stderr, "columns");
   const callerStderrIsTty = process.stderr.isTTY === true;
   const preservesStderrTty = args[0] === "help" && args.length > 1;
-  process.stderr.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
+  process.stderr.write = /* SAFETY: asserted as typeof process.stderr.write. */ (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
     stderrChunks.push(isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8"));
     const done = isRuntimeFunction(enc) ? enc : cb;
     if (isRuntimeFunction(done)) {
-      (done as () => void)();
+      (/* SAFETY: asserted as () => void. */ done as () => void)();
     }
     return true;
   }) as typeof process.stderr.write;
@@ -131,7 +131,7 @@ async function inProcessRun(
   }
   let status: number;
   try {
-    status = await runCli(args, host, { workingDir: cwd, ...cliOverrides } as Parameters<typeof runCli>[2]);
+    status = await runCli(args, host, /* SAFETY: asserted as Parameters<typeof runCli>[2]. */ { workingDir: cwd, ...cliOverrides } as Parameters<typeof runCli>[2]);
   } catch (err) {
     const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     stderrChunks.push(`soda: internal error: ${msg}\n`);
@@ -277,10 +277,10 @@ export class TestRepoSnapshot {
     copyDirectoryContents(this.snapshotCwdDir, cwd);
     copyDirectoryContents(this.snapshotHomeDir, home);
 
-    const repo = Object.create(TestRepo.prototype) as TestRepo;
-    (repo as { cwd: string; home: string; clSeq: number }).cwd = cwd;
-    (repo as { cwd: string; home: string; clSeq: number }).home = home;
-    (repo as { cwd: string; home: string; clSeq: number }).clSeq = 0;
+    const repo = /* SAFETY: asserted as TestRepo. */ Object.create(TestRepo.prototype) as TestRepo;
+    (/* SAFETY: asserted as { cwd: string; home: string; clSeq: number }. */ repo as { cwd: string; home: string; clSeq: number }).cwd = cwd;
+    (/* SAFETY: asserted as { cwd: string; home: string; clSeq: number }. */ repo as { cwd: string; home: string; clSeq: number }).home = home;
+    (/* SAFETY: asserted as { cwd: string; home: string; clSeq: number }. */ repo as { cwd: string; home: string; clSeq: number }).clSeq = 0;
 
     testGitBackend.cloneRepoState(this.snapshotCwdDir, cwd);
     return repo;

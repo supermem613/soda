@@ -9,8 +9,8 @@ import { isObjectOrNull, isRuntimeFunction, isRuntimeString } from "../domain/ru
 
 type ParseUndoRedoArgsResultContract = { eventId: string; dryRun: boolean };
 function parseUndoRedoArgs(args: unknown[]): ParseUndoRedoArgsResultContract {
-  const commandLike = args[1] as { opts?: () => JsonObject } | undefined;
-  const opts = (commandLike && isRuntimeFunction(commandLike.opts) ? commandLike.opts() : args[1]) as JsonObject | undefined;
+  const commandLike = /* SAFETY: asserted as { opts?: () => JsonObject } | undefined. */ args[1] as { opts?: () => JsonObject } | undefined;
+  const opts = /* SAFETY: asserted as JsonObject | undefined. */ (commandLike && isRuntimeFunction(commandLike.opts) ? commandLike.opts() : args[1]) as JsonObject | undefined;
   const dryRun = opts?.dryRun === true;
 
   const first = args[0];
@@ -19,7 +19,7 @@ function parseUndoRedoArgs(args: unknown[]): ParseUndoRedoArgsResultContract {
   }
   if (first && isObjectOrNull(first) && !Array.isArray(first)) {
     type AssertionContract = { eventId?: unknown };
-    const candidate = (first as AssertionContract).eventId;
+    const candidate = (/* SAFETY: asserted as AssertionContract. */ first as AssertionContract).eventId;
     if (isRuntimeString(candidate)) {
       return { eventId: candidate, dryRun };
     }

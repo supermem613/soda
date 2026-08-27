@@ -14,7 +14,7 @@ import {
 import { fs } from "../../src/platform/hostFs.js";
 
 function withCode(message: string, code: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(message), { code }) as NodeJS.ErrnoException;
+  return /* SAFETY: asserted as NodeJS.ErrnoException. */ Object.assign(new Error(message), { code }) as NodeJS.ErrnoException;
 }
 
 test("runGuarded surfaces a lock compromise as a structured ECOMPROMISED error and still releases", async () => {

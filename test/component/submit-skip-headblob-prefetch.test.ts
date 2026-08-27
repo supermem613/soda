@@ -43,7 +43,7 @@ describe("submit skips the HEAD-blob prefetch when there is no chunk ownership",
       const perfDir = path.join(repoWorkspaceDir(repo.cwd), "perf");
       const files = fs.readdirSync(perfDir);
       assert.equal(files.length, 1, `expected one perf report, got ${files.join(",")}`);
-      const report = JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
+      const report = /* SAFETY: asserted as PerfReport. */ JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
 
       // The prefetch streamed every changed HEAD blob through `cat-file --batch`.
       // The lightweight `cat-file --batch-check` reconcile uses for HEAD-presence

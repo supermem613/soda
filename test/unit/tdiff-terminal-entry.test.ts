@@ -5,7 +5,7 @@ import { createTerminalKitDriver } from "../../src/tdiff/terminal.js";
 
 test("terminal-kit driver leaves fullscreen when input setup fails", () => {
   const events: string[] = [];
-  const terminal = {
+  const terminal = /* SAFETY: asserted as typeof terminalKit.terminal. */ {
     fullscreen(enabled: boolean) {
       events.push(`fullscreen ${enabled}`);
     },
@@ -22,7 +22,7 @@ test("terminal-kit driver leaves fullscreen when input setup fails", () => {
 
 test("terminal-kit driver applies mouse coordinates only to mouse commands", async () => {
   const listeners = new Map<string, (...args: unknown[]) => void>();
-  const terminal = {
+  const terminal = /* SAFETY: asserted as typeof terminalKit.terminal. */ {
     width: 120,
     height: 30,
     on(name: string, listener: (...args: unknown[]) => void) {

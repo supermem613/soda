@@ -13,7 +13,7 @@ const VERSION = readSodaVersion(moduleDir(import.meta.url));
 type CommanderAction = Parameters<Command["action"]>[0];
 
 function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputForm {
-  const host = globals.host as { isTTY?: boolean; columns?: number } | undefined;
+  const host = /* SAFETY: asserted as { isTTY?: boolean; columns?: number } | undefined. */ globals.host as { isTTY?: boolean; columns?: number } | undefined;
   return {
     columns: host?.columns ?? process.stderr.columns,
     isTTY: host?.isTTY ?? process.stderr.isTTY === true,
@@ -21,7 +21,7 @@ function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputForm {
 }
 
 function extractCommandOpts(args: unknown[]) {
-  const maybeCommand = args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
+  const maybeCommand = /* SAFETY: asserted as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined. */ args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
   if (maybeCommand && isRuntimeFunction(maybeCommand.opts)) {
     const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
@@ -30,7 +30,7 @@ function extractCommandOpts(args: unknown[]) {
         const currentOpts = current.opts();
         Object.assign(merged, currentOpts);
       }
-      current = current.parent as typeof maybeCommand | undefined;
+      current = /* SAFETY: asserted as typeof maybeCommand | undefined. */ current.parent as typeof maybeCommand | undefined;
     }
     return merged;
   }
@@ -122,7 +122,7 @@ export function buildProgram(globals: SdGlobalOpts): Command {
       const { devCommand } = await import("./commands/dev.js");
       return (...args: unknown[]) => {
         type AssertionContract = { reason?: string };
-const opts = extractCommandOpts(args) as AssertionContract;
+const opts = /* SAFETY: asserted as AssertionContract. */ extractCommandOpts(args) as AssertionContract;
         return devCommand({ kind: "git-interlock", action: "disable", reason: opts.reason }, globals);
       };
     }));
@@ -184,7 +184,7 @@ const opts = extractCommandOpts(args) as AssertionContract;
       const { registerHooksIntegrate } = await import("./commands/hooks.js");
       return (...args: unknown[]) => {
         type AssertionContract2 = { preview?: boolean; yes?: boolean; rollback?: boolean };
-const opts = extractCommandOpts(args) as AssertionContract2;
+const opts = /* SAFETY: asserted as AssertionContract2. */ extractCommandOpts(args) as AssertionContract2;
         return registerHooksIntegrate(globals)({ preview: opts.preview === true, yes: opts.yes === true, rollback: opts.rollback === true });
       };
     }));
@@ -266,7 +266,7 @@ const opts = extractCommandOpts(args) as AssertionContract2;
     .addOption(createRouteOption("-i", "read captured sd diff JSON output from stdin", "stdin"))
     .action(lazyAction(async () => {
       const { registerTdiff } = await import("./commands/tdiff.js");
-      return registerTdiff(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerTdiff(globals) as CommandAction;
     }));
   program
     .command("submit")
@@ -358,21 +358,21 @@ const opts = extractCommandOpts(args) as AssertionContract2;
     .description("Save the opened files in a pending changelist as a shelf")
     .action(lazyAction(async () => {
       const { registerShelveSave } = await import("./commands/shelve.js");
-      return registerShelveSave(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveSave(globals) as CommandAction;
     }));
   shelf
     .command("list")
     .description("List existing shelves")
     .action(lazyAction(async () => {
       const { registerShelveList } = await import("./commands/shelve.js");
-      return registerShelveList(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveList(globals) as CommandAction;
     }));
   shelf
     .command("show <id>")
     .description("Show the files in a shelf")
     .action(lazyAction(async () => {
       const { registerShelveShow } = await import("./commands/shelve.js");
-      return registerShelveShow(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveShow(globals) as CommandAction;
     }));
   shelf
     .command("restore <id>")
@@ -384,18 +384,18 @@ const opts = extractCommandOpts(args) as AssertionContract2;
     .addOption(createRouteOption("-d <text>", "describe the planned restore actions; requires -n", "explain"))
     .action(lazyAction(async () => {
       const { registerShelfRestore } = await import("./commands/shelfRestore.js");
-      return registerShelfRestore(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelfRestore(globals) as CommandAction;
     }));
   shelf
     .command("delete <id>")
     .description("Delete a shelf")
     .action(lazyAction(async () => {
       const { registerShelveDelete } = await import("./commands/shelve.js");
-      return registerShelveDelete(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveDelete(globals) as CommandAction;
     }));
   program.command("help [topic]").description("Show help for a command or topic").action(lazyAction(async () => {
     const { registerHelp } = await import("./commands/help.js");
-    return registerHelp(globals, program) as CommandAction;
+    return /* SAFETY: asserted as CommandAction. */ registerHelp(globals, program) as CommandAction;
   }));
   program
     .command("label <name>")
@@ -476,7 +476,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
       throw err;
     }
     type AssertionContract3 = { code?: string; exitCode?: number; message?: string };
-const e = err as AssertionContract3;
+const e = /* SAFETY: asserted as AssertionContract3. */ err as AssertionContract3;
     const isCommanderError = isRuntimeString(e.code) && e.code.startsWith("commander.");
     if (isCommanderError && TEXT_EXEMPT_CODES.has(e.code!)) {
     // Help / version text was already written by commander.

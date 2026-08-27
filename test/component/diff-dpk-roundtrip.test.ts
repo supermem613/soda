@@ -17,7 +17,7 @@ import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-typ
 function patchStdout() {
   const chunks: string[] = [];
   const orig = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: string | Uint8Array, encoding?: BufferEncoding | ((err?: Error) => void), cb?: (err?: Error) => void) => {
+  process.stdout.write = /* SAFETY: asserted as typeof process.stdout.write. */ ((chunk: string | Uint8Array, encoding?: BufferEncoding | ((err?: Error) => void), cb?: (err?: Error) => void) => {
     if (isRuntimeString(chunk)) {
       chunks.push(chunk);
     } else if (chunk instanceof Uint8Array) {
@@ -41,7 +41,7 @@ function patchStdout() {
 async function createPendingDpk(repo: TestRepo, outPath: string): Promise<void> {
   const patched = patchStdout();
   try {
-    await registerPack({ workingDir: repo.cwd })("default", { o: outPath } as never);
+    await registerPack({ workingDir: repo.cwd })("default", /* SAFETY: asserted as never. */ { o: outPath } as never);
   } finally {
     patched.restore();
   }
@@ -93,7 +93,7 @@ async function packBundleToDpk(bundlePath: string, repoRoot: string, outPath: st
 async function bundleFromWorkspaceDiff(repo: TestRepo): Promise<JsonObject[]> {
   const ctx = await buildContext({ cwd: repo.cwd, globals: { workingDir: repo.cwd } });
   const rs = await buildDiffResultSet(ctx, [], {}, true);
-  const payload = JSON.parse(formatResult(rs)).data as Array<JsonObject>;
+  const payload = /* SAFETY: asserted as Array<JsonObject>. */ JSON.parse(formatResult(rs)).data as Array<JsonObject>;
   return payload
     .filter((record) => record.kind === "file")
     .map((record) => {

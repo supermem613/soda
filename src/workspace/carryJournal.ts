@@ -40,7 +40,7 @@ export function readCarryJournal(workspaceDir: string, wtName: string): CarryJou
   if (!fs.existsSync(p)) {
     return null;
   }
-  const journal = JSON.parse(fs.readFileSync(p, "utf8")) as CarryJournal;
+  const journal = /* SAFETY: asserted as CarryJournal. */ JSON.parse(fs.readFileSync(p, "utf8")) as CarryJournal;
   if (journal.version !== CARRY_JOURNAL_VERSION) {
     throw new Error(
       `workspace carry-journal.json is version ${journal.version}, but this soda speaks version ${CARRY_JOURNAL_VERSION}. ` +

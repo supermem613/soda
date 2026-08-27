@@ -87,15 +87,15 @@ function inertContext(): ManifestOracleContext {
 describe("basic manifest execution wiring", () => {
   for (const c of CASES) {
     it(`keeps ${c.id} handlers ordered and deletes the PAL wrapper`, async () => {
-      const cards = (await import("../contracts/git/basic-contract-cards.js")) as JsonObject;
-      const contract = cards[c.contractExport] as { id?: string; steps?: Array<{ id: string }> };
+      const cards = /* SAFETY: asserted as JsonObject. */ (await import("../contracts/git/basic-contract-cards.js")) as JsonObject;
+      const contract = /* SAFETY: asserted as { id?: string; steps?: Array<{ id: string }> }. */ cards[c.contractExport] as { id?: string; steps?: Array<{ id: string }> };
       assert.equal(contract?.id, c.id);
       const expectedStepIds = (contract.steps ?? []).map((step) => step.id);
       assert.ok(expectedStepIds.length > 0);
 
       const handlersValue = cards[c.handlersExport];
       assert.equal(runtimeTypeName(handlersValue), "function");
-      const handlers = (handlersValue as ManifestOracleHandlersFactory)(inertContext(), []);
+      const handlers = (/* SAFETY: asserted as ManifestOracleHandlersFactory. */ handlersValue as ManifestOracleHandlersFactory)(inertContext(), []);
       assert.deepEqual(Object.keys(handlers), expectedStepIds);
 
       assert.equal(

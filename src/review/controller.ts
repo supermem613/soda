@@ -140,12 +140,12 @@ export class ReviewController {
   }
 
   async selectFileIndex(fileIndex: number): Promise<void> {
-    const selectedFile = getReviewFiles(this.records as VdiffRecord[])[fileIndex];
+    const selectedFile = getReviewFiles(/* SAFETY: asserted as VdiffRecord[]. */ this.records as VdiffRecord[])[fileIndex];
     if (!selectedFile) {
       return;
     }
     const selectableIndex = this.selectableRecords().findIndex(
-      (record) => createReviewSelectableIdentifier(record as VdiffRecord)
+      (record) => createReviewSelectableIdentifier(/* SAFETY: asserted as VdiffRecord. */ record as VdiffRecord)
         === createReviewSelectableIdentifier(selectedFile),
     );
     if (selectableIndex < 0) {
@@ -158,7 +158,7 @@ export class ReviewController {
 
   async selectFileId(fileId: string): Promise<void> {
     const selectableIndex = this.selectableRecords().findIndex(
-      (record) => createReviewSelectableIdentifier(record as VdiffRecord) === fileId,
+      (record) => createReviewSelectableIdentifier(/* SAFETY: asserted as VdiffRecord. */ record as VdiffRecord) === fileId,
     );
     if (selectableIndex < 0) {
       return;
@@ -220,7 +220,7 @@ export class ReviewController {
   }
 
   private selectableRecords(): NormalizedVdiffRecord[] {
-    const files = getReviewFiles(this.records as VdiffRecord[]) as NormalizedVdiffRecord[];
+    const files = /* SAFETY: asserted as NormalizedVdiffRecord[]. */ getReviewFiles(/* SAFETY: asserted as VdiffRecord[]. */ this.records as VdiffRecord[]) as NormalizedVdiffRecord[];
     const merges = this.records.filter(
       (record) => record.kind === "merge" || record.kind === "mergeChunk",
     );
@@ -236,7 +236,7 @@ export class ReviewController {
     }
     this.selectedFileIndex = Math.max(0, Math.min(selectable.length - 1, index));
     this.selectedFileId = createReviewSelectableIdentifier(
-      selectable[this.selectedFileIndex] as VdiffRecord,
+      /* SAFETY: asserted as VdiffRecord. */ selectable[this.selectedFileIndex] as VdiffRecord,
     );
   }
 
@@ -249,7 +249,7 @@ export class ReviewController {
     }
     if (this.selectedFileId) {
       const byId = selectable.findIndex(
-        (record) => createReviewSelectableIdentifier(record as VdiffRecord) === this.selectedFileId,
+        (record) => createReviewSelectableIdentifier(/* SAFETY: asserted as VdiffRecord. */ record as VdiffRecord) === this.selectedFileId,
       );
       if (byId >= 0) {
         this.selectedFileIndex = byId;

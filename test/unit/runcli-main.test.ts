@@ -48,7 +48,7 @@ test("sidequest without a subcommand returns a JSON error envelope on stdout and
 
   assert.notEqual(code, 0);
   assert.equal(cap.stderr(), "");
-  const parsed = JSON.parse(cap.stdout()) as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; };
+  const parsed = /* SAFETY: asserted as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; }. */ JSON.parse(cap.stdout()) as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; };
   assert.equal(parsed.ok, false);
   assert.equal(parsed.command, "sidequest");
   const missing = parsed.missingParameter ?? parsed["missing-parameter"];

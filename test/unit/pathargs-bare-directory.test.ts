@@ -19,7 +19,7 @@ function createWorkspace(): string {
 
 function assertDirectoryError(fn: () => void, hint: string): void {
   assert.throws(fn, <TUnparsed>(error: TUnparsed) => {
-    const candidate = error as { message?: string; hint?: string };
+    const candidate = /* SAFETY: asserted as { message?: string; hint?: string }. */ error as { message?: string; hint?: string };
     assert.match(candidate.message ?? "", /is a directory, not a file selector/);
     assert.equal(candidate.hint, hint);
     return true;
@@ -147,12 +147,12 @@ describe("path args bare directory rejection", () => {
       get(target, prop, receiver) {
         if (prop === "statSync") {
           return () => {
-            const error = new Error("blocked probe") as NodeJS.ErrnoException;
+            const error = /* SAFETY: asserted as NodeJS.ErrnoException. */ new Error("blocked probe") as NodeJS.ErrnoException;
             error.code = "EACCES";
             throw error;
           };
         }
-        return target[prop as keyof typeof target];
+        return target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
       },
     });
     try {

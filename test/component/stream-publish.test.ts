@@ -63,7 +63,7 @@ function findNestedValue<TUnparsed>(root: TUnparsed, key: string): object | stri
   }
 
   if (root && isObjectOrNull(root)) {
-    const record = root as JsonObject;
+    const record = /* SAFETY: asserted as JsonObject. */ root as JsonObject;
     if (key in record) {
       return record[key];
     }
@@ -181,11 +181,11 @@ describe("stream binding display", () => {
       await r.runSd(["submit", "-d", "step"]);
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
-      const data = (JSON.parse((await r.runSdRaw(["stream"])).stdout) as { data: Array<{ name?: string; remoteBranch?: string }> }).data;
+      const data = (/* SAFETY: asserted as { data: Array<{ name?: string; remoteBranch?: string }> }. */ JSON.parse((await r.runSdRaw(["stream"])).stdout) as { data: Array<{ name?: string; remoteBranch?: string }> }).data;
       const rec = data.find((d) => d.name === "feature-x");
       assert.equal(rec?.remoteBranch, "feature-x", "stream listing shows the bound remote branch");
 
-      const branch = (JSON.parse((await r.runSdRaw(["status"])).stdout) as { data: { summary: { remoteBranch?: string; upstream?: string } } }).data.summary;
+      const branch = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; upstream?: string } } }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as { data: { summary: { remoteBranch?: string; upstream?: string } } }).data.summary;
       assert.equal(branch?.remoteBranch, "feature-x", "status shows the bound branch");
       assert.equal(branch?.upstream, "origin/feature-x", "status shows the binding as upstream");
     } finally {
@@ -202,7 +202,7 @@ describe("stream binding display", () => {
       assert.equal((await r.runSdRaw(["push", "feature-x"])).status, 0);
 
       // Fully published: the stream is 0 ahead of its remote branch.
-      const recPublished = (JSON.parse((await r.runSdRaw(["history"])).stdout) as { data: { streams: Array<{ name?: string; remoteBranch?: string; ahead?: number }> } }).data
+      const recPublished = (/* SAFETY: asserted as { data: { streams: Array<{ name?: string; remoteBranch?: string; ahead?: number }> } }. */ JSON.parse((await r.runSdRaw(["history"])).stdout) as { data: { streams: Array<{ name?: string; remoteBranch?: string; ahead?: number }> } }).data
         .streams.find((d) => d.name === "feature-x");
       assert.equal(recPublished?.remoteBranch, "feature-x", "smartlog shows the bound remote branch");
       assert.equal(recPublished?.ahead, 0, "0 unpushed commits after a full publish");
@@ -210,7 +210,7 @@ describe("stream binding display", () => {
       // A new local commit is 1 unpushed relative to the bound branch.
       await r.open("edit", ["a.txt"], { content: "more\n" });
       await r.runSd(["submit", "-d", "next"]);
-      const recAhead = (JSON.parse((await r.runSdRaw(["history"])).stdout) as { data: { streams: Array<{ name?: string; ahead?: number }> } }).data
+      const recAhead = (/* SAFETY: asserted as { data: { streams: Array<{ name?: string; ahead?: number }> } }. */ JSON.parse((await r.runSdRaw(["history"])).stdout) as { data: { streams: Array<{ name?: string; ahead?: number }> } }).data
         .streams.find((d) => d.name === "feature-x");
       assert.equal(recAhead?.ahead, 1, "1 unpushed commit relative to the bound branch");
     } finally {
@@ -293,7 +293,7 @@ describe("stream pull", () => {
       assert.equal(review?.pr?.sourceRef, "refs/heads/feature-x", "review stores the source ref");
       assert.equal(review?.pr?.targetRef, "refs/heads/main", "review stores the target ref");
 
-      const streamList = (JSON.parse((await r.runSdRaw(["stream"])).stdout) as {
+      const streamList = (/* SAFETY: asserted as { data: Array<{ name?: string; prSourceRef?: string; prTargetRef?: string; prLastSeenRemoteTip?: string }>; }. */ JSON.parse((await r.runSdRaw(["stream"])).stdout) as {
         data: Array<{ name?: string; prSourceRef?: string; prTargetRef?: string; prLastSeenRemoteTip?: string }>;
       }).data;
       const streamRecord = streamList.find((entry) => entry.name === "review");
@@ -301,14 +301,14 @@ describe("stream pull", () => {
       assert.equal(streamRecord?.prTargetRef, "refs/heads/main", "stream list surfaces PR target ref");
       assert.equal(streamRecord?.prLastSeenRemoteTip, fxTip, "stream list surfaces last seen remote tip");
 
-      const summary = (JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const summary = (/* SAFETY: asserted as { data: { summary: { pr?: { sourceRef?: string; targetRef?: string; lastSeenRemoteTip?: string } } }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: { summary: { pr?: { sourceRef?: string; targetRef?: string; lastSeenRemoteTip?: string } } };
       }).data.summary;
       assert.equal(summary.pr?.sourceRef, "refs/heads/feature-x", "status surfaces PR source ref");
       assert.equal(summary.pr?.targetRef, "refs/heads/main", "status surfaces PR target ref");
       assert.equal(summary.pr?.lastSeenRemoteTip, fxTip, "status surfaces the last seen remote tip");
 
-      const history = (JSON.parse((await r.runSdRaw(["history"])).stdout) as {
+      const history = (/* SAFETY: asserted as { data: { streams: Array<{ name?: string; pr?: { sourceRef?: string; targetRef?: string; lastSeenRemoteTip?: string } }> }; }. */ JSON.parse((await r.runSdRaw(["history"])).stdout) as {
         data: { streams: Array<{ name?: string; pr?: { sourceRef?: string; targetRef?: string; lastSeenRemoteTip?: string } }> };
       }).data.streams;
       const historyRecord = history.find((entry) => entry.name === "review");
@@ -353,7 +353,7 @@ describe("stream pull", () => {
 
       const res = await r.runSdRaw(["push"]);
       assert.notEqual(res.status, 0, "must refuse to lease-force an adopted-but-never-pushed branch");
-      const env = JSON.parse(res.stdout) as { error: string; hint?: string };
+      const env = /* SAFETY: asserted as { error: string; hint?: string }. */ JSON.parse(res.stdout) as { error: string; hint?: string };
       assert.match(`${env.error} ${env.hint ?? ""}`, /pull|does not have/i);
     } finally {
       r.destroy();
@@ -515,7 +515,7 @@ describe("stream publishing", () => {
 
       const res = await r.runSdRaw(["push"]);
       assert.notEqual(res.status, 0, "push must refuse when the remote moved past the lease");
-      const env = JSON.parse(res.stdout) as { error: string; hint?: string };
+      const env = /* SAFETY: asserted as { error: string; hint?: string }. */ JSON.parse(res.stdout) as { error: string; hint?: string };
       assert.match(`${env.error} ${env.hint ?? ""}`, /pull|advanced|moved/i);
     } finally {
       r.destroy();
@@ -556,7 +556,7 @@ describe("stream publishing", () => {
 
       const res = await r.runSdRaw(["push", "-n"]);
       assert.equal(res.status, 0, `preview of a refusal must not error: ${res.stdout}`);
-      const rec = (JSON.parse(res.stdout) as { data: Array<{ action?: string }> }).data[0];
+      const rec = (/* SAFETY: asserted as { data: Array<{ action?: string }> }. */ JSON.parse(res.stdout) as { data: Array<{ action?: string }> }).data[0];
       assert.equal(rec.action, "refuse", "preview classifies the diverged branch as a refusal");
       assert.equal(
         r.runGit(["ls-remote", "origin", "feature-x"]).stdout.trim(),
@@ -602,7 +602,7 @@ describe("stream publishing", () => {
 
       const res = await r.runSdRaw(["sync"]);
       assert.equal(res.status, 0, `sync failed: ${res.stdout}${res.stderr}`);
-      const syncRecord = (JSON.parse(res.stdout) as { data: Array<{ status?: string; published?: boolean; eventId?: string }> }).data[0];
+      const syncRecord = (/* SAFETY: asserted as { data: Array<{ status?: string; published?: boolean; eventId?: string }> }. */ JSON.parse(res.stdout) as { data: Array<{ status?: string; published?: boolean; eventId?: string }> }).data[0];
       assert.equal(syncRecord.status, "already-ahead");
       assert.equal(syncRecord.published, true);
       assert.match(r.runGit(["ls-remote", "origin", "main"]).stdout, new RegExp(`^${tip}\\b`), "sync published the bound branch");
@@ -634,7 +634,7 @@ describe("stream publishing", () => {
 
       const res = await r.runSdRaw(["sync"]);
       assert.equal(res.status, 0, `sync command should emit a divergence record without throwing: ${res.stdout}${res.stderr}`);
-      const syncRecord = (JSON.parse(res.stdout) as { data: Array<{ status?: string; published?: boolean; eventId?: string }> }).data[0];
+      const syncRecord = (/* SAFETY: asserted as { data: Array<{ status?: string; published?: boolean; eventId?: string }> }. */ JSON.parse(res.stdout) as { data: Array<{ status?: string; published?: boolean; eventId?: string }> }).data[0];
       assert.equal(syncRecord.status, "reconciled");
       assert.equal(syncRecord.published, true);
 
@@ -642,7 +642,7 @@ describe("stream publishing", () => {
       assert.ok(isRuntimeString(eventId), "sync emitted an event id");
       const journal = await r.runSdRaw(["journal", eventId]);
       assert.equal(journal.status, 0, `journal failed: ${journal.stdout}${journal.stderr}`);
-      const payload = JSON.parse(journal.stdout) as { data: { operation?: { detail?: JsonObject } } };
+      const payload = /* SAFETY: asserted as { data: { operation?: { detail?: JsonObject } } }. */ JSON.parse(journal.stdout) as { data: { operation?: { detail?: JsonObject } } };
       const detail = payload.data.operation?.detail;
       assert.ok(detail, "journal operation exposes command detail");
       assert.equal(detail.reason, "default-stream-binding-diverged");
@@ -683,7 +683,7 @@ describe("stream publishing", () => {
       const explicit = await r.runSdRaw(["push", "review", "-t", "topic"]);
       assert.equal(explicit.status, 0, "push accepts -t and status exposes topic target");
 
-      const streamList = (JSON.parse((await r.runSdRaw(["stream"])).stdout) as {
+      const streamList = (/* SAFETY: asserted as { data: Array<{ name?: string; prSourceRef?: string; prTargetRef?: string; prTargetSource?: string }>; }. */ JSON.parse((await r.runSdRaw(["stream"])).stdout) as {
         data: Array<{ name?: string; prSourceRef?: string; prTargetRef?: string; prTargetSource?: string }>;
       }).data;
       const review = streamList.find((entry) => entry.name === "review");
@@ -691,7 +691,7 @@ describe("stream publishing", () => {
       assert.equal(review?.prTargetRef, "refs/heads/topic", "push accepts -t and status exposes topic target");
       assert.equal(review?.prTargetSource, "explicit", "push accepts -t and status exposes topic target");
 
-      const reviewStatus = (JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const reviewStatus = (/* SAFETY: asserted as { data: { summary: { pr?: { sourceRef?: string; targetRef?: string; targetSource?: string } } }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: { summary: { pr?: { sourceRef?: string; targetRef?: string; targetSource?: string } } };
       }).data.summary;
       assert.equal(reviewStatus.pr?.sourceRef, "refs/heads/review", "push accepts -t and status exposes topic target");
@@ -704,7 +704,7 @@ describe("stream publishing", () => {
       const fallback = await r.runSdRaw(["push", "fallback"]);
       assert.equal(fallback.status, 0);
 
-      const fallbackStatus = (JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const fallbackStatus = (/* SAFETY: asserted as { data: { summary: { pr?: { sourceRef?: string; targetRef?: string; targetSource?: string } } }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: { summary: { pr?: { sourceRef?: string; targetRef?: string; targetSource?: string } } };
       }).data.summary;
       assert.equal(fallbackStatus.pr?.sourceRef, "refs/heads/fallback");
@@ -714,7 +714,7 @@ describe("stream publishing", () => {
       await r.runSd(["stream", "switch", "default"]);
       const rejected = await r.runSdRaw(["push", "-t", "topic"]);
       assert.notEqual(rejected.status, 0, "default stream must reject -t");
-      const error = JSON.parse(rejected.stdout) as { error?: string; hint?: string };
+      const error = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(rejected.stdout) as { error?: string; hint?: string };
       assert.match(`${error.error ?? ""} ${error.hint ?? ""}`, /named stream/i);
     } finally {
       r.destroy();

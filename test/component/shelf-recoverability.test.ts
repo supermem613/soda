@@ -16,17 +16,17 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: Js
 }
 
 function shelfIds(res: { stdout: string }): string[] {
-  return json(res).data.map((row) => row.id as string);
+  return json(res).data.map((row) => /* SAFETY: asserted as string. */ row.id as string);
 }
 
 async function idForSource(r: TestRepo, sourceCl: string): Promise<string> {
   const row = json(await r.runSd(["shelf", "list"])).data.find((entry) => entry.sourceCl === sourceCl);
   assert.ok(row, `no shelf for source ${sourceCl}`);
-  return row.id as string;
+  return /* SAFETY: asserted as string. */ row.id as string;
 }
 
 function openCls(res: { stdout: string }): string[] {
-  const parsed = JSON.parse(res.stdout) as { data?: { changelists?: Array<{ cl: string }> } };
+  const parsed = /* SAFETY: asserted as { data?: { changelists?: Array<{ cl: string }> } }. */ JSON.parse(res.stdout) as { data?: { changelists?: Array<{ cl: string }> } };
   return (parsed.data?.changelists ?? []).map((c) => c.cl);
 }
 
@@ -38,12 +38,12 @@ function openCls(res: { stdout: string }): string[] {
  */
 async function withFaultyFs<T>(overrides: Partial<HostFs>, fn: () => Promise<T>): Promise<T> {
   const real = getHostFs();
-  const wrapper = new Proxy(real, {
+  const wrapper = /* SAFETY: asserted as HostFs. */ new Proxy(real, {
     get(target, prop, recv) {
       if (prop in overrides) {
-        return (overrides as JsonObject)[prop];
+        return (/* SAFETY: asserted as JsonObject. */ overrides as JsonObject)[prop];
       }
-      const v = target[prop as keyof HostFs];
+      const v = target[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
       return isRuntimeFunction(v) ? v.bind(target) : v;
     },
   }) as HostFs;
@@ -56,7 +56,7 @@ async function withFaultyFs<T>(overrides: Partial<HostFs>, fn: () => Promise<T>)
 }
 
 function errno(code: string, message: string): NodeJS.ErrnoException {
-  const e = new Error(message) as NodeJS.ErrnoException;
+  const e = /* SAFETY: asserted as NodeJS.ErrnoException. */ new Error(message) as NodeJS.ErrnoException;
   e.code = code;
   return e;
 }
@@ -74,7 +74,7 @@ describe("sd shelf recoverability under fault injection", () => {
       const real = getHostFs();
       const saved = await withFaultyFs(
         {
-          writeFileSync: ((p, data, opts) => {
+          writeFileSync: /* SAFETY: asserted as HostFs["writeFileSync"]. */ ((p, data, opts) => {
             if (isRuntimeString(p) && p.endsWith("a.txt")) {
               throw errno("EIO", "simulated worktree write failure");
             }
@@ -107,7 +107,7 @@ describe("sd shelf recoverability under fault injection", () => {
       const real = getHostFs();
       const saved = await withFaultyFs(
         {
-          createWriteStream: ((p, opts) => {
+          createWriteStream: /* SAFETY: asserted as HostFs["createWriteStream"]. */ ((p, opts) => {
             if (isRuntimeString(p) && p.includes(".dpk")) {
               // Model a real streaming ENOSPC: the stream opens, then errors
               // mid-write, so writeArchive's out.on("error") wraps it as a

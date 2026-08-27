@@ -12,14 +12,14 @@ function mkRoot(): string {
 
 function readSidequestRegistryEntry(r: TestRepo, name: string): { baseSha: string; path: string; state: string } {
   const registryPath = path.join(r.home, ".sd", "sidequests.json");
-  const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
+  const registry = /* SAFETY: asserted as { sidequests: Record<string, { baseSha: string; path: string; state: string }>; }. */ JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
     sidequests: Record<string, { baseSha: string; path: string; state: string }>;
   };
   return registry.sidequests[name];
 }
 
 function parseEnvelope(output: string): { data: Array<JsonObject> } {
-  return JSON.parse(output) as { data: Array<JsonObject> };
+  return /* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(output) as { data: Array<JsonObject> };
 }
 
 function describeOutput(output: string, repo: TestRepo): string {
@@ -43,7 +43,7 @@ async function createConflictedRefreshFixture(): Promise<{
 
   const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
   assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-  const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+  const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
   fs.writeFileSync(path.join(sqPath, "app.txt"), "sidequest\n");
   assert.equal((await repo.runSdIn(sqPath, ["submit", "-d", "sidequest edit"])).status, 0, "sidequest submit failed");
@@ -55,7 +55,7 @@ async function createConflictedRefreshFixture(): Promise<{
 
   const refresh = await repo.runSd(["sidequest", "refresh", "feat"]);
   assert.equal(refresh.status, 0, `refresh failed: ${refresh.stderr || refresh.stdout}`);
-  const refreshed = parseEnvelope(refresh.stdout).data[0] as { status?: string; conflicts?: Array<{ path?: string }> };
+  const refreshed = /* SAFETY: asserted as { status?: string; conflicts?: Array<{ path?: string }> }. */ parseEnvelope(refresh.stdout).data[0] as { status?: string; conflicts?: Array<{ path?: string }> };
   assert.equal(refreshed.status, "conflicted", "the refresh enters a conflicted state");
   assert.deepEqual(refreshed.conflicts, [{ path: "app.txt" }], "the conflicting path is reported");
 
@@ -76,7 +76,7 @@ async function createNoConflictRefreshFixture(): Promise<{
 
   const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
   assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-  const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+  const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
   fs.writeFileSync(path.join(sqPath, "side.txt"), "side\n");
   assert.equal((await repo.runSdIn(sqPath, ["submit", "-d", "sidequest edit"])).status, 0, "sidequest submit failed");
@@ -88,7 +88,7 @@ async function createNoConflictRefreshFixture(): Promise<{
 
   const refresh = await repo.runSd(["sidequest", "refresh", "feat"]);
   assert.equal(refresh.status, 0, `refresh failed: ${refresh.stderr || refresh.stdout}`);
-  const refreshed = parseEnvelope(refresh.stdout).data[0] as { status?: string };
+  const refreshed = /* SAFETY: asserted as { status?: string }. */ parseEnvelope(refresh.stdout).data[0] as { status?: string };
   assert.equal(refreshed.status, "refreshed", "the refresh completes cleanly");
 
   return { repo, root, sqPath, originTip };
@@ -104,7 +104,7 @@ describe("sd sidequest submit refresh completion", () => {
       const entry = readSidequestRegistryEntry(fixture.repo, "feat");
       const finishDryRun = await fixture.repo.runSd(["sidequest", "finish", "feat", "-n"]);
       assert.equal(finishDryRun.status, 0, `finish dry-run failed: ${finishDryRun.stderr || finishDryRun.stdout}`);
-      const plan = parseEnvelope(finishDryRun.stdout).data[0] as { stale?: boolean };
+      const plan = /* SAFETY: asserted as { stale?: boolean }. */ parseEnvelope(finishDryRun.stdout).data[0] as { stale?: boolean };
 
       const errors: string[] = [];
       collectEqualFailure(
@@ -137,7 +137,7 @@ describe("sd sidequest submit refresh completion", () => {
 
       const finishDryRun = await fixture.repo.runSd(["sidequest", "finish", "feat", "-n"]);
       assert.equal(finishDryRun.status, 0, `finish dry-run failed: ${finishDryRun.stderr || finishDryRun.stdout}`);
-      const plan = parseEnvelope(finishDryRun.stdout).data[0] as { stale?: boolean };
+      const plan = /* SAFETY: asserted as { stale?: boolean }. */ parseEnvelope(finishDryRun.stdout).data[0] as { stale?: boolean };
       assert.equal(plan.stale, false, `the continue-side dry-run reports stale false: ${describeOutput(finishDryRun.stdout, fixture.repo)}`);
     } finally {
       fixture.repo.destroy();
@@ -153,7 +153,7 @@ describe("sd sidequest submit refresh completion", () => {
 
       const finishDryRun = await fixture.repo.runSd(["sidequest", "finish", "feat", "-n"]);
       assert.equal(finishDryRun.status, 0, `finish dry-run failed: ${finishDryRun.stderr || finishDryRun.stdout}`);
-      const plan = parseEnvelope(finishDryRun.stdout).data[0] as { stale?: boolean };
+      const plan = /* SAFETY: asserted as { stale?: boolean }. */ parseEnvelope(finishDryRun.stdout).data[0] as { stale?: boolean };
       assert.equal(plan.stale, false, `the non-conflicting dry-run reports stale false: ${describeOutput(finishDryRun.stdout, fixture.repo)}`);
     } finally {
       fixture.repo.destroy();

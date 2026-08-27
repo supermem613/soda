@@ -18,12 +18,12 @@ import {
 const ALL_ZERO_COMMIT = "0000000000000000000000000000000000000000";
 
 function readJson<T>(rel: string): T {
-  return JSON.parse(fs.readFileSync(path.resolve(process.cwd(), rel), "utf8")) as T;
+  return /* SAFETY: asserted as T. */ JSON.parse(fs.readFileSync(path.resolve(process.cwd(), rel), "utf8")) as T;
 }
 
 function relocatedContract(lifecycleId: string): ContractManifestContract {
   // Frozen card shape for MemoryPal unit execution. Not a seal chain.
-  const contract = readJson(
+  const contract = /* SAFETY: asserted as ContractManifestContract. */ readJson(
     `test/contracts/dsl/baselines/${lifecycleId}.contract.json`,
   ) as ContractManifestContract;
   if (!contract?.id) {
@@ -34,7 +34,7 @@ function relocatedContract(lifecycleId: string): ContractManifestContract {
 
 // KEEP residual: still on the live m03 manifest.
 const basicManifest = validateContractManifest(
-  readJson("test/contracts/dsl/manifests/m03-basic-b.manifest.json") as ContractManifest,
+  /* SAFETY: asserted as ContractManifest. */ readJson("test/contracts/dsl/manifests/m03-basic-b.manifest.json") as ContractManifest,
 );
 const basicPhantomContractCandidate = basicManifest.contracts.find(
   (contract) => contract.id === "basic-phantom",

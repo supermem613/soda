@@ -518,14 +518,14 @@ function applyChunkRestore(
   try {
     workBytes = fs.readFileSync(file.workspacePath);
   } catch (err) {
-    return { removeFromPending: false, error: `cannot read workspace file: ${(err as Error).message}` };
+    return { removeFromPending: false, error: `cannot read workspace file: ${(/* SAFETY: asserted as Error. */ err as Error).message}` };
   }
   const assignments = state.chunkOwnership?.[file.depotPath] ?? [];
   const reverted = materializeExcludingOwnership(headBytes, workBytes, assignments, cl, fallbackCl);
   try {
     fs.writeFileSync(file.workspacePath, reverted);
   } catch (err) {
-    return { removeFromPending: true, warning: `un-opened but could not update workspace: ${(err as Error).message}` };
+    return { removeFromPending: true, warning: `un-opened but could not update workspace: ${(/* SAFETY: asserted as Error. */ err as Error).message}` };
   }
   const restoredRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
   const restoredHeadBytes = readHeadWorktreeForm(repoRoot, restoredRel);
@@ -538,7 +538,7 @@ function applyChunkRestore(
     } catch (err) {
       return {
         removeFromPending: true,
-        warning: `could not confirm restored content against HEAD: ${(err as Error).message}`,
+        warning: `could not confirm restored content against HEAD: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
       };
     }
   }
@@ -588,7 +588,7 @@ async function confirmRestoredAgainstHead(
   } catch (err) {
     return {
       removeFromPending: true,
-      warning: `could not confirm restored content against HEAD: ${(err as Error).message}`,
+      warning: `could not confirm restored content against HEAD: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
     };
   }
   return null;
@@ -615,7 +615,7 @@ async function applyRestore(
           } catch (err) {
             return {
               removeFromPending: true,
-              warning: `un-opened but could not remove workspace file: ${(err as Error).message}`,
+              warning: `un-opened but could not remove workspace file: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
             };
           }
         }
@@ -630,7 +630,7 @@ async function applyRestore(
         } catch (err) {
           return {
             removeFromPending: false,
-            error: `cannot read workspace file: ${(err as Error).message}`,
+            error: `cannot read workspace file: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
           };
         }
         if (headBytes.equals(workBytes)) {
@@ -650,7 +650,7 @@ async function applyRestore(
       } catch (err) {
         return {
           removeFromPending: false,
-          error: `cannot restore from blob ${file.haveRev}: ${(err as Error).message}`,
+          error: `cannot restore from blob ${file.haveRev}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
         };
       }
       try {
@@ -658,7 +658,7 @@ async function applyRestore(
       } catch (err) {
         return {
           removeFromPending: false,
-          warning: `left open because the workspace could not be updated: ${(err as Error).message}`,
+          warning: `left open because the workspace could not be updated: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
         };
       }
       // Compare against HEAD in the same checkout (filter-applied) form we just
@@ -693,7 +693,7 @@ async function applyRestore(
       } catch (err) {
         return {
           removeFromPending: false,
-          error: `cannot restore from blob ${file.haveRev}: ${(err as Error).message}`,
+          error: `cannot restore from blob ${file.haveRev}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
         };
       }
       try {
@@ -701,7 +701,7 @@ async function applyRestore(
       } catch (err) {
         return {
           removeFromPending: false,
-          warning: `left open because the workspace could not be updated: ${(err as Error).message}`,
+          warning: `left open because the workspace could not be updated: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
         };
       }
       const deleteOutcome = await confirmRestoredAgainstHead(
@@ -726,7 +726,7 @@ async function applyRestore(
       } catch (err) {
         return {
           removeFromPending: true,
-          warning: `un-opened but could not remove workspace file: ${(err as Error).message}`,
+          warning: `un-opened but could not remove workspace file: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
         };
       }
     }

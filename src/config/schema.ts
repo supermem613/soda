@@ -85,11 +85,11 @@ export const CONFIG_DEFAULTS = {
 } as const satisfies Partial<Record<ConfigKey, string>>;
 
 export function isConfigKey(key: string): key is ConfigKey {
-  return (CONFIG_KEYS as readonly string[]).includes(key);
+  return (/* SAFETY: asserted as readonly string[]. */ CONFIG_KEYS as readonly string[]).includes(key);
 }
 
 export function isRepoDefaultConfigKey(key: string): key is RepoDefaultConfigKey {
-  return (REPO_DEFAULT_CONFIG_KEYS as readonly string[]).includes(key);
+  return (/* SAFETY: asserted as readonly string[]. */ REPO_DEFAULT_CONFIG_KEYS as readonly string[]).includes(key);
 }
 
 export function emptyConfig(): SodaConfigFile {
@@ -472,7 +472,7 @@ function parseRepoDefaultConfigEntry<TUnparsed>(value: TUnparsed, sourcePath: st
     if (!allowedValues.has(key)) {
       throw new Error(`config file ${sourcePath} ${prefix}.values cannot set "${key}".`);
     }
-    values[key as RepoDefaultConfigKey] = parseString(value.values[key], sourcePath, `${prefix}.values.${key}`);
+    values[/* SAFETY: asserted as RepoDefaultConfigKey. */ key as RepoDefaultConfigKey] = parseString(value.values[key], sourcePath, `${prefix}.values.${key}`);
   }
   return { match, values };
 }

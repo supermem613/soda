@@ -22,7 +22,7 @@ interface DoctorRecord {
 }
 
 function doctorData(stdout: string): DoctorRecord[] {
-  return (JSON.parse(stdout) as { data: DoctorRecord[] }).data;
+  return (/* SAFETY: asserted as { data: DoctorRecord[] }. */ JSON.parse(stdout) as { data: DoctorRecord[] }).data;
 }
 
 function mkRoot(): string {
@@ -42,7 +42,7 @@ function journalCommands(repo: TestRepo): string[] {
     .filter(Boolean)
     .flatMap((line) => {
       try {
-        const rec = JSON.parse(line) as { type?: string; command?: string };
+        const rec = /* SAFETY: asserted as { type?: string; command?: string }. */ JSON.parse(line) as { type?: string; command?: string };
         return rec.type === "begin" && rec.command ? [rec.command] : [];
       } catch {
         return [];
@@ -112,7 +112,7 @@ describe("sd doctor health checks", () => {
       assert.equal(start.status, 0, "sidequest start");
 
       const registryPath = path.join(r.home, ".sd", "sidequests.json");
-      const beforeRegistry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, { path: string; state: string }> };
+      const beforeRegistry = /* SAFETY: asserted as { sidequests: Record<string, { path: string; state: string }> }. */ JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, { path: string; state: string }> };
       const entry = beforeRegistry.sidequests["broken-worktree"];
       assert.ok(entry, "sidequest start wrote a registry entry");
 
@@ -128,7 +128,7 @@ describe("sd doctor health checks", () => {
       assert.ok(record, "doctor includes a broken active-sidequest worktree check");
       assert.equal(record!.ok, false, "the broken worktree is reported as unhealthy");
 
-      const afterRegistry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, { path: string; state: string }> };
+      const afterRegistry = /* SAFETY: asserted as { sidequests: Record<string, { path: string; state: string }> }. */ JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, { path: string; state: string }> };
       assert.deepEqual(afterRegistry, beforeRegistry, "plain doctor does not mutate the global sidequest registry");
       assert.ok(fs.existsSync(worktreePath), "plain doctor does not remove the sidequest worktree directory");
     } finally {
@@ -182,7 +182,7 @@ describe("sd doctor health checks", () => {
 
       const fix = await r.runSd(["doctor", "fix"]);
       assert.equal(fix.status, 0, fix.stdout);
-      const afterRegistry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: JsonObject };
+      const afterRegistry = /* SAFETY: asserted as { sidequests: JsonObject }. */ JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: JsonObject };
       assert.ok(afterRegistry.sidequests["other-broken"], "doctor fix leaves unrelated repo sidequest bookkeeping untouched");
       assert.ok(fs.existsSync(unrelatedWorktree), "doctor fix leaves unrelated repo sidequest files untouched");
     } finally {
@@ -214,7 +214,7 @@ describe("sd doctor health checks", () => {
 
       const fix = await r.runSd(["doctor", "fix"]);
       assert.equal(fix.status, 0, fix.stdout);
-      const persisted = JSON.parse(fs.readFileSync(path.join(r.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
+      const persisted = /* SAFETY: asserted as { schemaVersion?: number; version?: number }. */ JSON.parse(fs.readFileSync(path.join(r.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
       assert.equal(persisted.schemaVersion, 4);
       assert.equal("version" in persisted, false);
     } finally {
@@ -300,7 +300,7 @@ describe("sd doctor health checks", () => {
       assert.ok(!fs.existsSync(repoSafeIssueDir), "doctor fix removes the safe repo structural issue");
       assert.ok(!fs.existsSync(path.join(r.home, ".sd", "sidequests", "empty-bookkeeping")), "doctor fix removes empty sidequest bookkeeping");
 
-      const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: JsonObject };
+      const registry = /* SAFETY: asserted as { sidequests: JsonObject }. */ JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: JsonObject };
       assert.equal(registry.sidequests["empty-bookkeeping"], undefined, "doctor fix removes broken empty sidequest bookkeeping");
 
       assert.ok(!fs.existsSync(profileUnsafeIssueDir), "doctor fix removes the profile structural issue with content");
@@ -352,9 +352,9 @@ it("treats a concurrent unlink race as convergence under doctor fix", async () =
     fs.utimesSync(residuePath, stale, stale);
 
     let raced = false;
-    const racingFs = new Proxy(memFs, {
+    const racingFs = /* SAFETY: asserted as HostFs. */ new Proxy(memFs, {
       get(target, prop, receiver) {
-        const value = target[prop as keyof typeof target];
+        const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
         if (!isRuntimeFunction(value)) {
           return value;
         }
@@ -364,7 +364,7 @@ it("treats a concurrent unlink race as convergence under doctor fix", async () =
             // A concurrent doctor wins the race and removes the file first, so
             // this process observes ENOENT on its own unlink of the same temp.
             target.unlinkSync.apply(target, args);
-            const err = new Error("ENOENT: no such file or directory, unlink") as NodeJS.ErrnoException;
+            const err = /* SAFETY: asserted as NodeJS.ErrnoException. */ new Error("ENOENT: no such file or directory, unlink") as NodeJS.ErrnoException;
             err.code = "ENOENT";
             throw err;
           }
@@ -534,7 +534,7 @@ describe("sd doctor stale opened repair", () => {
       const fixedRecord = findDoctorCheck(doctorData(fix.stdout), (check) => check.name === "stale-opened");
       assert.ok(fixedRecord, "doctor fix includes a stale-opened check");
       assert.equal(fixedRecord!.ok, true, "after fix the stale-opened check is resolved");
-      const after = JSON.parse(fs.readFileSync(pendingFile, "utf8")) as typeof staleState;
+      const after = /* SAFETY: asserted as typeof staleState. */ JSON.parse(fs.readFileSync(pendingFile, "utf8")) as typeof staleState;
       assert.equal(after.changelists.default.files.length, 1, "doctor fix removes the safe stale opened record");
       assert.equal(after.changelists.default.files[0].workspacePath, unsafePath, "doctor fix leaves the unsafe stale opened record in place");
     } finally {

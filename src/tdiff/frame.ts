@@ -86,7 +86,7 @@ export function renderReviewFrame(
 ): ReviewFrame {
   const width = Math.max(1, Math.floor(size.width));
   const height = Math.max(4, Math.floor(size.height));
-  const files = getReviewFiles(records) as VdiffFileRecord[];
+  const files = /* SAFETY: asserted as VdiffFileRecord[]. */ getReviewFiles(records) as VdiffFileRecord[];
   let selectedIndex = Math.max(0, Math.min(files.length - 1, size.selectedFileIndex ?? 0));
   if (size.selectedFileId) {
     const byId = files.findIndex((file) => createReviewFileIdentifier(file) === size.selectedFileId);

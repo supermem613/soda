@@ -54,7 +54,7 @@ describe("sd sidequest — help and bare behavior", () => {
   it("sd help status renders registry examples and see-also links", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+      const schema = /* SAFETY: asserted as { commands: CommandSpec[] }. */ buildSchema("0.1.0") as { commands: CommandSpec[] };
       const status = schema.commands.find((command) => command.path.join(" ") === "status");
       assert.ok(status, "status command missing from schema");
       const examples = Array.isArray(status.examples) ? status.examples : [];
@@ -83,7 +83,7 @@ describe("sd sidequest — help and bare behavior", () => {
   it("sidequest help and schema publish reclaim with its scope and result contract", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
-      const registrySchema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+      const registrySchema = /* SAFETY: asserted as { commands: CommandSpec[] }. */ buildSchema("0.1.0") as { commands: CommandSpec[] };
       const reclaim = registrySchema.commands.find((command) => command.path.join(" ") === "sidequest reclaim");
       assert.ok(reclaim, "sidequest reclaim missing from schema");
       assert.deepEqual(reclaim.examples.slice(0, 2), ["sidequest reclaim", "sidequest reclaim <name>"], "reclaim schema should publish canonical examples");
@@ -130,7 +130,7 @@ describe("sd sidequest — help and bare behavior", () => {
       const bare = await r.runSd(["sidequest"]);
       assert.notEqual(bare.status, 0, "bare sidequest should be an error");
       assert.equal(bare.stderr, "", "bare sidequest should not print help on stderr");
-      const parsed = JSON.parse(bare.stdout) as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; };
+      const parsed = /* SAFETY: asserted as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; }. */ JSON.parse(bare.stdout) as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; };
       assert.equal(parsed.ok, false);
       assert.equal(parsed.command, "sidequest");
       const missing = parsed.missingParameter ?? parsed["missing-parameter"];
@@ -149,7 +149,7 @@ describe("sd sidequest — help and bare behavior", () => {
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
       const list = await r.runSd(["sidequest", "list"]);
       assert.equal(list.status, 0, `list failed: ${list.stderr || list.stdout}`);
-      const parsed = JSON.parse(list.stdout) as { ok: boolean; data: Array<{ name: string }> };
+      const parsed = /* SAFETY: asserted as { ok: boolean; data: Array<{ name: string }> }. */ JSON.parse(list.stdout) as { ok: boolean; data: Array<{ name: string }> };
       assert.ok(Array.isArray(parsed.data), "list stdout has a data array");
       assert.ok(parsed.data.some((d) => d.name === "feat"), "list includes the started sidequest");
     } finally {

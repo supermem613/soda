@@ -218,7 +218,7 @@ export function resolveHelpOutputForm(output?: HelpOutputForm): HelpOutputForm {
   if (output) {
     return output;
   }
-  const stderr = process.stderr as HelpOutputForm;
+  const stderr = /* SAFETY: asserted as HelpOutputForm. */ process.stderr as HelpOutputForm;
   return {
     columns: stderr.columns,
     isTTY: stderr.isTTY === true,

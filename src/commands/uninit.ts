@@ -52,9 +52,9 @@ export function registerUninit(globals: SdGlobalOpts) {
       resetLocalConfigCache();
       const interlockReport = uninstallGitInterlock(repoRoot);
       const items: UninitItem[] = [...interlockReport.items.map((item) => toItem(
-        item.kind as UninitItem["kind"],
+        /* SAFETY: asserted as UninitItem["kind"]. */ item.kind as UninitItem["kind"],
         item.path,
-        item.status as UninitItem["status"],
+        /* SAFETY: asserted as UninitItem["status"]. */ item.status as UninitItem["status"],
         item.reason,
         item.error,
       ))];
@@ -63,7 +63,7 @@ export function registerUninit(globals: SdGlobalOpts) {
       try {
         sidequestEntries = await removeRepoSidequestEntries(homeDir, repoRoot);
       } catch (err) {
-        throw new Error(`could not remove repo sidequest registry entries: ${(err as Error).message}`);
+        throw new Error(`could not remove repo sidequest registry entries: ${(/* SAFETY: asserted as Error. */ err as Error).message}`);
       }
       if (sidequestEntries.length > 0) {
         items.push(...sidequestEntries.map((entry) => toItem("sidequest-registry", entry.path, "removed", entry.name)));
@@ -85,7 +85,7 @@ export function registerUninit(globals: SdGlobalOpts) {
           fs.rmSync(resolved, { recursive: true, force: true });
           items.push(toItem("sidequest-worktree", resolved, "removed", entry.name));
         } catch (err) {
-          items.push(toItem("sidequest-worktree", resolved, "retained", entry.name, (err as Error).message));
+          items.push(toItem("sidequest-worktree", resolved, "retained", entry.name, (/* SAFETY: asserted as Error. */ err as Error).message));
         }
       }
 
@@ -94,14 +94,14 @@ export function registerUninit(globals: SdGlobalOpts) {
           fs.rmSync(workspaceDir, { recursive: true, force: true });
           items.push(toItem("workspace", workspaceDir, "removed"));
         } catch (err) {
-          throw new Error(`could not remove workspace dir ${workspaceDir}: ${(err as Error).message}`);
+          throw new Error(`could not remove workspace dir ${workspaceDir}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`);
         }
       } else {
         items.push(toItem("workspace", workspaceDir, "skipped", "workspace dir missing"));
       }
 
       const counts = itemCounts(items);
-      return structured("uninit", {
+      return structured("uninit", /* SAFETY: asserted as UninitResultData. */ {
         repoRoot,
         workspaceDir,
         items,

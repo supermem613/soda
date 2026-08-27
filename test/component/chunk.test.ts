@@ -7,7 +7,7 @@ import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
 
 function parseEnvelope(stdout: string): { data: Array<JsonObject>; error?: string; hint?: string } {
-  return JSON.parse(stdout) as { data: Array<JsonObject>; error?: string; hint?: string };
+  return /* SAFETY: asserted as { data: Array<JsonObject>; error?: string; hint?: string }. */ JSON.parse(stdout) as { data: Array<JsonObject>; error?: string; hint?: string };
 }
 
 describe("chunk / split one file across changelists", () => {

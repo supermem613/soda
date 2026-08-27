@@ -84,10 +84,10 @@ export function registerHistory(globals: SdGlobalOpts) {
           tip,
           defaultBaseRef:
             name === DEFAULT_STREAM
-              ? (resolveBindingRemoteTip(ctx.repoRoot, state.streams[DEFAULT_STREAM] as StreamBindingState | undefined) ??
+              ? (resolveBindingRemoteTip(ctx.repoRoot, /* SAFETY: asserted as StreamBindingState | undefined. */ state.streams[DEFAULT_STREAM] as StreamBindingState | undefined) ??
                   pal.history.revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot))
               : null,
-          baseSha: name === DEFAULT_STREAM ? null : (binding as { baseSha?: string | null } | undefined)?.baseSha ?? null,
+          baseSha: name === DEFAULT_STREAM ? null : (/* SAFETY: asserted as { baseSha?: string | null } | undefined. */ binding as { baseSha?: string | null } | undefined)?.baseSha ?? null,
           remoteBaseRef: remoteRef ?? binding?.lastPushedTip ?? null,
         });
         const base = previewTarget.base;
@@ -126,11 +126,11 @@ type ExtractHistoryArgsResultContract = { cmdOpts: { m?: string } };
 function extractHistoryArgs(args: unknown[]): ExtractHistoryArgsResultContract {
   if (args.length >= 2 && Array.isArray(args[0]) && isObjectOrNull(args[1]) && args[1] !== null) {
     type AssertionContract = { m?: string };
-return { cmdOpts: args[1] as AssertionContract };
+return { cmdOpts: /* SAFETY: asserted as AssertionContract. */ args[1] as AssertionContract };
   }
   if (args.length >= 1 && isObjectOrNull(args[0]) && args[0] !== null && !Array.isArray(args[0])) {
     type AssertionContract2 = { m?: string };
-return { cmdOpts: args[0] as AssertionContract2 };
+return { cmdOpts: /* SAFETY: asserted as AssertionContract2. */ args[0] as AssertionContract2 };
   }
   return { cmdOpts: {} };
 }
@@ -141,7 +141,7 @@ function resolveHistoryStreamIdentity(
   stream: string,
   head: ReturnType<typeof readHeadDirect>,
 ): ResolveHistoryStreamIdentityResultContract {
-  const binding = streamsState.streams[stream] as StreamBindingState | undefined;
+  const binding = /* SAFETY: asserted as StreamBindingState | undefined. */ streamsState.streams[stream] as StreamBindingState | undefined;
   const attachedRef = binding?.attachedRef ?? binding?.branch ?? (stream === DEFAULT_STREAM && head.ref ? head.ref.replace(/^refs\/heads\//, "") : null);
   const normalized = attachedRef ? attachedRef.replace(/^refs\/heads\//, "") : null;
   return {

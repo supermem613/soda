@@ -28,7 +28,7 @@ const FILE_COUNT = 4;
 const FILE_BYTES = 1024 * 1024;
 
 const hashObjectManifest = validateContractManifest(
-  JSON.parse(
+  /* SAFETY: asserted as ContractManifest. */ JSON.parse(
     fs.readFileSync(
       new URL("../dsl/manifests/m04-basic-c.manifest.json", import.meta.url),
       "utf8",

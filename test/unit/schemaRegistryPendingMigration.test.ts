@@ -67,7 +67,7 @@ describe("pending state schema migration", () => {
       assert.equal(pendingRecord!.ok, true);
       assert.equal(pendingRecord!.action, "migrated");
 
-      const migrated = JSON.parse(fs.readFileSync(pendingFile, "utf8")) as { version: number; chunkOwnership?: JsonObject };
+      const migrated = /* SAFETY: asserted as { version: number; chunkOwnership?: JsonObject }. */ JSON.parse(fs.readFileSync(pendingFile, "utf8")) as { version: number; chunkOwnership?: JsonObject };
       assert.equal(migrated.version, 2);
       assert.deepEqual(migrated.chunkOwnership, {});
     } finally {

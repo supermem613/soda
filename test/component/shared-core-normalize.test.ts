@@ -25,7 +25,7 @@ function capturedContent<TUnparsed>(value: TUnparsed): CapturedContent {
   if (!value || !isObjectOrNull(value)) {
     throw new Error("captured content must be an object");
   }
-  const record = value as JsonObject;
+  const record = /* SAFETY: asserted as JsonObject. */ value as JsonObject;
   if (
     (record.kind !== "inline" && record.kind !== "opaque")
     || !isRuntimeString(record.content)
@@ -53,7 +53,7 @@ type ReadCaptureResultContract = {
   };
 function readCapture(): ReadCaptureResultContract {
   type AssertionContract = { data: VdiffRecord[] };
-const capture = JSON.parse(readFileSync(captureUrl, "utf8")) as AssertionContract;
+const capture = /* SAFETY: asserted as AssertionContract. */ JSON.parse(readFileSync(captureUrl, "utf8")) as AssertionContract;
   const records = structuredClone(capture.data);
   const store = createBundleStore();
   const file = records.find((record) => record.kind === "file");

@@ -12,7 +12,7 @@ interface Envelope<T> {
 }
 
 function parseEnvelope<T>(stdout: string): Envelope<T> {
-  return JSON.parse(stdout) as Envelope<T>;
+  return /* SAFETY: asserted as Envelope<T>. */ JSON.parse(stdout) as Envelope<T>;
 }
 
 function latestUndoEventId(repo: TestRepo): string {

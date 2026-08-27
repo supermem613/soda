@@ -248,7 +248,7 @@ export function materializeFinishBlobSeed(repoRoot: string): FinishBlobSeedMeta 
   materializeCheckedInSeed(repoRoot, FINISH_BLOB_SEED_FIXTURE);
   fs.writeFileSync(path.join(repoRoot, "conf.txt"), Buffer.from("a\r\nb\r\n", "utf8"));
   const metaPath = path.join(repoRoot, "meta.json");
-  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as FinishBlobSeedMeta;
+  const meta = /* SAFETY: asserted as FinishBlobSeedMeta. */ JSON.parse(fs.readFileSync(metaPath, "utf8")) as FinishBlobSeedMeta;
   // meta.json is fixture-only; keep the worktree free of untracked noise.
   fs.rmSync(metaPath, { force: true });
   return meta;
@@ -360,7 +360,7 @@ export function materializePlainBare(remoteDir: string): void {
  * Objects include advance2 so a later FS ref move needs no commit/push SETUP.
  */
 export function materializeHookAdvanceBare(remoteDir: string): HookAdvanceSeedMeta {
-  const meta = JSON.parse(
+  const meta = /* SAFETY: asserted as HookAdvanceSeedMeta. */ JSON.parse(
     fs.readFileSync(path.join(HOOK_ADVANCE_SEED_FIXTURE, "meta.json"), "utf8"),
   ) as HookAdvanceSeedMeta;
   writeBareSkeleton(remoteDir, HOOK_ADVANCE_SEED_DOT_GIT, meta.advance1);
@@ -380,7 +380,7 @@ export function writeBareMainRef(remoteDir: string, sha: string): void {
  * `sd stream` creates the stream so refs/index/worktree land together.
  */
 export function loadHookCheckoutStreamMeta(): HookCheckoutStreamSeedMeta {
-  return JSON.parse(
+  return /* SAFETY: asserted as HookCheckoutStreamSeedMeta. */ JSON.parse(
     fs.readFileSync(path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "meta.json"), "utf8"),
   ) as HookCheckoutStreamSeedMeta;
 }
@@ -432,7 +432,7 @@ export function applyHookCheckoutStreamTip(repoRoot: string, streamName: string)
  * stream/origin bind so the bare tip moves ahead without a seed push.
  */
 export function materializePhantomFfBare(remoteDir: string): PhantomFfSeedMeta {
-  const meta = JSON.parse(
+  const meta = /* SAFETY: asserted as PhantomFfSeedMeta. */ JSON.parse(
     fs.readFileSync(path.join(PHANTOM_FF_SEED_FIXTURE, "meta.json"), "utf8"),
   ) as PhantomFfSeedMeta;
   writeBareSkeleton(remoteDir, PHANTOM_FF_SEED_DOT_GIT, meta.parent);

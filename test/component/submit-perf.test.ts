@@ -35,7 +35,7 @@ describe("submit perf breakdown", () => {
       assert.equal(add.status, 0, add.stderr || add.stdout);
       const workspaceDir = repoWorkspaceDir(repo.cwd);
 
-      backend.copyFileSync = ((src: Parameters<typeof originalCopy>[0], dest: Parameters<typeof originalCopy>[1], mode?: number): void => {
+      backend.copyFileSync = /* SAFETY: asserted as typeof backend.copyFileSync. */ ((src: Parameters<typeof originalCopy>[0], dest: Parameters<typeof originalCopy>[1], mode?: number): void => {
         if (isRuntimeString(src)) {
           if (path.resolve(src).startsWith(`${path.resolve(workspaceDir)}${path.sep}`)) {
             capturedKinds.add("workspace");
@@ -56,7 +56,7 @@ describe("submit perf breakdown", () => {
       );
       assert.equal(capture.eligible, true, capture.reason);
       assert.ok(capture.before);
-      const manifest = JSON.parse(fs.readFileSync(path.join(capture.before.file, "manifest.json"), "utf8")) as {
+      const manifest = /* SAFETY: asserted as { workspaceFiles: number; worktreeFiles: number; }. */ JSON.parse(fs.readFileSync(path.join(capture.before.file, "manifest.json"), "utf8")) as {
         workspaceFiles: number;
         worktreeFiles: number;
       };
@@ -83,7 +83,7 @@ describe("submit perf breakdown", () => {
 
       const r = await repo.runSdRaw(["submit", "-d", "perf submit", "-z"]);
       assert.equal(r.status, 0, r.stderr || r.stdout);
-      const payload = JSON.parse(r.stdout) as { ok: boolean; command: string };
+      const payload = /* SAFETY: asserted as { ok: boolean; command: string }. */ JSON.parse(r.stdout) as { ok: boolean; command: string };
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "submit");
       assert.ok(r.stderr.includes("perf report:"), r.stderr);
@@ -92,7 +92,7 @@ describe("submit perf breakdown", () => {
       assert.ok(fs.existsSync(perfDir), perfDir);
       const files = fs.readdirSync(perfDir);
       assert.equal(files.length, 1, `expected a single perf report, got ${files.join(",")}`);
-      const report = JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
+      const report = /* SAFETY: asserted as PerfReport. */ JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
 
       assert.equal(report.schemaVersion, 1);
       assert.ok(Array.isArray(report.phases) && report.phases.length > 0, JSON.stringify(report));

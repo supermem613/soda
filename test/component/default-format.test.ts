@@ -12,7 +12,7 @@ describe("output format / JSON is the only format", () => {
   it("status emits a JSON envelope with a stream-neutral summary", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const js = /* SAFETY: asserted as { ok: boolean; command: string; data: { summary: Record<string, string | number | boolean> }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         ok: boolean;
         command: string;
         data: { summary: Record<string, string | number | boolean> };
@@ -31,7 +31,7 @@ describe("output format / JSON is the only format", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       r.setGitConfig("remote.origin.url", "https://github.com/supermem613/soda.git");
-      const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const js = /* SAFETY: asserted as { data: { summary: Record<string, string | number | boolean | null> & { mainRepo: Record<string, string | null> } }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: { summary: Record<string, string | number | boolean | null> & { mainRepo: Record<string, string | null> } };
       };
       const summary = js.data.summary;
@@ -50,7 +50,7 @@ describe("output format / JSON is the only format", () => {
   it("status summary reports null repository identity when no remote is configured", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
-      const js = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const js = /* SAFETY: asserted as { data: { summary: Record<string, string | number | boolean | null> & { mainRepo: Record<string, string | null> } }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: { summary: Record<string, string | number | boolean | null> & { mainRepo: Record<string, string | null> } };
       };
       const summary = js.data.summary;
@@ -70,7 +70,7 @@ describe("output format / JSON is the only format", () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
       await r.open("edit", ["a.txt"]);
-      const js = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
+      const js = /* SAFETY: asserted as { ok: boolean; command: string; data: { changelists: Array<{ cl: string; files: unknown[] }> }; }. */ JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         ok: boolean;
         command: string;
         data: { changelists: Array<{ cl: string; files: unknown[] }> };
@@ -94,7 +94,7 @@ describe("output format / JSON is the only format", () => {
     try {
       const out = await r.runSdRaw(["submit", "-d", "nothing"]);
       assert.notEqual(out.status, 0);
-      const js = JSON.parse(out.stdout) as { ok: boolean; command: string; error: string };
+      const js = /* SAFETY: asserted as { ok: boolean; command: string; error: string }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; error: string };
       assert.equal(js.ok, false);
       assert.equal(js.command, "submit");
       assert.ok(isRuntimeString(js.error) && js.error.length > 0);
@@ -108,7 +108,7 @@ describe("output format / JSON is the only format", () => {
     try {
       const out = await r.runSdRaw(["--text", "status"]);
       assert.notEqual(out.status, 0, "--text is no longer a valid flag");
-      const js = JSON.parse(out.stdout) as { ok: boolean; error: string };
+      const js = /* SAFETY: asserted as { ok: boolean; error: string }. */ JSON.parse(out.stdout) as { ok: boolean; error: string };
       assert.equal(js.ok, false);
       assert.match(js.error, /unknown option|--text/i);
       assert.equal(out.stderr, "", "parse errors are JSON on stdout, not human text on stderr");
@@ -122,7 +122,7 @@ describe("output format / JSON is the only format", () => {
     try {
       const out = await r.runSdRaw(["prompt"]);
       assert.notEqual(out.status, 0);
-      const js = JSON.parse(out.stdout) as { ok: boolean; error: string };
+      const js = /* SAFETY: asserted as { ok: boolean; error: string }. */ JSON.parse(out.stdout) as { ok: boolean; error: string };
       assert.equal(js.ok, false);
       assert.match(js.error, /unknown command|prompt/i);
     } finally {

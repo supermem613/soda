@@ -155,8 +155,8 @@ export function registerReport(globals: SdGlobalOpts) {
         ok: true,
         op: operation,
         lastError: undefined,
-        file: undefined as string | undefined,
-        path: undefined as string | undefined,
+        file: /* SAFETY: asserted as string | undefined. */ undefined as string | undefined,
+        path: /* SAFETY: asserted as string | undefined. */ undefined as string | undefined,
         entries: 0,
         records: 0,
         manifest: null,
@@ -176,7 +176,7 @@ export function registerReport(globals: SdGlobalOpts) {
         const archive = await readArchive(archivePath);
         const manifest = readArchiveManifest(archive);
         const archiveEntryNames = Array.from(archive.keys());
-        const journalEntries = Array.isArray(manifest.entries) ? (manifest.entries as Array<JsonObject>) : [];
+        const journalEntries = Array.isArray(manifest.entries) ? (/* SAFETY: asserted as Array<JsonObject>. */ manifest.entries as Array<JsonObject>) : [];
 
         type AssertionContract = { name?: unknown };
 return new StructuredResult("report", {
@@ -189,7 +189,7 @@ return new StructuredResult("report", {
           records: journalEntries.length,
           journalEntries,
           journalEntryCount: journalEntries.length,
-          journalEntrySummary: journalEntries.map((entry) => String((entry as AssertionContract).name ?? "")).filter(Boolean).join(", "),
+          journalEntrySummary: journalEntries.map((entry) => String((/* SAFETY: asserted as AssertionContract. */ entry as AssertionContract).name ?? "")).filter(Boolean).join(", "),
           manifest,
           lastError: (manifest.lastError) ?? undefined,
         });

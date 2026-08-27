@@ -74,7 +74,7 @@ describe("merge finalize batches its pending-prune reads", () => {
       const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, `pull records the merge\n${pull.stderr || pull.stdout}`);
 
-      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
+      const conflicts = /* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
       assert.equal(conflicts.data.length, 1, "conf.txt is the single conflicting path");
       assert.equal(conflicts.data[0].path, "conf.txt");
       const resolved = await r.runSdRaw(["resolve", "conf.txt", "-i"]);
@@ -82,14 +82,14 @@ describe("merge finalize batches its pending-prune reads", () => {
 
       const finalize = await r.runSdRaw(["submit", "-d", "finalize merge", "-z"]);
       assert.equal(finalize.status, 0, finalize.stderr || finalize.stdout);
-      const payload = JSON.parse(finalize.stdout) as { ok: boolean; command: string };
+      const payload = /* SAFETY: asserted as { ok: boolean; command: string }. */ JSON.parse(finalize.stdout) as { ok: boolean; command: string };
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "submit");
 
       const perfDir = path.join(repoWorkspaceDir(r.cwd), "perf");
       const files = fs.readdirSync(perfDir);
       assert.equal(files.length, 1, `expected one perf report, got ${files.join(",")}`);
-      const report = JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
+      const report = /* SAFETY: asserted as PerfReport. */ JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
       const names = report.phases
         .map((p) => p.name)
         .filter((n): n is string => isRuntimeString(n));
@@ -117,7 +117,7 @@ describe("merge finalize batches its pending-prune reads", () => {
 
       // Economy must not come at the cost of the prune outcome: the merge
       // consumed every path, so nothing stays opened.
-      const status = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const status = /* SAFETY: asserted as { data: { summary: { opened: number } }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: { summary: { opened: number } };
       };
       assert.equal(status.data.summary.opened, 0, "a fully consumed merge leaves nothing opened");

@@ -52,7 +52,7 @@ describe("chunk rerere cache (chunk: namespace)", () => {
     const dir = tmpWorkspace();
     try {
       recordChunkResolution(dir, "chunkid-1", "theirs", "take-chunk-ref:origin/main");
-      const raw = JSON.parse(fs.readFileSync(resolutionCachePath(dir), "utf8")) as {
+      const raw = /* SAFETY: asserted as { version: number; entries: JsonObject; }. */ JSON.parse(fs.readFileSync(resolutionCachePath(dir), "utf8")) as {
         version: number;
         entries: JsonObject;
       };

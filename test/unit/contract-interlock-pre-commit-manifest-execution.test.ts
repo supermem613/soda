@@ -123,7 +123,7 @@ describe("pre-commit manifest execution wiring", () => {
     };
     const handlersValue = cards.preCommitHookHandlers;
     assert.equal(runtimeTypeName(handlersValue), "function", handlersMessage);
-    const handlersFactory = handlersValue as ManifestOracleHandlersFactory;
+    const handlersFactory = /* SAFETY: asserted as ManifestOracleHandlersFactory. */ handlersValue as ManifestOracleHandlersFactory;
     const handlers = handlersFactory(inertContext, []);
     assert.deepEqual(Object.keys(handlers), expectedStepIds);
 

@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { TestRepo } from "./harness.js";
 
 function dataOf<T>(stdout: string): T {
-  return JSON.parse(stdout).data as T;
+  return /* SAFETY: asserted as T. */ JSON.parse(stdout).data as T;
 }
 
 describe("sd export-state / import-state", () => {
@@ -19,7 +19,7 @@ describe("sd export-state / import-state", () => {
 
       const exported = await repo.runSd(["recovery", "export", "-o", archive]);
       assert.equal(exported.status, 0, exported.stderr || exported.stdout);
-      const exportData = dataOf(exported.stdout) as { file: string; workspaceFiles: number };
+      const exportData = /* SAFETY: asserted as { file: string; workspaceFiles: number }. */ dataOf(exported.stdout) as { file: string; workspaceFiles: number };
       assert.equal(exportData.file, archive);
       assert.ok(exportData.workspaceFiles > 0);
 
@@ -32,7 +32,7 @@ describe("sd export-state / import-state", () => {
       assert.equal(imported.status, 0, imported.stderr || imported.stdout);
 
       const after = await repo.runSd(["opened"]);
-      const changelists = JSON.parse(after.stdout).data.changelists as Array<{ files: Array<{ path: string; action: string }> }>;
+      const changelists = /* SAFETY: asserted as Array<{ files: Array<{ path: string; action: string }> }>. */ JSON.parse(after.stdout).data.changelists as Array<{ files: Array<{ path: string; action: string }> }>;
       assert.equal(changelists.length, 1);
       assert.equal(changelists[0].files[0].path, "README.md");
       assert.equal(changelists[0].files[0].action, "edit");

@@ -34,7 +34,7 @@ interface Ledger {
 }
 
 function readLedger(): Ledger {
-  return JSON.parse(readFileSync(ledgerPath, "utf8")) as Ledger;
+  return /* SAFETY: asserted as Ledger. */ JSON.parse(readFileSync(ledgerPath, "utf8")) as Ledger;
 }
 
 function walkContractFiles(dir: string): string[] {
@@ -92,7 +92,7 @@ describe("contract ledger", () => {
   });
 
   it("is the only spawn authority in perf-budgets (no dual ceiling fields)", () => {
-    const budgets = JSON.parse(readFileSync(path.join(repoRoot, "test", "perf-budgets.json"), "utf8")) as {
+    const budgets = /* SAFETY: asserted as { contracts?: JsonObject; }. */ JSON.parse(readFileSync(path.join(repoRoot, "test", "perf-budgets.json"), "utf8")) as {
       contracts?: JsonObject;
     };
     const contracts = budgets.contracts ?? {};

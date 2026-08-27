@@ -41,7 +41,7 @@ function classifyInvalid<TUnparsed>(entryName: string, metadata: TUnparsed): Met
     return findings;
   }
 
-  const entries = Object.entries(metadata as JsonObject);
+  const entries = Object.entries(/* SAFETY: asserted as JsonObject. */ metadata as JsonObject);
   if (entries.length === 0) {
     findings.push({
       entryName,

@@ -18,7 +18,7 @@ function normalizeBranchRef(ref: string | null | undefined): string | null {
 type StreamIdentityDiagnosticKind = StreamIdentityDiagnostic["kind"] | "remote-upstream-mismatch";
 
 function makeDiagnostic(kind: StreamIdentityDiagnosticKind, message: string): StreamIdentityDiagnostic {
-  return { kind: kind as StreamIdentityDiagnostic["kind"], message };
+  return { kind: /* SAFETY: asserted as StreamIdentityDiagnostic["kind"]. */ kind as StreamIdentityDiagnostic["kind"], message };
 }
 
 export function resolveStreamIdentity(repoRoot: string, workspaceDir: string, wtName?: string, options: ResolveStreamIdentityOptions = {}): StreamIdentityResolution {

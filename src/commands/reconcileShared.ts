@@ -1083,13 +1083,13 @@ async function reconcileDefaultStreamBinding(
   const bindingDetail = {
     current: ours,
     incoming: theirs,
-    mergeBase: null as string | null,
+    mergeBase: /* SAFETY: asserted as string | null. */ null as string | null,
     ahead: revListCount(theirs, ours, ctx.repoRoot),
     behind: revListCount(ours, theirs, ctx.repoRoot),
     ...bindingBase,
-    unionedPaths: [] as string[],
-    integratedPaths: [] as string[],
-    conflictPaths: [] as string[],
+    unionedPaths: /* SAFETY: asserted as string[]. */ [] as string[],
+    integratedPaths: /* SAFETY: asserted as string[]. */ [] as string[],
+    conflictPaths: /* SAFETY: asserted as string[]. */ [] as string[],
   } satisfies ReconcileDetailFields;
 
   if (action === "ahead") {

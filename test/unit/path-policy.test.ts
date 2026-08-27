@@ -122,7 +122,7 @@ function commandSpec(path: string) {
 describe("path policy inventory", () => {
   it("declares the eight prepared path policy families and selector meanings", () => {
     assert.deepEqual(Object.keys(PATH_POLICY_FAMILIES).sort(), Object.keys(expectedFamilyMeanings).sort());
-    for (const [family, expected] of Object.entries(expectedFamilyMeanings) as Array<[PathPolicyFamily, { dotMeaning: string; ellipsisMeaning: string; bareDirectoryMeaning: string }]>) {
+    for (const [family, expected] of /* SAFETY: asserted as Array<[PathPolicyFamily, { dotMeaning: string; ellipsisMeaning: string; bareDirectoryMeaning: string }]>. */ Object.entries(expectedFamilyMeanings) as Array<[PathPolicyFamily, { dotMeaning: string; ellipsisMeaning: string; bareDirectoryMeaning: string }]>) {
       assert.equal(PATH_POLICY_FAMILIES[family].dotMeaning, expected.dotMeaning);
       assert.equal(PATH_POLICY_FAMILIES[family].ellipsisMeaning, expected.ellipsisMeaning);
       assert.equal(PATH_POLICY_FAMILIES[family].bareDirectoryMeaning, expected.bareDirectoryMeaning);

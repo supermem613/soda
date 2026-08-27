@@ -9,7 +9,7 @@ const providerKeys = ["getBundle", "getManifest", "getFile", "getBlame", "getSou
 
 function providerOptions(committedPreviewMode: boolean, ellipsisAlias: boolean) {
   return {
-    ctx: {} as SdContext,
+    ctx: /* SAFETY: asserted as SdContext. */ {} as SdContext,
     activeDiffOptions: {},
     committedPreviewMode,
     ellipsisAlias,

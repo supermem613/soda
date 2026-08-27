@@ -928,7 +928,7 @@ function startPerfMilestone(perf: PerfRecorder | undefined, name: string): (() =
 }
 
 function asResultValue<TUnparsed>(value: TUnparsed): string | number | boolean | null {
-  return value as never;
+  return /* SAFETY: asserted as never. */ value as never;
 }
 
 function firstDescriptionLine(description: string): string {

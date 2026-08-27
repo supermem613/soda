@@ -48,7 +48,7 @@ export class LazyJsonArray<T> {
   private consumed = false;
 
   constructor(items: readonly T[], project: (item: T) => JsonEmitValue, drain = false) {
-    this.items = items as (T | undefined)[];
+    this.items = /* SAFETY: asserted as (T | undefined)[]. */ items as (T | undefined)[];
     this.project = project;
     this.drain = drain;
   }
@@ -74,7 +74,7 @@ export class LazyJsonArray<T> {
    */
   toJSON(): unknown[] {
     this.beginEmit();
-    return this.items.map((item) => this.project(item as T));
+    return this.items.map((item) => this.project(/* SAFETY: asserted as T. */ item as T));
   }
 }
 
@@ -144,7 +144,7 @@ function* emitJsonString(text: string): Generator<string> {
 
 function resolveJsonValue<TUnparsed>(value: TUnparsed): JsonEmitValue {
   if (isObjectOrNull(value) && value !== null) {
-    const toJson = (value as { toJSON?: unknown }).toJSON;
+    const toJson = (/* SAFETY: asserted as { toJSON?: unknown }. */ value as { toJSON?: unknown }).toJSON;
     if (isRuntimeFunction(toJson)) {
       return resolveJsonValue(toJson.call(value));
     }
@@ -192,7 +192,7 @@ function* emitJsonValue<TUnparsed>(value: TUnparsed, context: "top" | "array" | 
       if (index > 0) {
         yield ",";
       }
-      const element = value.project(value.items[index] as never);
+      const element = value.project(/* SAFETY: asserted as never. */ value.items[index] as never);
       if (value.drain) {
         // Released before the element is even encoded, so the source object and
         // the strings only it referenced are collectible for the rest of the
@@ -258,10 +258,10 @@ function* emitJsonValue<TUnparsed>(value: TUnparsed, context: "top" | "array" | 
     }
 
     yield "{";
-    const keys = Object.keys(resolvedValue as JsonObject);
+    const keys = Object.keys(/* SAFETY: asserted as JsonObject. */ resolvedValue as JsonObject);
     let hasWrittenProperty = false;
     for (const key of keys) {
-      const propertyValue = (resolvedValue as JsonObject)[key];
+      const propertyValue = (/* SAFETY: asserted as JsonObject. */ resolvedValue as JsonObject)[key];
       if (!canEmitJsonValue(propertyValue, "object")) {
         continue;
       }

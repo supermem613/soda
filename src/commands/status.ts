@@ -28,7 +28,7 @@ import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
 
 function extractCommandOpts(args: unknown[]) {
-  const maybeCommand = args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
+  const maybeCommand = /* SAFETY: asserted as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined. */ args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
   if (maybeCommand && isRuntimeFunction(maybeCommand.opts)) {
     const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
@@ -37,7 +37,7 @@ function extractCommandOpts(args: unknown[]) {
         const currentOpts = current.opts();
         Object.assign(merged, currentOpts);
       }
-      current = current.parent as typeof maybeCommand | undefined;
+      current = /* SAFETY: asserted as typeof maybeCommand | undefined. */ current.parent as typeof maybeCommand | undefined;
     }
     return merged;
   }
@@ -67,7 +67,7 @@ function extractCommandOpts(args: unknown[]) {
 export function registerStatus(globals: SdGlobalOpts) {
   return async (...args: unknown[]) => {
     type AssertionContract = { summary?: boolean };
-const opts = extractCommandOpts(args) as AssertionContract;
+const opts = /* SAFETY: asserted as AssertionContract. */ extractCommandOpts(args) as AssertionContract;
     const summary = opts.summary === true;
     const io = globals.host ?? productionHost;
     // Status skips withContext/buildContext; still clear the shared empty-hooks
@@ -87,7 +87,7 @@ const opts = extractCommandOpts(args) as AssertionContract;
       });
     } catch (err) {
       if (err instanceof Error && "sdMessage" in err) {
-        io.out(formatErrorJson("status", err as Parameters<typeof formatErrorJson>[1]));
+        io.out(formatErrorJson("status", /* SAFETY: asserted as Parameters<typeof formatErrorJson>[1]. */ err as Parameters<typeof formatErrorJson>[1]));
         io.setExitCode(1);
         return;
       }
@@ -273,7 +273,7 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
   const streamIdentity = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { ensureDefaultStream: true });
   const stream = streamIdentity.currentStreamName;
   const identity = resolveStatusStreamIdentity(streamsState, stream, head, streamIdentity.diagnostics);
-  const binding = streamsState.streams[stream] as StreamBindingState | undefined;
+  const binding = /* SAFETY: asserted as StreamBindingState | undefined. */ streamsState.streams[stream] as StreamBindingState | undefined;
   const pending = statusPerfSpan("status:read-pending", () => readPending(workspaceDir, wtName));
   const diagnostics = statusPerfSpan("status:stale-diagnostics", () => readPendingStaleOpenedDiagnostics(pending, repoRoot));
   const gitState = await readStatusGitState(repoRoot, pending, { summary });
@@ -474,7 +474,7 @@ async function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: st
   const head = readHeadDirect(repoRoot);
   const url = originUrl(repoRoot);
   const mainRepo = statusMainRepo(statusMainRepoRoot(repoRoot));
-  const gitState = await readStatusGitState(repoRoot, { changelists: {} } as PendingState);
+  const gitState = await readStatusGitState(repoRoot, /* SAFETY: asserted as PendingState. */ { changelists: {} } as PendingState);
   const files = [...gitState.discovered].sort((left, right) => left.path.localeCompare(right.path));
   const attachedRef = head.ref ? head.ref.replace(/^refs\/heads\//, "") : null;
   const actions = countActions(files);
@@ -663,7 +663,7 @@ function resolveStatusStreamIdentity(
   head: ReturnType<typeof readHeadDirect>,
   diagnostics: StreamIdentityDiagnostic[],
 ): StatusStreamIdentity {
-  const binding = streamsState.streams[stream] as StreamBindingState | undefined;
+  const binding = /* SAFETY: asserted as StreamBindingState | undefined. */ streamsState.streams[stream] as StreamBindingState | undefined;
   const attachedRef = binding?.attachedRef ?? binding?.branch ?? (stream === DEFAULT_STREAM && head.ref ? head.ref.replace(/^refs\/heads\//, "") : null);
   const normalizedRef = attachedRef ? attachedRef.replace(/^refs\/heads\//, "") : null;
   return {

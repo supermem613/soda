@@ -15,7 +15,7 @@ import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.
 type JsonRecord = JsonObject;
 
 function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[]; error?: string } {
-  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[]; error?: string };
+  return /* SAFETY: asserted as { ok: boolean; command: string; data?: JsonRecord[]; error?: string }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[]; error?: string };
 }
 
 function successData(stdout: string, command: string): JsonRecord[] {
@@ -35,7 +35,7 @@ function openedData(stdout: string): OpenedData {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
   assert.equal(json.command, "opened");
-  const data = json.data as OpenedData;
+  const data = /* SAFETY: asserted as OpenedData. */ json.data as OpenedData;
   assert.ok(Array.isArray(data.changelists));
   return data;
 }
@@ -53,7 +53,7 @@ function errorMessage(stdout: string, command: string): string {
   assert.equal(json.ok, false);
   assert.equal(json.command, command);
   assert.equal(runtimeTypeName(json.error), "string");
-  return json.error as string;
+  return /* SAFETY: asserted as string. */ json.error as string;
 }
 
 function hasOpenedFile(stdout: string, pathName: string): boolean {

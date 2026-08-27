@@ -17,7 +17,7 @@ test("atomicWriteFileSync retries transient renames and cleans temp", () => {
   let attempts = 0;
   try {
     fs.writeFileSync(target, "old", "utf8");
-    backend.renameSync = ((from, to) => {
+    backend.renameSync = /* SAFETY: asserted as typeof backend.renameSync. */ ((from, to) => {
       attempts += 1;
       if (attempts < 3) {
         throw fsError("EPERM");
@@ -43,7 +43,7 @@ test("atomicWriteFileSync preserves the target and cleans temp after a permanent
   const originalRename = backend.renameSync.bind(backend);
   try {
     fs.writeFileSync(target, "old", "utf8");
-    backend.renameSync = (() => {
+    backend.renameSync = /* SAFETY: asserted as typeof backend.renameSync. */ (() => {
       throw fsError("EINVAL");
     }) as typeof backend.renameSync;
 

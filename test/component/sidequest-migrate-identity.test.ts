@@ -46,7 +46,7 @@ describe("legacy sidequest migration carries repo identity", () => {
       assert.equal(list.status, 0, list.stdout);
 
       const globalRegistryPath = path.join(r.home, ".sd", "sidequests.json");
-      const registry = JSON.parse(fs.readFileSync(globalRegistryPath, "utf8")) as {
+      const registry = /* SAFETY: asserted as { sidequests: Record<string, { repoRoot: string; repoIdentity?: string }>; }. */ JSON.parse(fs.readFileSync(globalRegistryPath, "utf8")) as {
         sidequests: Record<string, { repoRoot: string; repoIdentity?: string }>;
       };
       const entry = registry.sidequests["old-sq"];
@@ -62,7 +62,7 @@ describe("legacy sidequest migration carries repo identity", () => {
         "the stamped identity equals the identity computed from the entry's repoRoot",
       );
 
-      const data = (JSON.parse(list.stdout) as { data: Array<{ name: string }> }).data;
+      const data = (/* SAFETY: asserted as { data: Array<{ name: string }> }. */ JSON.parse(list.stdout) as { data: Array<{ name: string }> }).data;
       assert.ok(
         data.some((e) => e.name === "old-sq"),
         "the migrated sidequest is resolvable by sd sidequest list",

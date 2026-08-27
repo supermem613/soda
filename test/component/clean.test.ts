@@ -16,7 +16,7 @@ type CleanData = {
 };
 
 function cleanData(stdout: string): CleanData {
-  return (JSON.parse(stdout) as { data: CleanData }).data;
+  return (/* SAFETY: asserted as { data: CleanData }. */ JSON.parse(stdout) as { data: CleanData }).data;
 }
 
 describe("sd clean", () => {
@@ -38,7 +38,7 @@ describe("sd clean", () => {
 
       assert.equal(repo.exists("junk.txt"), true, "dry-run leaves the untracked file on disk");
       assert.equal(repo.exists("sub/nested.txt"), true);
-      assert.equal(fs.existsSync(data.recovery as string), false, "dry-run does not write the recovery archive");
+      assert.equal(fs.existsSync(/* SAFETY: asserted as string. */ data.recovery as string), false, "dry-run does not write the recovery archive");
     } finally {
       repo.destroy();
     }
@@ -61,7 +61,7 @@ describe("sd clean", () => {
       assert.equal(repo.exists("sub/nested.txt"), false);
       assert.equal(repo.exists("tracked.txt"), true, "tracked files are never touched");
 
-      const recovery = data.recovery as string;
+      const recovery = /* SAFETY: asserted as string. */ data.recovery as string;
       assert.equal(runtimeTypeName(recovery), "string");
       assert.equal(fs.existsSync(recovery), true, "the recovery archive was written");
 

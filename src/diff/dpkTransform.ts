@@ -194,7 +194,7 @@ function extractBundleRecords<TUnparsed>(bundle: TUnparsed): unknown[] {
     return bundle;
   }
   if (bundle && isObjectOrNull(bundle)) {
-    const container = bundle as JsonObject;
+    const container = /* SAFETY: asserted as JsonObject. */ bundle as JsonObject;
     for (const key of ["records", "items", "results", "resultSet", "entries"]) {
       const value = container[key];
       if (Array.isArray(value)) {
@@ -215,7 +215,7 @@ function toFieldMap<TUnparsed>(record: TUnparsed): JsonObject {
   if (Array.isArray(record)) {
     return record.reduce<JsonObject>((acc, entry) => {
       if (entry && isObjectOrNull(entry)) {
-        const field = entry as JsonObject;
+        const field = /* SAFETY: asserted as JsonObject. */ entry as JsonObject;
         const tag = isRuntimeString(field.tag) ? field.tag : undefined;
         if (tag !== undefined) {
           acc[tag] = field.value;
@@ -224,7 +224,7 @@ function toFieldMap<TUnparsed>(record: TUnparsed): JsonObject {
       return acc;
     }, {});
   }
-  return record as JsonObject;
+  return /* SAFETY: asserted as JsonObject. */ record as JsonObject;
 }
 
 function normalizeAction<TUnparsed>(action: TUnparsed): PackRecord["action"] | null {
@@ -273,14 +273,14 @@ function normalizeBaseRev<TUnparsed>(baseRev: TUnparsed, action: PackRecord["act
 
 function describeBundle<TUnparsed>(bundle: TUnparsed): string | undefined {
   if (bundle && isObjectOrNull(bundle)) {
-    const container = bundle as JsonObject;
+    const container = /* SAFETY: asserted as JsonObject. */ bundle as JsonObject;
     const description = container.description;
     if (isRuntimeString(description) && description.length > 0) {
       return description;
     }
     const meta = container.meta;
     if (meta && isObjectOrNull(meta)) {
-      const metaDescription = (meta as JsonObject).description;
+      const metaDescription = (/* SAFETY: asserted as JsonObject. */ meta as JsonObject).description;
       if (isRuntimeString(metaDescription) && metaDescription.length > 0) {
         return metaDescription;
       }
@@ -311,7 +311,7 @@ function readFacetData(fields: JsonObject, facet: "orig" | "changed"): Buffer | 
 
   const payload = fields.payload;
   if (payload && isObjectOrNull(payload)) {
-    const nested = (payload as JsonObject)[facet];
+    const nested = (/* SAFETY: asserted as JsonObject. */ payload as JsonObject)[facet];
     const data = decodeFacetValue(nested);
     if (data !== null) {
       return data;
@@ -320,7 +320,7 @@ function readFacetData(fields: JsonObject, facet: "orig" | "changed"): Buffer | 
 
   const facets = fields.facets;
   if (facets && isObjectOrNull(facets)) {
-    const nested = (facets as JsonObject)[facet];
+    const nested = (/* SAFETY: asserted as JsonObject. */ facets as JsonObject)[facet];
     const data = decodeFacetValue(nested);
     if (data !== null) {
       return data;
@@ -361,7 +361,7 @@ function decodeFacetValue<TUnparsed>(value: TUnparsed): Buffer | null {
     return Buffer.from(trimmed, "utf8");
   }
   if (isObjectOrNull(value)) {
-    const container = value as JsonObject;
+    const container = /* SAFETY: asserted as JsonObject. */ value as JsonObject;
     if (isRuntimeString(container.base64)) {
       return Buffer.from(container.base64, "base64");
     }

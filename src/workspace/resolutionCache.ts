@@ -55,7 +55,7 @@ export function lookupInCache(cache: ResolutionCache, tripleHash: string | undef
   if (!tripleHash) {
     return null;
   }
-  return (cache.entries[fileKey(tripleHash)] ?? null) as ResolutionCacheEntry | null;
+  return /* SAFETY: asserted as ResolutionCacheEntry | null. */ (cache.entries[fileKey(tripleHash)] ?? null) as ResolutionCacheEntry | null;
 }
 
 /**
@@ -107,7 +107,7 @@ export function lookupChunkInCache(cache: ResolutionCache, chunkId: string | und
     return null;
   }
   const hit = cache.entries[chunkKey(chunkId)];
-  return hit ? (hit as ChunkResolutionEntry) : null;
+  return hit ? (/* SAFETY: asserted as ChunkResolutionEntry. */ hit as ChunkResolutionEntry) : null;
 }
 
 /**

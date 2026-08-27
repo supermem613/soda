@@ -21,7 +21,7 @@ interface LogStream {
 async function smartlog(r: TestRepo): Promise<LogStream[]> {
   const out = await r.runSdRaw(["history"]);
   assert.equal(out.status, 0, out.stderr);
-  const payload = JSON.parse(out.stdout) as { command: string; data: { streams: LogStream[] } };
+  const payload = /* SAFETY: asserted as { command: string; data: { streams: LogStream[] } }. */ JSON.parse(out.stdout) as { command: string; data: { streams: LogStream[] } };
   assert.equal(payload.command, "history");
   return payload.data.streams;
 }
@@ -78,7 +78,7 @@ describe("history / smartlog", () => {
       await r.runSd(["submit", "-d", "one"]);
       const history = await r.runSdRaw(["history"]);
       assert.equal(history.status, 0, history.stderr);
-      const payload = JSON.parse(history.stdout) as { command: string; data: { submitted: Array<{ description: string }> } };
+      const payload = /* SAFETY: asserted as { command: string; data: { submitted: Array<{ description: string }> } }. */ JSON.parse(history.stdout) as { command: string; data: { submitted: Array<{ description: string }> } };
       assert.equal(payload.command, "history");
       assert.ok(payload.data.submitted.some((entry) => entry.description === "one"));
     } finally {

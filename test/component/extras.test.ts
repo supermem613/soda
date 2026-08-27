@@ -10,7 +10,7 @@ import { isRuntimeString } from "../../src/domain/runtime-type.js";
 type JsonRecord = JsonObject;
 
 function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[] } {
-  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
+  return /* SAFETY: asserted as { ok: boolean; command: string; data?: JsonRecord[] }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
 }
 
 function successData(stdout: string, command: string): JsonRecord[] {
@@ -22,7 +22,7 @@ function successData(stdout: string, command: string): JsonRecord[] {
 }
 
 function historySubmitted(stdout: string): JsonRecord[] {
-  const json = JSON.parse(stdout) as { ok: boolean; command: string; data?: { submitted?: JsonRecord[] } };
+  const json = /* SAFETY: asserted as { ok: boolean; command: string; data?: { submitted?: JsonRecord[] } }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: { submitted?: JsonRecord[] } };
   assert.equal(json.ok, true);
   assert.equal(json.command, "history");
   assert.ok(Array.isArray(json.data?.submitted));
@@ -111,7 +111,7 @@ describe("opened / pending CL view", () => {
       const json = parseJson(out.stdout);
       assert.equal(json.ok, true);
       assert.equal(json.command, "opened");
-      const data = json.data as { changelists: Array<{ cl: string }> };
+      const data = /* SAFETY: asserted as { changelists: Array<{ cl: string }> }. */ json.data as { changelists: Array<{ cl: string }> };
       assert.ok(data.changelists.some((record) => record.cl === "default"));
     } finally {
       r.destroy();
@@ -130,7 +130,7 @@ describe("filelog", () => {
     try {
       const out = await r.runSd(["filelog", "a.txt"]);
       assert.equal(out.status, 0, out.stderr);
-      const payload = JSON.parse(out.stdout) as {
+      const payload = /* SAFETY: asserted as { data: { files: Array<{ path: string; revisions: Array<{ description?: string }> }> }; }. */ JSON.parse(out.stdout) as {
         data: { files: Array<{ path: string; revisions: Array<{ description?: string }> }> };
       };
       const descriptions = payload.data.files.flatMap((f) => f.revisions.map((rev) => rev.description));
@@ -153,7 +153,7 @@ describe("shelf save + restore", () => {
 
       const shelve = await r.runSd(["shelf", "save", cl]);
       assert.equal(shelve.status, 0, shelve.stderr);
-      const shelfId = (JSON.parse(shelve.stdout) as { data: Array<{ id: string }> }).data[0].id;
+      const shelfId = (/* SAFETY: asserted as { data: Array<{ id: string }> }. */ JSON.parse(shelve.stdout) as { data: Array<{ id: string }> }).data[0].id;
       // revert local changes
       await r.runSd(["revert", "a.txt"]);
       r.writeFile("a.txt", "hello\n");

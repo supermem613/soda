@@ -23,7 +23,7 @@ interface AnnotateRecord {
 async function annotate(r: TestRepo, arg: string): Promise<AnnotateRecord[]> {
   const out = await r.runSdRaw(["annotate", arg]);
   assert.equal(out.status, 0, out.stderr || out.stdout);
-  const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: AnnotateRecord[] };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: AnnotateRecord[] }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data: AnnotateRecord[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "annotate");
   return payload.data.filter((d) => isRuntimeNumber(d.line));

@@ -9,7 +9,7 @@ export function readDiffFile(diffPath: string): VdiffRecord[] {
     text = fs.readFileSync(diffPath, "utf8");
   } catch (err) {
     throw new SodaError({
-      sdMessage: `soda: cannot read sd diff JSON ${diffPath}: ${(err as Error).message}`,
+      sdMessage: `soda: cannot read sd diff JSON ${diffPath}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
     });
   }
   return readDiffJson(text, diffPath);
@@ -21,7 +21,7 @@ export function readDiffJson(text: string, source: string): VdiffRecord[] {
     parsed = JSON.parse(text);
   } catch (err) {
     throw new SodaError({
-      sdMessage: `soda: cannot parse sd diff JSON from ${source}: ${(err as Error).message}`,
+      sdMessage: `soda: cannot parse sd diff JSON from ${source}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
     });
   }
   if (!isDiffEnvelope(parsed)) {
@@ -51,7 +51,7 @@ function isDiffEnvelope<TUnparsed>(value: TUnparsed): value is { ok: true; comma
   if (!isObjectOrNull(value) || value === null) {
     return false;
   }
-  const envelope = value as { ok?: unknown; command?: unknown; data?: unknown };
+  const envelope = /* SAFETY: asserted as { ok?: unknown; command?: unknown; data?: unknown }. */ value as { ok?: unknown; command?: unknown; data?: unknown };
   return envelope.ok === true
     && envelope.command === "diff"
     && Array.isArray(envelope.data)

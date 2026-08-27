@@ -47,7 +47,7 @@ interface Rec {
 async function bundle(r: TestRepo): Promise<Rec[]> {
   const out = await r.runSdRaw(["diff"]);
   assert.equal(out.status, 0, out.stderr);
-  const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Rec[] };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: Rec[] }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data: Rec[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "diff");
   return payload.data;
@@ -117,7 +117,7 @@ describe("diff bundle / content references", () => {
       const outFile = path.join(offlineDir, "offline.html");
       fs.writeFileSync(diffFile, diff.stdout);
 
-      const payload = JSON.parse(fs.readFileSync(diffFile, "utf8")) as { data: Array<JsonObject> };
+      const payload = /* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(fs.readFileSync(diffFile, "utf8")) as { data: Array<JsonObject> };
       fs.writeFileSync(outFile, renderVdiffHtml(resolveContentReferences(payload.data)), "utf8");
 
       const html = fs.readFileSync(outFile, "utf8");

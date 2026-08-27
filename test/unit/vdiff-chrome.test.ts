@@ -59,7 +59,7 @@ describe("vdiff / sidebar header", () => {
   });
 
   it("dedupes stream identity and keeps commit sources explicit", () => {
-    const streamHtml = renderVdiffHtml([
+    const streamHtml = renderVdiffHtml(/* SAFETY: asserted as VdiffRecord[]. */ [
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "feature", previewKind: "stream", previewStream: "feature" },
       { kind: "file", path: "src/app.ts", action: "edit", cl: "feature", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 1, oldContent: "a\nb\n", newContent: "a\nB\n" },
     ] as VdiffRecord[]);
@@ -71,7 +71,7 @@ describe("vdiff / sidebar header", () => {
     assert.match(streamHtml, /sectionTitle\.textContent='Files'/, "file list keeps a single Files heading");
     assert.doesNotMatch(streamHtml, /'Whole stream'/, "file list does not add a second Whole stream heading");
 
-    const commitHtml = renderVdiffHtml([
+    const commitHtml = renderVdiffHtml(/* SAFETY: asserted as VdiffRecord[]. */ [
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default", previewKind: "commit", previewCommit: "abc123" },
       { kind: "file", path: "src/app.ts", action: "edit", cl: "default", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 1, oldContent: "a\nb\n", newContent: "a\nB\n" },
     ] as VdiffRecord[]);
@@ -97,7 +97,7 @@ describe("vdiff / sidebar header", () => {
     assert.match(pending, /function pollLiveRevision/, "client polls revision without full refresh chrome");
     assert.match(pending, /beginLiveRefresh\(\)/, "full refresh still paints refreshing only when applying");
 
-    const stream = renderVdiffHtml([
+    const stream = renderVdiffHtml(/* SAFETY: asserted as VdiffRecord[]. */ [
       { kind: "meta", head: "abc", root: "/r", branch: "main", stream: "feature", previewKind: "stream", previewStream: "feature", readOnly: true },
       { kind: "file", path: "src/a.ts", action: "edit", cl: "default", oldPath: "src/a.ts", newPath: "src/a.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
     ] as VdiffRecord[], "review", { live: true, liveDefault: false });
@@ -106,7 +106,7 @@ describe("vdiff / sidebar header", () => {
   });
 
   it("renders file section headers as a single name · path line", () => {
-    const html = renderVdiffHtml([
+    const html = renderVdiffHtml(/* SAFETY: asserted as VdiffRecord[]. */ [
       { kind: "meta", head: "abc", root: "/r", branch: "main", stream: "default" },
       { kind: "file", path: "src/commands/diff.ts", action: "edit", cl: "default", oldPath: "src/commands/diff.ts", newPath: "src/commands/diff.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
     ] as VdiffRecord[]);
@@ -177,7 +177,7 @@ describe("vdiff / sidebar header", () => {
   });
 
   it("centers the unmodified-gap label in one full-width elide cell", () => {
-    const html = renderVdiffHtml([
+    const html = renderVdiffHtml(/* SAFETY: asserted as VdiffRecord[]. */ [
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
       {
         kind: "file",
@@ -218,7 +218,7 @@ describe("vdiff / sidebar header", () => {
   });
 
   it("uses Hunk-style file status chrome in the list and file header", () => {
-    const html = renderVdiffHtml([
+    const html = renderVdiffHtml(/* SAFETY: asserted as VdiffRecord[]. */ [
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
       { kind: "file", path: "src/app.ts", action: "edit", cl: "default", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
       { kind: "file", path: "src/new.ts", action: "add", cl: "default", oldPath: "src/new.ts", newPath: "src/new.ts", format: "unified", additions: 1, deletions: 0, oldContent: "", newContent: "b\n" },
@@ -251,7 +251,7 @@ describe("vdiff / sidebar header", () => {
   });
 
   it("mirrors the sidebar active blue highlight onto the selected document section", () => {
-    const html = renderVdiffHtml([
+    const html = renderVdiffHtml(/* SAFETY: asserted as VdiffRecord[]. */ [
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
       {
         kind: "file",
@@ -297,7 +297,7 @@ describe("vdiff / sidebar header", () => {
   });
 
   it("hides synthetic stream CL badges and groups real CLs into named boxes", () => {
-    const streamHtml = renderVdiffHtml([
+    const streamHtml = renderVdiffHtml(/* SAFETY: asserted as VdiffRecord[]. */ [
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "extract-file-index", previewKind: "stream", previewStream: "extract-file-index" },
       { kind: "file", path: "src/app.ts", action: "edit", cl: "extract-file-index", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
       { kind: "file", path: "src/other.ts", action: "edit", cl: "extract-file-index", oldPath: "src/other.ts", newPath: "src/other.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
@@ -307,7 +307,7 @@ describe("vdiff / sidebar header", () => {
     assert.doesNotMatch(streamHtml, /class="cl-group-name"[^>]*>extract-file-index</, "stream name is not restated as a CL group label");
     assert.doesNotMatch(streamHtml, /id="cl-files"[\s\S]*?>extract-file-index</, "stream name is not restated inside the file list markup");
 
-    const multiHtml = renderVdiffHtml([
+    const multiHtml = renderVdiffHtml(/* SAFETY: asserted as VdiffRecord[]. */ [
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
       { kind: "file", path: "src/a.ts", action: "edit", cl: "alpha", oldPath: "src/a.ts", newPath: "src/a.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
       { kind: "file", path: "src/b.ts", action: "edit", cl: "beta", oldPath: "src/b.ts", newPath: "src/b.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },

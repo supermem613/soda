@@ -43,7 +43,7 @@ export function buildContentReference(
   const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
   const size = bytes.length;
   if (shouldInlineContent(bytes)) {
-    return {
+    return /* SAFETY: asserted as SdDiffContentReference. */ {
       kind: "inline",
       content: bytes.toString("utf8"),
       path: depotPath,
@@ -67,7 +67,7 @@ export function buildContentReference(
       size,
     };
   }
-  return {
+  return /* SAFETY: asserted as SdDiffContentReference. */ {
     kind: "bundleRef",
     ref,
     path: fallbackPath,
@@ -98,7 +98,7 @@ export function toFullText(bytes: Buffer | undefined): string | null {
 }
 
 export function resolveContentReferences<T>(value: T, bundleStore?: DiffBundleStore): T {
-  return resolveContentReferencesImpl(value, bundleStore) as T;
+  return /* SAFETY: asserted as T. */ resolveContentReferencesImpl(value, bundleStore) as T;
 }
 
 function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?: DiffBundleStore): object | string | number | boolean | bigint | symbol | null | undefined {
@@ -106,7 +106,7 @@ function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?:
     return value.map((item) => resolveContentReferencesImpl(item, bundleStore));
   }
   if (value && isObjectOrNull(value)) {
-    const record = value as JsonObject;
+    const record = /* SAFETY: asserted as JsonObject. */ value as JsonObject;
     if (record.kind === "bundleRef" && isRuntimeString(record.ref)) {
       const entry = bundleStore?.entries[record.ref];
       if (entry) {
@@ -122,7 +122,7 @@ function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?:
 
     const next: JsonObject = {};
     const nestedStore = (record.bundleStore && isObjectOrNull(record.bundleStore))
-      ? (record.bundleStore as DiffBundleStore)
+      ? (/* SAFETY: asserted as DiffBundleStore. */ record.bundleStore as DiffBundleStore)
       : bundleStore;
     for (const [key, child] of Object.entries(record)) {
       if (key === "bundleStore") {

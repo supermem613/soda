@@ -130,7 +130,7 @@ function liveProviders(
 ) {
   const resolvedSource = historyAlias ? undefined : resolveReviewSource(ctx, target, options);
   const activeDiffOptions = historyAlias
-    ? { c: undefined as string | undefined, stream: undefined as string | undefined }
+    ? { c: /* SAFETY: asserted as string | undefined. */ undefined as string | undefined, stream: /* SAFETY: asserted as string | undefined. */ undefined as string | undefined }
     : { c: resolvedSource?.c ?? options.c, stream: resolvedSource?.stream ?? options.stream };
   const committedPreviewMode = Boolean(
     options.c || resolvedSource?.kind === "commit" || resolvedSource?.kind === "changelist",

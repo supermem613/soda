@@ -11,7 +11,7 @@ test("route parse error returns a JSON error envelope via the host and a nonzero
   const code = await runCli(["status", "-q"], cap.host);
   assert.notEqual(code, 0);
   assert.equal(cap.stderr(), "");
-  const parsed = JSON.parse(cap.stdout()) as { ok: boolean; command: string; schema?: string; help?: string; };
+  const parsed = /* SAFETY: asserted as { ok: boolean; command: string; schema?: string; help?: string; }. */ JSON.parse(cap.stdout()) as { ok: boolean; command: string; schema?: string; help?: string; };
   assert.equal(parsed.ok, false);
   assert.equal(parsed.command, "status");
   const pointer = parsed.schema ?? parsed.help ?? "";

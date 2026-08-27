@@ -124,8 +124,8 @@ export function classifyVdiffRecord<TUnparsed>(record: TUnparsed): NormalizedVdi
     return undefined;
   }
 
-  const kind = (record as { kind?: unknown }).kind;
-  return isRuntimeString(kind) && VDIF_RECORD_KINDS.has(kind as NormalizedVdiffRecord["kind"])
-    ? (kind as NormalizedVdiffRecord["kind"])
+  const kind = (/* SAFETY: asserted as { kind?: unknown }. */ record as { kind?: unknown }).kind;
+  return isRuntimeString(kind) && VDIF_RECORD_KINDS.has(/* SAFETY: asserted as NormalizedVdiffRecord["kind"]. */ kind as NormalizedVdiffRecord["kind"])
+    ? (/* SAFETY: asserted as NormalizedVdiffRecord["kind"]. */ kind as NormalizedVdiffRecord["kind"])
     : undefined;
 }

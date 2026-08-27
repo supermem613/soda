@@ -4,7 +4,7 @@ import { hasConfiguredOrigin } from "../../src/context.js";
 import type { SdContext } from "../../src/context.js";
 
 function ctxWithOriginUrl(originUrl: string | null): SdContext {
-  return { meta: { originUrl } } as SdContext;
+  return /* SAFETY: asserted as SdContext. */ { meta: { originUrl } } as SdContext;
 }
 
 describe("hasConfiguredOrigin", () => {

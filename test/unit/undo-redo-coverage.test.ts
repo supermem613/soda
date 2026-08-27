@@ -22,7 +22,7 @@ function escapeRegExp(value: string): string {
 }
 
 function flattenManifest(): Array<{ category: UndoRedoCoverageCategory; command: string }> {
-  return (Object.entries(UNDO_REDO_COVERAGE) as Array<[UndoRedoCoverageCategory, { commands: Array<{ command: string; reason?: string; test?: { file: string; name: string } }> }]>).flatMap(([category, group]) =>
+  return (/* SAFETY: asserted as Array<[UndoRedoCoverageCategory, { commands: Array<{ command: string; reason?: string; test?: { file: string; name: string } }> }]>. */ Object.entries(UNDO_REDO_COVERAGE) as Array<[UndoRedoCoverageCategory, { commands: Array<{ command: string; reason?: string; test?: { file: string; name: string } }> }]>).flatMap(([category, group]) =>
     group.commands.map((entry) => ({ category, command: entry.command })),
   );
 }

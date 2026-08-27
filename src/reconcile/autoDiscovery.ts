@@ -163,7 +163,7 @@ function collectAutoDiscovery(
   // milliseconds because git never stats the siblings.
   const scoped = scopeRepoRel !== undefined && scopeRepoRel !== "";
   const status = scoped
-    ? pal.index.statusFullScoped(repoRoot, [scopeRepoRel as string])
+    ? pal.index.statusFullScoped(repoRoot, [/* SAFETY: asserted as string. */ scopeRepoRel as string])
     : pal.index.statusFull(repoRoot);
   if (status.status !== 0) {
     return null;

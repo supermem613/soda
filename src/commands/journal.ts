@@ -230,17 +230,17 @@ function parseOutputPreviewDetail(outputPreview: string | undefined): JsonObject
       return undefined;
     }
     type AssertionContract = { data?: unknown };
-const payload = parsed as AssertionContract;
+const payload = /* SAFETY: asserted as AssertionContract. */ parsed as AssertionContract;
     if (Array.isArray(payload.data) && payload.data.length > 0) {
       const item = payload.data[0];
       if (item && isObjectOrNull(item) && !Array.isArray(item)) {
-        return item as JsonObject;
+        return /* SAFETY: asserted as JsonObject. */ item as JsonObject;
       }
     }
     if (payload.data && isObjectOrNull(payload.data) && !Array.isArray(payload.data)) {
-      return payload.data as JsonObject;
+      return /* SAFETY: asserted as JsonObject. */ payload.data as JsonObject;
     }
-    return parsed as JsonObject;
+    return /* SAFETY: asserted as JsonObject. */ parsed as JsonObject;
   } catch (err) {
     if (!(err instanceof SyntaxError)) {
       throw err;

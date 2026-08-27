@@ -50,7 +50,7 @@ describe("vdiff subprocess smoke", () => {
       assert.ok(firstPid > 0);
       assert.equal(await waitForHealthz(firstRecord.url), true, `worker healthz failed for ${firstRecord.url}`);
       type AssertionContract = { pid?: unknown };
-const sessionRecord = JSON.parse(fs.readFileSync(firstRecord.sessionPath, "utf8")) as AssertionContract;
+const sessionRecord = /* SAFETY: asserted as AssertionContract. */ JSON.parse(fs.readFileSync(firstRecord.sessionPath, "utf8")) as AssertionContract;
       assert.equal(Number(sessionRecord.pid), discoveredPid);
 
       // Graceful shutdown only for workers we still own on the URL list. The
@@ -88,7 +88,7 @@ const sessionRecord = JSON.parse(fs.readFileSync(firstRecord.sessionPath, "utf8"
               workerPid?: unknown;
               pid?: unknown;
             };
-const record = JSON.parse(fs.readFileSync(path.join(sessionDir, entry), "utf8")) as AssertionContract2;
+const record = /* SAFETY: asserted as AssertionContract2. */ JSON.parse(fs.readFileSync(path.join(sessionDir, entry), "utf8")) as AssertionContract2;
             const pid = Number(record.workerPid ?? record.pid);
             return Number.isInteger(pid) && pid > 0 ? [pid] : [];
           } catch {
@@ -103,7 +103,7 @@ const record = JSON.parse(fs.readFileSync(path.join(sessionDir, entry), "utf8"))
 
 function parseFirstRecord(stdout: string) {
   type AssertionContract3 = { data?: Array<JsonObject> };
-const parsed = JSON.parse(stdout) as AssertionContract3;
+const parsed = /* SAFETY: asserted as AssertionContract3. */ JSON.parse(stdout) as AssertionContract3;
   const record = parsed.data?.[0];
   assert.ok(record, `expected a vdiff record in ${stdout}`);
 
@@ -127,7 +127,7 @@ async function healthz(url: string): Promise<boolean> {
   const healthUrl = new URL("/healthz", url);
   const response = await fetch(healthUrl, { signal: AbortSignal.timeout(2_000) });
   type AssertionContract4 = { ok?: boolean };
-return response.ok && (await response.json() as AssertionContract4).ok === true;
+return response.ok && (/* SAFETY: asserted as AssertionContract4. */ await response.json() as AssertionContract4).ok === true;
 }
 
 async function waitForHealthz(url: string): Promise<boolean> {

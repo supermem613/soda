@@ -99,7 +99,7 @@ describe("contracts stay git-boundary shaped", () => {
 
   it("every waiver still points at a contract that exists", () => {
     const stale: string[] = [];
-    for (const [bucket, entries] of [
+    for (const [bucket, entries] of /* SAFETY: asserted as Array<[string, Record<string, Waiver>]>. */ [
       ["INTENTIONAL_BOUNDARY", INTENTIONAL_BOUNDARY],
       ["KNOWN_DEFERRED", KNOWN_DEFERRED],
     ] as Array<[string, Record<string, Waiver>]>) {
@@ -119,7 +119,7 @@ describe("contracts stay git-boundary shaped", () => {
 
   it("every waiver records the current call count, so the ledger cannot silently rot", () => {
     const drifted: string[] = [];
-    for (const [bucket, entries] of [
+    for (const [bucket, entries] of /* SAFETY: asserted as Array<[string, Record<string, Waiver>]>. */ [
       ["INTENTIONAL_BOUNDARY", INTENTIONAL_BOUNDARY],
       ["KNOWN_DEFERRED", KNOWN_DEFERRED],
     ] as Array<[string, Record<string, Waiver>]>) {

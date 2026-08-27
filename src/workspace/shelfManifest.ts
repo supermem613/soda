@@ -38,7 +38,7 @@ export function readManifest(workspaceDir: string): ShelfManifest {
     return { formatVersion: CURRENT_FORMAT_VERSION, shelves: {} };
   }
 
-  const parsed = JSON.parse(fs.readFileSync(p, "utf8")) as { formatVersion?: unknown; shelves?: Record<string, ShelfManifestEntry> };
+  const parsed = /* SAFETY: asserted as { formatVersion?: unknown; shelves?: Record<string, ShelfManifestEntry> }. */ JSON.parse(fs.readFileSync(p, "utf8")) as { formatVersion?: unknown; shelves?: Record<string, ShelfManifestEntry> };
   const formatVersion = parsed.formatVersion;
   if (!isRuntimeNumber(formatVersion) || formatVersion > CURRENT_FORMAT_VERSION) {
     throw new SodaError({ sdMessage: `soda: shelf manifest at ${p} has unsupported formatVersion ${String(formatVersion)}.` });

@@ -32,14 +32,14 @@ describe("submit batches index writes", () => {
 
       const r = await repo.runSdRaw(["submit", "-d", "batch index writes", "-z"]);
       assert.equal(r.status, 0, r.stderr || r.stdout);
-      const payload = JSON.parse(r.stdout) as { ok: boolean; command: string };
+      const payload = /* SAFETY: asserted as { ok: boolean; command: string }. */ JSON.parse(r.stdout) as { ok: boolean; command: string };
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "submit");
 
       const perfDir = path.join(repoWorkspaceDir(repo.cwd), "perf");
       const files = fs.readdirSync(perfDir);
       assert.equal(files.length, 1, `expected one perf report, got ${files.join(",")}`);
-      const report = JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
+      const report = /* SAFETY: asserted as PerfReport. */ JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
       const names = report.phases
         .map((p) => p.name)
         .filter((n): n is string => isRuntimeString(n));

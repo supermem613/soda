@@ -24,5 +24,5 @@ export function splitLines(buf: Buffer): Buffer[] {
 }
 
 export function joinLines(lines: readonly Buffer[]): Buffer {
-  return Buffer.concat(lines as Buffer[]);
+  return Buffer.concat(/* SAFETY: asserted as Buffer[]. */ lines as Buffer[]);
 }

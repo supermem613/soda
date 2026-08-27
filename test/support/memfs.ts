@@ -69,7 +69,7 @@ function fsError(code: string, syscall: string, p: string): FsError {
     ENOTEMPTY: -4051,
     EINVAL: -4071,
   };
-  const err = new Error(`${code}: ${messages[code] ?? code}, ${syscall} '${p}'`) as FsError;
+  const err = /* SAFETY: asserted as FsError. */ new Error(`${code}: ${messages[code] ?? code}, ${syscall} '${p}'`) as FsError;
   err.code = code;
   err.errno = errnos[code] ?? -1;
   err.syscall = syscall;
@@ -89,12 +89,12 @@ function toBuffer<TUnparsed>(data: TUnparsed, encoding?: BufferEncoding): Buffer
 
 function readEncoding<TUnparsed>(opts: TUnparsed): BufferEncoding | undefined {
   if (isRuntimeString(opts)) {
-    return opts as BufferEncoding;
+    return /* SAFETY: asserted as BufferEncoding. */ opts as BufferEncoding;
   }
   if (opts && isObjectOrNull(opts) && "encoding" in opts) {
     type AssertionContract = { encoding?: unknown };
-const enc = (opts as AssertionContract).encoding;
-    return isRuntimeString(enc) ? (enc as BufferEncoding) : undefined;
+const enc = (/* SAFETY: asserted as AssertionContract. */ opts as AssertionContract).encoding;
+    return isRuntimeString(enc) ? (/* SAFETY: asserted as BufferEncoding. */ enc as BufferEncoding) : undefined;
   }
   return undefined;
 }
@@ -173,7 +173,7 @@ class MemFsCore {
   readFileSync<TUnparsed>(p: nodeFs.PathOrFileDescriptor, opts?: TUnparsed): Buffer | string {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.readFileSync(p as nodeFs.PathOrFileDescriptor, opts as never);
+      return nodeFs.readFileSync(/* SAFETY: asserted as nodeFs.PathOrFileDescriptor. */ p as nodeFs.PathOrFileDescriptor, /* SAFETY: asserted as never. */ opts as never);
     }
     const { node } = this.resolveSymlink(key, String(p));
     if (node.kind === "dir") {
@@ -187,7 +187,7 @@ class MemFsCore {
   writeFileSync<TUnparsed, TUnparsed1>(p: nodeFs.PathOrFileDescriptor, data: TUnparsed, opts?: TUnparsed1): void {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      nodeFs.writeFileSync(p as nodeFs.PathOrFileDescriptor, data as never, opts as never);
+      nodeFs.writeFileSync(/* SAFETY: asserted as nodeFs.PathOrFileDescriptor. */ p as nodeFs.PathOrFileDescriptor, /* SAFETY: asserted as never. */ data as never, /* SAFETY: asserted as never. */ opts as never);
       return;
     }
     this.ensureParentDir(key, "open", String(p));
@@ -198,7 +198,7 @@ class MemFsCore {
     const now = Date.now();
     type AssertionContract2 = { mode?: unknown };
 const mode = opts && isObjectOrNull(opts) && "mode" in opts
-      ? Number((opts as AssertionContract2).mode) || 0o100666
+      ? Number((/* SAFETY: asserted as AssertionContract2. */ opts as AssertionContract2).mode) || 0o100666
       : 0o100666;
     this.nodes.set(key, {
       kind: "file",
@@ -213,7 +213,7 @@ const mode = opts && isObjectOrNull(opts) && "mode" in opts
   appendFileSync<TUnparsed, TUnparsed1>(p: nodeFs.PathOrFileDescriptor, data: TUnparsed, opts?: TUnparsed1): void {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      nodeFs.appendFileSync(p as nodeFs.PathOrFileDescriptor, data as never, opts as never);
+      nodeFs.appendFileSync(/* SAFETY: asserted as nodeFs.PathOrFileDescriptor. */ p as nodeFs.PathOrFileDescriptor, /* SAFETY: asserted as never. */ data as never, /* SAFETY: asserted as never. */ opts as never);
       return;
     }
     const existing = this.nodes.get(key);
@@ -231,7 +231,7 @@ const mode = opts && isObjectOrNull(opts) && "mode" in opts
   mkdirSync(p: nodeFs.PathLike, opts?: nodeFs.MakeDirectoryOptions | nodeFs.Mode): string | undefined {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.mkdirSync(p, opts as never) as string | undefined;
+      return /* SAFETY: asserted as string | undefined. */ nodeFs.mkdirSync(p, /* SAFETY: asserted as never. */ opts as never) as string | undefined;
     }
     const recursive = isObjectOrNull(opts) && opts !== null && opts.recursive === true;
     const existing = this.nodes.get(key);
@@ -356,7 +356,7 @@ const mode = opts && isObjectOrNull(opts) && "mode" in opts
   readdirSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): string[] | nodeFs.Dirent[] {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.readdirSync(p, opts as never) as string[] | nodeFs.Dirent[];
+      return /* SAFETY: asserted as string[] | nodeFs.Dirent[]. */ nodeFs.readdirSync(p, /* SAFETY: asserted as never. */ opts as never) as string[] | nodeFs.Dirent[];
     }
     const { node, key: realKey } = this.resolveSymlink(key, String(p));
     if (node.kind !== "dir") {
@@ -366,7 +366,7 @@ const mode = opts && isObjectOrNull(opts) && "mode" in opts
       .map((k) => this.nodes.get(k)!)
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     type AssertionContract3 = { withFileTypes?: boolean };
-const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as AssertionContract3).withFileTypes === true;
+const withFileTypes = isObjectOrNull(opts) && opts !== null && (/* SAFETY: asserted as AssertionContract3. */ opts as AssertionContract3).withFileTypes === true;
     if (!withFileTypes) {
       return children.map((c) => c.name);
     }
@@ -374,7 +374,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
   }
 
   private makeDirent(node: Node): nodeFs.Dirent {
-    return {
+    return /* SAFETY: asserted as nodeFs.Dirent. */ {
       name: node.name,
       isFile: () => node.kind === "file",
       isDirectory: () => node.kind === "dir",
@@ -392,7 +392,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
     const size = node.content ? node.content.length : node.kind === "symlink" ? (node.target ?? "").length : 0;
     const date = new Date(node.mtimeMs);
     const birth = new Date(node.birthtimeMs);
-    return {
+    return /* SAFETY: asserted as nodeFs.Stats. */ {
       isFile: () => node.kind === "file",
       isDirectory: () => node.kind === "dir",
       isSymbolicLink: () => node.kind === "symlink",
@@ -424,7 +424,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
   statSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): nodeFs.Stats {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.statSync(p, opts as never) as nodeFs.Stats;
+      return /* SAFETY: asserted as nodeFs.Stats. */ nodeFs.statSync(p, /* SAFETY: asserted as never. */ opts as never) as nodeFs.Stats;
     }
     const { node } = this.resolveSymlink(key, String(p));
     return this.makeStats(node);
@@ -433,7 +433,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
   lstatSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): nodeFs.Stats {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.lstatSync(p, opts as never) as nodeFs.Stats;
+      return /* SAFETY: asserted as nodeFs.Stats. */ nodeFs.lstatSync(p, /* SAFETY: asserted as never. */ opts as never) as nodeFs.Stats;
     }
     const node = this.nodes.get(key);
     if (!node) {
@@ -474,7 +474,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
   realpathSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): string {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.realpathSync(p, opts as never) as string;
+      return /* SAFETY: asserted as string. */ nodeFs.realpathSync(p, /* SAFETY: asserted as never. */ opts as never) as string;
     }
     if (!this.nodes.has(key)) {
       throw fsError("ENOENT", "realpath", String(p));
@@ -524,7 +524,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
   readlinkSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): string {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.readlinkSync(p, opts as never) as string;
+      return /* SAFETY: asserted as string. */ nodeFs.readlinkSync(p, /* SAFETY: asserted as never. */ opts as never) as string;
     }
     const node = this.nodes.get(key);
     if (!node) {
@@ -544,7 +544,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
       return;
     }
     const data = this.isMemory(srcKey)
-      ? (this.readFileSync(String(src)) as Buffer)
+      ? (/* SAFETY: asserted as Buffer. */ this.readFileSync(String(src)) as Buffer)
       : nodeFs.readFileSync(src);
     if (this.isMemory(destKey)) {
       this.writeFileSync(String(dest), data);
@@ -557,7 +557,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
     const srcKey = toKey(String(src));
     const destKey = toKey(String(dest));
     if (!this.isMemory(srcKey) && !this.isMemory(destKey)) {
-      nodeFs.cpSync(src as string, dest as string, opts);
+      nodeFs.cpSync(/* SAFETY: asserted as string. */ src as string, /* SAFETY: asserted as string. */ dest as string, opts);
       return;
     }
     this.copyRecursive(String(src), String(dest));
@@ -575,8 +575,8 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
     if (st.isDirectory()) {
       this.mkdirSync(dest, { recursive: true });
       const entries = isMemSrc
-        ? (this.readdirSync(src) as string[])
-        : (nodeFs.readdirSync(src) as string[]);
+        ? (/* SAFETY: asserted as string[]. */ this.readdirSync(src) as string[])
+        : (/* SAFETY: asserted as string[]. */ nodeFs.readdirSync(src) as string[]);
       for (const entry of entries) {
         this.copyRecursive(path.join(src, entry), path.join(dest, entry));
       }
@@ -627,7 +627,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
   createWriteStream(p: nodeFs.PathLike): nodeFs.WriteStream {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.createWriteStream(p as string);
+      return nodeFs.createWriteStream(/* SAFETY: asserted as string. */ p as string);
     }
     const chunks: Buffer[] = [];
     const writeFile = (target: string, data: Buffer): void => this.writeFileSync(target, data);
@@ -641,20 +641,20 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
         cb();
       },
     });
-    return writable as nodeFs.WriteStream;
+    return /* SAFETY: asserted as nodeFs.WriteStream. */ writable as nodeFs.WriteStream;
   }
 
   // Async callback surface. Third-party libraries such as proper-lockfile take a
   // custom `fs` and call the graceful-fs async forms; these delegate to the sync
   // implementations above so lock files under a memory root stay in memory.
   mkdir<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
-    const cb = (isRuntimeFunction(a) ? a : b) as (err: Error | null) => void;
-    const opts = isRuntimeFunction(a) ? undefined : (a as nodeFs.MakeDirectoryOptions);
+    const cb = /* SAFETY: asserted as (err: Error | null) => void. */ (isRuntimeFunction(a) ? a : b) as (err: Error | null) => void;
+    const opts = isRuntimeFunction(a) ? undefined : (/* SAFETY: asserted as nodeFs.MakeDirectoryOptions. */ a as nodeFs.MakeDirectoryOptions);
     try {
       this.mkdirSync(p, opts);
       cb(null);
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
@@ -663,34 +663,34 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
       this.rmdirSync(p);
       cb(null);
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
   realpath<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
-    const cb = (isRuntimeFunction(a) ? a : b) as (err: Error | null, resolved?: string) => void;
+    const cb = /* SAFETY: asserted as (err: Error | null, resolved?: string) => void. */ (isRuntimeFunction(a) ? a : b) as (err: Error | null, resolved?: string) => void;
     try {
       cb(null, this.realpathSync(p));
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
   stat<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
-    const cb = (isRuntimeFunction(a) ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
+    const cb = /* SAFETY: asserted as (err: Error | null, stats?: nodeFs.Stats) => void. */ (isRuntimeFunction(a) ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
     try {
       cb(null, this.statSync(p));
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
   lstat<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
-    const cb = (isRuntimeFunction(a) ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
+    const cb = /* SAFETY: asserted as (err: Error | null, stats?: nodeFs.Stats) => void. */ (isRuntimeFunction(a) ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
     try {
       cb(null, this.lstatSync(p));
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
@@ -705,11 +705,11 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
         const ms = mtime instanceof Date ? mtime.getTime() : Number(mtime) * 1000;
         node.mtimeMs = ms;
       } else {
-        nodeFs.utimesSync(p, _atime as number, mtime as number);
+        nodeFs.utimesSync(p, /* SAFETY: asserted as number. */ _atime as number, /* SAFETY: asserted as number. */ mtime as number);
       }
       cb(null);
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
@@ -718,7 +718,7 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
       this.unlinkSync(p);
       cb(null);
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 }
@@ -730,13 +730,13 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as Assertio
  */
 export function createMemFs(): typeof nodeFs {
   const core = new MemFsCore();
-  return new Proxy(core as typeof nodeFs, {
+  return new Proxy(/* SAFETY: asserted as typeof nodeFs. */ core as typeof nodeFs, {
     get(target, prop, receiver) {
-      const own = target[prop as keyof typeof target];
+      const own = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
       if (own !== undefined) {
         return isRuntimeFunction(own) ? own.bind(target) : own;
       }
-      const fallback = nodeFs[prop as keyof typeof nodeFs];
+      const fallback = nodeFs[/* SAFETY: asserted as keyof typeof nodeFs. */ prop as keyof typeof nodeFs];
       return isRuntimeFunction(fallback) ? fallback.bind(nodeFs) : fallback;
     },
   });

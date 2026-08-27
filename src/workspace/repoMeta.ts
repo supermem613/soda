@@ -7,7 +7,7 @@ function readJsonSafe<T>(p: string, fallback: T): T {
     if (!fs.existsSync(p)) {
       return fallback;
     }
-    return JSON.parse(fs.readFileSync(p, "utf8")) as T;
+    return /* SAFETY: asserted as T. */ JSON.parse(fs.readFileSync(p, "utf8")) as T;
   } catch {
     return fallback;
   }

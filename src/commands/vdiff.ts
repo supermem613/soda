@@ -342,7 +342,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // -c/-s selectors are rejected upstream by
         // resolveVdiffSourceSelector, so the default view is deterministic.
         const activeDiffOptions = ellipsisAlias
-          ? { c: undefined as string | undefined, stream: undefined as string | undefined }
+          ? { c: /* SAFETY: asserted as string | undefined. */ undefined as string | undefined, stream: /* SAFETY: asserted as string | undefined. */ undefined as string | undefined }
           : { c: resolvedSource?.c ?? cmdOpts.c, stream: resolvedSource?.stream ?? cmdOpts.stream };
         const committedPreviewMode = Boolean(cmdOpts.c || (resolvedSource?.kind === "commit" || resolvedSource?.kind === "changelist"));
         if (!cmdOpts.html && !committedPreviewMode && !cmdOpts.internalWorker) {

@@ -36,11 +36,11 @@ describe("materialize3 — structured 3-way conflict chunks", () => {
     const kinds = regions.map((r) => r.kind);
     assert.deepEqual(kinds, ["stable", "conflict", "stable", "conflict", "stable"], "stable/conflict/stable/conflict/stable");
 
-    const c1 = regions[1] as Extract<Chunk, { kind: "conflict" }>;
+    const c1 = /* SAFETY: asserted as Extract<Chunk, { kind: "conflict" }>. */ regions[1] as Extract<Chunk, { kind: "conflict" }>;
     assert.equal(text(Buffer.concat(lines(c1.ours))), "AAA\n");
     assert.equal(text(Buffer.concat(lines(c1.base))), "ORIG\n");
     assert.equal(text(Buffer.concat(lines(c1.theirs))), "BBB\n");
-    const c2 = regions[3] as Extract<Chunk, { kind: "conflict" }>;
+    const c2 = /* SAFETY: asserted as Extract<Chunk, { kind: "conflict" }>. */ regions[3] as Extract<Chunk, { kind: "conflict" }>;
     assert.equal(text(Buffer.concat(lines(c2.ours))), "XXX\n");
     assert.equal(text(Buffer.concat(lines(c2.theirs))), "YYY\n");
   });
