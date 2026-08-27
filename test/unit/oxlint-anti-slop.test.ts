@@ -51,17 +51,17 @@ function antiSlopCounts(stdout: string) {
 }
 
 describe("oxlint anti-slop", () => {
-  it("lists every generic anti-slop rule and inventories warn findings on lint paths", () => {
+  it("fails intentional fixtures with every generic anti-slop rule and inventories zero findings on lint paths", () => {
     const fixtures = runOxlint(["-c", "oxlint.config.ts", "fixtures/anti-slop"]);
-    assert.equal(fixtures.status, 0, `fixture warn run failed:\n${fixtures.stdout}\n${fixtures.stderr}`);
     const fixtureOut = `${fixtures.stdout}\n${fixtures.stderr}`;
+    assert.notEqual(fixtures.status, 0, `oxlint must fail the anti-slop fixtures:\n${fixtureOut}`);
     for (const rule of GENERIC_RULES) {
       assert.match(fixtureOut, new RegExp(`anti-slop\\(${rule}\\)`));
     }
     assert.doesNotMatch(fixtureOut, /anti-slop-effect\(/);
 
     const lint = runOxlint(["-c", "oxlint.config.ts", "-f", "json", "src/", "test/", "scripts/"]);
-    assert.equal(lint.status, 0, `anti-slop warn must not fail lint:oxlint:\n${lint.stderr}`);
+    assert.equal(lint.status, 0, `zero anti-slop findings must not fail lint:oxlint:\n${lint.stderr}`);
     const counts = antiSlopCounts(lint.stdout);
     const inventoryPath = path.join(LIVE_ROOT, "tools/oxlint/anti-slop-baseline.json");
     const inventory = /* SAFETY: asserted as AntiSlopBaseline. */ JSON.parse(fs.readFileSync(inventoryPath, "utf8")) as AntiSlopBaseline;
@@ -70,20 +70,12 @@ describe("oxlint anti-slop", () => {
     assert.deepEqual(inventory.byRule, counts);
   });
 
-  it("has zero findings for cleared anti-slop rules on lint paths", () => {
+  it("has zero findings for every generic anti-slop rule on lint paths", () => {
     const lint = runOxlint(["-c", "oxlint.config.ts", "-f", "json", "src/", "test/", "scripts/"]);
     assert.equal(lint.status, 0, `lint:oxlint must stay green:\n${lint.stderr}`);
     const counts = antiSlopCounts(lint.stdout);
-    assert.equal(counts["anti-slop(no-object-parameters)"] ?? 0, 0);
-    assert.equal(counts["anti-slop(no-reflect-get)"] ?? 0, 0);
-    assert.equal(counts["anti-slop(no-unknown-returns)"] ?? 0, 0);
-    assert.equal(counts["anti-slop(no-chained-type-assertions)"] ?? 0, 0);
-    assert.equal(counts["anti-slop(no-conditional-empty-object-spread)"] ?? 0, 0);
-    assert.equal(counts["anti-slop(no-shape-in-symbol-names)"] ?? 0, 0);
-    assert.equal(counts["anti-slop(no-known-value-widening)"] ?? 0, 0);
-    assert.equal(counts["anti-slop(no-unknown-parameters)"] ?? 0, 0);
-    assert.equal(counts["anti-slop(no-unsafe-dictionary-type)"] ?? 0, 0);
-    assert.equal(counts["anti-slop(no-runtime-typeof)"] ?? 0, 0);
-    assert.equal(counts["anti-slop(require-safety-comment-for-type-assertion)"] ?? 0, 0);
+    for (const rule of GENERIC_RULES) {
+      assert.equal(counts[`anti-slop(${rule})`] ?? 0, 0);
+    }
   });
 });
