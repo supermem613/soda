@@ -5,6 +5,7 @@ import path from "node:path";
 import { fs } from "../../src/platform/hostFs.js";
 import * as doctorAudit from "../../src/doctor/audit.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function writeJson<TUnparsed>(filePath: string, value: TUnparsed): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -12,31 +13,31 @@ function writeJson<TUnparsed>(filePath: string, value: TUnparsed): void {
 }
 
 function ledgerName<TUnparsed>(entry: TUnparsed): string | null {
-  if (typeof entry === "string") {
+  if (isRuntimeString(entry)) {
     return entry;
   }
-  if (!entry || typeof entry !== "object") {
+  if (!entry || !isObjectOrNull(entry)) {
     return null;
   }
   const record = entry as JsonObject;
   for (const key of ["name", "worktreeName", "ledgerName", "id"]) {
-    if (typeof record[key] === "string") {
+    if (isRuntimeString(record[key])) {
       return record[key];
     }
   }
-  if (typeof record.path === "string") {
+  if (isRuntimeString(record.path)) {
     return path.basename(record.path);
   }
   return null;
 }
 
 function warningText<TUnparsed>(entry: TUnparsed): string {
-  if (!entry || typeof entry !== "object") {
+  if (!entry || !isObjectOrNull(entry)) {
     return "";
   }
   const record = entry as JsonObject;
   for (const key of ["warningReason", "warning", "reason", "detail"]) {
-    if (typeof record[key] === "string") {
+    if (isRuntimeString(record[key])) {
       return record[key];
     }
   }

@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type JsonEnvelope = {
   ok: boolean;
@@ -18,7 +19,7 @@ function parseJson(stdout: string): JsonEnvelope {
 function labelNames(envelope: JsonEnvelope): string[] {
   return (envelope.data ?? [])
     .map((row) => row.label)
-    .filter((value): value is string => typeof value === "string");
+    .filter((value): value is string => isRuntimeString(value));
 }
 
 describe("labels", () => {

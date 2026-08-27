@@ -4,6 +4,7 @@ import { buildReviewPathTree, flattenReviewPathTree } from "../review/fileTree.j
 import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getReviewStreamFileAction, getReviewStreamFileAdditions, getReviewStreamFileCl, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePath, getReviewStreamFilePathContext, getReviewStreamFiles } from "./reviewStream.js";
 import type { VdiffRecord } from "../review/records.js";
 import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeBoolean } from "../domain/runtime-type.js";
 export type { VdiffRecord } from "../review/records.js";
 
 /**
@@ -172,10 +173,10 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
 }
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean; historyMode?: boolean; live?: boolean; liveDefault?: boolean } | boolean): string {
-  const perfEnabled = typeof options === "boolean" ? options : options?.perfEnabled === true;
-  const historyMode = typeof options === "object" && options !== null ? options.historyMode === true : false;
-  const live = typeof options === "object" && options !== null ? options.live === true : false;
-  const liveDefault = typeof options === "object" && options !== null ? options.liveDefault === true : false;
+  const perfEnabled = isRuntimeBoolean(options) ? options : options?.perfEnabled === true;
+  const historyMode = isObjectOrNull(options) && options !== null ? options.historyMode === true : false;
+  const live = isObjectOrNull(options) && options !== null ? options.live === true : false;
+  const liveDefault = isObjectOrNull(options) && options !== null ? options.liveDefault === true : false;
   const historyModeLiteral = historyMode ? "true" : "false";
   const liveDefaultLiteral = liveDefault ? "true" : "false";
   const resolvedBundle = normalizeVdiffRecords(bundle);

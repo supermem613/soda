@@ -28,6 +28,7 @@ import { assertNoMissingWorkspaceOpened } from "../reconcile/missingWorkspaceOpe
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import type { MergeTransaction } from "../domain/types.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 /**
  * sd submit [-c <cl>] [-d <description>] — commit opened files to git.
@@ -744,7 +745,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     // git spawns on every clean merge — skip it.
     ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
     const conflictPaths = t.conflictPaths.filter(
-      (entry): entry is string => typeof entry === "string" && entry.length > 0,
+      (entry): entry is string => isRuntimeString(entry) && entry.length > 0,
     );
     // The full set of paths the merge touched, for pending cleanup and the user
     // index refresh below.

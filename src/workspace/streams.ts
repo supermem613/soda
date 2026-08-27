@@ -7,6 +7,7 @@ import { SodaError } from "../errors.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { Stream, StreamPrMetadata, StreamsState } from "../domain/types.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 const STREAMS_SCHEMA_VERSION = 4 as const;
 
@@ -67,22 +68,22 @@ function hasLegacyStreamsLayout(state: LegacyStreamsState): boolean {
     Object.prototype.hasOwnProperty.call(state, "defaultStreamBinding") ||
     Object.prototype.hasOwnProperty.call(state, "defaultBranch") ||
     Object.prototype.hasOwnProperty.call(state, "defaultBranchRef") ||
-    (typeof state.streams === "object" && state.streams !== null && !Array.isArray(state.streams)) ||
-    (typeof state.current === "object" && state.current !== null && !Array.isArray(state.current))
+    (isObjectOrNull(state.streams) && state.streams !== null && !Array.isArray(state.streams)) ||
+    (isObjectOrNull(state.current) && state.current !== null && !Array.isArray(state.current))
   );
 }
 
 function detectLegacyStreamsSchema(state: LegacyStreamsState | null): number | null {
-  if (!state || typeof state !== "object" || Array.isArray(state)) {
+  if (!state || !isObjectOrNull(state) || Array.isArray(state)) {
     return null;
   }
-  if (typeof state.schemaVersion === "number") {
+  if (isRuntimeNumber(state.schemaVersion)) {
     if (state.schemaVersion !== STREAMS_SCHEMA_VERSION) {
       return state.schemaVersion;
     }
     return Object.prototype.hasOwnProperty.call(state, "version") ? 2 : null;
   }
-  if (typeof state.version === "number") {
+  if (isRuntimeNumber(state.version)) {
     return state.version === STREAMS_SCHEMA_VERSION ? null : state.version;
   }
   return hasLegacyStreamsLayout(state) ? 2 : null;
@@ -105,7 +106,7 @@ function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
 }
 
 function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value);
 }
 
 function asRecord<TUnparsed>(value: TUnparsed) {
@@ -113,7 +114,7 @@ function asRecord<TUnparsed>(value: TUnparsed) {
 }
 
 function asString<TUnparsed>(value: TUnparsed): string | null {
-  return typeof value === "string" ? value : null;
+  return isRuntimeString(value) ? value : null;
 }
 
 function normalizeTargetSource<TUnparsed>(value: TUnparsed): StreamPrMetadata["targetSource"] {
@@ -143,7 +144,7 @@ function normalizeBranchRef(ref: string | null | undefined): string | null {
 }
 
 function bindingStreamName<TUnparsed>(value: TUnparsed): string | null {
-  if (typeof value === "string") {
+  if (isRuntimeString(value)) {
     return value;
   }
   const record = asRecord(value);

@@ -2,6 +2,7 @@ import { createReviewSelectableIdentifier, getReviewFiles } from "./fileIndex.js
 import { normalizeVdiffRecords } from "./normalize.js";
 import type { VdiffProviders, VdiffSource } from "./providers.js";
 import type { NormalizedVdiffRecord, VdiffRecord } from "./records.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export interface ReviewSnapshot {
   generation: number;
@@ -180,7 +181,7 @@ export class ReviewController {
     generation: number,
     selected: NormalizedVdiffRecord | undefined = this.selectedFile(),
   ): Promise<void> {
-    if (!selected || !this.providers.getFile || typeof selected.path !== "string") {
+    if (!selected || !this.providers.getFile || !isRuntimeString(selected.path)) {
       return;
     }
     const records = await this.providers.getFile(selected.path, String(selected.cl ?? "default"));
@@ -199,7 +200,7 @@ export class ReviewController {
   private prefetchSelectedFileInBackground(): void {
     const generation = this.generation;
     const selected = this.selectedFile();
-    if (!selected || !this.providers.getFile || typeof selected.path !== "string") {
+    if (!selected || !this.providers.getFile || !isRuntimeString(selected.path)) {
       return;
     }
     const request = ++this.detailRequest;

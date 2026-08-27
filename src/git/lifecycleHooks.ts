@@ -2,6 +2,7 @@ import path from "node:path";
 import { fs } from "../platform/hostFs.js";
 import { resolveRepoHooksPath, runProcessCommand } from "../platform/proc.js";
 import { ConfigResolver } from "../config/resolver.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 /**
  * Whether the repo lets sd run lifecycle hooks at all. Defaults to enabled, so
@@ -61,7 +62,7 @@ function resolveHookShell(cwd: string): string | null {
   }
 
   const execPath = runProcessCommand("git", ["--exec-path"], cwd);
-  const reported = typeof execPath.stdout === "string" ? execPath.stdout.trim() : "";
+  const reported = isRuntimeString(execPath.stdout) ? execPath.stdout.trim() : "";
   if (reported) {
     let dir = reported.replace(/\//g, path.sep);
     for (let depth = 0; depth < 4; depth += 1) {
@@ -141,10 +142,10 @@ export function runLifecycleHook(
   const started = performance.now();
   lifecycleHookProcessObserverForTests?.();
   const result = runHookProcess(hookPath, argv.length > 0 ? argv : [], cwd);
-  const stdout = typeof result.stdout === "string" ? result.stdout : "";
-  const stderr = typeof result.stderr === "string" ? result.stderr : "";
+  const stdout = isRuntimeString(result.stdout) ? result.stdout : "";
+  const stderr = isRuntimeString(result.stderr) ? result.stderr : "";
   const outputPreview = [stdout, stderr].filter((part) => part.trim() !== "").join("\n").trim();
-  const exitCode = typeof result.status === "number" ? result.status : result.error ? 1 : 0;
+  const exitCode = isRuntimeNumber(result.status) ? result.status : result.error ? 1 : 0;
 
   return {
     hook: hookName,

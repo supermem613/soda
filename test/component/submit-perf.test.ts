@@ -5,6 +5,7 @@ import { beginUndoCapture } from "../../src/journal/undo.js";
 import { fs, getHostFs } from "../../src/platform/hostFs.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 // Proves the universal perf breakdown captures a real mutating command end to
 // end: submit runs unchanged, but with perf enabled its report carries both the
@@ -35,7 +36,7 @@ describe("submit perf breakdown", () => {
       const workspaceDir = repoWorkspaceDir(repo.cwd);
 
       backend.copyFileSync = ((src: Parameters<typeof originalCopy>[0], dest: Parameters<typeof originalCopy>[1], mode?: number): void => {
-        if (typeof src === "string") {
+        if (isRuntimeString(src)) {
           if (path.resolve(src).startsWith(`${path.resolve(workspaceDir)}${path.sep}`)) {
             capturedKinds.add("workspace");
             capturedCopies.push("workspace");
@@ -96,7 +97,7 @@ describe("submit perf breakdown", () => {
       assert.equal(report.schemaVersion, 1);
       assert.ok(Array.isArray(report.phases) && report.phases.length > 0, JSON.stringify(report));
 
-      const names = report.phases.map((phase) => phase.name).filter((n): n is string => typeof n === "string");
+      const names = report.phases.map((phase) => phase.name).filter((n): n is string => isRuntimeString(n));
       const gitSpans = names.filter((n) => n.startsWith("git:"));
       const runtimeSpans = names.filter((n) => n.startsWith("runtime:"));
       assert.ok(gitSpans.length > 0, `expected git:<verb> spans, got: ${names.join(", ")}`);

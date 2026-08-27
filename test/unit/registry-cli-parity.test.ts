@@ -15,6 +15,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { buildProgram } from "../../src/cli-main.js";
 import { commandSpecs } from "../../src/registry.js";
+import { isObjectOrNull, isRuntimeBoolean, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 // commander adds -h/-h to every command and -V/-V to the root; the
 // registry models those as globalFlags, not per-command flags, so they are not
@@ -132,12 +133,12 @@ describe("registry / CLI surface parity", () => {
       }
       for (let index = 0; index < Math.max(registryPositionals.length, cliArguments.length); index += 1) {
         const positional = registryPositionals[index];
-        if (!positional || typeof positional !== "object" || Array.isArray(positional)) {
+        if (!positional || !isObjectOrNull(positional) || Array.isArray(positional)) {
           drift.push(`${name}: positional ${index + 1} should be an object with name/required`);
           continue;
         }
         const entry = positional as { name?: unknown; required?: unknown };
-        if (typeof entry.name !== "string" || typeof entry.required !== "boolean") {
+        if (!isRuntimeString(entry.name) || !isRuntimeBoolean(entry.required)) {
           drift.push(`${name}: positional ${index + 1} should declare name and required`);
           continue;
         }

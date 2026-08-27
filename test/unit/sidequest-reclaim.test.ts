@@ -11,6 +11,7 @@ import { mutateGlobalSidequests, readGlobalSidequests } from "../../src/workspac
 import { reclaimRegisteredOrphanedSidequests, sweepOrphanedSidequests } from "../../src/workspace/sidequestReclaim.js";
 import { getHostFs, setHostFs } from "../../src/platform/hostFs.js";
 import { profileSidequestsRegistryPath } from "../../src/config/paths.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function makeEntry(name: string, targetPath: string, repoRoot: string, state: SidequestEntry["state"]): SidequestEntry {
   return {
@@ -107,11 +108,11 @@ describe("sd sidequest reclaim semantics", () => {
       const proxyHostFs = new Proxy(originalHostFs, {
         get(target, prop, receiver) {
           const value = target[prop as keyof typeof target];
-          if (typeof value !== "function") {
+          if (!isRuntimeFunction(value)) {
             return value;
           }
           return (...args: unknown[]) => {
-            if (prop === "readFileSync" && typeof args[0] === "string" && path.resolve(args[0]) === registryPath) {
+            if (prop === "readFileSync" && isRuntimeString(args[0]) && path.resolve(args[0]) === registryPath) {
               registryReadAttempts += 1;
               if (registryReadAttempts > 1) {
                 throw new Error("injected registry read failure");

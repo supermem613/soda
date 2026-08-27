@@ -4,6 +4,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 describe("perf report", () => {
   it("perf off: no report and valid JSON stdout", async () => {
@@ -46,8 +47,8 @@ describe("perf report", () => {
       assert.ok(Array.isArray(report.phases), "report.phases should be an array");
       assert.ok(report.phases.length > 0, JSON.stringify(report));
       assert.ok(
-        report.phases.some((phase) => typeof phase.name === "string" && phase.name.startsWith("git:"))
-          || report.phases.some((phase) => typeof phase.name === "string" && phase.name.startsWith("runtime:")),
+        report.phases.some((phase) => isRuntimeString(phase.name) && phase.name.startsWith("git:"))
+          || report.phases.some((phase) => isRuntimeString(phase.name) && phase.name.startsWith("runtime:")),
         JSON.stringify(report),
       );
     } finally {

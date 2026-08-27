@@ -10,6 +10,7 @@ import { SodaError } from "../errors.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import type { SdContext } from "../context.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 
 interface RewordCommandOpts {
   change?: string;
@@ -20,7 +21,7 @@ interface RewordCommandOpts {
 
 type NormalizeRewordArgsResultContract = { commitish?: string; cmdOpts: RewordCommandOpts };
 function normalizeRewordArgs<TUnparsed, TUnparsed1>(arg1: TUnparsed, arg2: TUnparsed1): NormalizeRewordArgsResultContract {
-  if (typeof arg1 === "string") {
+  if (isRuntimeString(arg1)) {
     return { commitish: arg1, cmdOpts: isRewordCommandOpts(arg2) ? arg2 : {} };
   }
   if (isRewordCommandOpts(arg1)) {
@@ -33,7 +34,7 @@ function normalizeRewordArgs<TUnparsed, TUnparsed1>(arg1: TUnparsed, arg2: TUnpa
 }
 
 function isRewordCommandOpts<TUnparsed>(value: TUnparsed): value is RewordCommandOpts {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value) && (
+  return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value) && (
     Object.prototype.hasOwnProperty.call(value, "change") ||
     Object.prototype.hasOwnProperty.call(value, "c") ||
     Object.prototype.hasOwnProperty.call(value, "description") ||

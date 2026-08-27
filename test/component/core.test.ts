@@ -10,6 +10,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type JsonRecord = JsonObject;
 
@@ -51,7 +52,7 @@ function errorMessage(stdout: string, command: string): string {
   const json = parseJson(stdout);
   assert.equal(json.ok, false);
   assert.equal(json.command, command);
-  assert.equal(typeof json.error, "string");
+  assert.equal(runtimeTypeName(json.error), "string");
   return json.error as string;
 }
 
@@ -110,7 +111,7 @@ describe("diff", () => {
       const diff = await r.runSd(["diff"]);
       assert.equal(diff.status, 0, diff.stderr);
       const fileDiff = successData(diff.stdout, "diff").find((record) => record.kind === "file" && record.path === "a.txt");
-      assert.ok(typeof fileDiff?.diff === "string");
+      assert.ok(isRuntimeString(fileDiff?.diff));
       assert.match(fileDiff.diff, /\+world/);
     } finally {
       r.destroy();
@@ -198,8 +199,8 @@ describe("submit", () => {
       const out = await r.runSd(["submit", "-d", "x"]);
       assert.equal(out.status, 0, out.stderr);
       const submitted = successData(out.stdout, "submit")[0];
-      assert.ok(typeof submitted.submittedChange === "string");
-      assert.ok(typeof submitted.commit === "string");
+      assert.ok(isRuntimeString(submitted.submittedChange));
+      assert.ok(isRuntimeString(submitted.commit));
       assert.match(submitted.submittedChange, /^[0-9a-f]{7,}$/i);
       assert.equal(submitted.submittedChange, submitted.commit);
       assert.notEqual(submitted.submittedChange, "default");

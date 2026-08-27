@@ -39,6 +39,7 @@ import {
   inspectVersionedJsonFile,
 } from "./schemaRegistry.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber } from "../domain/runtime-type.js";
 
 const STREAMS_SCHEMA_VERSION = 4;
 const CONFLICTS_VERSION = 3;
@@ -246,7 +247,7 @@ function readJson(filePath: string) {
 }
 
 function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value);
 }
 
 function versionedJsonDescriptor(
@@ -356,7 +357,7 @@ function migratePending(ctx: PersistentStoreContext): PersistentStoreMigrationRe
   if (!isRecord(parsed) || !isRecord(parsed.changelists)) {
     throw new Error(`pending changelists store ${filePath} is unreadable and cannot be migrated automatically.`);
   }
-  const version = typeof parsed.version === "number" && Number.isFinite(parsed.version) ? parsed.version : null;
+  const version = isRuntimeNumber(parsed.version) && Number.isFinite(parsed.version) ? parsed.version : null;
   if (version === PENDING_VERSION) {
     return { changed: false, detail: `pending changelists are already version ${PENDING_VERSION}.`, path: filePath };
   }

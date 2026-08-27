@@ -4,6 +4,7 @@ import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 import { renderSidequestHelp } from "../cli/sidequest-help.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 function parseOwnerFromRemaining(remaining: string[]): string | undefined {
   const literal = remaining.indexOf("-o");
@@ -26,7 +27,7 @@ function parseRootArgs(command: Command | undefined): string[] {
     root = root.parent;
   }
   const rawArgs = "rawArgs" in root ? root.rawArgs : undefined;
-  if (!Array.isArray(rawArgs) || rawArgs.length === 0 || !rawArgs.every((arg) => typeof arg === "string")) {
+  if (!Array.isArray(rawArgs) || rawArgs.length === 0 || !rawArgs.every((arg) => isRuntimeString(arg))) {
     throw new Error("sidequest command invocation did not provide raw arguments");
   }
   return rawArgs;

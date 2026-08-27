@@ -1,3 +1,4 @@
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 /**
  * Opaque sidequest metadata bag. soda stores string pairs and enforces size
  * bounds only. Key meaning belongs to skills/agency, never to soda product code.
@@ -34,7 +35,7 @@ export function validateSidequestMetadata<TUnparsed>(input: TUnparsed): Validate
   if (input === undefined || input === null) {
     return { ok: true, metadata: undefined };
   }
-  if (typeof input !== "object" || Array.isArray(input)) {
+  if (!isObjectOrNull(input) || Array.isArray(input)) {
     return { ok: false, reason: "sidequest metadata must be an object of string pairs" };
   }
 
@@ -52,10 +53,10 @@ export function validateSidequestMetadata<TUnparsed>(input: TUnparsed): Validate
   const metadata: SidequestMetadata = {};
   let total = 0;
   for (const [key, value] of entries) {
-    if (typeof key !== "string" || key.length === 0) {
+    if (!isRuntimeString(key) || key.length === 0) {
       return { ok: false, reason: "sidequest metadata keys must be non-empty strings" };
     }
-    if (typeof value !== "string") {
+    if (!isRuntimeString(value)) {
       return { ok: false, reason: `sidequest metadata value for key ${key} must be a string` };
     }
     const keyBytes = utf8Bytes(key);
@@ -114,12 +115,12 @@ export function readSidequestMetadata(entry: { metadata?: SidequestMetadata } | 
   if (!entry || entry.metadata === undefined || entry.metadata === null) {
     return {};
   }
-  if (typeof entry.metadata !== "object" || Array.isArray(entry.metadata)) {
+  if (!isObjectOrNull(entry.metadata) || Array.isArray(entry.metadata)) {
     return {};
   }
   const out: SidequestMetadata = {};
   for (const [key, value] of Object.entries(entry.metadata)) {
-    if (typeof key === "string" && typeof value === "string") {
+    if (isRuntimeString(key) && isRuntimeString(value)) {
       out[key] = value;
     }
   }

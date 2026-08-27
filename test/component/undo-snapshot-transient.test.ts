@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { readUndoHistory } from "../../src/journal/undo.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
@@ -44,7 +45,7 @@ describe("vdiff undo snapshot TOCTOU", () => {
       fs.writeFileSync(path.join(ws, "racy-scratch.tmp"), "partial");
 
       backend.copyFileSync = ((src: Parameters<typeof originalCopy>[0], dest: Parameters<typeof originalCopy>[1], mode?: number): void => {
-        if (typeof src === "string" && src.endsWith("racy-scratch.tmp")) {
+        if (isRuntimeString(src) && src.endsWith("racy-scratch.tmp")) {
           const err = new Error("ENOENT: no such file or directory, copyfile") as NodeJS.ErrnoException;
           err.code = "ENOENT";
           throw err;

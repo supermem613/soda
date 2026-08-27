@@ -6,6 +6,7 @@ import { getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js"
 import { shelfPath } from "../../src/workspace/shelves.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
@@ -43,7 +44,7 @@ async function withFaultyFs<T>(overrides: Partial<HostFs>, fn: () => Promise<T>)
         return (overrides as JsonObject)[prop];
       }
       const v = target[prop as keyof HostFs];
-      return typeof v === "function" ? v.bind(target) : v;
+      return isRuntimeFunction(v) ? v.bind(target) : v;
     },
   }) as HostFs;
   setHostFs(wrapper);
@@ -74,7 +75,7 @@ describe("sd shelf recoverability under fault injection", () => {
       const saved = await withFaultyFs(
         {
           writeFileSync: ((p, data, opts) => {
-            if (typeof p === "string" && p.endsWith("a.txt")) {
+            if (isRuntimeString(p) && p.endsWith("a.txt")) {
               throw errno("EIO", "simulated worktree write failure");
             }
             return real.writeFileSync(p, data, opts);
@@ -107,7 +108,7 @@ describe("sd shelf recoverability under fault injection", () => {
       const saved = await withFaultyFs(
         {
           createWriteStream: ((p, opts) => {
-            if (typeof p === "string" && p.includes(".dpk")) {
+            if (isRuntimeString(p) && p.includes(".dpk")) {
               // Model a real streaming ENOSPC: the stream opens, then errors
               // mid-write, so writeArchive's out.on("error") wraps it as a
               // SodaError rather than an unexpected raw throw.

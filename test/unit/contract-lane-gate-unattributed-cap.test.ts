@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { evaluateLaneGate } from "../../scripts/contract-lane-gate.mjs";
 import type { LaneGateReport } from "../../scripts/contract-lane-gate.mjs";
@@ -75,6 +76,6 @@ describe("contract lane gate unattributed cap", () => {
   it("F builder-groups.json declares a numeric unattributedCap for bare-init", () => {
     const parsed = JSON.parse(readFileSync(new URL("../contracts/builder-groups.json", import.meta.url), "utf8"));
 
-    assert.equal(typeof parsed.groups["bare-init"].unattributedCap, "number");
+    assert.equal(runtimeTypeName(parsed.groups["bare-init"].unattributedCap), "number");
   });
 });

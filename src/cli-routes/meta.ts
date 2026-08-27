@@ -5,14 +5,15 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, VERSION, type CommandAction } from "../cli/route-runner.js";
 import { productionHost } from "../platform/host.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeFunction } from "../domain/runtime-type.js";
 
 function extractCommandOpts(args: unknown[]) {
   const maybeCommand = args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
-  if (maybeCommand && typeof maybeCommand.opts === "function") {
+  if (maybeCommand && isRuntimeFunction(maybeCommand.opts)) {
     const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
     while (current) {
-      if (typeof current.opts === "function") {
+      if (isRuntimeFunction(current.opts)) {
         const currentOpts = current.opts();
         Object.assign(merged, currentOpts);
       }
@@ -21,7 +22,7 @@ function extractCommandOpts(args: unknown[]) {
     return merged;
   }
   const first = args[0];
-  if (first && typeof first === "object" && !Array.isArray(first)) {
+  if (first && isObjectOrNull(first) && !Array.isArray(first)) {
     return first;
   }
   return {};

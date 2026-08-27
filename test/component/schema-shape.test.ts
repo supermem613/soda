@@ -10,6 +10,7 @@ import { strict as assert } from "node:assert";
 import { buildSchema } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function declaredSchema(command: string): string {
   const schema = buildSchema("1.0.0") as {
@@ -52,7 +53,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     const missing: string[] = [];
     for (const command of schema.commands) {
       const path = command.path.join(" ");
-      if (typeof command.description !== "string" || command.description.trim().length === 0) {
+      if (!isRuntimeString(command.description) || command.description.trim().length === 0) {
         missing.push(`${path}: description`);
       }
       if (!Array.isArray(command.labeledExamples) || command.labeledExamples.length === 0) {
@@ -76,7 +77,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
         const declared = declaredSchema(c.command);
         assert.ok(declared.trim().startsWith("{"), `${c.command} schema should be an object: ${declared}`);
         const data = dataOf(await r.runSd(c.args), c.command);
-        assert.ok(data && typeof data === "object" && !Array.isArray(data), `${c.command} data must be an object`);
+        assert.ok(data && isObjectOrNull(data) && !Array.isArray(data), `${c.command} data must be an object`);
         for (const k of c.keys) {
           assert.ok(k in (data as JsonObject), `${c.command} data missing key ${k}`);
         }
@@ -100,7 +101,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
       const data = dataOf(await r.runSd(["status"]), "status") as JsonObject;
       assert.ok("summary" in data, "status data missing summary");
       const summary = data.summary as JsonObject;
-      assert.ok(summary && typeof summary === "object", "status summary should be an object");
+      assert.ok(summary && isObjectOrNull(summary), "status summary should be an object");
       assert.ok(Array.isArray(summary.blockedSubmit), "status summary should expose blockedSubmit");
       assert.ok((summary.blockedSubmit as string[]).includes(cl), "status summary should list the blocked CL");
       const files = data.files as Array<JsonObject>;
@@ -127,7 +128,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
       assert.ok("summary" in data, "status data missing summary");
       assert.ok(!("branch" in data), "status data should not have top-level branch");
       const summary = data.summary as JsonObject;
-      assert.ok(summary && typeof summary === "object", "status summary should be an object");
+      assert.ok(summary && isObjectOrNull(summary), "status summary should be an object");
       assert.equal(summary.stream, "feature-x");
       assert.equal(summary.branch, null);
     } finally {

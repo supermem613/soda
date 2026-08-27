@@ -4,6 +4,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { ChildCliHarness } from "./childCli.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 const BASELINE_PATH = path.resolve("test/fixtures/status-streaming-equivalence/baseline.json");
 
@@ -104,18 +105,18 @@ function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home:
   if (Array.isArray(value)) {
     return value.map((entry) => normalizeValue(entry, worktreeRoot, home, baseName));
   }
-  if (value && typeof value === "object") {
+  if (value && isObjectOrNull(value)) {
     const result: JsonObject = {};
     for (const [key, inner] of Object.entries(value as JsonObject)) {
-      if (key === "timingMs" && typeof inner === "number") {
+      if (key === "timingMs" && isRuntimeNumber(inner)) {
         result[key] = 0;
-      } else if ((key === "snapshotToken" || key === "sodaStateToken") && typeof inner === "string") {
+      } else if ((key === "snapshotToken" || key === "sodaStateToken") && isRuntimeString(inner)) {
         // The freshness tokens are content hashes whose exact bytes are an
         // implementation detail. The golden asserts their structure here while
         // the test body separately asserts they stay stable across identical
         // runs and change when a count changes.
         result[key] = "<token>";
-      } else if (key === "head" && typeof inner === "string") {
+      } else if (key === "head" && isRuntimeString(inner)) {
         // Tip OID shifts with the shared seeded template tip + local seedCommit.
         result[key] = "<head>";
       } else {
@@ -124,7 +125,7 @@ function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home:
     }
     return result;
   }
-  if (typeof value === "string") {
+  if (isRuntimeString(value)) {
     return normalizeString(value, worktreeRoot, home, baseName);
   }
   return value;

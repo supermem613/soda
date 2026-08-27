@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 describe("output format / JSON is the only format", () => {
   it("status emits a JSON envelope with a stream-neutral summary", async () => {
@@ -96,7 +97,7 @@ describe("output format / JSON is the only format", () => {
       const js = JSON.parse(out.stdout) as { ok: boolean; command: string; error: string };
       assert.equal(js.ok, false);
       assert.equal(js.command, "submit");
-      assert.ok(typeof js.error === "string" && js.error.length > 0);
+      assert.ok(isRuntimeString(js.error) && js.error.length > 0);
     } finally {
       r.destroy();
     }

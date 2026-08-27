@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { TestRepo } from "./harness.js";
 import { makeCaptureHost } from "../../src/platform/host.js";
@@ -54,7 +55,7 @@ function parseEnvelope(stdout: string): Envelope {
 function assertOperationRecord(record: JournalOperation): void {
   assert.match(record.eventId, /^[0-9a-f-]{36}$/i);
   assert.match(record.recordedAt, /^\d{4}-\d{2}-\d{2}T/);
-  assert.equal(typeof record.command, "string");
+  assert.equal(runtimeTypeName(record.command), "string");
 }
 
 describe("journal read verbs", () => {

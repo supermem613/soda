@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { runGlobalCommand } from "../../src/runtime.js";
 import { structured } from "../../src/domain/StructuredResult.js";
@@ -37,7 +38,7 @@ test("SodaError routes error envelope through host.out and exits via host.exit",
   }
 
   assert.ok(thrown instanceof ExitSignal);
-  assert.equal(typeof thrown.code, "number");
+  assert.equal(runtimeTypeName(thrown.code), "number");
   assert.match(cap.stdout(), /"ok":false/);
   assert.match(cap.stdout(), /"error":"boom"/);
 });

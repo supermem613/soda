@@ -36,6 +36,7 @@ import { applyVdiffSourceMeta, createVdiffProviderOperations, resultSetToRecords
 import { createVdiffProviders, type VdiffProviders } from "../review/providers.js";
 import { ReviewController } from "../review/controller.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
@@ -249,8 +250,8 @@ export function resolveVdiffEllipsisAlias(
 
 export function registerVdiff(globals: SdGlobalOpts) {
   return async (targetOrCmdOpts: string | undefined | VdiffCommandOptions, maybeCmdOpts?: VdiffCommandOptions) => {
-    const target = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? targetOrCmdOpts : undefined;
-    const cmdOpts = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? (maybeCmdOpts ?? {}) : targetOrCmdOpts;
+    const target = isRuntimeString(targetOrCmdOpts) || targetOrCmdOpts === undefined ? targetOrCmdOpts : undefined;
+    const cmdOpts = isRuntimeString(targetOrCmdOpts) || targetOrCmdOpts === undefined ? (maybeCmdOpts ?? {}) : targetOrCmdOpts;
     const capturedDiffPath = cmdOpts.fromDiff;
     let ellipsisAlias = false;
     try {
@@ -306,7 +307,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
       // as a static two-pane view built from the pack's reconstructed diff and
       // never opens a live pending or history window. Selector conflicts
       // (-s/-c/-i/-p) are already rejected above.
-      if (!ellipsisAlias && typeof target === "string" && target.toLowerCase().endsWith(".dpk")) {
+      if (!ellipsisAlias && isRuntimeString(target) && target.toLowerCase().endsWith(".dpk")) {
         try {
           const dpkPath = path.isAbsolute(target) ? target : resolveFilesystemArtifactPath(workingDir, target);
           const dpkBundle = applyVdiffSourceMeta(
@@ -651,9 +652,9 @@ function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount?
       { tag: "window", value: resolvedWindow },
       ...(resolvedLauncher ? [{ tag: "launcher", value: resolvedLauncher }] : []),
       ...(resolvedPid ? [{ tag: "pid", value: resolvedPid }] : []),
-      ...(typeof recordCount === "number" ? [{ tag: "recordCount", value: recordCount }] : []),
+      ...(isRuntimeNumber(recordCount) ? [{ tag: "recordCount", value: recordCount }] : []),
       ...(readiness?.sessionId ? [{ tag: "sessionId", value: readiness.sessionId }] : []),
-      ...(typeof readiness?.workerPid === "number" ? [{ tag: "workerPid", value: readiness.workerPid }] : []),
+      ...(isRuntimeNumber(readiness?.workerPid) ? [{ tag: "workerPid", value: readiness.workerPid }] : []),
       ...(readiness?.logPath ? [{ tag: "logPath", value: readiness.logPath }] : []),
       ...(readiness?.sessionPath ? [{ tag: "sessionPath", value: readiness.sessionPath }] : []),
     ],
@@ -910,12 +911,12 @@ async function moveChunkToDefaultChangelist(
 }
 
 function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 
 function stringField(record: JsonObject, key: string): string {
   const value = record[key];
-  if (typeof value !== "string" || value.trim() === "") {
+  if (!isRuntimeString(value) || value.trim() === "") {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be a non-empty string.` });
   }
   return value.trim();
@@ -923,7 +924,7 @@ function stringField(record: JsonObject, key: string): string {
 
 function stringArrayField(record: JsonObject, key: string): string[] {
   const value = record[key];
-  if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item.trim() !== "")) {
+  if (!Array.isArray(value) || !value.every((item) => isRuntimeString(item) && item.trim() !== "")) {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be a non-empty string array.` });
   }
   return value.map((item) => item.trim());
@@ -931,7 +932,7 @@ function stringArrayField(record: JsonObject, key: string): string[] {
 
 function numberField(record: JsonObject, key: string): number {
   const value = record[key];
-  if (typeof value !== "number" || !Number.isInteger(value)) {
+  if (!isRuntimeNumber(value) || !Number.isInteger(value)) {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be an integer.` });
   }
   return value;

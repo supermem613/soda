@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 import { changeArchivePath } from "../support/archivePath.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type JsonEnvelope = {
   ok: boolean;
@@ -46,7 +47,7 @@ describe("apply", () => {
       assert.equal(envelope.ok, true);
       assert.equal(envelope.command, "apply");
       const cl = (envelope.data?.[0] as JsonObject | undefined)?.cl;
-      assert.equal(typeof cl, "string");
+      assert.equal(runtimeTypeName(cl), "string");
 
       const pending = r.readPending() as PendingState;
       assert.ok(pending.changelists[cl as string]);

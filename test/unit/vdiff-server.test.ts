@@ -9,6 +9,7 @@ import { startVdiffServer } from "../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
 import { selectBlameContent } from "../../src/vdiff/blame.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
 const vdiffProviderSourcePath = fileURLToPath(new URL("../../src/review/providers.ts", import.meta.url));
@@ -115,7 +116,7 @@ const data = await (await fetch(dataUrl)).json() as AssertionContract2;
       assert.ok(data.data.some((r) => r.path === "f.txt"), "/data carries the cheap manifest");
       const manifestRecord = data.data.find((r) => r.path === "f.txt");
       assert.ok(manifestRecord && manifestRecord.kind === "file", "/data carries the manifest row for the file");
-      assert.ok(!data.data.some((r) => typeof r.oldContent === "string"), "the manifest carries no file content");
+      assert.ok(!data.data.some((r) => isRuntimeString(r.oldContent)), "the manifest carries no file content");
 
       const fileUrl = new URL(server.url);
       fileUrl.pathname = "/file";
@@ -363,7 +364,7 @@ const body = (await res.json()) as AssertionContract7;
       type AssertionContract8 = { ok: boolean; error?: string };
 const body = (await res.json()) as AssertionContract8;
       assert.equal(body.ok, false);
-      assert.equal(typeof body.error, "string");
+      assert.equal(runtimeTypeName(body.error), "string");
     });
   });
 });

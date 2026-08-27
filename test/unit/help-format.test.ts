@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { buildProgram } from "../../src/cli-main.js";
 import { renderCommandHelp } from "../../src/cli/help-format.js";
@@ -133,12 +134,12 @@ describe("registry-generated rich help", () => {
       assert.ok(sidequestHelp.includes(criticalCase), `sidequest help should render critical case ${criticalCase}`);
     }
     for (const link of sidequestSeeAlso.slice(0, 2)) {
-      const label = typeof link === "string" ? link : (link.label ?? link.command ?? "");
+      const label = isRuntimeString(link) ? link : (link.label ?? link.command ?? "");
       assert.ok(label, "sidequest help should have a see-also label");
       assert.ok(sidequestHelp.includes(label), `sidequest help should render see-also link ${label}`);
     }
     for (const exitCode of sidequestExitCodes.slice(0, 1)) {
-      const token = typeof exitCode === "string" ? exitCode : (exitCode.summary ?? `${exitCode.code ?? ""}`);
+      const token = isRuntimeString(exitCode) ? exitCode : (exitCode.summary ?? `${exitCode.code ?? ""}`);
       assert.ok(token, "sidequest help should have exit-code metadata");
       assert.ok(sidequestHelp.includes(token), `sidequest help should render exit code metadata ${token}`);
     }
@@ -150,7 +151,7 @@ describe("registry-generated rich help", () => {
       assert.ok(statusHelp.includes(example), `status help should render example ${example}`);
     }
     for (const link of statusSeeAlso.slice(0, 2)) {
-      const label = typeof link === "string" ? link : (link.label ?? link.command ?? "");
+      const label = isRuntimeString(link) ? link : (link.label ?? link.command ?? "");
       assert.ok(label, "status help should have a see-also label");
       assert.ok(statusHelp.includes(label), `status help should render see-also link ${label}`);
     }

@@ -14,6 +14,7 @@ import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeBoolean } from "../domain/runtime-type.js";
 
 interface JournalOptions {
   limit?: string;
@@ -215,7 +216,7 @@ function toOperation(group: JournalOperationGroup): JournalOperation | null {
     undoReason,
     redoable: false,
     detail,
-    published: typeof detail?.published === "boolean" ? detail.published : undefined,
+    published: isRuntimeBoolean(detail?.published) ? detail.published : undefined,
   };
 }
 
@@ -225,18 +226,18 @@ function parseOutputPreviewDetail(outputPreview: string | undefined): JsonObject
   }
   try {
     const parsed = JSON.parse(outputPreview);
-    if (typeof parsed !== "object" || parsed === null) {
+    if (!isObjectOrNull(parsed) || parsed === null) {
       return undefined;
     }
     type AssertionContract = { data?: unknown };
 const payload = parsed as AssertionContract;
     if (Array.isArray(payload.data) && payload.data.length > 0) {
       const item = payload.data[0];
-      if (item && typeof item === "object" && !Array.isArray(item)) {
+      if (item && isObjectOrNull(item) && !Array.isArray(item)) {
         return item as JsonObject;
       }
     }
-    if (payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)) {
+    if (payload.data && isObjectOrNull(payload.data) && !Array.isArray(payload.data)) {
       return payload.data as JsonObject;
     }
     return parsed as JsonObject;

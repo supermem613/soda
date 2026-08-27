@@ -15,6 +15,7 @@ import path from "node:path";
 import { TestRepo } from "./harness.js";
 import { testGitBackend } from "../support/testBackend.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-root-")));
@@ -369,7 +370,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
         assert.equal(rc!.status, "finished", `${name} reports finished`);
         assert.equal(rc!.cleanup, "pruned", `${name} is pruned`);
         assert.ok(
-          rc!.receipt && typeof rc!.receipt.mergeCommit === "string" && rc!.receipt.mergeCommit.length > 0,
+          rc!.receipt && isRuntimeString(rc!.receipt.mergeCommit) && rc!.receipt.mergeCommit.length > 0,
           `${name} carries a merge-commit receipt`,
         );
       }

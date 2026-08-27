@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 import { listSubmittedHistory } from "../../src/commands/history.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 interface HistoryCommit {
   sha?: string;
@@ -69,10 +70,10 @@ describe("history", () => {
       assert.equal(rows[0].description, "second", "newest commit is first");
       assert.equal(rows[1].description, "first");
       for (const row of rows) {
-        assert.equal(typeof row.cl, "string");
-        assert.equal(typeof row.date, "string");
-        assert.equal(typeof row.user, "string");
-        assert.equal(typeof row.description, "string");
+        assert.equal(runtimeTypeName(row.cl), "string");
+        assert.equal(runtimeTypeName(row.date), "string");
+        assert.equal(runtimeTypeName(row.user), "string");
+        assert.equal(runtimeTypeName(row.description), "string");
       }
     } finally {
       r.destroy();

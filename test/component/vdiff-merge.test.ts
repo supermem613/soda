@@ -23,6 +23,7 @@ import { buildContext } from "../../src/context.js";
 import { handleVdiffAction } from "../../src/commands/vdiff.js";
 import { buildMergeRecords } from "../../src/vdiff/mergeRecords.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 /** Drive a TRUE stream<->origin/branch divergence on conf.txt's single line, so
  *  the recorded conflict carries currentRef (the stream) and otherRef
@@ -65,7 +66,7 @@ function recordsOf(bundle: VdiffRecord[], kind: string): VdiffRecord[] {
 
 function str(rec: VdiffRecord, key: string): string {
   const value = rec[key];
-  assert.equal(typeof value, "string", `record.${key} should be a string`);
+  assert.equal(runtimeTypeName(value), "string", `record.${key} should be a string`);
   return value as string;
 }
 

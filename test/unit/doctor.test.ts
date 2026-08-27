@@ -7,6 +7,7 @@ import { getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js"
 import { ensureRepoIdentity } from "../../src/workspace/repoIdentity.js";
 import { testGitBackend } from "../support/testBackend.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeFunction, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 function createDoctorFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-doctor-unit-"));
@@ -59,7 +60,7 @@ describe("doctor", () => {
     const unitHostFs = new Proxy(realHostFs, {
       get(target, prop, recv) {
         const value = target[prop as keyof HostFs];
-        return typeof value === "function" ? value.bind(target) : value;
+        return isRuntimeFunction(value) ? value.bind(target) : value;
       },
     }) as HostFs;
     setHostFs(unitHostFs);
@@ -94,7 +95,7 @@ describe("doctor", () => {
   });
   it("imports without error", async () => {
     const mod = await import("../../src/commands/doctor.js");
-    assert.equal(typeof mod.doctorCommand, "function");
+    assert.equal(runtimeTypeName(mod.doctorCommand), "function");
   });
 
   it("the node check passes on a supported Node (>=22, matching package.json engines)", async () => {

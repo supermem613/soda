@@ -9,6 +9,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import os from "node:os";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function assertGitOk(result: { status: number; stdout: string; stderr: string }, context: string): void {
   assert.equal(result.status, 0, `${context}\n${result.stderr || result.stdout}`);
@@ -201,8 +202,8 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
       // Exact message literals belong to sync-bound-named-stream.test.ts; do not repeat them here.
       assert.deepEqual(
         {
-          hasError: typeof response.error === "string" && response.error.length > 0,
-          hasHint: typeof response.hint === "string" && response.hint.length > 0,
+          hasError: isRuntimeString(response.error) && response.error.length > 0,
+          hasHint: isRuntimeString(response.hint) && response.hint.length > 0,
         },
         { hasError: true, hasHint: true },
       );

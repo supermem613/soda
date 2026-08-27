@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 function assertOkEnvelope(out: { status: number; stdout: string; stderr: string }, command: string): JsonObject {
   assert.equal(out.status, 0, `${command} failed: ${out.stderr || out.stdout}`);
@@ -23,7 +24,7 @@ function assertCompleteWorkspaceArtifacts(dir: string): void {
   const metaPath = path.join(dir, ".sd", "meta.json");
   assert.ok(fs.existsSync(metaPath), `expected ${metaPath} to exist`);
   const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { repoId?: unknown };
-  assert.equal(typeof meta.repoId, "string", `expected ${metaPath} to contain a string repoId`);
+  assert.equal(runtimeTypeName(meta.repoId), "string", `expected ${metaPath} to contain a string repoId`);
   assert.ok((meta.repoId as string).trim().length > 0, `expected ${metaPath} repoId to be non-empty`);
 }
 

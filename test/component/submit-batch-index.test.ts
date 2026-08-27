@@ -4,6 +4,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 // Positive behavioral guard for submit index-write batching. A submit of a
 // K-file changelist must issue a SMALL, bounded number of `git update-index`
@@ -41,7 +42,7 @@ describe("submit batches index writes", () => {
       const report = JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
       const names = report.phases
         .map((p) => p.name)
-        .filter((n): n is string => typeof n === "string");
+        .filter((n): n is string => isRuntimeString(n));
       const updateIndexSpans = names.filter((n) => n === "git:update-index");
       const gitSpans = names.filter((n) => n.startsWith("git:"));
 

@@ -3,6 +3,7 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { TestRepo } from "./harness.js";
 import { changeArchivePath } from "../support/archivePath.js";
@@ -51,7 +52,7 @@ describe("have-revision forms under MemoryPal", () => {
       const ap = await r.runSd(["apply", dpk]);
       assert.equal(ap.status, 0, ap.stderr || ap.stdout);
       const cl = JSON.parse(ap.stdout).data[0].cl as string;
-      assert.ok(typeof cl === "string" && cl.length > 0);
+      assert.ok(isRuntimeString(cl) && cl.length > 0);
       const applied = pendingHaveRevs(r);
       assert.ok(applied.length >= 3, "applied pack should reopen at least three files");
       assertHaveRevForms(applied, "after apply");

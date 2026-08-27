@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { worktreeName } from "../../src/git/head.js";
 import { pendingPath, repoWorkspaceDir, findRepoRoot } from "../../src/workspace/paths.js";
@@ -354,11 +355,11 @@ it("treats a concurrent unlink race as convergence under doctor fix", async () =
     const racingFs = new Proxy(memFs, {
       get(target, prop, receiver) {
         const value = target[prop as keyof typeof target];
-        if (typeof value !== "function") {
+        if (!isRuntimeFunction(value)) {
           return value;
         }
         return (...args: unknown[]) => {
-          if (prop === "unlinkSync" && typeof args[0] === "string" && path.resolve(args[0]) === path.resolve(residuePath) && !raced) {
+          if (prop === "unlinkSync" && isRuntimeString(args[0]) && path.resolve(args[0]) === path.resolve(residuePath) && !raced) {
             raced = true;
             // A concurrent doctor wins the race and removes the file first, so
             // this process observes ENOENT on its own unlink of the same temp.

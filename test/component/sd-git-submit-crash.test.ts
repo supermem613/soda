@@ -4,6 +4,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type JsonRecord = JsonObject;
 
@@ -47,7 +48,7 @@ function movePendingEntryToCl(r: TestRepo, targetCl: string, rel: string): void 
   for (const changelist of Object.values(pending.changelists)) {
     const kept: JsonRecord[] = [];
     for (const file of changelist.files) {
-      if (typeof file.workspacePath === "string" && file.workspacePath.endsWith(path.join("", rel))) {
+      if (isRuntimeString(file.workspacePath) && file.workspacePath.endsWith(path.join("", rel))) {
         moved = file;
       } else {
         kept.push(file);

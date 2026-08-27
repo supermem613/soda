@@ -2,6 +2,7 @@ import { buildReviewFileIndex, createReviewFileIdentifier, getReviewFiles } from
 import { formatReviewFileCompleteness } from "../review/fileNav.js";
 import { buildReviewPathTree, flattenReviewPathTree } from "../review/fileTree.js";
 import type { NormalizedVdiffRecord, VdiffFileRecord } from "../review/records.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export type FrameStyle =
   | "plain"
@@ -169,7 +170,7 @@ export function renderReviewText(
       lines.push(`head ${sanitizeTerminalText(record.head)}`);
     } else if (record.kind === "file") {
       lines.push("", `> ${actionBadge(record.action)} ${sanitizeTerminalText(record.path || "(unknown)")} [${sanitizeTerminalText(record.cl || "default")}]`);
-      if (typeof record.diff === "string") {
+      if (isRuntimeString(record.diff)) {
         lines.push(...record.diff.split(/\r?\n/).map(sanitizeTerminalText));
       }
     } else if (record.kind === "merge") {
@@ -503,8 +504,8 @@ function actionBadge<TUnparsed>(action: TUnparsed): string {
 }
 
 function fileStats(file: VdiffFileRecord): string {
-  const additions = typeof file.additions === "number" ? file.additions : 0;
-  const deletions = typeof file.deletions === "number" ? file.deletions : 0;
+  const additions = isRuntimeNumber(file.additions) ? file.additions : 0;
+  const deletions = isRuntimeNumber(file.deletions) ? file.deletions : 0;
   return additions || deletions ? `+${additions} -${deletions}` : "";
 }
 

@@ -7,6 +7,7 @@ import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
 import { resolveBindingRemoteTip } from "../workspace/remoteTip.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 
 interface HistoryCommit {
   sha: string;
@@ -123,11 +124,11 @@ export function registerHistory(globals: SdGlobalOpts) {
 
 type ExtractHistoryArgsResultContract = { cmdOpts: { m?: string } };
 function extractHistoryArgs(args: unknown[]): ExtractHistoryArgsResultContract {
-  if (args.length >= 2 && Array.isArray(args[0]) && typeof args[1] === "object" && args[1] !== null) {
+  if (args.length >= 2 && Array.isArray(args[0]) && isObjectOrNull(args[1]) && args[1] !== null) {
     type AssertionContract = { m?: string };
 return { cmdOpts: args[1] as AssertionContract };
   }
-  if (args.length >= 1 && typeof args[0] === "object" && args[0] !== null && !Array.isArray(args[0])) {
+  if (args.length >= 1 && isObjectOrNull(args[0]) && args[0] !== null && !Array.isArray(args[0])) {
     type AssertionContract2 = { m?: string };
 return { cmdOpts: args[0] as AssertionContract2 };
   }

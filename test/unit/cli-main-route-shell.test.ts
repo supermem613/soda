@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Command } from "commander";
+import { isRuntimeFunction } from "../../src/domain/runtime-type.js";
 
 import { buildProgram } from "../../src/cli-main.js";
 import { COMMAND_ROUTES } from "../../src/cli/dispatch.js";
@@ -21,7 +22,7 @@ function optionTokens(command: Command): string[] {
 }
 
 function hasActionHandler(command: Command): boolean {
-  return typeof (command as Command & { _actionHandler?: unknown })._actionHandler === "function";
+  return isRuntimeFunction((command as Command & { _actionHandler?: unknown })._actionHandler);
 }
 
 test("action detection fails closed when commander registers a handler", () => {

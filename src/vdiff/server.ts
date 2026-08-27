@@ -7,6 +7,7 @@ import type { BlameRecord } from "./blame.js";
 import { renderVdiffHtml, type VdiffRecord, type VdiffSource } from "./html.js";
 import { createPerfSink, type PerfRecorder } from "../platform/perf.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeBoolean, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 // Persisted viewer layout for the history/source browser. Kept as a small file
 // under the repo's `.sd/` state dir so collapse state and pane widths survive a
@@ -24,7 +25,7 @@ const LAYOUT_MAX_W = 520;
 const DEFAULT_LAYOUT: VdiffLayout = { histCollapsed: false, filesCollapsed: false, histW: 240, filesW: 260 };
 
 function clampWidth<TUnparsed>(value: TUnparsed, fallback: number): number {
-  const n = typeof value === "number" && Number.isFinite(value) ? value : Number(value);
+  const n = isRuntimeNumber(value) && Number.isFinite(value) ? value : Number(value);
   if (!Number.isFinite(n)) {
     return fallback;
   }
@@ -44,7 +45,7 @@ export function readVdiffLayout(stateDir: string): VdiffLayout {
   try {
     const raw = fs.readFileSync(path.join(stateDir, LAYOUT_FILE), "utf8");
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    if (parsed && isObjectOrNull(parsed) && !Array.isArray(parsed)) {
       return sanitizeLayout(DEFAULT_LAYOUT, parsed);
     }
   } catch {
@@ -124,7 +125,7 @@ export async function startVdiffServer(
 ): Promise<VdiffServer> {
   const token = randomBytes(16).toString("hex");
   const host = "127.0.0.1";
-  const perf = typeof options?.perf === "boolean" ? (options.perf ? createPerfSink({ enabled: true }) : undefined) : options?.perf;
+  const perf = isRuntimeBoolean(options?.perf) ? (options.perf ? createPerfSink({ enabled: true }) : undefined) : options?.perf;
   const perfEnabled = Boolean(perf);
 
   // Lifetime is gated on the page heartbeat, not on the spawned browser child,
@@ -151,7 +152,7 @@ export async function startVdiffServer(
 
   const server = http.createServer(async (req, res) => {
     try {
-      const authority = (typeof req.headers.host === "string" && req.headers.host.length > 0) ? req.headers.host : host;
+      const authority = (isRuntimeString(req.headers.host) && req.headers.host.length > 0) ? req.headers.host : host;
       const requestUrl = new URL(req.url ?? "/", `http://${authority}`);
       if (requestUrl.pathname === "/healthz") {
         writeJson(res, 200, { ok: true });
@@ -225,20 +226,20 @@ export async function startVdiffServer(
         }
         try {
           const body = await readJson(req);
-          const incoming = body && typeof body === "object" && !Array.isArray(body) ? (body) : undefined;
+          const incoming = body && isObjectOrNull(body) && !Array.isArray(body) ? (body) : undefined;
           const events = Array.isArray(incoming?.events) ? incoming.events : [];
           for (const entry of events) {
-            if (typeof entry === "string") {
+            if (isRuntimeString(entry)) {
               perf?.recordEvent(entry, { source: "client" });
               continue;
             }
-            if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+            if (entry && isObjectOrNull(entry) && !Array.isArray(entry)) {
               const event = entry;
-              const name = typeof event.name === "string" ? event.name : undefined;
+              const name = isRuntimeString(event.name) ? event.name : undefined;
               if (!name) {
                 continue;
               }
-              const source = typeof event.source === "string" ? event.source : "client";
+              const source = isRuntimeString(event.source) ? event.source : "client";
               const payload = event.payload;
               perf?.recordEvent(name, withClientSource(payload, source));
             }
@@ -391,7 +392,7 @@ export async function startVdiffServer(
         }
         if (req.method === "POST") {
           const body = await readJson(req);
-          const partial = body && typeof body === "object" && !Array.isArray(body) ? (body) : {};
+          const partial = body && isObjectOrNull(body) && !Array.isArray(body) ? (body) : {};
           writeJson(res, 200, { ok: true, data: writeVdiffLayout(options.layoutDir, partial) });
           return;
         }
@@ -480,7 +481,7 @@ function listen(server: http.Server, host: string): Promise<number> {
     server.listen(0, host, () => {
       server.off("error", reject);
       const address = server.address();
-      if (!address || typeof address === "string") {
+      if (!address || isRuntimeString(address)) {
         reject(new Error("vdiff server did not bind to a TCP port"));
         return;
       }
@@ -559,7 +560,7 @@ function withClientSource<TUnparsed>(payload: TUnparsed, source: string) {
   if (payload === undefined) {
     return { source };
   }
-  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+  if (payload && isObjectOrNull(payload) && !Array.isArray(payload)) {
     return { ...(payload), source };
   }
   return { source, value: payload };
@@ -568,9 +569,9 @@ function withClientSource<TUnparsed>(payload: TUnparsed, source: string) {
 type ExposePerfEventSourceResultContract = { name: string; payload?: unknown; source?: string };
 function exposePerfEventSource(event: { name: string; payload?: unknown }): ExposePerfEventSourceResultContract {
   const payload = event.payload;
-  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+  if (payload && isObjectOrNull(payload) && !Array.isArray(payload)) {
     const source = (payload).source;
-    if (typeof source === "string") {
+    if (isRuntimeString(source)) {
       return { ...event, source };
     }
   }

@@ -9,13 +9,14 @@ import {
   type ParameterRole,
 } from "./types.js";
 import type { JsonObject } from "../../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../../../src/domain/runtime-type.js";
 
 function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 
 function isCallCategory<TUnparsed>(value: TUnparsed): value is CallCategory {
-  if (typeof value !== "string") {
+  if (!isRuntimeString(value)) {
     return false;
   }
   for (const category of CALL_CATEGORIES) {
@@ -27,7 +28,7 @@ function isCallCategory<TUnparsed>(value: TUnparsed): value is CallCategory {
 }
 
 function isParameterRole<TUnparsed>(value: TUnparsed): value is ParameterRole {
-  if (typeof value !== "string") {
+  if (!isRuntimeString(value)) {
     return false;
   }
   for (const role of PARAMETER_ROLES) {
@@ -39,7 +40,7 @@ function isParameterRole<TUnparsed>(value: TUnparsed): value is ParameterRole {
 }
 
 function requireIdentifier<TUnparsed>(value: TUnparsed, description: string): asserts value is string {
-  if (typeof value !== "string" || value.length === 0) {
+  if (!isRuntimeString(value) || value.length === 0) {
     throw new TypeError(`${description} must be a non-empty string`);
   }
 }
@@ -93,7 +94,7 @@ function validateObligation<TUnparsed>(value: TUnparsed): asserts value is Contr
   }
   requireIdentifier(value.id, "obligation id");
   requireIdentifier(value.stepId, "obligation stepId");
-  if (typeof value.description !== "string") {
+  if (!isRuntimeString(value.description)) {
     throw new TypeError(`description for obligation ${value.id} must be a string`);
   }
 }

@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type JsonRecord = JsonObject;
 
@@ -44,7 +45,7 @@ describe("files", () => {
       assert.ok(paths.includes("src/foo.ts"));
       assert.ok(paths.includes("src/bar.ts"));
       assert.ok(!paths.includes("README.md"));
-      assert.ok(paths.every((filePath) => typeof filePath === "string" && !filePath.startsWith("//depot/")));
+      assert.ok(paths.every((filePath) => isRuntimeString(filePath) && !filePath.startsWith("//depot/")));
     } finally {
       r.destroy();
     }
@@ -72,7 +73,7 @@ describe("describe", () => {
       const out = await r.runSd(["describe", "HEAD"]);
       assert.equal(out.status, 0, out.stderr);
       const description = successData(out.stdout, "describe")[0]?.body;
-      assert.ok(typeof description === "string");
+      assert.ok(isRuntimeString(description));
       assert.match(description, /initial commit message/);
       assert.match(description, /a\.txt/);
     } finally {

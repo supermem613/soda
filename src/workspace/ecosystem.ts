@@ -1,5 +1,6 @@
 import { fs } from '../platform/hostFs.js';
 import path from 'node:path';
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export type PackageManager = 'npm' | 'yarn' | 'pnpm' | 'rush';
 
@@ -44,7 +45,7 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
     packageJson = undefined;
   }
 
-  if (packageJson && typeof packageJson.packageManager === 'string') {
+  if (packageJson && isRuntimeString(packageJson.packageManager)) {
     const packageManager = packageJson.packageManager;
     if (packageManager.startsWith('yarn@')) {
       return {
@@ -138,7 +139,7 @@ export function detectCheckPlan(worktreePath: string): CheckPlan | null {
   }
 
   const testScript = packageJson?.scripts?.test;
-  if (typeof testScript !== 'string' || testScript.trim().length === 0) {
+  if (!isRuntimeString(testScript) || testScript.trim().length === 0) {
     return null;
   }
 

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { runCli } from "../../src/cli/runCli.js";
 import { makeCaptureHost } from "../../src/platform/host.js";
@@ -51,7 +52,7 @@ test("sidequest without a subcommand returns a JSON error envelope on stdout and
   assert.equal(parsed.ok, false);
   assert.equal(parsed.command, "sidequest");
   const missing = parsed.missingParameter ?? parsed["missing-parameter"];
-  assert.equal(typeof missing, "string");
+  assert.equal(runtimeTypeName(missing), "string");
   const pointer = parsed.schema ?? parsed.help ?? "";
   assert.match(pointer, /sd schema sidequest/i);
 });

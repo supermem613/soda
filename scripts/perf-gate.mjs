@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isRuntimeFunction, isRuntimeNumber, isRuntimeString } from "./runtime-type.mjs";
 
 // The gate runs the full precompiled suite once per side, so its floor is two
 // suite runs plus two builds. Keep this aligned with the allowance the repo
@@ -96,7 +97,7 @@ export function selectEntryForCwd(entries, cwd) {
 
   return (
     entries.find((entry) => {
-      if (!entry || typeof entry.path !== 'string') {
+      if (!entry || !isRuntimeString(entry.path)) {
         return false;
       }
 
@@ -283,7 +284,7 @@ function remainingBudget(deadline) {
 export function createDefaultAdapters() {
   return {
     async resolveBaseline(baseOrOptions = {}, deadline = Date.now() + 300_000) {
-      const isString = typeof baseOrOptions === 'string';
+      const isString = isRuntimeString(baseOrOptions);
       const base = isString ? baseOrOptions : baseOrOptions.base ?? null;
       const initialCwd = isString ? process.cwd() : baseOrOptions.cwd ?? process.cwd();
       const repoRoot = path.resolve(initialCwd);
@@ -337,7 +338,7 @@ export function createDefaultAdapters() {
 
       const entry = selectEntryForCwd(entries, process.cwd());
 
-      if (!entry || typeof entry.originTip !== 'string' || entry.originTip.length === 0) {
+      if (!entry || !isRuntimeString(entry.originTip) || entry.originTip.length === 0) {
         const currentCwd = path.resolve(process.cwd());
         throw new Error(`Unable to resolve baseline from sidequest diagnose output for ${currentCwd}`);
       }
@@ -510,7 +511,7 @@ export async function runGate({
   logger,
 }) {
   const gateConfig = config ?? resolveGateConfig([]);
-  const log = typeof logger === 'function' ? logger : (line) => {
+  const log = isRuntimeFunction(logger) ? logger : (line) => {
     console.log(line);
   };
   const baselineResolver = resolveBaseline ?? createDefaultAdapters().resolveBaseline;
@@ -534,17 +535,17 @@ export async function runGate({
     const resolvedBaseline = await baselineResolver({ base: gateConfig.base, cwd: process.cwd() }, workDeadline);
     const provisionResult = await provisioner(resolvedBaseline, workDeadline);
     const candidateDirectory = path.resolve(process.cwd());
-    const baseDirectory = typeof provisionResult === 'string'
+    const baseDirectory = isRuntimeString(provisionResult)
       ? provisionResult
-      : provisionResult && typeof provisionResult.directory === 'string'
+      : provisionResult && isRuntimeString(provisionResult.directory)
         ? provisionResult.directory
         : candidateDirectory;
 
     provisioned = true;
     pullRequest = provisionResult;
-    cleanupDirectory = typeof provisionResult === 'string'
+    cleanupDirectory = isRuntimeString(provisionResult)
       ? path.resolve(provisionResult)
-      : provisionResult && typeof provisionResult.directory === 'string'
+      : provisionResult && isRuntimeString(provisionResult.directory)
         ? path.resolve(provisionResult.directory)
         : null;
 
@@ -614,11 +615,11 @@ export async function runGate({
 }
 
 function extractElapsedMs(result) {
-  if (typeof result === 'number') {
+  if (isRuntimeNumber(result)) {
     return result;
   }
 
-  if (result && typeof result.elapsedMs === 'number') {
+  if (result && isRuntimeNumber(result.elapsedMs)) {
     return result.elapsedMs;
   }
 

@@ -12,6 +12,7 @@ import { fs } from "./hostFs.js";
 import { readInterlockMeta } from "../git/interlockMeta.js";
 import { gitInterlockHooksDir, gitInterlockTrustedHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
 import { getActivePerf } from "./perf.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 interface DetachedVdiffReadyPipe extends NodeJS.ReadableStream {
   on(event: "data", listener: <TUnparsed>(chunk: TUnparsed) => void): this;
@@ -169,9 +170,9 @@ export function runProcessCommand(command: string, args: string[], cwd: string):
   const direct = spawnSync(command, args, hiddenSpawnSyncOptions({ cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: maxGitBuffer }));
   if (process.platform !== "win32" || !direct.error) {
     return {
-      status: typeof direct.status === "number" ? direct.status : null,
-      stdout: typeof direct.stdout === "string" ? direct.stdout : direct.stdout?.toString("utf8") ?? "",
-      stderr: typeof direct.stderr === "string" ? direct.stderr : direct.stderr?.toString("utf8") ?? "",
+      status: isRuntimeNumber(direct.status) ? direct.status : null,
+      stdout: isRuntimeString(direct.stdout) ? direct.stdout : direct.stdout?.toString("utf8") ?? "",
+      stderr: isRuntimeString(direct.stderr) ? direct.stderr : direct.stderr?.toString("utf8") ?? "",
       error: direct.error as Error | undefined,
     };
   }
@@ -185,16 +186,16 @@ export function runProcessCommand(command: string, args: string[], cwd: string):
       maxBuffer: maxGitBuffer,
     }));
     return {
-      status: typeof fallback.status === "number" ? fallback.status : null,
-      stdout: typeof fallback.stdout === "string" ? fallback.stdout : fallback.stdout?.toString("utf8") ?? "",
-      stderr: typeof fallback.stderr === "string" ? fallback.stderr : fallback.stderr?.toString("utf8") ?? "",
+      status: isRuntimeNumber(fallback.status) ? fallback.status : null,
+      stdout: isRuntimeString(fallback.stdout) ? fallback.stdout : fallback.stdout?.toString("utf8") ?? "",
+      stderr: isRuntimeString(fallback.stderr) ? fallback.stderr : fallback.stderr?.toString("utf8") ?? "",
       error: fallback.error as Error | undefined,
     };
   }
   return {
-    status: typeof direct.status === "number" ? direct.status : null,
-    stdout: typeof direct.stdout === "string" ? direct.stdout : direct.stdout?.toString("utf8") ?? "",
-    stderr: typeof direct.stderr === "string" ? direct.stderr : direct.stderr?.toString("utf8") ?? "",
+    status: isRuntimeNumber(direct.status) ? direct.status : null,
+    stdout: isRuntimeString(direct.stdout) ? direct.stdout : direct.stdout?.toString("utf8") ?? "",
+    stderr: isRuntimeString(direct.stderr) ? direct.stderr : direct.stderr?.toString("utf8") ?? "",
     error: direct.error as Error | undefined,
   };
 }
@@ -208,9 +209,9 @@ export function runWindowsAttrib(args: string[]): RunProcessResult {
     stdio: ["ignore", "pipe", "pipe"],
   }));
   return {
-    status: typeof result.status === "number" ? result.status : null,
-    stdout: typeof result.stdout === "string" ? result.stdout : result.stdout?.toString("utf8") ?? "",
-    stderr: typeof result.stderr === "string" ? result.stderr : result.stderr?.toString("utf8") ?? "",
+    status: isRuntimeNumber(result.status) ? result.status : null,
+    stdout: isRuntimeString(result.stdout) ? result.stdout : result.stdout?.toString("utf8") ?? "",
+    stderr: isRuntimeString(result.stderr) ? result.stderr : result.stderr?.toString("utf8") ?? "",
     error: result.error as Error | undefined,
   };
 }
@@ -869,7 +870,7 @@ export function launchDetachedVdiffWorker(
 }
 
 export function terminateDetachedVdiffWorker(pid: number | undefined): boolean {
-  if (typeof pid !== "number") {
+  if (!isRuntimeNumber(pid)) {
     return false;
   }
   try {

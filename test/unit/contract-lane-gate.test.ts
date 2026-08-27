@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { evaluateLaneGate } from "../../scripts/contract-lane-gate.mjs";
 import type { LaneGateOptions, LaneGateReport } from "../../scripts/contract-lane-gate.mjs";
@@ -8,7 +9,7 @@ function expectRejected(report: LaneGateReport, options: LaneGateOptions) {
   const verdict = evaluateLaneGate(report, options);
 
   assert.equal(verdict.kind, "reject");
-  assert.equal(typeof verdict.diagnostic, "string");
+  assert.equal(runtimeTypeName(verdict.diagnostic), "string");
   assert.ok(verdict.diagnostic.length > 0);
 }
 

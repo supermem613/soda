@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CONSTRUCTIVE_VERBS, verbOf } from "./contractVerbs.mjs";
+import { isObjectOrNull } from "./runtime-type.mjs";
 
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -21,7 +22,7 @@ function normalizeTestStatus(status) {
 }
 
 function normalizeGateReport(report, options = {}) {
-  if (!report || typeof report !== "object") {
+  if (!report || !isObjectOrNull(report)) {
     return {
       summary: { totalCalls: 0, unrecordedSpawns: 0 },
       tests: [],
@@ -164,7 +165,7 @@ function readBuilderGroupOptions(groupName, builderGroupsPath) {
     return null;
   }
 
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || !isObjectOrNull(parsed)) {
     return null;
   }
 

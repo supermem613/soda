@@ -19,6 +19,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { minimatch } from "minimatch";
 import { Worker } from "node:worker_threads";
+import { isObjectOrNull, isRuntimeString } from "./support/runtime-type.mjs";
 
 const DEFAULT_PATTERN = "test/**/*.test.ts";
 const DEFAULT_REPORT = "test-results/soda-tests.json";
@@ -69,8 +70,8 @@ function readDescendantGitTrace(tracePath) {
     if (
       !record ||
       !Array.isArray(record.argv) ||
-      !record.argv.every((arg) => typeof arg === "string") ||
-      typeof record.cwd !== "string" ||
+      !record.argv.every((arg) => isRuntimeString(arg)) ||
+      !isRuntimeString(record.cwd) ||
       !Number.isInteger(record.status) ||
       !Number.isInteger(record.stdoutBytes) ||
       record.stdoutBytes < 0 ||
@@ -133,7 +134,7 @@ function readPalManifest() {
   const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
   return {
     interop: Array.isArray(parsed.interop) ? parsed.interop : [],
-    platformExcludes: parsed.platformExcludes && typeof parsed.platformExcludes === "object" ? parsed.platformExcludes : {},
+    platformExcludes: parsed.platformExcludes && isObjectOrNull(parsed.platformExcludes) ? parsed.platformExcludes : {},
   };
 }
 
@@ -335,7 +336,7 @@ function loadBudgets(path) {
       defaultTestMs: Number(parsed.defaultTestMs ?? 120_000),
       slowThresholdMs: Number(parsed.slowThresholdMs ?? 10_000),
       tests: Array.isArray(parsed.tests) ? parsed.tests : [],
-      contracts: parsed.contracts && typeof parsed.contracts === "object" ? parsed.contracts : {},
+      contracts: parsed.contracts && isObjectOrNull(parsed.contracts) ? parsed.contracts : {},
     };
   } catch (err) {
     if (err && err.code === "ENOENT") {
@@ -373,7 +374,7 @@ function loadContractLedger(path) {
 // A report may come from a source run or a precompiled run, so the key drops
 // the extension and stays comparable across both.
 function priorCostKey(file) {
-  if (typeof file !== "string" || file.length === 0) {
+  if (!isRuntimeString(file) || file.length === 0) {
     return "";
   }
   return file.split("\\").join("/").replace(/\.(?:ts|js|mjs|cjs)$/, "");

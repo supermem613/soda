@@ -15,6 +15,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import os from "node:os";
 import { canSymlink, TestRepo } from "./harness.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
@@ -43,7 +44,7 @@ function parseError(res: SdResult): ErrorEnvelope {
   assert.equal(res.stderr, "", `errors must be JSON on stdout only: ${res.stderr}`);
   const j = JSON.parse(res.stdout) as Envelope;
   assert.equal(j.ok, false, res.stdout);
-  assert.equal(typeof j.error, "string", res.stdout);
+  assert.equal(runtimeTypeName(j.error), "string", res.stdout);
   return j as ErrorEnvelope;
 }
 

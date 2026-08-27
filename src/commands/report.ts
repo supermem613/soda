@@ -12,6 +12,7 @@ import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 interface BundledJournalEntry {
   name: string;
@@ -75,12 +76,12 @@ function readArchiveManifest<TUnparsed>(archive: TUnparsed) {
     throw new SodaError({ sdMessage: "report inspect manifest.json is invalid" });
   }
 
-  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+  if (!manifest || !isObjectOrNull(manifest) || Array.isArray(manifest)) {
     throw new SodaError({ sdMessage: "report inspect manifest.json is invalid" });
   }
 
   const manifestRecord = manifest;
-  if (typeof manifestRecord.kind !== "string" || typeof manifestRecord.version !== "number" || typeof manifestRecord.command !== "string") {
+  if (!isRuntimeString(manifestRecord.kind) || !isRuntimeNumber(manifestRecord.version) || !isRuntimeString(manifestRecord.command)) {
     throw new SodaError({ sdMessage: "report inspect manifest.json is invalid" });
   }
 
@@ -108,11 +109,11 @@ function deriveLastErrorFromJournal(journalRoot: string): ReportLastErrorManifes
     command: beginRecord?.command,
     argv: invocationEvidence?.argv ?? beginRecord?.argv,
     status: "error",
-    exitCode: typeof errorEndRecord.exitCode === "number" ? errorEndRecord.exitCode : 1,
+    exitCode: isRuntimeNumber(errorEndRecord.exitCode) ? errorEndRecord.exitCode : 1,
     errorMessage: normalizedErrorMessage,
     recordedAt: beginRecord?.ts,
     endedAt: errorEndRecord.ts,
-    durationMs: typeof errorEndRecord.durationMs === "number" ? errorEndRecord.durationMs : undefined,
+    durationMs: isRuntimeNumber(errorEndRecord.durationMs) ? errorEndRecord.durationMs : undefined,
     error: errorEndRecord.error,
   };
 }
@@ -132,11 +133,11 @@ function defaultReportArchivePath(worktree: string, exportedAt: string): string 
 
 export function registerReport(globals: SdGlobalOpts) {
   return async function <TUnparsed, TUnparsed1>(op?: TUnparsed, zip?: TUnparsed1) {
-    const opValue = typeof op === "string" && op.trim().length > 0 ? op : undefined;
+    const opValue = isRuntimeString(op) && op.trim().length > 0 ? op : undefined;
     const operation = opValue ?? "summary";
     const invocationArgv = [
       ...(opValue ? [opValue] : []),
-      ...(typeof zip === "string" && zip.trim().length > 0 ? [zip.trim()] : []),
+      ...(isRuntimeString(zip) && zip.trim().length > 0 ? [zip.trim()] : []),
     ];
 
     await runGlobalCommand("report", globals, async (ctx) => {
@@ -162,7 +163,7 @@ export function registerReport(globals: SdGlobalOpts) {
       };
 
       if (operation === "inspect") {
-        const zipValue = typeof zip === "string" ? zip.trim() : "";
+        const zipValue = isRuntimeString(zip) ? zip.trim() : "";
         if (!zipValue) {
           throw new SodaError({ sdMessage: "report inspect requires a zip archive path" });
         }
@@ -198,7 +199,7 @@ return new StructuredResult("report", {
         throw new SodaError({ sdMessage: "report requires create or inspect" });
       }
 
-      const zipValue = typeof zip === "string" ? zip.trim() : "";
+      const zipValue = isRuntimeString(zip) ? zip.trim() : "";
       if (zipValue) {
         throw new SodaError({ sdMessage: "report create writes to a generated temp zip path" });
       }

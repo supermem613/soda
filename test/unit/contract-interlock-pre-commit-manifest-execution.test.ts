@@ -7,6 +7,7 @@ import type {
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type ManifestStep = {
   id: string;
@@ -28,7 +29,7 @@ type SpawnCountBaseline = {
 };
 
 function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
-  return typeof value === "object" && value !== null;
+  return isObjectOrNull(value) && value !== null;
 }
 
 function isManifestRecord<TUnparsed>(value: TUnparsed): value is ManifestRecord {
@@ -38,13 +39,13 @@ function isManifestRecord<TUnparsed>(value: TUnparsed): value is ManifestRecord 
   return value.contracts.every((candidate) => {
     if (
       !isRecord(candidate) ||
-      typeof candidate.id !== "string" ||
+      !isRuntimeString(candidate.id) ||
       !Array.isArray(candidate.steps)
     ) {
       return false;
     }
     return candidate.steps.every(
-      (step) => isRecord(step) && typeof step.id === "string",
+      (step) => isRecord(step) && isRuntimeString(step.id),
     );
   });
 }
@@ -54,7 +55,7 @@ function isSpawnCountBaseline<TUnparsed>(value: TUnparsed): value is SpawnCountB
     return false;
   }
   return (
-    typeof value.spawnCounts.parent === "number" &&
+    isRuntimeNumber(value.spawnCounts.parent) &&
     Number.isInteger(value.spawnCounts.parent) &&
     value.spawnCounts.parent >= 0
   );
@@ -121,7 +122,7 @@ describe("pre-commit manifest execution wiring", () => {
       },
     };
     const handlersValue = cards.preCommitHookHandlers;
-    assert.equal(typeof handlersValue, "function", handlersMessage);
+    assert.equal(runtimeTypeName(handlersValue), "function", handlersMessage);
     const handlersFactory = handlersValue as ManifestOracleHandlersFactory;
     const handlers = handlersFactory(inertContext, []);
     assert.deepEqual(Object.keys(handlers), expectedStepIds);

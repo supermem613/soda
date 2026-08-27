@@ -1,6 +1,7 @@
 export type CommandEffect = "read" | "write" | "network" | "local";
 
 import { SCHEMA_VERSION } from "./formatters/index.js";
+import { isRuntimeString } from "./domain/runtime-type.js";
 
 export type FlagType = "boolean" | "string" | "number";
 
@@ -88,11 +89,11 @@ function normalizeExamples(examples: readonly string[] | undefined, path: string
 }
 
 function normalizeLabeledExamples(spec: RawCommandSpec, examples: string[]): HelpExampleSpec[] {
-  if (Array.isArray(spec.labeledExamples) && spec.labeledExamples.some((example) => typeof example?.label === "string" && example.label.trim().length > 0)) {
+  if (Array.isArray(spec.labeledExamples) && spec.labeledExamples.some((example) => isRuntimeString(example?.label) && example.label.trim().length > 0)) {
     return spec.labeledExamples.map((example) => ({
-      label: typeof example?.label === "string" && example.label.trim().length > 0 ? example.label : "Run",
-      command: typeof example?.command === "string" && example.command.trim().length > 0 ? example.command : examples[0] ?? `sd ${spec.path.join(" ")}`,
-      explanation: typeof example?.explanation === "string" && example.explanation.trim().length > 0 ? example.explanation : spec.summary,
+      label: isRuntimeString(example?.label) && example.label.trim().length > 0 ? example.label : "Run",
+      command: isRuntimeString(example?.command) && example.command.trim().length > 0 ? example.command : examples[0] ?? `sd ${spec.path.join(" ")}`,
+      explanation: isRuntimeString(example?.explanation) && example.explanation.trim().length > 0 ? example.explanation : spec.summary,
     }));
   }
   if (examples.length === 0) {
@@ -230,14 +231,14 @@ const GIT_EQUIVALENCE_BY_PATH = {
 };
 
 function normalizeAliases(spec: RawCommandSpec): string[] {
-  return Array.isArray(spec.aliases) && spec.aliases.every((alias) => typeof alias === "string") ? spec.aliases : [];
+  return Array.isArray(spec.aliases) && spec.aliases.every((alias) => isRuntimeString(alias)) ? spec.aliases : [];
 }
 
 function normalizePositionals(spec: RawCommandSpec): HelpPositionalSpec[] {
   const rawPositionals = Array.isArray(spec.input.positionals) ? spec.input.positionals : [];
   const requiredness = POSITIONAL_REQUIRED_BY_PATH[spec.path.join(" ")] ?? [];
   return rawPositionals.map((position, index) => ({
-    name: typeof position === "string" ? position : position.name,
+    name: isRuntimeString(position) ? position : position.name,
     required: requiredness[index] ?? false,
   }));
 }
@@ -252,14 +253,14 @@ function completeCommandSpecMetadata(spec: RawCommandSpec): CommandSpec {
       positionals: normalizePositionals(spec),
       flags: spec.input.flags,
     },
-    description: typeof spec.description === "string" && spec.description.trim().length > 0 ? spec.description : spec.summary,
+    description: isRuntimeString(spec.description) && spec.description.trim().length > 0 ? spec.description : spec.summary,
     examples,
     labeledExamples: normalizeLabeledExamples(spec, examples),
-    criticalCases: Array.isArray(spec.criticalCases) && spec.criticalCases.some((value) => typeof value === "string" && value.trim().length > 0)
-      ? spec.criticalCases.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    criticalCases: Array.isArray(spec.criticalCases) && spec.criticalCases.some((value) => isRuntimeString(value) && value.trim().length > 0)
+      ? spec.criticalCases.filter((value): value is string => isRuntimeString(value) && value.trim().length > 0)
       : [spec.summary],
-    pitfalls: Array.isArray(spec.pitfalls) && spec.pitfalls.some((value) => typeof value === "string" && value.trim().length > 0)
-      ? spec.pitfalls.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    pitfalls: Array.isArray(spec.pitfalls) && spec.pitfalls.some((value) => isRuntimeString(value) && value.trim().length > 0)
+      ? spec.pitfalls.filter((value): value is string => isRuntimeString(value) && value.trim().length > 0)
       : ["Use `sd help` for command-specific guidance."],
     seeAlso: normalizeSeeAlso(spec),
     exitCodes: normalizeExitCodes(spec),
@@ -273,14 +274,14 @@ export function validateCommandSpecs(specs: readonly CommandSpec[] = commandSpec
   for (const spec of specs) {
     const path = spec.path.join(" ");
     const examples = Array.isArray(spec.examples)
-      ? spec.examples.filter((example): example is string => typeof example === "string" && example.trim().length > 0)
+      ? spec.examples.filter((example): example is string => isRuntimeString(example) && example.trim().length > 0)
       : [];
     if (examples.length === 0) {
       failures.push(`${path}: empty examples`);
     }
 
     const labeledExamples = Array.isArray(spec.labeledExamples) ? spec.labeledExamples : [];
-    if (labeledExamples.length === 0 || labeledExamples.some((example) => typeof example?.label !== "string" || example.label.trim().length === 0)) {
+    if (labeledExamples.length === 0 || labeledExamples.some((example) => !isRuntimeString(example?.label) || example.label.trim().length === 0)) {
       failures.push(`${path}: unlabeled examples`);
     }
 
@@ -294,7 +295,7 @@ export function validateCommandSpecs(specs: readonly CommandSpec[] = commandSpec
     }
 
     for (const reference of seeAlsoReferences) {
-      const target = typeof reference === "string" ? reference : reference.command?.trim();
+      const target = isRuntimeString(reference) ? reference : reference.command?.trim();
       if (!target) {
         failures.push(`${path}: empty seeAlso target`);
         continue;
@@ -307,16 +308,16 @@ export function validateCommandSpecs(specs: readonly CommandSpec[] = commandSpec
 
     const coverageValues = new Set<GitEquivalenceCoverage>(["full", "partial", "none", "native"]);
     for (const entry of spec.gitEquivalence ?? []) {
-      if (typeof entry.git !== "string" || entry.git.trim().length === 0) {
+      if (!isRuntimeString(entry.git) || entry.git.trim().length === 0) {
         failures.push(`${path}: gitEquivalence entry missing git command`);
       }
-      if (typeof entry.intent !== "string" || entry.intent.trim().length === 0) {
+      if (!isRuntimeString(entry.intent) || entry.intent.trim().length === 0) {
         failures.push(`${path}: gitEquivalence entry for ${entry.git} missing intent`);
       }
       if (!coverageValues.has(entry.coverage)) {
         failures.push(`${path}: gitEquivalence entry for ${entry.git} has invalid coverage ${entry.coverage}`);
       }
-      if (typeof entry.sd === "string") {
+      if (isRuntimeString(entry.sd)) {
         const sdTokens = entry.sd.replace(/^sd\s+/i, "").trim().split(/\s+/);
         const pathTokens: string[] = [];
         for (const token of sdTokens) {

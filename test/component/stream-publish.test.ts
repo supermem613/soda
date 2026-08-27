@@ -12,6 +12,7 @@ import path from "node:path";
 import os from "node:os";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 /** Create a bare remote, wire it as origin, and publish the seeded main. */
 function withOrigin(r: TestRepo): string {
@@ -61,7 +62,7 @@ function findNestedValue<TUnparsed>(root: TUnparsed, key: string): object | stri
     return undefined;
   }
 
-  if (root && typeof root === "object") {
+  if (root && isObjectOrNull(root)) {
     const record = root as JsonObject;
     if (key in record) {
       return record[key];
@@ -607,7 +608,7 @@ describe("stream publishing", () => {
       assert.match(r.runGit(["ls-remote", "origin", "main"]).stdout, new RegExp(`^${tip}\\b`), "sync published the bound branch");
 
       const eventId = syncRecord.eventId;
-      assert.ok(typeof eventId === "string", "sync emitted an event id");
+      assert.ok(isRuntimeString(eventId), "sync emitted an event id");
       const journal = await r.runSdRaw(["journal", eventId]);
       assert.equal(journal.status, 0, `journal failed: ${journal.stdout}${journal.stderr}`);
       assert.equal(findNestedValue(JSON.parse(journal.stdout), "published"), true);
@@ -638,7 +639,7 @@ describe("stream publishing", () => {
       assert.equal(syncRecord.published, true);
 
       const eventId = syncRecord.eventId;
-      assert.ok(typeof eventId === "string", "sync emitted an event id");
+      assert.ok(isRuntimeString(eventId), "sync emitted an event id");
       const journal = await r.runSdRaw(["journal", eventId]);
       assert.equal(journal.status, 0, `journal failed: ${journal.stdout}${journal.stderr}`);
       const payload = JSON.parse(journal.stdout) as { data: { operation?: { detail?: JsonObject } } };

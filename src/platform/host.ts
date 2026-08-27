@@ -1,6 +1,7 @@
 // This seam lets tests drive process-like IO and exit behavior in-process without touching process globals directly.
 
 import os from "node:os";
+import { isRuntimeNumber } from "../domain/runtime-type.js";
 
 export interface PlatformHost {
   out(s: string): void;
@@ -38,7 +39,7 @@ export const productionHost: PlatformHost = {
   },
   exit: (code) => process.exit(code),
   homeDir: () => os.homedir(),
-  exitCode: () => (typeof process.exitCode === "number" ? process.exitCode : 0),
+  exitCode: () => (isRuntimeNumber(process.exitCode) ? process.exitCode : 0),
   outBackpressure: () => {
     if (!process.stdout.writableNeedDrain) {
       return null;

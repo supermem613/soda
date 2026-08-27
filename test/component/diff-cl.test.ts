@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 interface DiffRecord {
   kind?: string;
@@ -29,7 +30,7 @@ function appliedCl(stdout: string): string {
   const payload = JSON.parse(stdout) as { ok: boolean; data: Array<{ cl?: string }> };
   assert.equal(payload.ok, true);
   const cl = payload.data[0]?.cl;
-  if (typeof cl !== "string") {
+  if (!isRuntimeString(cl)) {
     assert.fail("apply output includes a changelist name");
   }
   return cl;

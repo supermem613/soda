@@ -9,6 +9,7 @@ import { renderVdiffHtml, type VdiffRecord } from "../../src/vdiff/html.js";
 import { fullContextUnifiedDiff, inflateUnifiedDiffToFullContext } from "../../src/vdiff/expandDiff.js";
 import { manifestFileRecords, sortVdiffFileRecords } from "../../src/vdiff/bundle.js";
 import type { PendingState } from "../../src/domain/types.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function fileBundle(over?: Partial<VdiffRecord>): VdiffRecord[] {
   return [
@@ -655,7 +656,7 @@ describe("vdiff / lazy file loading", () => {
     assert.equal(recs.length, 2, "one row per opened file");
     for (const rec of recs) {
       assert.equal(rec.kind, "file");
-      assert.ok(typeof rec.path === "string" && rec.path, "carries a path");
+      assert.ok(isRuntimeString(rec.path) && rec.path, "carries a path");
       assert.ok(rec.cl === "default" || rec.cl === "feature", "carries the owning changelist");
       assert.ok(!("diff" in rec) && !("oldContent" in rec) && !("newContent" in rec), "carries no heavy diff or content fields");
     }

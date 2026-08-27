@@ -7,6 +7,7 @@ import type {
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 describe("basic-phantom manifest execution wiring", () => {
   it("uses the frozen manifest contract and ordered handler map", async () => {
@@ -49,14 +50,14 @@ describe("basic-phantom manifest execution wiring", () => {
       },
     };
     const handlersValue = cards.phantomStatusHandlers;
-    assert.equal(typeof handlersValue, "function", handlersMessage);
+    assert.equal(runtimeTypeName(handlersValue), "function", handlersMessage);
     const handlersFactory = handlersValue as ManifestOracleHandlersFactory;
     const handlers = handlersFactory(inertContext, []);
     assert.deepEqual(Object.keys(handlers), expectedStepIds);
 
     const basicPhantomContract = cards.basicPhantomContract;
     assert.ok(
-      typeof basicPhantomContract === "object" &&
+      isObjectOrNull(basicPhantomContract) &&
         basicPhantomContract !== null &&
         !Array.isArray(basicPhantomContract) &&
         "id" in basicPhantomContract &&

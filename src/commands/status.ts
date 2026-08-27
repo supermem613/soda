@@ -2,6 +2,7 @@ import { fs } from "../platform/hostFs.js";
 import crypto from "node:crypto";
 import path from "node:path";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeFunction, isRuntimeString } from "../domain/runtime-type.js";
 
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { formatErrorJson, structuredFragments } from "../formatters/index.js";
@@ -28,11 +29,11 @@ import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../do
 
 function extractCommandOpts(args: unknown[]) {
   const maybeCommand = args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
-  if (maybeCommand && typeof maybeCommand.opts === "function") {
+  if (maybeCommand && isRuntimeFunction(maybeCommand.opts)) {
     const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
     while (current) {
-      if (typeof current.opts === "function") {
+      if (isRuntimeFunction(current.opts)) {
         const currentOpts = current.opts();
         Object.assign(merged, currentOpts);
       }
@@ -41,7 +42,7 @@ function extractCommandOpts(args: unknown[]) {
     return merged;
   }
   const first = args[0];
-  if (first && typeof first === "object" && !Array.isArray(first)) {
+  if (first && isObjectOrNull(first) && !Array.isArray(first)) {
     return first;
   }
   return {};
@@ -629,7 +630,7 @@ function readStatusBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: st
   const submitBlocks = blocks.filter((block) => block?.op === "submit");
   const reason = submitBlocks
     .map((block) => block.reason)
-    .find((value): value is string => typeof value === "string" && value.length > 0);
+    .find((value): value is string => isRuntimeString(value) && value.length > 0);
   const metadata: StatusBlockMetadata = {
     blockedOperations: submitBlocks.length > 0 ? ["submit"] : [],
   };

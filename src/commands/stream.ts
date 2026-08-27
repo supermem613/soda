@@ -14,6 +14,7 @@ import { runLifecycleHook, lifecycleHooksEnabled, type LifecycleHookEntry } from
 import { buildLifecycleEnvelopeFromBase } from "./reconcileShared.js";
 import { createCapturingHost, productionHost, ExitSignal } from "../platform/host.js";
 import { registerStreamCompact, type StreamCompactOpts } from "./streamCompact.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 
 /**
  * sd stream — manage hidden, named lines of work.
@@ -64,7 +65,7 @@ export function registerStream(globals: SdGlobalOpts) {
 let cmdOpts: CmdOptsValueContract = {};
 
     if (verbOrName === undefined) {
-      cmdOpts = (typeof nameOrOpts === "object" && nameOrOpts !== null ? nameOrOpts : {}) as typeof cmdOpts;
+      cmdOpts = (isObjectOrNull(nameOrOpts) && nameOrOpts !== null ? nameOrOpts : {}) as typeof cmdOpts;
     } else if (
       verbOrName === "list"
       || verbOrName === "create"
@@ -73,7 +74,7 @@ let cmdOpts: CmdOptsValueContract = {};
       || verbOrName === "compact"
     ) {
       verb = verbOrName;
-      if (typeof nameOrOpts === "string") {
+      if (isRuntimeString(nameOrOpts)) {
         name = nameOrOpts;
         cmdOpts = maybeOpts ?? {};
       } else {

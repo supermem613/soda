@@ -6,6 +6,7 @@ import { productionHost, ExitSignal } from "./platform/host.js";
 import { applyExitOverride, createRouteOption, type CommandAction } from "./cli/route-runner.js";
 import { moduleDir, readSodaVersion } from "./platform/installRoot.js";
 import type { JsonObject } from "./domain/json.js";
+import { isObjectOrNull, isRuntimeFunction, isRuntimeNumber, isRuntimeString } from "./domain/runtime-type.js";
 
 const VERSION = readSodaVersion(moduleDir(import.meta.url));
 
@@ -21,11 +22,11 @@ function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputForm {
 
 function extractCommandOpts(args: unknown[]) {
   const maybeCommand = args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
-  if (maybeCommand && typeof maybeCommand.opts === "function") {
+  if (maybeCommand && isRuntimeFunction(maybeCommand.opts)) {
     const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
     while (current) {
-      if (typeof current.opts === "function") {
+      if (isRuntimeFunction(current.opts)) {
         const currentOpts = current.opts();
         Object.assign(merged, currentOpts);
       }
@@ -34,7 +35,7 @@ function extractCommandOpts(args: unknown[]) {
     return merged;
   }
   const first = args[0];
-  if (first && typeof first === "object" && !Array.isArray(first)) {
+  if (first && isObjectOrNull(first) && !Array.isArray(first)) {
     return first;
   }
   return {};
@@ -476,7 +477,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     }
     type AssertionContract3 = { code?: string; exitCode?: number; message?: string };
 const e = err as AssertionContract3;
-    const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
+    const isCommanderError = isRuntimeString(e.code) && e.code.startsWith("commander.");
     if (isCommanderError && TEXT_EXEMPT_CODES.has(e.code!)) {
     // Help / version text was already written by commander.
       host.exit(e.exitCode ?? 0);
@@ -491,7 +492,7 @@ const e = err as AssertionContract3;
           buildUsageErrorDetails(remaining, message),
         ),
       );
-      host.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
+      host.exit(isRuntimeNumber(e.exitCode) && e.exitCode !== 0 ? e.exitCode : 1);
     }
     // A non-commander rejection is a genuine internal failure, not a usage error.
     // Mirror runtime.ts: report it as an internal error on stderr, exit 2.

@@ -16,6 +16,7 @@ import { createPerfSink } from "../../src/platform/perf.js";
 import { mutateGlobalSidequests } from "../../src/workspace/globalSidequests.js";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 interface DiffRecord {
   kind?: string;
@@ -57,7 +58,7 @@ function fileRecord(data: DiffRecord[], pathName: string): DiffRecord {
 
 function stringField(record: JsonObject, field: string): string {
   const value = record[field];
-  if (typeof value !== "string") {
+  if (!isRuntimeString(value)) {
     throw new Error(`${field} is not a string`);
   }
   return value;
@@ -88,12 +89,12 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
 
   const origOut = process.stdout.write.bind(process.stdout);
   process.stdout.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.trim().startsWith("{") || text.trim().startsWith("[")) {
       stdoutChunks.push(text);
     }
-    const done = typeof enc === "function" ? enc : cb;
-    if (typeof done === "function") {
+    const done = isRuntimeFunction(enc) ? enc : cb;
+    if (isRuntimeFunction(done)) {
       (done as () => void)();
     }
     return origOut(chunk as never, enc as never, cb as never);
@@ -101,10 +102,10 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
 
   const origErr = process.stderr.write.bind(process.stderr);
   process.stderr.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     stderrChunks.push(text);
-    const done = typeof enc === "function" ? enc : cb;
-    if (typeof done === "function") {
+    const done = isRuntimeFunction(enc) ? enc : cb;
+    if (isRuntimeFunction(done)) {
       (done as () => void)();
     }
     return origErr(chunk as never, enc as never, cb as never);

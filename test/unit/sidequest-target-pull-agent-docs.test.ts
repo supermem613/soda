@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { isObjectOrNull } from "../../src/domain/runtime-type.js";
 
 const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -12,7 +13,7 @@ function readGuidance(relativePath: string): string {
   } catch (error: unknown) {
     if (
       error &&
-      typeof error === "object" &&
+      isObjectOrNull(error) &&
       "code" in error &&
       error.code === "ENOENT"
     ) {

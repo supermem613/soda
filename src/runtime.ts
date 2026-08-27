@@ -25,6 +25,7 @@ import { DEFAULT_STREAM } from "./domain/types.js";
 import { beginUndoCapture, createUndoWorktreeRecorder, finishUndoCapture, type UndoCaptureHandle } from "./journal/undo.js";
 import { isJournalCaptureExempt } from "./journal/captureContract.js";
 import { ensureDisabledGitHooksEmpty } from "./platform/proc.js";
+import { isRuntimeString } from "./domain/runtime-type.js";
 
 export { depotToRepoRel };
 
@@ -647,7 +648,7 @@ function journalErrorMeta<TUnparsed>(err: TUnparsed): JournalEndRecord["error"] 
   const code = (err as { code?: unknown }).code;
   return {
     name: err.name || "Error",
-    code: typeof code === "string" ? code : undefined,
+    code: isRuntimeString(code) ? code : undefined,
     stack: err.stack,
   };
 }

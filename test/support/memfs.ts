@@ -14,6 +14,7 @@ import nodeFs from "node:fs";
 import { Writable } from "node:stream";
 import path from "node:path";
 import { getHostFs, setHostFs } from "../../src/platform/hostFs.js";
+import { isObjectOrNull, isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type Kind = "file" | "dir" | "symlink";
 
@@ -87,13 +88,13 @@ function toBuffer<TUnparsed>(data: TUnparsed, encoding?: BufferEncoding): Buffer
 }
 
 function readEncoding<TUnparsed>(opts: TUnparsed): BufferEncoding | undefined {
-  if (typeof opts === "string") {
+  if (isRuntimeString(opts)) {
     return opts as BufferEncoding;
   }
-  if (opts && typeof opts === "object" && "encoding" in opts) {
+  if (opts && isObjectOrNull(opts) && "encoding" in opts) {
     type AssertionContract = { encoding?: unknown };
 const enc = (opts as AssertionContract).encoding;
-    return typeof enc === "string" ? (enc as BufferEncoding) : undefined;
+    return isRuntimeString(enc) ? (enc as BufferEncoding) : undefined;
   }
   return undefined;
 }
@@ -196,7 +197,7 @@ class MemFsCore {
     }
     const now = Date.now();
     type AssertionContract2 = { mode?: unknown };
-const mode = opts && typeof opts === "object" && "mode" in opts
+const mode = opts && isObjectOrNull(opts) && "mode" in opts
       ? Number((opts as AssertionContract2).mode) || 0o100666
       : 0o100666;
     this.nodes.set(key, {
@@ -232,7 +233,7 @@ const mode = opts && typeof opts === "object" && "mode" in opts
     if (!this.isMemory(key)) {
       return nodeFs.mkdirSync(p, opts as never) as string | undefined;
     }
-    const recursive = typeof opts === "object" && opts !== null && opts.recursive === true;
+    const recursive = isObjectOrNull(opts) && opts !== null && opts.recursive === true;
     const existing = this.nodes.get(key);
     if (existing) {
       if (existing.kind === "dir") {
@@ -365,7 +366,7 @@ const mode = opts && typeof opts === "object" && "mode" in opts
       .map((k) => this.nodes.get(k)!)
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     type AssertionContract3 = { withFileTypes?: boolean };
-const withFileTypes = typeof opts === "object" && opts !== null && (opts as AssertionContract3).withFileTypes === true;
+const withFileTypes = isObjectOrNull(opts) && opts !== null && (opts as AssertionContract3).withFileTypes === true;
     if (!withFileTypes) {
       return children.map((c) => c.name);
     }
@@ -647,8 +648,8 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
   // custom `fs` and call the graceful-fs async forms; these delegate to the sync
   // implementations above so lock files under a memory root stay in memory.
   mkdir<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
-    const cb = (typeof a === "function" ? a : b) as (err: Error | null) => void;
-    const opts = typeof a === "function" ? undefined : (a as nodeFs.MakeDirectoryOptions);
+    const cb = (isRuntimeFunction(a) ? a : b) as (err: Error | null) => void;
+    const opts = isRuntimeFunction(a) ? undefined : (a as nodeFs.MakeDirectoryOptions);
     try {
       this.mkdirSync(p, opts);
       cb(null);
@@ -667,7 +668,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
   }
 
   realpath<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
-    const cb = (typeof a === "function" ? a : b) as (err: Error | null, resolved?: string) => void;
+    const cb = (isRuntimeFunction(a) ? a : b) as (err: Error | null, resolved?: string) => void;
     try {
       cb(null, this.realpathSync(p));
     } catch (err) {
@@ -676,7 +677,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
   }
 
   stat<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
-    const cb = (typeof a === "function" ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
+    const cb = (isRuntimeFunction(a) ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
     try {
       cb(null, this.statSync(p));
     } catch (err) {
@@ -685,7 +686,7 @@ const withFileTypes = typeof opts === "object" && opts !== null && (opts as Asse
   }
 
   lstat<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
-    const cb = (typeof a === "function" ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
+    const cb = (isRuntimeFunction(a) ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
     try {
       cb(null, this.lstatSync(p));
     } catch (err) {
@@ -733,10 +734,10 @@ export function createMemFs(): typeof nodeFs {
     get(target, prop, receiver) {
       const own = target[prop as keyof typeof target];
       if (own !== undefined) {
-        return typeof own === "function" ? own.bind(target) : own;
+        return isRuntimeFunction(own) ? own.bind(target) : own;
       }
       const fallback = nodeFs[prop as keyof typeof nodeFs];
-      return typeof fallback === "function" ? fallback.bind(nodeFs) : fallback;
+      return isRuntimeFunction(fallback) ? fallback.bind(nodeFs) : fallback;
     },
   });
 }

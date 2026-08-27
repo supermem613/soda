@@ -5,6 +5,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 // Positive behavioral guard for merge-finalize spawn economy. Finalizing a
 // merge prunes every pending entry the merge commit consumed. That prune asked
@@ -91,7 +92,7 @@ describe("merge finalize batches its pending-prune reads", () => {
       const report = JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
       const names = report.phases
         .map((p) => p.name)
-        .filter((n): n is string => typeof n === "string");
+        .filter((n): n is string => isRuntimeString(n));
       const gitSpans = names.filter((n) => n.startsWith("git:"));
       assert.ok(gitSpans.length > 0, `expected git:<verb> spans, got: ${names.join(", ")}`);
 

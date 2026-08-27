@@ -3,6 +3,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
@@ -30,7 +31,7 @@ function submittedChange(res: SdResult): string {
   const j = parseSd(res);
   assert.equal(j.ok, true, res.stdout);
   const change = j.data[0]?.submittedChange;
-  assert.equal(typeof change, "string", res.stdout);
+  assert.equal(runtimeTypeName(change), "string", res.stdout);
   assert.match(String(change), /^[0-9a-f]{7,40}$/);
   return change as string;
 }
@@ -40,14 +41,14 @@ function parseError(res: SdResult): ErrorEnvelope {
   assert.equal(res.stderr, "", `errors must be JSON on stdout only: ${res.stderr}`);
   const j = JSON.parse(res.stdout) as Envelope;
   assert.equal(j.ok, false, res.stdout);
-  assert.equal(typeof j.error, "string", res.stdout);
+  assert.equal(runtimeTypeName(j.error), "string", res.stdout);
   return j as ErrorEnvelope;
 }
 
 function labelsFrom(res: SdResult): string[] {
   return parseSd(res).data
     .map((record) => record.label)
-    .filter((label): label is string => typeof label === "string");
+    .filter((label): label is string => isRuntimeString(label));
 }
 
 function openedFiles(res: SdResult): Array<SdRecord & { cl: string }> {

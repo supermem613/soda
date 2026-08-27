@@ -7,6 +7,7 @@ import type {
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type BasicManifestCase = {
   id: string;
@@ -93,7 +94,7 @@ describe("basic manifest execution wiring", () => {
       assert.ok(expectedStepIds.length > 0);
 
       const handlersValue = cards[c.handlersExport];
-      assert.equal(typeof handlersValue, "function");
+      assert.equal(runtimeTypeName(handlersValue), "function");
       const handlers = (handlersValue as ManifestOracleHandlersFactory)(inertContext(), []);
       assert.deepEqual(Object.keys(handlers), expectedStepIds);
 

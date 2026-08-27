@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { realRunCheck, requireGitBackend, type CommandResult } from "../../../src/platform/proc.js";
 import { materializePlainSeed } from "../git/plain-seed.js";
 import { removeTempDir } from "../../support/temp.js";
+import { isRuntimeString } from "../../../src/domain/runtime-type.js";
 
 function repoRoot(): string {
   const cwd = process.cwd();
@@ -130,7 +131,7 @@ export class VdiffContractRepo {
           continue;
         }
 
-        const url = typeof parsed.url === "string" && parsed.url.length > 0 ? parsed.url : undefined;
+        const url = isRuntimeString(parsed.url) && parsed.url.length > 0 ? parsed.url : undefined;
         if (url) {
           await this.bestEffortShutdown(url);
         }

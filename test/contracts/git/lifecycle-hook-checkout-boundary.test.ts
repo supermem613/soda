@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { JsonObject } from "../../../src/domain/json.js";
+import { isRuntimeFunction, isRuntimeString, runtimeTypeName } from "../../../src/domain/runtime-type.js";
 
 import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
@@ -164,7 +165,7 @@ async function createHookBoundaryFixture(options: { hookBody?: string | ((marker
     assert.ok(interlockMeta, "setup: interlock metadata must be available before hook capture");
     const ownHooksDir = interlockMeta.resolvedHooksPath;
     const markerPath = path.join(scratchRoot, "hook-marker.log");
-    const hookBody = typeof options.hookBody === "function"
+    const hookBody = isRuntimeFunction(options.hookBody)
       ? options.hookBody(markerPath)
       : (options.hookBody ?? buildHookBody(markerPath));
     writeHook(ownHooksDir, "post-checkout", hookBody);
@@ -204,7 +205,7 @@ describe("lifecycle hook checkout boundary", () => {
       assert.ok(postCheckout, "AssertionError: expected the sd stream envelope data to carry a post-checkout lifecycle hook entry with ran true and exitCode 0, but no hooks entry was present");
       assert.equal(postCheckout!.ran, true, "AssertionError: expected the post-checkout lifecycle hook entry to carry ran true");
       assert.equal(postCheckout!.exitCode, 0, "AssertionError: expected the post-checkout lifecycle hook entry to carry exitCode 0");
-      assert.equal(typeof postCheckout!.durationMs, "number", "AssertionError: expected the post-checkout lifecycle hook entry to carry a numeric durationMs");
+      assert.equal(runtimeTypeName(postCheckout!.durationMs), "number", "AssertionError: expected the post-checkout lifecycle hook entry to carry a numeric durationMs");
       assert.equal(countMarkerLines(fixture.markerPath), 1, "AssertionError: expected the post-checkout hook marker file to contain exactly one line");
 
       const newHead = fixture.repo.headSha();
@@ -216,7 +217,7 @@ describe("lifecycle hook checkout boundary", () => {
       assert.equal(recordedArgCount, "3", "AssertionError: expected the post-checkout hook marker line to record an argument count of 3");
       assert.deepStrictEqual(recordedArgs, [previousHead, newHead, "1"], "AssertionError: expected the post-checkout hook marker line to record [previousHead, newHead, \"1\"]");
       assert.ok(
-        typeof postCheckout!.outputPreview === "string" && (postCheckout!.outputPreview as string).includes(`3|${previousHead}|${newHead}|1`),
+        isRuntimeString(postCheckout!.outputPreview) && (postCheckout!.outputPreview as string).includes(`3|${previousHead}|${newHead}|1`),
         "AssertionError: expected the post-checkout lifecycle hook entry outputPreview to include the hook's printed marker",
       );
     } finally {

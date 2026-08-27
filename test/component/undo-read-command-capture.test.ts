@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { isRuntimeFunction } from "../../src/domain/runtime-type.js";
 
 import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import { beginUndoCapture, finishUndoCapture, readUndoHistory } from "../../src/journal/undo.js";
@@ -135,7 +136,7 @@ describe("undo capture on read-only commands", () => {
           };
         }
         const value = real[prop as keyof HostFs];
-        return typeof value === "function" ? value.bind(real) : value;
+        return isRuntimeFunction(value) ? value.bind(real) : value;
       },
     }) as HostFs;
 
@@ -175,7 +176,7 @@ describe("undo capture on read-only commands", () => {
           };
         }
         const value = real[prop as keyof HostFs];
-        return typeof value === "function" ? value.bind(real) : value;
+        return isRuntimeFunction(value) ? value.bind(real) : value;
       },
     }) as HostFs;
 

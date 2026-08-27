@@ -20,6 +20,7 @@ import { currentStream, readStreams } from "../workspace/streams.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { resolvePendingClOperand } from "../workspace/resolveOperand.js";
 import type { JsonValue } from "../domain/json.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 /**
  * sd pack [change] [-o file.dpk] — serialize a changelist into a .dpk
@@ -41,15 +42,15 @@ type PackCommandOpts = { o?: string; fromDiff?: string; inspect?: string; verify
 
 export function registerPack(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: PackCommandOpts) => {
-    const inspectFile = typeof cmdOpts.inspect === "string" ? cmdOpts.inspect : undefined;
-    const verifyFile = typeof cmdOpts.verify === "string" ? cmdOpts.verify : undefined;
+    const inspectFile = isRuntimeString(cmdOpts.inspect) ? cmdOpts.inspect : undefined;
+    const verifyFile = isRuntimeString(cmdOpts.verify) ? cmdOpts.verify : undefined;
     const inspectMode = inspectFile !== undefined;
     const verifyMode = verifyFile !== undefined;
     const modeCount = Number(inspectMode) + Number(verifyMode);
 
     if (inspectMode || verifyMode) {
       return runReadCommand("pack", globals, async () => {
-        const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
+        const fromDiff = isRuntimeString(cmdOpts.fromDiff) ? cmdOpts.fromDiff : (isRuntimeString(cmdOpts["from-diff"]) ? cmdOpts["from-diff"] : undefined);
         const workingDir = invocationWorkingDir(globals);
         if (modeCount > 1) {
           throw new SodaError({ sdMessage: "Usage: pack -i <file.dpk> | pack -v <file.dpk>" });
@@ -62,7 +63,7 @@ export function registerPack(globals: SdGlobalOpts) {
     }
 
     return runCommand("pack", globals, async (ctx) => {
-      const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
+      const fromDiff = isRuntimeString(cmdOpts.fromDiff) ? cmdOpts.fromDiff : (isRuntimeString(cmdOpts["from-diff"]) ? cmdOpts["from-diff"] : undefined);
       const workingDir = invocationWorkingDir(globals);
 
       if (fromDiff) {
@@ -95,7 +96,7 @@ export function registerPack(globals: SdGlobalOpts) {
       // print and name the archive with is the full sha for submitted CLs.
       // Omitted change uses the unambiguous pending-CL resolver (not commits).
       const pending = readPending(ctx.workspaceDir, ctx.wtName);
-      let changeOperand = typeof cl === "string" ? cl.trim() : "";
+      let changeOperand = isRuntimeString(cl) ? cl.trim() : "";
       let inferred = false;
       if (!changeOperand) {
         const resolved = resolvePendingClOperand(undefined, pending, { commandHint: "sd pack" });
@@ -222,7 +223,7 @@ function describePackageIdentity<TUnparsed>(meta: TUnparsed): string {
   const source = (meta ?? {});
   for (const candidate of ["package", "packageName", "packageId", "identity", "name", "id"]) {
     const value = source[candidate];
-    if (typeof value === "string" && value.trim().length > 0) {
+    if (isRuntimeString(value) && value.trim().length > 0) {
       return value;
     }
   }

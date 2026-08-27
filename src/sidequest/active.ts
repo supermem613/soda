@@ -1,6 +1,7 @@
 import path from "node:path";
 import { mainGitDir } from "../git/head.js";
 import { mutateGlobalSidequests, readGlobalSidequests } from "../workspace/globalSidequests.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 type SidequestRegistryEntry = {
   wtName?: string;
@@ -86,7 +87,7 @@ export function orphanedSidequestEntryByPath(dirPath: string, homeDir?: string):
   type AssertionContract2 = { sidequests?: Record<string, SidequestRegistryEntry> };
 const registry = readGlobalSidequests(homeDir) as AssertionContract2;
   return Object.values(registry.sidequests ?? {}).find(
-    (entry) => entry.state === "orphaned" && typeof entry.path === "string" && path.resolve(entry.path) === resolved,
+    (entry) => entry.state === "orphaned" && isRuntimeString(entry.path) && path.resolve(entry.path) === resolved,
   );
 }
 

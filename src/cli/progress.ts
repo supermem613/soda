@@ -1,3 +1,4 @@
+import { isRuntimeNumber } from "../domain/runtime-type.js";
 export type ProgressPhase = "fetch" | "classify" | "merge" | "push" | "retry" | "worktree" | "scan" | "cleanup" | "install" | "build";
 
 export interface ProgressEvent {
@@ -66,13 +67,13 @@ export function createProgressRenderer(options: ProgressRendererOptions = {}): P
     prefixParts.push(event.message);
 
     const detailParts: string[] = [];
-    if (typeof event.fraction === "number") {
+    if (isRuntimeNumber(event.fraction)) {
       detailParts.push(`${Math.round(clampFraction(event.fraction) * 100)}%`);
     }
-    if (typeof event.current === "number" && typeof event.total === "number") {
+    if (isRuntimeNumber(event.current) && isRuntimeNumber(event.total)) {
       detailParts.push(`${event.current}/${event.total}`);
     }
-    if (typeof event.attempt === "number") {
+    if (isRuntimeNumber(event.attempt)) {
       detailParts.push(`attempt ${event.attempt}`);
     }
 
@@ -81,7 +82,7 @@ export function createProgressRenderer(options: ProgressRendererOptions = {}): P
   }
 
   function truncateLine(line: string): string {
-    if (typeof columns !== "number" || columns <= 0 || line.length <= columns) {
+    if (!isRuntimeNumber(columns) || columns <= 0 || line.length <= columns) {
       return line;
     }
     return `${line.slice(0, columns - 1)}…`;

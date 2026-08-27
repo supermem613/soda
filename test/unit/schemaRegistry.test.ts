@@ -7,6 +7,7 @@ import {
   findPersistentStoreDescriptorForPath,
   listPersistentStoreDescriptors,
 } from "../../src/workspace/persistentStores.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 describe("persistent state registry", () => {
   it("persistent state registry rejects unregistered durable stores", () => {
@@ -15,7 +16,7 @@ describe("persistent state registry", () => {
       <TUnparsed>(error: TUnparsed) => {
         assert.ok(error instanceof SodaError, "expected a doctor-friendly SodaError");
         assert.match(error.sdMessage, /persistent state registry rejected unregistered durable store/i);
-        assert.ok(typeof error.hint === "string" && /doctor/i.test(error.hint), "expected a doctor-oriented hint");
+        assert.ok(isRuntimeString(error.hint) && /doctor/i.test(error.hint), "expected a doctor-oriented hint");
         return true;
       },
     );

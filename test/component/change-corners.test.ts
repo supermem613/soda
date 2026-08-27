@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type JsonRecord = JsonObject;
 
@@ -26,7 +27,7 @@ function errorMessage(stdout: string, command: string): string {
   const json = parseJson(stdout);
   assert.equal(json.ok, false);
   assert.equal(json.command, command);
-  assert.equal(typeof json.error, "string");
+  assert.equal(runtimeTypeName(json.error), "string");
   return json.error as string;
 }
 
@@ -209,7 +210,7 @@ describe("change / named CL create (sd change <name>)", () => {
       const submit = await r.runSd(["submit", "-c", "feature-x"]);
       assert.equal(submit.status, 0, submit.stderr);
       const submitted = successData(submit.stdout, "submit")[0];
-      assert.ok(typeof submitted.submittedChange === "string");
+      assert.ok(isRuntimeString(submitted.submittedChange));
       assert.match(submitted.submittedChange, /^[0-9a-f]{7,}$/i);
     } finally {
       r.destroy();
@@ -309,7 +310,7 @@ describe("change / submit protection", () => {
       const submit = await r.runSd(["submit", "-c", cl, "-d", "allow submit"]);
       assert.equal(submit.status, 0, submit.stderr);
       const submitted = successData(submit.stdout, "submit")[0];
-      assert.ok(typeof submitted.submittedChange === "string");
+      assert.ok(isRuntimeString(submitted.submittedChange));
       assert.match(submitted.submittedChange, /^[0-9a-f]{7,}$/i);
     } finally {
       r.destroy();

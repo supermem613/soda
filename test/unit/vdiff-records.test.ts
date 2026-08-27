@@ -4,6 +4,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { buildMergeRecords } from "../../src/vdiff/mergeRecords.js";
 import { classifyVdiffRecord, type NormalizedVdiffRecord } from "../../src/review/records.js";
@@ -20,7 +21,7 @@ function readCapture(filePath: string): Capture {
 
 function stringField(record: JsonRecord, field: string): string {
   const value = record[field];
-  if (typeof value !== "string") {
+  if (!isRuntimeString(value)) {
     throw new Error(`capture field ${field} must be a string`);
   }
   return value;

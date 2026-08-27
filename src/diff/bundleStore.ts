@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { SdDiffContentReference } from "../domain/types.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface DiffBundleStoreEntry {
   kind: "inline" | "opaque";
@@ -104,14 +105,14 @@ function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?:
   if (Array.isArray(value)) {
     return value.map((item) => resolveContentReferencesImpl(item, bundleStore));
   }
-  if (value && typeof value === "object") {
+  if (value && isObjectOrNull(value)) {
     const record = value as JsonObject;
-    if (record.kind === "bundleRef" && typeof record.ref === "string") {
+    if (record.kind === "bundleRef" && isRuntimeString(record.ref)) {
       const entry = bundleStore?.entries[record.ref];
       if (entry) {
         return {
           ...entry,
-          path: typeof record.path === "string" ? record.path : entry.path,
+          path: isRuntimeString(record.path) ? record.path : entry.path,
           encoding: entry.encoding,
           sha256: entry.sha256,
           size: entry.size,
@@ -120,7 +121,7 @@ function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?:
     }
 
     const next: JsonObject = {};
-    const nestedStore = (record.bundleStore && typeof record.bundleStore === "object")
+    const nestedStore = (record.bundleStore && isObjectOrNull(record.bundleStore))
       ? (record.bundleStore as DiffBundleStore)
       : bundleStore;
     for (const [key, child] of Object.entries(record)) {

@@ -1,4 +1,5 @@
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 export const CONFIG_VERSION = 1;
 
 export const CHECKOUT_WORKERS_CONFIG_KEY = "checkout.workers";
@@ -429,7 +430,7 @@ export function parseConfigFile<TUnparsed>(raw: TUnparsed, sourcePath: string): 
 }
 
 function parseString<TUnparsed>(value: TUnparsed, sourcePath: string, key: string): string {
-  if (typeof value !== "string") {
+  if (!isRuntimeString(value)) {
     throw new Error(`config file ${sourcePath} field "${key}" must be a string.`);
   }
   if (value.trim().length === 0) {
@@ -532,5 +533,5 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
 }
 
 function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }

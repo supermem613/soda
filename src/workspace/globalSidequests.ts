@@ -4,6 +4,7 @@ import { withLock } from "./locks.js";
 import { ensureDir } from "./paths.js";
 import { profileDir, profileSidequestsRegistryPath } from "../config/paths.js";
 import type { LegacySidequestEntry, SidequestRegistry } from "../domain/types.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 const SIDEQUESTS_VERSION = 2 as const;
 
@@ -75,13 +76,13 @@ export async function removeRepoSidequestEntries(homeDir: string | undefined, re
   const removed: RepoSidequestRemovalItem[] = [];
   await mutateGlobalSidequests(homeDir, (registry) => {
     for (const [name, entry] of Object.entries(registry.sidequests ?? {})) {
-      const entryRepoRoot = typeof (entry as { repoRoot?: unknown }).repoRoot === "string"
+      const entryRepoRoot = isRuntimeString((entry as { repoRoot?: unknown }).repoRoot)
         ? path.resolve((entry as { repoRoot: string }).repoRoot)
         : null;
       if (entryRepoRoot === resolvedRepoRoot) {
         removed.push({
           name,
-          path: typeof (entry as { path?: unknown }).path === "string" ? (entry as { path: string }).path : null,
+          path: isRuntimeString((entry as { path?: unknown }).path) ? (entry as { path: string }).path : null,
           status: "removed",
         });
         delete registry.sidequests[name];

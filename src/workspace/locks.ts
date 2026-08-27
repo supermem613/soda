@@ -1,5 +1,6 @@
 import { fs, getHostFs } from "../platform/hostFs.js";
 import path from "node:path";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 import { ensureDir } from "./paths.js";
 import { SodaError } from "../errors.js";
@@ -42,7 +43,7 @@ export function lockAcquireError(dir: string, cause: NodeJS.ErrnoException): Sod
     sdMessage: `soda: ${path.basename(dir)} is locked by another sd operation.`,
     hint: "Another sd command holds this lock. Wait for it to finish, then retry.",
     exitCode: 2,
-    code: typeof cause.code === "string" ? cause.code : undefined,
+    code: isRuntimeString(cause.code) ? cause.code : undefined,
     cause,
   });
 }
@@ -74,7 +75,7 @@ export async function safeRelease(release: () => Promise<void>, _dir: string): P
     await release();
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (typeof code === "string" && EXPECTED_RELEASE_CODES.has(code)) {
+    if (isRuntimeString(code) && EXPECTED_RELEASE_CODES.has(code)) {
       return;
     }
     throw err;

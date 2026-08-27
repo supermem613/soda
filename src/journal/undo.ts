@@ -16,6 +16,7 @@ import { ConfigResolver } from "../config/resolver.js";
 import { undoRetentionFromConfig, type UndoRetention } from "../config/undoRetention.js";
 import type { UndoWorktreeRecorder } from "../domain/types.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 
 const INDEX_VERSION = 1 as const;
 const SNAPSHOT_VERSION = 1 as const;
@@ -1017,7 +1018,7 @@ function normalizeStateValue<TUnparsed>(value: TUnparsed): object | string | num
   if (Array.isArray(value)) {
     return value.map((entry) => normalizeStateValue(entry));
   }
-  if (!value || typeof value !== "object") {
+  if (!value || !isObjectOrNull(value)) {
     return value;
   }
   const out: JsonObject = {};
@@ -1034,7 +1035,7 @@ function stableStringify<TUnparsed>(value: TUnparsed): string {
   if (Array.isArray(value)) {
     return `[${value.map((entry) => stableStringify(entry)).join(",")}]`;
   }
-  if (value && typeof value === "object") {
+  if (value && isObjectOrNull(value)) {
     const entries = Object.entries(value as JsonObject).sort(([a], [b]) => a.localeCompare(b));
     return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
   }
@@ -1047,7 +1048,7 @@ function snapshotCreatedAtMs(snapshotPath: string): number {
     try {
       type AssertionContract = { createdAt?: unknown };
 const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as AssertionContract;
-      const createdAtMs = typeof manifest.createdAt === "string" ? Date.parse(manifest.createdAt) : Number.NaN;
+      const createdAtMs = isRuntimeString(manifest.createdAt) ? Date.parse(manifest.createdAt) : Number.NaN;
       if (Number.isFinite(createdAtMs)) {
         return createdAtMs;
       }

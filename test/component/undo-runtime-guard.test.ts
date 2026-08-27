@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { isRuntimeFunction, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { TestRepo } from "./harness.js";
 import { readUndoHistory } from "../../src/journal/undo.js";
@@ -44,9 +45,9 @@ function readJournalRecords(repo: TestRepo): JournalRecord[] {
 
 function assertUndoMeta(record: JournalRecord, command: string): void {
   assert.ok(record.undo, `${command} ${record.type} record missing undo metadata`);
-  assert.equal(typeof record.undo?.eligible, "boolean", `${command} ${record.type} record should set undo.eligible`);
+  assert.equal(runtimeTypeName(record.undo?.eligible), "boolean", `${command} ${record.type} record should set undo.eligible`);
   if (record.undo?.eligible === false) {
-    assert.equal(typeof record.undo.reason, "string", `${command} ${record.type} record should explain non-undoable state`);
+    assert.equal(runtimeTypeName(record.undo.reason), "string", `${command} ${record.type} record should explain non-undoable state`);
     assert.ok(record.undo.reason!.length > 0, `${command} ${record.type} record should include a non-empty undo reason`);
   }
 }
@@ -125,13 +126,13 @@ describe("undo runtime guards", () => {
       const failingFs = new Proxy(memFs, {
         get(target, prop, receiver) {
           const value = target[prop as keyof typeof target];
-          if (typeof value !== "function") {
+          if (!isRuntimeFunction(value)) {
             return value;
           }
           return (...args: unknown[]) => {
             if (
               prop === "rmSync"
-              && typeof args[0] === "string"
+              && isRuntimeString(args[0])
               && path.resolve(args[0]).startsWith(`${path.resolve(snapshotRoot)}${path.sep}`)
               && path.basename(path.resolve(args[0])).startsWith(evictedEventId)
               && fs.existsSync(args[0])

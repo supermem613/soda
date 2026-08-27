@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
 import type { JsonObject } from "../domain/json.js";
+import {
+  isObjectOrNull,
+  isRuntimeBoolean,
+  isRuntimeFunction,
+  isRuntimeNumber,
+  isRuntimeString,
+  isRuntimeSymbol,
+} from "../domain/runtime-type.js";
 
 // Chunk size for both hashing and streamed output. It is a tradeoff: smaller
 // chunks hold less transient memory, larger chunks mean fewer writes. Measured
@@ -135,9 +143,9 @@ function* emitJsonString(text: string): Generator<string> {
 }
 
 function resolveJsonValue<TUnparsed>(value: TUnparsed): JsonEmitValue {
-  if (typeof value === "object" && value !== null) {
+  if (isObjectOrNull(value) && value !== null) {
     const toJson = (value as { toJSON?: unknown }).toJSON;
-    if (typeof toJson === "function") {
+    if (isRuntimeFunction(toJson)) {
       return resolveJsonValue(toJson.call(value));
     }
   }
@@ -155,19 +163,18 @@ function canEmitJsonValue<TUnparsed>(value: TUnparsed, context: "top" | "array" 
     return true;
   }
 
-  switch (typeof resolvedValue) {
-    case "string":
-    case "number":
-    case "boolean":
-    case "object":
-      return true;
-    case "undefined":
-    case "function":
-    case "symbol":
-      return context === "top" || context === "array";
-    default:
-      return false;
+  if (
+    isRuntimeString(resolvedValue) ||
+    isRuntimeNumber(resolvedValue) ||
+    isRuntimeBoolean(resolvedValue) ||
+    isObjectOrNull(resolvedValue)
+  ) {
+    return true;
   }
+  if (resolvedValue === undefined || isRuntimeFunction(resolvedValue) || isRuntimeSymbol(resolvedValue)) {
+    return context === "top" || context === "array";
+  }
+  return false;
 }
 
 /**
@@ -216,60 +223,57 @@ function* emitJsonValue<TUnparsed>(value: TUnparsed, context: "top" | "array" | 
     return;
   }
 
-  switch (typeof resolvedValue) {
-    case "string":
-      yield* emitJsonString(resolvedValue);
-      return;
-    case "number":
-      yield Number.isFinite(resolvedValue) ? String(resolvedValue) : "null";
-      return;
-    case "boolean":
-      yield resolvedValue ? "true" : "false";
-      return;
-    case "undefined":
-    case "function":
-    case "symbol":
-      yield context === "top" ? "undefined" : "null";
-      return;
-    case "object": {
-      if (Array.isArray(resolvedValue)) {
-        yield "[";
-        for (let index = 0; index < resolvedValue.length; index += 1) {
-          if (index > 0) {
-            yield ",";
-          }
-          const element = resolvedValue[index];
-          if (canEmitJsonValue(element, "array")) {
-            yield* emitJsonValue(element, "array");
-          } else {
-            yield "null";
-          }
-        }
-        yield "]";
-        return;
-      }
-
-      yield "{";
-      const keys = Object.keys(resolvedValue as JsonObject);
-      let hasWrittenProperty = false;
-      for (const key of keys) {
-        const propertyValue = (resolvedValue as JsonObject)[key];
-        if (!canEmitJsonValue(propertyValue, "object")) {
-          continue;
-        }
-        if (hasWrittenProperty) {
+  if (isRuntimeString(resolvedValue)) {
+    yield* emitJsonString(resolvedValue);
+    return;
+  }
+  if (isRuntimeNumber(resolvedValue)) {
+    yield Number.isFinite(resolvedValue) ? String(resolvedValue) : "null";
+    return;
+  }
+  if (isRuntimeBoolean(resolvedValue)) {
+    yield resolvedValue ? "true" : "false";
+    return;
+  }
+  if (resolvedValue === undefined || isRuntimeFunction(resolvedValue) || isRuntimeSymbol(resolvedValue)) {
+    yield context === "top" ? "undefined" : "null";
+    return;
+  }
+  if (isObjectOrNull(resolvedValue)) {
+    if (Array.isArray(resolvedValue)) {
+      yield "[";
+      for (let index = 0; index < resolvedValue.length; index += 1) {
+        if (index > 0) {
           yield ",";
         }
-        yield* emitJsonString(key);
-        yield ":";
-        yield* emitJsonValue(propertyValue, "object");
-        hasWrittenProperty = true;
+        const element = resolvedValue[index];
+        if (canEmitJsonValue(element, "array")) {
+          yield* emitJsonValue(element, "array");
+        } else {
+          yield "null";
+        }
       }
-      yield "}";
+      yield "]";
       return;
     }
-    default:
-      return;
+
+    yield "{";
+    const keys = Object.keys(resolvedValue as JsonObject);
+    let hasWrittenProperty = false;
+    for (const key of keys) {
+      const propertyValue = (resolvedValue as JsonObject)[key];
+      if (!canEmitJsonValue(propertyValue, "object")) {
+        continue;
+      }
+      if (hasWrittenProperty) {
+        yield ",";
+      }
+      yield* emitJsonString(key);
+      yield ":";
+      yield* emitJsonValue(propertyValue, "object");
+      hasWrittenProperty = true;
+    }
+    yield "}";
   }
 }
 

@@ -21,6 +21,7 @@ import { buildContext } from "../../src/context.js";
 import { handleVdiffAction } from "../../src/commands/vdiff.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeFunction, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -34,7 +35,7 @@ type PerfSpanLike = {
 };
 
 function assertNumber<TUnparsed>(value: TUnparsed, label: string): number {
-  assert.equal(typeof value, "number", `${label} is a number`);
+  assert.equal(runtimeTypeName(value), "number", `${label} is a number`);
   return value as number;
 }
 
@@ -59,15 +60,15 @@ function readSinglePerfReport(repoCwd: string): { phases?: PerfSpanLike[]; spans
 }
 
 function getParentName(span: PerfSpanLike): string | undefined {
-  if (typeof span.parentName === "string" && span.parentName.length > 0) {
+  if (isRuntimeString(span.parentName) && span.parentName.length > 0) {
     return span.parentName;
   }
-  if (typeof span.parent === "string" && span.parent.length > 0) {
+  if (isRuntimeString(span.parent) && span.parent.length > 0) {
     return span.parent;
   }
-  if (span.parent && typeof span.parent === "object" && "name" in span.parent) {
+  if (span.parent && isObjectOrNull(span.parent) && "name" in span.parent) {
     const parentName = (span.parent as { name?: unknown }).name;
-    if (typeof parentName === "string" && parentName.length > 0) {
+    if (isRuntimeString(parentName) && parentName.length > 0) {
       return parentName;
     }
   }
@@ -116,12 +117,12 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
 
   const origOut = process.stdout.write.bind(process.stdout);
   process.stdout.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.trim().startsWith("{") || text.trim().startsWith("[")) {
       stdoutChunks.push(text);
     }
-    const done = typeof enc === "function" ? enc : cb;
-    if (typeof done === "function") {
+    const done = isRuntimeFunction(enc) ? enc : cb;
+    if (isRuntimeFunction(done)) {
       (done as () => void)();
     }
     return origOut(chunk as never, enc as never, cb as never);
@@ -129,10 +130,10 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
 
   const origErr = process.stderr.write.bind(process.stderr);
   process.stderr.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     stderrChunks.push(text);
-    const done = typeof enc === "function" ? enc : cb;
-    if (typeof done === "function") {
+    const done = isRuntimeFunction(enc) ? enc : cb;
+    if (isRuntimeFunction(done)) {
       (done as () => void)();
     }
     return origErr(chunk as never, enc as never, cb as never);
@@ -1053,7 +1054,7 @@ describe("vdiff history pane (source browser)", () => {
 });
 
 function isActionRecord<TUnparsed>(value: TUnparsed): value is { action?: unknown; cl?: unknown; files?: unknown } {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 
 function fileRecord(file: string, cl: string): VdiffRecord {

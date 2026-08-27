@@ -1,4 +1,5 @@
 import nodeFs from "node:fs";
+import { isRuntimeFunction } from "../domain/runtime-type.js";
 
 export type HostFs = typeof nodeFs;
 
@@ -27,6 +28,6 @@ export function isRealHostFs(): boolean {
 export const fs: HostFs = new Proxy({} as HostFs, {
   get(_t, prop) {
     const value = activeFs[prop as keyof HostFs];
-    return typeof value === "function" ? value.bind(activeFs) : value;
+    return isRuntimeFunction(value) ? value.bind(activeFs) : value;
   },
 }) as HostFs;

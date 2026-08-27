@@ -83,5 +83,6 @@ describe("oxlint anti-slop", () => {
     assert.equal(counts["anti-slop(no-known-value-widening)"] ?? 0, 0);
     assert.equal(counts["anti-slop(no-unknown-parameters)"] ?? 0, 0);
     assert.equal(counts["anti-slop(no-unsafe-dictionary-type)"] ?? 0, 0);
+    assert.equal(counts["anti-slop(no-runtime-typeof)"] ?? 0, 0);
   });
 });

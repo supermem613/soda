@@ -1,6 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import { SodaError } from "../errors.js";
 import type { VdiffRecord } from "./records.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 
 export function readDiffFile(diffPath: string): VdiffRecord[] {
   let text: string;
@@ -47,12 +48,12 @@ export function readStdin(stream: NodeJS.ReadableStream = process.stdin): Promis
 }
 
 function isDiffEnvelope<TUnparsed>(value: TUnparsed): value is { ok: true; command: "diff"; data: VdiffRecord[] } {
-  if (typeof value !== "object" || value === null) {
+  if (!isObjectOrNull(value) || value === null) {
     return false;
   }
   const envelope = value as { ok?: unknown; command?: unknown; data?: unknown };
   return envelope.ok === true
     && envelope.command === "diff"
     && Array.isArray(envelope.data)
-    && envelope.data.every((record) => typeof record === "object" && record !== null);
+    && envelope.data.every((record) => isObjectOrNull(record) && record !== null);
 }

@@ -56,6 +56,7 @@ import { ConfigResolver } from "../config/resolver.js";
 import type { ProgressEvent } from "../cli/progress.js";
 import { runLifecycleHook, lifecycleHooksEnabled, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
 import { finalizeMerge } from "./submit.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 
 /**
  * Fast-forward the working tree to `theirs`, tolerating phantom-dirty paths.
@@ -156,7 +157,7 @@ export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHo
 
 function attachHookData<TUnparsed>(data: TUnparsed, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge") {
   if (!shouldIncludeLifecycleHookEnvelope(cwd, hookName)) {
-    return data !== null && typeof data === "object" ? data : {};
+    return data !== null && isObjectOrNull(data) ? data : {};
   }
   if (Array.isArray(data)) {
     const merged = { hooks: hookEntries, length: data.length };
@@ -165,7 +166,7 @@ function attachHookData<TUnparsed>(data: TUnparsed, hookEntries: LifecycleHookEn
     }
     return merged;
   }
-  if (data && typeof data === "object") {
+  if (data && isObjectOrNull(data)) {
     return { ...(data), hooks: hookEntries };
   }
   return { hooks: hookEntries };

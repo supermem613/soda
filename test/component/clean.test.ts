@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { TestRepo } from "./harness.js";
 import { readArchive } from "../../src/pack/zip.js";
@@ -33,7 +34,7 @@ describe("sd clean", () => {
       assert.ok(data.planned.includes("junk.txt"), `planned should list junk.txt: ${JSON.stringify(data.planned)}`);
       assert.ok(data.planned.includes("sub/nested.txt"), "planned should list nested untracked file");
       assert.equal(data.removed.length, 0, "dry-run removes nothing");
-      assert.equal(typeof data.recovery, "string", "dry-run reports the planned recovery path");
+      assert.equal(runtimeTypeName(data.recovery), "string", "dry-run reports the planned recovery path");
 
       assert.equal(repo.exists("junk.txt"), true, "dry-run leaves the untracked file on disk");
       assert.equal(repo.exists("sub/nested.txt"), true);
@@ -61,7 +62,7 @@ describe("sd clean", () => {
       assert.equal(repo.exists("tracked.txt"), true, "tracked files are never touched");
 
       const recovery = data.recovery as string;
-      assert.equal(typeof recovery, "string");
+      assert.equal(runtimeTypeName(recovery), "string");
       assert.equal(fs.existsSync(recovery), true, "the recovery archive was written");
 
       const archive = await readArchive(recovery);

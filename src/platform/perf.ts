@@ -2,6 +2,7 @@ import path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fs } from "./hostFs.js";
 import type { JsonValue } from "../domain/json.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 
 export interface PerfPayloadValue {
   [key: string]: JsonValue;
@@ -174,5 +175,5 @@ function mergePayload<TUnparsed, TUnparsed1>(existing: TUnparsed, incoming: TUnp
 }
 
 function isPlainObject<TUnparsed>(value: TUnparsed): value is PerfPayloadValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }

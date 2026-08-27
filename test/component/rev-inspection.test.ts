@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function revParse(r: TestRepo, rev: string): string {
   const out = r.runGit(["rev-parse", rev]);
@@ -42,7 +43,7 @@ async function describeCommit(r: TestRepo, rev: string): Promise<string> {
   const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: DescribeRecord[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "describe");
-  const rec = payload.data.find((d) => typeof d.commit === "string");
+  const rec = payload.data.find((d) => isRuntimeString(d.commit));
   assert.ok(rec, `describe ${rev} returned a commit record`);
   return rec!.commit!;
 }

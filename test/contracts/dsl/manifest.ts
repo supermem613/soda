@@ -5,6 +5,7 @@ import {
   type ParameterRole,
 } from "./types.js";
 import type { JsonObject } from "../../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../../../src/domain/runtime-type.js";
 
 export interface ContractManifestContractSource {
   file: string;
@@ -46,11 +47,11 @@ export interface ContractManifest {
 }
 
 function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 
 function isCallCategory<TUnparsed>(value: TUnparsed): value is CallCategory {
-  if (typeof value !== "string") {
+  if (!isRuntimeString(value)) {
     return false;
   }
   for (const category of CALL_CATEGORIES) {
@@ -62,7 +63,7 @@ function isCallCategory<TUnparsed>(value: TUnparsed): value is CallCategory {
 }
 
 function isParameterRole<TUnparsed>(value: TUnparsed): value is ParameterRole {
-  if (typeof value !== "string") {
+  if (!isRuntimeString(value)) {
     return false;
   }
   for (const role of PARAMETER_ROLES) {
@@ -74,7 +75,7 @@ function isParameterRole<TUnparsed>(value: TUnparsed): value is ParameterRole {
 }
 
 function requireIdentifier<TUnparsed>(value: TUnparsed, description: string): asserts value is string {
-  if (typeof value !== "string" || value.length === 0) {
+  if (!isRuntimeString(value) || value.length === 0) {
     throw new TypeError(`${description} must be a non-empty string`);
   }
 }
@@ -98,10 +99,10 @@ function validateStepSource<TUnparsed>(
     throw new TypeError(`source for manifest step ${stepId} must be an object`);
   }
   requireIdentifier(value.file, `source file for manifest step ${stepId}`);
-  if (typeof value.line !== "number" || !Number.isInteger(value.line)) {
+  if (!isRuntimeNumber(value.line) || !Number.isInteger(value.line)) {
     throw new TypeError(`source line for manifest step ${stepId} must be an integer`);
   }
-  if (typeof value.evidence !== "string" || value.evidence.length === 0) {
+  if (!isRuntimeString(value.evidence) || value.evidence.length === 0) {
     throw new Error(`step ${stepId} requires source evidence`);
   }
 }

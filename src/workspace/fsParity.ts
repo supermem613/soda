@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRuntimeNumber } from "../domain/runtime-type.js";
 
 import { mainGitDir } from "../git/head.js";
 import { fs, isRealHostFs } from "../platform/hostFs.js";
@@ -36,7 +37,7 @@ function defaultReadAttrib(targetPath: string): DefaultReadAttribResultContract 
   if (result.error) {
     return { ok: false, stdout: "", error: result.error.message };
   }
-  if (typeof result.status === "number" && result.status !== 0) {
+  if (isRuntimeNumber(result.status) && result.status !== 0) {
     return { ok: false, stdout: "", error: result.stderr.trim() || `attrib exited ${result.status}` };
   }
   return { ok: true, stdout: result.stdout };
@@ -49,7 +50,7 @@ function defaultSetHidden(targetPath: string): DefaultSetHiddenResultContract {
   if (result.error) {
     return { ok: false, error: result.error.message };
   }
-  if (typeof result.status === "number" && result.status !== 0) {
+  if (isRuntimeNumber(result.status) && result.status !== 0) {
     return { ok: false, error: result.stderr.trim() || `attrib +H exited ${result.status}` };
   }
   return { ok: true };

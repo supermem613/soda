@@ -4,6 +4,7 @@ import { RealGitBackend } from "../../src/platform/realGitBackend.js";
 import { cpSync } from "node:fs";
 import { MemGitBackend } from "./memorypal/backend.js";
 import { currentFixtureBuilder, recordGitCall, resetContractCoverage } from "./contractCoverage.js";
+import { isRuntimeFunction } from "../../src/domain/runtime-type.js";
 
 export type TestPal = "memory" | "production";
 
@@ -37,7 +38,7 @@ class RecordingGitBackend implements GitBackend {
     this.inner = inner;
     this.timed = timed;
     const candidate = inner as GitBackend & Partial<RunnerBackendExtras>;
-    this.innerRecordsCalls = typeof candidate.drainCalls === "function";
+    this.innerRecordsCalls = isRuntimeFunction(candidate.drainCalls);
   }
 
   run(args: string[], opts: ProcRunOpts): ProcResult {
@@ -187,7 +188,7 @@ class RecordingGitBackend implements GitBackend {
 
   drainCalls(): string[][] {
     const candidate = this.inner as GitBackend & Partial<RunnerBackendExtras>;
-    const innerCalls = typeof candidate.drainCalls === "function"
+    const innerCalls = isRuntimeFunction(candidate.drainCalls)
       ? candidate.drainCalls()
       : [];
     const calls = [...this.calls, ...innerCalls.map((args) => [...args])];

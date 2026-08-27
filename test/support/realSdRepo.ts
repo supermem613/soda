@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isRuntimeNumber } from "../../src/domain/runtime-type.js";
 
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
@@ -160,12 +161,12 @@ export class RealSdRepo {
       recordDirectGitSpawn(performance.now() - started, {
         argv: args,
         cwd: dir,
-        status: typeof e.status === "number" ? e.status : 1,
+        status: isRuntimeNumber(e.status) ? e.status : 1,
         stdout: e.stdout ? e.stdout.toString() : "",
         stderr: e.stderr ? e.stderr.toString() : String(err),
       });
       return {
-        status: typeof e.status === "number" ? e.status : 1,
+        status: isRuntimeNumber(e.status) ? e.status : 1,
         stdout: e.stdout ? e.stdout.toString() : "",
         stderr: e.stderr ? e.stderr.toString() : String(err),
       };

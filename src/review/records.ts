@@ -1,4 +1,5 @@
 import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 export type VdiffRecord = JsonObject;
 
 export interface VdiffMetaRecord {
@@ -119,12 +120,12 @@ const VDIF_RECORD_KINDS: ReadonlySet<NormalizedVdiffRecord["kind"]> = new Set([
 ]);
 
 export function classifyVdiffRecord<TUnparsed>(record: TUnparsed): NormalizedVdiffRecord["kind"] | undefined {
-  if (typeof record !== "object" || record === null) {
+  if (!isObjectOrNull(record) || record === null) {
     return undefined;
   }
 
   const kind = (record as { kind?: unknown }).kind;
-  return typeof kind === "string" && VDIF_RECORD_KINDS.has(kind as NormalizedVdiffRecord["kind"])
+  return isRuntimeString(kind) && VDIF_RECORD_KINDS.has(kind as NormalizedVdiffRecord["kind"])
     ? (kind as NormalizedVdiffRecord["kind"])
     : undefined;
 }

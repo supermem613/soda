@@ -1,6 +1,7 @@
 import terminalKit from "terminal-kit";
 import { SodaError } from "../errors.js";
 import type { FrameSegment, FrameStyle, ReviewFrame } from "./frame.js";
+import { isRuntimeNumber } from "../domain/runtime-type.js";
 
 const { terminal } = terminalKit;
 
@@ -147,7 +148,7 @@ export function createTerminalKitDriver(term: typeof terminal = terminal): Inter
           }
         };
         const onMouse = (name: string, data?: { x?: number; y?: number }) => {
-          if (typeof data?.x === "number" && typeof data.y === "number") {
+          if (isRuntimeNumber(data?.x) && isRuntimeNumber(data.y)) {
             lastMousePosition = { x: data.x, y: data.y };
           }
           if (name === "MOUSE_WHEEL_UP") {

@@ -17,6 +17,7 @@ import { push as remotePush, fetch as remoteFetch, lsRemote } from "../../../src
 import { readRef } from "../../../src/git/objectdb.js";
 import type { CommandResult } from "../../../src/platform/proc.js";
 import { cleanForIndex, resolveEolPolicy, smudgeForWorktree, type EolPolicy } from "./filters.js";
+import { isRuntimeString } from "../../../src/domain/runtime-type.js";
 
 const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -39,7 +40,7 @@ type AttributeCacheEntry = { signature: string; rules: AttributeRule[] };
 type FilterResolution = { attributes: FilterAttributes; policy: EolPolicy };
 
 function ok(stdout: Buffer | string = Buffer.alloc(0)): BackendResult {
-  return { status: 0, stdout: typeof stdout === "string" ? Buffer.from(stdout, "utf8") : stdout, stderr: "" };
+  return { status: 0, stdout: isRuntimeString(stdout) ? Buffer.from(stdout, "utf8") : stdout, stderr: "" };
 }
 
 function fail(stderr: string, status = 1): BackendResult {

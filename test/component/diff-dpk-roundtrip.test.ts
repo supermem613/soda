@@ -12,19 +12,20 @@ import { buildMeta } from "../../src/pack/pending.js";
 import { readArchive, writeArchive } from "../../src/pack/zip.js";
 import { registerPack } from "../../src/commands/pack.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function patchStdout() {
   const chunks: string[] = [];
   const orig = process.stdout.write.bind(process.stdout);
   process.stdout.write = ((chunk: string | Uint8Array, encoding?: BufferEncoding | ((err?: Error) => void), cb?: (err?: Error) => void) => {
-    if (typeof chunk === "string") {
+    if (isRuntimeString(chunk)) {
       chunks.push(chunk);
     } else if (chunk instanceof Uint8Array) {
       chunks.push(Buffer.from(chunk).toString("utf8"));
     }
-    if (typeof encoding === "function") {
+    if (isRuntimeFunction(encoding)) {
       encoding();
-    } else if (typeof cb === "function") {
+    } else if (isRuntimeFunction(cb)) {
       cb();
     }
     return true;
@@ -97,7 +98,7 @@ async function bundleFromWorkspaceDiff(repo: TestRepo): Promise<JsonObject[]> {
     .filter((record) => record.kind === "file")
     .map((record) => {
       let ocd = record.ocd;
-      if (typeof ocd !== "string" || ocd.length !== 3) {
+      if (!isRuntimeString(ocd) || ocd.length !== 3) {
         if (record.action === "add") {
           ocd = "_c_";
         } else if (record.action === "delete") {

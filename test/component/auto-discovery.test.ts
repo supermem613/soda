@@ -15,6 +15,7 @@ import path from "node:path";
 import { fs } from "../../src/platform/hostFs.js";
 import { TestRepo, canSymlink } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type JsonRecord = JsonObject;
 
@@ -716,7 +717,7 @@ describe("auto-discovery / sd opened collapses oversized directories", () => {
       assert.ok(summary, "big/ should be collapsed into a summary");
       assert.equal(summary.count, count);
       assert.equal(
-        block.files.filter((f) => typeof f.path === "string" && (f.path as string).startsWith("big/")).length,
+        block.files.filter((f) => isRuntimeString(f.path) && (f.path as string).startsWith("big/")).length,
         0,
         "collapsed directory files must be omitted from the file list",
       );

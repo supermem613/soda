@@ -1,4 +1,5 @@
 import type { VdiffRecord } from "../review/records.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export type TdiffMutationCommand =
   | "assign"
@@ -55,7 +56,7 @@ export function buildTdiffAction(
 }
 
 function requiredString<TUnparsed>(value: TUnparsed, name: string): string {
-  if (typeof value !== "string" || value.trim() === "") {
+  if (!isRuntimeString(value) || value.trim() === "") {
     throw new Error(`${name} is required`);
   }
   return value.trim();

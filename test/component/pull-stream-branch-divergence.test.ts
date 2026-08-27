@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type GitInResultContract = { status: number; stdout: string; stderr: string };
 function gitIn(repo: TestRepo, cwd: string, args: string[]): GitInResultContract {
@@ -499,7 +500,7 @@ assert.equal(
 const previewRecord = (JSON.parse(preview.stdout) as AssertionContract11).data[0]!;
       assert.equal(previewRecord.current, currentTip, "preview reports the current local tip");
       assert.equal(previewRecord.incoming, remoteTip, "preview reports the incoming remote tip");
-      assert.equal(typeof previewRecord.mergeBase, "string", "preview reports the merge base");
+      assert.equal(runtimeTypeName(previewRecord.mergeBase), "string", "preview reports the merge base");
       assert.notEqual(previewRecord.mergeBase, "", "preview merge base is populated after fetch");
       assert.equal(previewRecord.ahead, 1, "preview reports the local side as one ahead");
       assert.equal(previewRecord.behind, 1, "preview reports the incoming side as one behind");

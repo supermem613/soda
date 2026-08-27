@@ -78,6 +78,12 @@ export default defineConfig({
       },
     },
     {
+      files: ["src/domain/runtime-type.ts", "scripts/runtime-type.mjs", "test/support/runtime-type.mjs"],
+      rules: {
+        "anti-slop/no-runtime-typeof": "off",
+      },
+    },
+    {
       files: ["src/workspace/repoIdentity.ts"],
       rules: {
         "soda-bans/no-realpath-native": "off",

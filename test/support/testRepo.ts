@@ -19,6 +19,7 @@ import { createMemFs } from "./memfs.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { runCheck } from "../../src/platform/proc.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 export { distAvailable, normalize, type NormalizeContext } from "./goldenHelpers.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -107,9 +108,9 @@ async function inProcessRun(
   const callerStderrIsTty = process.stderr.isTTY === true;
   const preservesStderrTty = args[0] === "help" && args.length > 1;
   process.stderr.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
-    stderrChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
-    const done = typeof enc === "function" ? enc : cb;
-    if (typeof done === "function") {
+    stderrChunks.push(isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8"));
+    const done = isRuntimeFunction(enc) ? enc : cb;
+    if (isRuntimeFunction(done)) {
       (done as () => void)();
     }
     return true;

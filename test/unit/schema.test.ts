@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { buildSchema, type CommandSpec, validateCommandSpecs } from "../../src/registry.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 const REQUIRED_PATHS: string[] = [
   "doctor",
@@ -59,7 +60,7 @@ describe("schema", () => {
     };
     assert.deepEqual(schema.commands.map((command) => command.path.join(" ")), ["doctor"]);
     const doctor = schema.commands[0];
-    assert.ok(typeof doctor.description === "string" && doctor.description.trim().length > 0, "selected command should include description");
+    assert.ok(isRuntimeString(doctor.description) && doctor.description.trim().length > 0, "selected command should include description");
     assert.ok(Array.isArray(doctor.labeledExamples) && doctor.labeledExamples.length > 0, "selected command should include labeled examples");
     assert.ok(Array.isArray(doctor.exitCodes) && doctor.exitCodes.length > 0, "selected command should include exit codes");
     assert.ok(Array.isArray(doctor.seeAlso) && doctor.seeAlso.length > 0, "selected command should include see-also references");
@@ -128,7 +129,7 @@ describe("schema", () => {
     const examples = [
       ...(Array.isArray(clone.examples) ? clone.examples : []),
       ...(Array.isArray(clone.labeledExamples)
-        ? clone.labeledExamples.map((example) => example.command).filter((command): command is string => typeof command === "string")
+        ? clone.labeledExamples.map((example) => example.command).filter((command): command is string => isRuntimeString(command))
         : []),
     ];
     const hasOmittedPathExample = examples.some((command) => {
@@ -174,7 +175,7 @@ describe("schema", () => {
         exitCodes?: unknown;
         seeAlso?: unknown;
       };
-      if (typeof metadata.description !== "string" || metadata.description.trim().length === 0) {
+      if (!isRuntimeString(metadata.description) || metadata.description.trim().length === 0) {
         failures.push(`${path}: missing description`);
       }
       if (!Array.isArray(metadata.labeledExamples) || metadata.labeledExamples.length === 0) {

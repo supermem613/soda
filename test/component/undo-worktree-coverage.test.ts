@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import path from "node:path";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import { readUndoHistory } from "../../src/journal/undo.js";
@@ -172,7 +173,7 @@ describe("undo coverage of raw worktree changes", () => {
       const failingFs = new Proxy(memFs, {
         get(target, prop, receiver) {
           const value = target[prop as keyof typeof target];
-          if (typeof value !== "function") {
+          if (!isRuntimeFunction(value)) {
             return value;
           }
           return (...args: unknown[]) => {
@@ -181,7 +182,7 @@ describe("undo coverage of raw worktree changes", () => {
             // rewrite is hit.
             if (
               prop === "rmSync"
-              && typeof args[0] === "string"
+              && isRuntimeString(args[0])
               && path.resolve(args[0]).startsWith(`${path.resolve(snapshotRoot)}${path.sep}`)
               && path.basename(path.resolve(args[0])).endsWith("-before")
               && fs.existsSync(args[0])

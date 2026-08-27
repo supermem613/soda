@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import os from "node:os";
 import path from "node:path";
+import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { runCommand } from "../../src/runtime.js";
 import { registerConfig } from "../../src/commands/config.js";
@@ -62,7 +63,7 @@ async function withProcessHarness<T>(
 
   process.argv.splice(0, process.argv.length, ...argv);
   process.stdout.write = ((chunk: string | Uint8Array): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.startsWith("{")) {
       stdout += text;
       return true;
@@ -70,7 +71,7 @@ async function withProcessHarness<T>(
     return originalStdoutWrite.call(process.stdout, chunk);
   }) as typeof process.stdout.write;
   process.stderr.write = ((chunk: string | Uint8Array): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.startsWith("soda:")) {
       stderr += text;
       return true;
@@ -150,7 +151,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       assert.equal(end.type, "end");
       assert.equal(end.status, "ok");
       assert.equal(end.exitCode, 0);
-      assert.equal(typeof end.durationMs, "number");
+      assert.equal(runtimeTypeName(end.durationMs), "number");
 
       const exclude = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
       assert.match(exclude, /^\/\.sd\/$/m);

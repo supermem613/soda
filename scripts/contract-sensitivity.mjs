@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 import { readFileSync, writeFileSync } from "node:fs";
+import { isObjectOrNull, isRuntimeString } from "./runtime-type.mjs";
 
 const require = createRequire(import.meta.url);
 const fs = require("node:fs");
@@ -79,7 +80,7 @@ function repoRoot() {
 
 function ledgerFiles(root) {
   const ledger = readJson(path.join(root, "test", "contracts", "ledger.json"));
-  if (!ledger.files || typeof ledger.files !== "object") {
+  if (!ledger.files || !isObjectOrNull(ledger.files)) {
     throw new Error("contract ledger has no files object");
   }
   const files = [];
@@ -104,7 +105,7 @@ function selectedFiles(root, options) {
   } else if (options.group !== null) {
     const groupsPath = path.join(root, "test", "contracts", "builder-groups.json");
     const groupsDocument = readJson(groupsPath);
-    const groups = groupsDocument.groups && typeof groupsDocument.groups === "object"
+    const groups = groupsDocument.groups && isObjectOrNull(groupsDocument.groups)
       ? groupsDocument.groups
       : groupsDocument;
     const selected = groups[options.group];
@@ -325,13 +326,13 @@ function buildFingerprints(files, unperturbed, perturbed) {
 }
 
 function baselineFingerprints(document) {
-  if (!document || typeof document.files !== "object" || document.files === null) {
+  if (!document || !isObjectOrNull(document.files) || document.files === null) {
     throw new Error("sensitivity baseline has no files object");
   }
   const result = {};
   for (const [file, value] of Object.entries(document.files)) {
     const names = Array.isArray(value) ? value : value?.sensitiveTests;
-    if (!Array.isArray(names) || names.some((name) => typeof name !== "string")) {
+    if (!Array.isArray(names) || names.some((name) => !isRuntimeString(name))) {
       throw new Error(`invalid sensitivity fingerprint: ${file}`);
     }
     result[file] = names.slice().sort();

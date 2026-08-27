@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { buildSchema, type CommandSpec } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const VERBS = ["start", "list", "finish", "refresh", "status", "close", "history", "inspect", "review", "abandon", "path", "diagnose", "recover"];
 
@@ -70,7 +71,7 @@ describe("sd sidequest — help and bare behavior", () => {
         assert.ok(help.stderr.includes(example), `status help should render example ${example}`);
       }
       for (const link of seeAlso.slice(0, 2)) {
-        const label = typeof link === "string" ? link : (link.label ?? link.command ?? "");
+        const label = isRuntimeString(link) ? link : (link.label ?? link.command ?? "");
         assert.ok(label, "status schema should expose a see-also label");
         assert.ok(help.stderr.includes(label), `status help should render see-also link ${label}`);
       }
@@ -108,7 +109,7 @@ describe("sd sidequest — help and bare behavior", () => {
         reclaim.description ?? "",
         reclaim.output?.schema ?? "",
         ...reclaim.examples,
-        ...(Array.isArray(reclaim.seeAlso) ? reclaim.seeAlso.map((link) => typeof link === "string" ? link : (link.label ?? link.command ?? "")) : []),
+        ...(Array.isArray(reclaim.seeAlso) ? reclaim.seeAlso.map((link) => isRuntimeString(link) ? link : (link.label ?? link.command ?? "")) : []),
       ].join("\n");
 
       assert.match(contract, /repo/i, "reclaim schema/help contract should describe repo scope");
@@ -133,7 +134,7 @@ describe("sd sidequest — help and bare behavior", () => {
       assert.equal(parsed.ok, false);
       assert.equal(parsed.command, "sidequest");
       const missing = parsed.missingParameter ?? parsed["missing-parameter"];
-      assert.equal(typeof missing, "string");
+      assert.equal(runtimeTypeName(missing), "string");
       const pointer = parsed.schema ?? parsed.help ?? "";
       assert.match(pointer, /sd schema sidequest/i);
     } finally {

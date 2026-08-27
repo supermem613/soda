@@ -4,6 +4,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
 import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { TestRepo } from "./harness.js";
 
@@ -109,7 +110,7 @@ describe("bound default-stream divergence repair", () => {
       assert.equal(previewRecord.incoming, remoteTip);
       assert.equal(previewRecord.ahead, 1);
       assert.equal(previewRecord.behind, 1);
-      assert.equal(typeof previewRecord.mergeBase, "string");
+      assert.equal(runtimeTypeName(previewRecord.mergeBase), "string");
       assert.deepEqual(asArray(previewRecord.conflictPath as string | string[] | undefined), ["conf.txt"]);
       assert.match(String(previewRecord.publishPlan ?? ""), /sd continue/i);
 

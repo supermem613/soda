@@ -4,6 +4,7 @@ import path from "node:path";
 import { TestRepo } from "./harness.js";
 import { buildDpkDiffResultSet } from "../../src/diff/dpkTransform.js";
 import { formatResult } from "../../src/formatters/index.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 interface DiffRecord {
   kind?: string;
@@ -59,7 +60,7 @@ describe("diff dpk content", () => {
 
       assert.ok(Number(file.additions) > 0, `expected additions>0, got ${file.additions}`);
       assert.ok(Number(file.deletions) > 0, `expected deletions>0, got ${file.deletions}`);
-      assert.ok(typeof file.diff === "string" && file.diff.length > 0, "expected a non-empty reconstructed unified diff body");
+      assert.ok(isRuntimeString(file.diff) && file.diff.length > 0, "expected a non-empty reconstructed unified diff body");
       assert.ok((file.diff ?? "").includes("CHANGED"), "diff body should contain the new line content");
       assert.ok((file.diff ?? "").split("\n").some((l) => l.startsWith("-")), "diff body should contain a deletion line");
 

@@ -5,6 +5,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 describe("meta commands are JSON-only", () => {
   it("sd doctor emits the shared { ok, command, data } envelope", async () => {
@@ -51,7 +52,7 @@ describe("meta commands are JSON-only", () => {
       for (const res of cases) {
         const env = JSON.parse(res.stdout) as { schemaVersion?: unknown; timingMs?: unknown };
         assert.equal(env.schemaVersion, 2, `schemaVersion must be 2 on: ${res.stdout.slice(0, 80)}`);
-        assert.equal(typeof env.timingMs, "number", `timingMs must be a number on: ${res.stdout.slice(0, 80)}`);
+        assert.equal(runtimeTypeName(env.timingMs), "number", `timingMs must be a number on: ${res.stdout.slice(0, 80)}`);
       }
     } finally {
       r.destroy();
@@ -67,7 +68,7 @@ describe("meta commands are JSON-only", () => {
       assert.equal(parsedAssign.ok, false);
       assert.equal(parsedAssign.command, "assign");
       assert.equal(assign.stderr, "", "assign errors are JSON on stdout, not text on stderr");
-      assert.equal(typeof parsedAssign.error, "string");
+      assert.equal(runtimeTypeName(parsedAssign.error), "string");
 
       const status = await r.runSdRaw(["status", "--bogus"]);
       assert.notEqual(status.status, 0, "status should fail");

@@ -6,6 +6,7 @@ import { TestRepo } from "../support/testRepo.js";
 import { resolveSidequestRoot } from "../../src/workspace/sidequestReclaim.js";
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, makeCaptureHost } from "../../src/platform/host.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function removeProcessCwdArtifact(name: string): void {
   fs.rmSync(path.resolve(name), { recursive: true, force: true });
@@ -42,9 +43,9 @@ async function runStandaloneCli(cwd: string, home: string, args: string[]): Prom
   const origExit = process.exit.bind(process);
 
   process.stdout.write = (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
-    stdoutChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
-    const done = typeof enc === "function" ? enc : cb;
-    if (typeof done === "function") {
+    stdoutChunks.push(isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8"));
+    const done = isRuntimeFunction(enc) ? enc : cb;
+    if (isRuntimeFunction(done)) {
       (done as () => void)();
     }
     return true;

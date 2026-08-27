@@ -44,6 +44,7 @@ import type { SdContext, GlobalCtx } from "../context.js";
 import { productionHost } from "../platform/host.js";
 import { formatRawError } from "../formatters/index.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 
 const WINDOWS_MAX_PATH = 260;
 const WINDOWS_SHORT_SIDEQUEST_ROOT = "s";
@@ -232,12 +233,12 @@ function addDisabledState(result: ResultSet | StructuredResult): ResultSet | Str
     const data = result.data.length === 0
       ? [{ enabled: false }]
       : result.data.map((item) =>
-        typeof item === "object" && item !== null && !Array.isArray(item)
+        isObjectOrNull(item) && item !== null && !Array.isArray(item)
           ? { enabled: false, ...item }
           : { enabled: false, value: item });
     return structured(result.command, data);
   }
-  if (typeof result.data === "object" && result.data !== null) {
+  if (isObjectOrNull(result.data) && result.data !== null) {
     return structured(result.command, { enabled: false, ...result.data });
   }
   return structured(result.command, { enabled: false, value: result.data });
@@ -254,7 +255,7 @@ async function runWithDisabledState(
     if (!disabled || !(error instanceof SodaError)) {
       throw error;
     }
-    const existingDetail = typeof error.detail === "object" && error.detail !== null && !Array.isArray(error.detail)
+    const existingDetail = isObjectOrNull(error.detail) && error.detail !== null && !Array.isArray(error.detail)
       ? error.detail
       : error.detail === undefined
         ? {}

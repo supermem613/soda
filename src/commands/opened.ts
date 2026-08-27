@@ -12,6 +12,7 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { emitAutoDiscoveryWarnings, streamDefaultDiscovery } from "../reconcile/autoDiscovery.js";
 import { retireConsumedOpened } from "../reconcile/selfHeal.js";
 import { DEFAULT_CL } from "../domain/types.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 interface OpenedFile {
   path: string;
@@ -80,7 +81,7 @@ function readOpenedBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: st
   const submitBlocks = blocks.filter((block) => block?.op === "submit");
   const reason = submitBlocks
     .map((block) => block.reason)
-    .find((value): value is string => typeof value === "string" && value.length > 0);
+    .find((value): value is string => isRuntimeString(value) && value.length > 0);
   const metadata: OpenedBlockMetadata = {
     blockedOperations: submitBlocks.length > 0 ? ["submit"] : [],
   };

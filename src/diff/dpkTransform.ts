@@ -7,6 +7,7 @@ import { depotToRepoRel } from "../runtime.js";
 import { decodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
 import { readArchive, type DpkEntry } from "../pack/zip.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface DiffBundleTransformResult {
   records: PackRecord[];
@@ -28,7 +29,7 @@ export function transformDiffBundleToDpk(bundlePath: string): DiffBundleTransfor
   let seq = 0;
   for (const rawRecord of rawRecords) {
     const fields = toFieldMap(rawRecord);
-    const kind = typeof fields.kind === "string" ? fields.kind : undefined;
+    const kind = isRuntimeString(fields.kind) ? fields.kind : undefined;
     if (kind === "meta") {
       continue;
     }
@@ -192,7 +193,7 @@ function extractBundleRecords<TUnparsed>(bundle: TUnparsed): unknown[] {
   if (Array.isArray(bundle)) {
     return bundle;
   }
-  if (bundle && typeof bundle === "object") {
+  if (bundle && isObjectOrNull(bundle)) {
     const container = bundle as JsonObject;
     for (const key of ["records", "items", "results", "resultSet", "entries"]) {
       const value = container[key];
@@ -200,7 +201,7 @@ function extractBundleRecords<TUnparsed>(bundle: TUnparsed): unknown[] {
         return value;
       }
     }
-    if (typeof container.record === "object" && container.record !== null) {
+    if (isObjectOrNull(container.record) && container.record !== null) {
       return [container.record];
     }
   }
@@ -208,14 +209,14 @@ function extractBundleRecords<TUnparsed>(bundle: TUnparsed): unknown[] {
 }
 
 function toFieldMap<TUnparsed>(record: TUnparsed): JsonObject {
-  if (!record || typeof record !== "object") {
+  if (!record || !isObjectOrNull(record)) {
     return {};
   }
   if (Array.isArray(record)) {
     return record.reduce<JsonObject>((acc, entry) => {
-      if (entry && typeof entry === "object") {
+      if (entry && isObjectOrNull(entry)) {
         const field = entry as JsonObject;
-        const tag = typeof field.tag === "string" ? field.tag : undefined;
+        const tag = isRuntimeString(field.tag) ? field.tag : undefined;
         if (tag !== undefined) {
           acc[tag] = field.value;
         }
@@ -238,7 +239,7 @@ function normalizeType<TUnparsed>(type: TUnparsed): PackRecord["type"] {
 }
 
 function normalizeOcd<TUnparsed>(ocd: TUnparsed, action: PackRecord["action"], type: PackRecord["type"]): string {
-  if (typeof ocd === "string" && ocd.length >= 2) {
+  if (isRuntimeString(ocd) && ocd.length >= 2) {
     return ocd;
   }
   switch (action) {
@@ -254,7 +255,7 @@ function normalizeOcd<TUnparsed>(ocd: TUnparsed, action: PackRecord["action"], t
 }
 
 function normalizeDepotSpec<TUnparsed>(spec: TUnparsed): string {
-  if (typeof spec === "string" && spec.length > 0) {
+  if (isRuntimeString(spec) && spec.length > 0) {
     if (spec.startsWith("//depot/")) {
       return spec;
     }
@@ -264,23 +265,23 @@ function normalizeDepotSpec<TUnparsed>(spec: TUnparsed): string {
 }
 
 function normalizeBaseRev<TUnparsed>(baseRev: TUnparsed, action: PackRecord["action"]): number {
-  if (typeof baseRev === "number") {
+  if (isRuntimeNumber(baseRev)) {
     return baseRev;
   }
   return action === "add" ? 0 : 1;
 }
 
 function describeBundle<TUnparsed>(bundle: TUnparsed): string | undefined {
-  if (bundle && typeof bundle === "object") {
+  if (bundle && isObjectOrNull(bundle)) {
     const container = bundle as JsonObject;
     const description = container.description;
-    if (typeof description === "string" && description.length > 0) {
+    if (isRuntimeString(description) && description.length > 0) {
       return description;
     }
     const meta = container.meta;
-    if (meta && typeof meta === "object") {
+    if (meta && isObjectOrNull(meta)) {
       const metaDescription = (meta as JsonObject).description;
-      if (typeof metaDescription === "string" && metaDescription.length > 0) {
+      if (isRuntimeString(metaDescription) && metaDescription.length > 0) {
         return metaDescription;
       }
     }
@@ -309,7 +310,7 @@ function readFacetData(fields: JsonObject, facet: "orig" | "changed"): Buffer | 
   }
 
   const payload = fields.payload;
-  if (payload && typeof payload === "object") {
+  if (payload && isObjectOrNull(payload)) {
     const nested = (payload as JsonObject)[facet];
     const data = decodeFacetValue(nested);
     if (data !== null) {
@@ -318,7 +319,7 @@ function readFacetData(fields: JsonObject, facet: "orig" | "changed"): Buffer | 
   }
 
   const facets = fields.facets;
-  if (facets && typeof facets === "object") {
+  if (facets && isObjectOrNull(facets)) {
     const nested = (facets as JsonObject)[facet];
     const data = decodeFacetValue(nested);
     if (data !== null) {
@@ -342,7 +343,7 @@ function decodeFacetValue<TUnparsed>(value: TUnparsed): Buffer | null {
   if (Array.isArray(value)) {
     return Buffer.from(value);
   }
-  if (typeof value === "string") {
+  if (isRuntimeString(value)) {
     const trimmed = value.trim();
     if (trimmed.length === 0) {
       return Buffer.alloc(0);
@@ -359,21 +360,21 @@ function decodeFacetValue<TUnparsed>(value: TUnparsed): Buffer | null {
     }
     return Buffer.from(trimmed, "utf8");
   }
-  if (typeof value === "object") {
+  if (isObjectOrNull(value)) {
     const container = value as JsonObject;
-    if (typeof container.base64 === "string") {
+    if (isRuntimeString(container.base64)) {
       return Buffer.from(container.base64, "base64");
     }
-    if (typeof container.data === "string") {
+    if (isRuntimeString(container.data)) {
       return Buffer.from(container.data, "utf8");
     }
-    if (typeof container.buffer === "string") {
+    if (isRuntimeString(container.buffer)) {
       return Buffer.from(container.buffer, "utf8");
     }
-    if (typeof container.value === "string") {
+    if (isRuntimeString(container.value)) {
       return Buffer.from(container.value, "utf8");
     }
-    if (typeof container.content === "string") {
+    if (isRuntimeString(container.content)) {
       return Buffer.from(container.content, "utf8");
     }
   }

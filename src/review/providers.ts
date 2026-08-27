@@ -4,6 +4,7 @@ import type { PerfRecorder } from "../platform/perf.js";
 import type { BlameRecord } from "../vdiff/blame.js";
 import type { VdiffRecord } from "./records.js";
 import type { JsonValue } from "../domain/json.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export interface VdiffProviderOptions {
   ctx: SdContext;
@@ -155,7 +156,7 @@ export function createVdiffProviders(options: VdiffProviderOptions): VdiffProvid
         throw new Error(`vdiff blame is unavailable for ${filePath} in ${cl}`);
       }
       const content = operations.selectBlameContent(record, side);
-      if (typeof content !== "string") {
+      if (!isRuntimeString(content)) {
         throw new Error(`vdiff blame is unsupported for ${side} side of ${filePath}`);
       }
       const repoRelPath = path.isAbsolute(filePath)

@@ -10,6 +10,7 @@ import { parseDiff3Markers } from "../../src/chunks/materialize3.js";
 import { threeWayMergeBlob } from "../../src/merge/threeWayMerge.js";
 import type { CarryConflict } from "../../src/domain/types.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const repoRoot = process.cwd();
 
@@ -87,9 +88,9 @@ describe("sd conflicts -cs (per-conflict-region view)", () => {
       writeConflictsDirect(dir, "wt", { version: 3, conflicts: [twoConflictRecord()] });
       const recs = recordsFor(buildConflictsResult(dir, "wt", { repoRoot, chunks: true }));
       const first = recs[0];
-      assert.equal(typeof first.base, "string", "chunk records expose base data");
-      assert.equal(typeof first.current, "string", "chunk records expose current data");
-      assert.equal(typeof first.incoming, "string", "chunk records expose incoming data");
+      assert.equal(runtimeTypeName(first.base), "string", "chunk records expose base data");
+      assert.equal(runtimeTypeName(first.current), "string", "chunk records expose current data");
+      assert.equal(runtimeTypeName(first.incoming), "string", "chunk records expose incoming data");
       assert.ok(Array.isArray(first.advice), "chunk records expose advice");
       const adviceText = (first.advice as string[]).join(" ");
       assert.match(adviceText, /current|incoming|base/i, "advice mentions the unified roles");

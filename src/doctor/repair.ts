@@ -8,6 +8,7 @@ import {
   type RepoSdAudit,
   type SidequestIntegrityAudit,
 } from "./audit.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export interface RepairResult {
   removed: string[];
@@ -34,8 +35,8 @@ function removeDirectory(absPath: string): RemoveDirectoryResultContract {
 }
 
 export async function repairProfileSd(input?: string | ProfileSdAudit): Promise<RepairResult> {
-  const homeDir = typeof input === "string" ? input : undefined;
-  const audit = typeof input === "string" || input === undefined ? auditProfileSd(homeDir) : input;
+  const homeDir = isRuntimeString(input) ? input : undefined;
+  const audit = isRuntimeString(input) || input === undefined ? auditProfileSd(homeDir) : input;
   const removed: string[] = [];
   const retained: string[] = [];
   const skipped: string[] = [];
@@ -60,8 +61,8 @@ export async function repairProfileSd(input?: string | ProfileSdAudit): Promise<
 }
 
 export async function repairRepoSd(input?: string | RepoSdAudit): Promise<RepairResult> {
-  const repoRoot = typeof input === "string" ? input : undefined;
-  const audit = typeof input === "string" || input === undefined ? auditRepoSd(repoRoot) : input;
+  const repoRoot = isRuntimeString(input) ? input : undefined;
+  const audit = isRuntimeString(input) || input === undefined ? auditRepoSd(repoRoot) : input;
   const removed: string[] = [];
   const retained: string[] = [];
   const skipped: string[] = [];
@@ -86,8 +87,8 @@ export async function repairRepoSd(input?: string | RepoSdAudit): Promise<Repair
 }
 
 export async function repairBrokenSidequests(input?: string | SidequestIntegrityAudit): Promise<RepairResult> {
-  const homeDir = typeof input === "string" ? input : input?.homeDir;
-  const audit = typeof input === "string" || input === undefined ? auditBrokenSidequests(homeDir) : input;
+  const homeDir = isRuntimeString(input) ? input : input?.homeDir;
+  const audit = isRuntimeString(input) || input === undefined ? auditBrokenSidequests(homeDir) : input;
   const skipped: string[] = [];
   const safeIssues = audit.issues.filter((issue) => issue.safeToFix);
   if (safeIssues.length === 0) {

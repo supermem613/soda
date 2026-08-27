@@ -2,6 +2,7 @@ import path from "node:path";
 import { fs } from "../platform/hostFs.js";
 import { SodaError } from "../errors.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber } from "../domain/runtime-type.js";
 
 export type PersistentStoreScope = "profile" | "workspace" | "worktree" | "external";
 export type PersistentStorePathKind = "json-file" | "plain-file" | "directory" | "archive" | "external-artifact";
@@ -73,11 +74,11 @@ function parseJsonFile(filePath: string): { ok: true; value: unknown } | { ok: f
 }
 
 function numericVersion<TUnparsed>(raw: TUnparsed): number | null {
-  return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+  return isRuntimeNumber(raw) && Number.isFinite(raw) ? raw : null;
 }
 
 function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value);
 }
 
 export interface InspectVersionedJsonFileOptions {

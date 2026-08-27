@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ReviewController } from "../../src/review/controller.js";
 import type { VdiffProviders } from "../../src/review/providers.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 test("ReviewController prefetches after refresh, navigation, and mutation", async () => {
   const requested: string[] = [];
@@ -114,7 +115,7 @@ test("ReviewController publishes the manifest before its initial detail request 
   const snapshots: string[][] = [];
   const unsubscribe = controller.subscribe((snapshot) => {
     snapshots.push(snapshot.records.flatMap((record) =>
-      record.kind === "file" && typeof record.path === "string" ? [record.path] : []
+      record.kind === "file" && isRuntimeString(record.path) ? [record.path] : []
     ));
   });
 
@@ -158,7 +159,7 @@ test("ReviewController publishes mutation results before their detail request co
   const snapshots: string[][] = [];
   const unsubscribe = controller.subscribe((snapshot) => {
     snapshots.push(snapshot.records.flatMap((record) =>
-      record.kind === "file" && typeof record.path === "string" ? [record.path] : []
+      record.kind === "file" && isRuntimeString(record.path) ? [record.path] : []
     ));
   });
 

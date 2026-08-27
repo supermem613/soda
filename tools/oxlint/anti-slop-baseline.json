@@ -1,7 +1,6 @@
 {
-  "total": 2046,
+  "total": 1417,
   "byRule": {
-    "anti-slop(no-runtime-typeof)": 629,
     "anti-slop(require-safety-comment-for-type-assertion)": 1417
   }
 }

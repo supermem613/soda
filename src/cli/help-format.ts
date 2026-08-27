@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { COMMAND_ROUTES, type CliRoute } from "./dispatch.js";
 import { commandSpecs, type CommandSpec, type HelpArgumentSpec, type HelpExitCodeSpec, type HelpExampleSpec, type HelpSeeAlsoSpec } from "../registry.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 const DEFAULT_HELP_WIDTH = 100;
 const MIN_HELP_WIDTH = 80;
@@ -69,7 +70,7 @@ function styleCommand(text: string, output: HelpOutputForm): string {
 
 function helpLayout(output: HelpOutputForm): HelpLayout {
   const columns = output.columns;
-  if (typeof columns === "number" && Number.isFinite(columns)) {
+  if (isRuntimeNumber(columns) && Number.isFinite(columns)) {
     const width = Math.max(MIN_HELP_WIDTH, Math.floor(columns));
     return {
       width,
@@ -192,18 +193,18 @@ function formatFlag(flag: { name: string; value?: string; summary: string }): st
 }
 
 function formatExample(example: string | HelpExampleSpec): string {
-  if (typeof example === "string") {
+  if (isRuntimeString(example)) {
     return `- sd ${example}`;
   }
   return `- ${example.label}: sd ${example.command}`;
 }
 
 function exampleCommand(example: string | HelpExampleSpec): string {
-  return typeof example === "string" ? example : example.command;
+  return isRuntimeString(example) ? example : example.command;
 }
 
 function formatSeeAlso(link: string | HelpSeeAlsoSpec): string {
-  if (typeof link === "string") {
+  if (isRuntimeString(link)) {
     return `- ${link}`;
   }
   return `- ${link.label}: ${link.command}`;

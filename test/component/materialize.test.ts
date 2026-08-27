@@ -11,6 +11,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 interface MaterializeRecord {
   path?: string;
@@ -50,7 +51,7 @@ describe("sd materialize", () => {
       assert.equal(rec!.action, "edit");
       assert.equal(rec!.type, "text");
       assert.equal(rec!.binary, false);
-      assert.equal(typeof rec!.schemaVersion, "number");
+      assert.equal(runtimeTypeName(rec!.schemaVersion), "number");
       assert.equal(rec!.base, "L1\nL2\nL3\n", "base is HEAD content");
       assert.equal(rec!.post, "L1\nEDITED\nL3\n", "post is the CL-owned post-image");
     } finally {

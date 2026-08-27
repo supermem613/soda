@@ -1,5 +1,6 @@
 import { SCHEMA_VERSION } from "../formatters/index.js";
 import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeBoolean, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export const VSCODE_CORE_SCHEMA_VERSION = SCHEMA_VERSION;
 
@@ -95,9 +96,9 @@ export function isSchemaSummary<TUnparsed>(value: TUnparsed): value is SchemaSum
     return false;
   }
   return value.schemaVersion === SCHEMA_VERSION &&
-    typeof value.cliVersion === "string" &&
+    isRuntimeString(value.cliVersion) &&
     Array.isArray(value.commandPaths) &&
-    value.commandPaths.every((pathParts) => Array.isArray(pathParts) && pathParts.every((part) => typeof part === "string"));
+    value.commandPaths.every((pathParts) => Array.isArray(pathParts) && pathParts.every((part) => isRuntimeString(part)));
 }
 
 export function parseSdEnvelope(raw: string): SdSuccessEnvelope | SdErrorEnvelope {
@@ -113,26 +114,26 @@ export function isFileDiffRecord<TUnparsed>(value: TUnparsed): value is FileDiff
     return false;
   }
   return value.kind === "file" &&
-    typeof value.path === "string" &&
-    typeof value.action === "string" &&
-    typeof value.oldPath === "string" &&
-    typeof value.newPath === "string" &&
-    typeof value.format === "string" &&
-    typeof value.additions === "number" &&
-    typeof value.deletions === "number" &&
-    typeof value.diff === "string" &&
-    (value.cl === undefined || typeof value.cl === "string");
+    isRuntimeString(value.path) &&
+    isRuntimeString(value.action) &&
+    isRuntimeString(value.oldPath) &&
+    isRuntimeString(value.newPath) &&
+    isRuntimeString(value.format) &&
+    isRuntimeNumber(value.additions) &&
+    isRuntimeNumber(value.deletions) &&
+    isRuntimeString(value.diff) &&
+    (value.cl === undefined || isRuntimeString(value.cl));
 }
 
 export function isStatusOpenedFile<TUnparsed>(value: TUnparsed): value is StatusOpenedFile {
   if (!isRecord(value)) {
     return false;
   }
-  return typeof value.path === "string" &&
-    typeof value.action === "string" &&
-    (value.cl === undefined || typeof value.cl === "string") &&
-    (value.type === undefined || typeof value.type === "string") &&
-    (value.auto === undefined || typeof value.auto === "boolean");
+  return isRuntimeString(value.path) &&
+    isRuntimeString(value.action) &&
+    (value.cl === undefined || isRuntimeString(value.cl)) &&
+    (value.type === undefined || isRuntimeString(value.type)) &&
+    (value.auto === undefined || isRuntimeBoolean(value.auto));
 }
 
 export function isStatusSnapshot<TUnparsed>(value: TUnparsed): value is StatusSnapshot {
@@ -163,31 +164,31 @@ export function isChunkDiffRecord<TUnparsed>(value: TUnparsed): value is ChunkDi
     return false;
   }
   return value.kind === "chunk" &&
-    typeof value.path === "string" &&
-    typeof value.index === "number" &&
-    typeof value.worktreeStart === "number" &&
-    typeof value.worktreeLines === "number" &&
-    typeof value.headStart === "number" &&
-    typeof value.headLines === "number" &&
-    typeof value.cl === "string";
+    isRuntimeString(value.path) &&
+    isRuntimeNumber(value.index) &&
+    isRuntimeNumber(value.worktreeStart) &&
+    isRuntimeNumber(value.worktreeLines) &&
+    isRuntimeNumber(value.headStart) &&
+    isRuntimeNumber(value.headLines) &&
+    isRuntimeString(value.cl);
 }
 
 export function isMaterializedFileRecord<TUnparsed>(value: TUnparsed): value is MaterializedFileRecord {
   if (!isRecord(value)) {
     return false;
   }
-  return typeof value.path === "string" &&
-    typeof value.cl === "string" &&
-    typeof value.action === "string" &&
-    typeof value.type === "string" &&
-    typeof value.binary === "boolean" &&
+  return isRuntimeString(value.path) &&
+    isRuntimeString(value.cl) &&
+    isRuntimeString(value.action) &&
+    isRuntimeString(value.type) &&
+    isRuntimeBoolean(value.binary) &&
     (value.schemaVersion === 1 || value.schemaVersion === SCHEMA_VERSION) &&
-    (value.base === null || typeof value.base === "string") &&
-    (value.post === null || typeof value.post === "string") &&
-    (value.baseSize === undefined || value.baseSize === null || typeof value.baseSize === "number") &&
-    (value.postSize === undefined || value.postSize === null || typeof value.postSize === "number") &&
-    (value.baseSha === undefined || value.baseSha === null || typeof value.baseSha === "string") &&
-    (value.postSha === undefined || value.postSha === null || typeof value.postSha === "string");
+    (value.base === null || isRuntimeString(value.base)) &&
+    (value.post === null || isRuntimeString(value.post)) &&
+    (value.baseSize === undefined || value.baseSize === null || isRuntimeNumber(value.baseSize)) &&
+    (value.postSize === undefined || value.postSize === null || isRuntimeNumber(value.postSize)) &&
+    (value.baseSha === undefined || value.baseSha === null || isRuntimeString(value.baseSha)) &&
+    (value.postSha === undefined || value.postSha === null || isRuntimeString(value.postSha));
 }
 
 export function groupChangelists(files: FileDiffRecord[], pendingChangelists: Iterable<string> = []): ChangelistGroup[] {
@@ -286,9 +287,9 @@ function isSdSuccessEnvelope<TUnparsed>(value: TUnparsed): value is SdSuccessEnv
     return false;
   }
   return value.ok === true &&
-    typeof value.command === "string" &&
+    isRuntimeString(value.command) &&
     value.schemaVersion === SCHEMA_VERSION &&
-    typeof value.timingMs === "number" &&
+    isRuntimeNumber(value.timingMs) &&
     Object.prototype.hasOwnProperty.call(value, "data");
 }
 
@@ -297,11 +298,11 @@ function isSdErrorEnvelope<TUnparsed>(value: TUnparsed): value is SdErrorEnvelop
     return false;
   }
   return value.ok === false &&
-    typeof value.command === "string" &&
+    isRuntimeString(value.command) &&
     value.schemaVersion === SCHEMA_VERSION &&
-    typeof value.timingMs === "number" &&
-    typeof value.error === "string" &&
-    (value.hint === undefined || typeof value.hint === "string");
+    isRuntimeNumber(value.timingMs) &&
+    isRuntimeString(value.error) &&
+    (value.hint === undefined || isRuntimeString(value.hint));
 }
 
 function formatBinaryValue(value: number | string | null | undefined, suffix = ""): string {
@@ -312,5 +313,5 @@ function formatBinaryValue(value: number | string | null | undefined, suffix = "
 }
 
 function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
-  return typeof value === "object" && value !== null;
+  return isObjectOrNull(value) && value !== null;
 }
