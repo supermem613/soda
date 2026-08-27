@@ -61,7 +61,7 @@ describe("vdiff / sidebar header", () => {
     const streamHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "feature", previewKind: "stream", previewStream: "feature" },
       { kind: "file", path: "src/app.ts", action: "edit", cl: "feature", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 1, oldContent: "a\nb\n", newContent: "a\nB\n" },
-    ] as unknown as VdiffRecord[]);
+    ] as VdiffRecord[]);
     assert.match(streamHtml, /s\.textContent='stream '\+stream/, "stream name is owned by the ws-ref line");
     assert.match(streamHtml, /sourceRedundant=sourceKind==='stream'/, "same-stream source is treated as redundant");
     assert.match(streamHtml, /Read-only preview/, "stream preview keeps a single mode banner");
@@ -73,7 +73,7 @@ describe("vdiff / sidebar header", () => {
     const commitHtml = renderVdiffHtml([
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default", previewKind: "commit", previewCommit: "abc123" },
       { kind: "file", path: "src/app.ts", action: "edit", cl: "default", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 1, oldContent: "a\nb\n", newContent: "a\nB\n" },
-    ] as unknown as VdiffRecord[]);
+    ] as VdiffRecord[]);
     assert.match(commitHtml, /Resolved source/i, "commit previews label their resolved source in the header");
     assert.match(commitHtml, /commit: abc123/i, "commit previews render the source label in the header");
   });
@@ -99,7 +99,7 @@ describe("vdiff / sidebar header", () => {
     const stream = renderVdiffHtml([
       { kind: "meta", head: "abc", root: "/r", branch: "main", stream: "feature", previewKind: "stream", previewStream: "feature", readOnly: true },
       { kind: "file", path: "src/a.ts", action: "edit", cl: "default", oldPath: "src/a.ts", newPath: "src/a.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
-    ] as unknown as VdiffRecord[], "review", { live: true, liveDefault: false });
+    ] as VdiffRecord[], "review", { live: true, liveDefault: false });
     assert.match(stream, /data-live-default="false"/, "stream preview stays Live off by default");
     assert.match(stream, /var liveDefault=false/, "client receives liveDefault false for stream preview");
   });
@@ -108,7 +108,7 @@ describe("vdiff / sidebar header", () => {
     const html = renderVdiffHtml([
       { kind: "meta", head: "abc", root: "/r", branch: "main", stream: "default" },
       { kind: "file", path: "src/commands/diff.ts", action: "edit", cl: "default", oldPath: "src/commands/diff.ts", newPath: "src/commands/diff.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
-    ] as unknown as VdiffRecord[]);
+    ] as VdiffRecord[]);
     assert.match(html, /review-stream-file-section-title-line/, "heading uses a single title line");
     assert.match(html, /review-stream-file-section-title">diff\.ts</, "bold file name stays first");
     assert.match(html, /review-stream-file-section-sep[^>]*>·</, "middle dot separates name from path context");
@@ -191,7 +191,7 @@ describe("vdiff / sidebar header", () => {
         oldContent: "a\n",
         newContent: "b\n",
       },
-    ] as unknown as VdiffRecord[]);
+    ] as VdiffRecord[]);
 
     // Line-range in the 46px .ln column overflows into the label ("417-948s32…").
     // One centered tx cell spans the row; no first-last range in a .ln cell.
@@ -221,7 +221,7 @@ describe("vdiff / sidebar header", () => {
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "default" },
       { kind: "file", path: "src/app.ts", action: "edit", cl: "default", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
       { kind: "file", path: "src/new.ts", action: "add", cl: "default", oldPath: "src/new.ts", newPath: "src/new.ts", format: "unified", additions: 1, deletions: 0, oldContent: "", newContent: "b\n" },
-    ] as unknown as VdiffRecord[]);
+    ] as VdiffRecord[]);
 
     // Compact right-side single letters, not left MOD/ADD pills.
     assert.match(html, /class="file-name">app\.ts<\/span>[\s\S]*?<span class="file-action act-edit"[^>]*>M<\/span>/, "edit status is a trailing M");
@@ -265,7 +265,7 @@ describe("vdiff / sidebar header", () => {
         oldContent: "a\n",
         newContent: "b\n",
       },
-    ] as unknown as VdiffRecord[]);
+    ] as VdiffRecord[]);
 
     // Client already toggles .active-file on the selected section; right pane uses outer border only.
     assert.match(
@@ -300,7 +300,7 @@ describe("vdiff / sidebar header", () => {
       { kind: "meta", head: "abc123", root: "/repo", branch: "main", stream: "extract-file-index", previewKind: "stream", previewStream: "extract-file-index" },
       { kind: "file", path: "src/app.ts", action: "edit", cl: "extract-file-index", oldPath: "src/app.ts", newPath: "src/app.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
       { kind: "file", path: "src/other.ts", action: "edit", cl: "extract-file-index", oldPath: "src/other.ts", newPath: "src/other.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
-    ] as unknown as VdiffRecord[]);
+    ] as VdiffRecord[]);
     assert.doesNotMatch(streamHtml, /class="file-cl"/, "stream-named synthetic CL is not painted per file");
     assert.doesNotMatch(streamHtml, /class="cl-group"/, "synthetic stream bucket does not create CL boxes");
     assert.doesNotMatch(streamHtml, /class="cl-group-name"[^>]*>extract-file-index</, "stream name is not restated as a CL group label");
@@ -311,7 +311,7 @@ describe("vdiff / sidebar header", () => {
       { kind: "file", path: "src/a.ts", action: "edit", cl: "alpha", oldPath: "src/a.ts", newPath: "src/a.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
       { kind: "file", path: "src/b.ts", action: "edit", cl: "beta", oldPath: "src/b.ts", newPath: "src/b.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
       { kind: "file", path: "src/c.ts", action: "edit", cl: "default", oldPath: "src/c.ts", newPath: "src/c.ts", format: "unified", additions: 1, deletions: 0, oldContent: "a\n", newContent: "b\n" },
-    ] as unknown as VdiffRecord[]);
+    ] as VdiffRecord[]);
     assert.match(multiHtml, /class="cl-group"[^>]*data-cl-group="alpha"/, "named CL alpha gets a box");
     assert.match(multiHtml, /class="cl-group"[^>]*data-cl-group="beta"/, "named CL beta gets a box");
     assert.match(multiHtml, /class="cl-group-name"[^>]*>alpha</, "CL name sits in the group header");

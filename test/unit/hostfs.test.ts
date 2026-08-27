@@ -15,7 +15,7 @@ test("setHostFs swaps backend and null restores", () => {
       called = true;
       return true;
     },
-  } as unknown as typeof nodeFs;
+  } as typeof nodeFs;
   setHostFs(fake);
   assert.equal(fs.existsSync("anything"), true);
   assert.equal(called, true);

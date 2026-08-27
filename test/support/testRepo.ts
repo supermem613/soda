@@ -276,9 +276,9 @@ export class TestRepoSnapshot {
     copyDirectoryContents(this.snapshotHomeDir, home);
 
     const repo = Object.create(TestRepo.prototype) as TestRepo;
-    (repo as unknown as { cwd: string; home: string; clSeq: number }).cwd = cwd;
-    (repo as unknown as { cwd: string; home: string; clSeq: number }).home = home;
-    (repo as unknown as { cwd: string; home: string; clSeq: number }).clSeq = 0;
+    (repo as { cwd: string; home: string; clSeq: number }).cwd = cwd;
+    (repo as { cwd: string; home: string; clSeq: number }).home = home;
+    (repo as { cwd: string; home: string; clSeq: number }).clSeq = 0;
 
     testGitBackend.cloneRepoState(this.snapshotCwdDir, cwd);
     return repo;

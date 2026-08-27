@@ -686,7 +686,7 @@ export class MemGitBackend {
       }
       return { entries: m, scratch: true };
     }
-    return { entries: null as unknown as Map<string, IndexEntry>, scratch: false };
+    return { entries: null as Map<string, IndexEntry>, scratch: false };
   }
 
   // --- subcommands --------------------------------------------------------

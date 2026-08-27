@@ -380,7 +380,7 @@ class MemFsCore {
       isSocket: () => false,
       parentPath: "",
       path: "",
-    } as unknown as nodeFs.Dirent;
+    } as nodeFs.Dirent;
   }
 
   private makeStats(node: Node): nodeFs.Stats {
@@ -413,7 +413,7 @@ class MemFsCore {
       rdev: 0,
       blksize: 4096,
       blocks: Math.ceil(size / 512),
-    } as unknown as nodeFs.Stats;
+    } as nodeFs.Stats;
   }
 
   statSync(p: nodeFs.PathLike, opts?: unknown): nodeFs.Stats {
@@ -636,7 +636,7 @@ class MemFsCore {
         cb();
       },
     });
-    return writable as unknown as nodeFs.WriteStream;
+    return writable as nodeFs.WriteStream;
   }
 
   // Async callback surface. Third-party libraries such as proper-lockfile take a
@@ -725,7 +725,7 @@ class MemFsCore {
  */
 export function createMemFs(): typeof nodeFs {
   const core = new MemFsCore();
-  return new Proxy(core as unknown as typeof nodeFs, {
+  return new Proxy(core as typeof nodeFs, {
     get(target, prop, receiver) {
       const own = target[prop as keyof typeof target];
       if (own !== undefined) {

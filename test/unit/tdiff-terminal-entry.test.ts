@@ -13,7 +13,7 @@ test("terminal-kit driver leaves fullscreen when input setup fails", () => {
       events.push("grab");
       throw new Error("input failed");
     },
-  } as unknown as typeof terminalKit.terminal;
+  } as typeof terminalKit.terminal;
   const driver = createTerminalKitDriver(terminal);
 
   assert.throws(() => driver.enter(), /input failed/);
@@ -31,7 +31,7 @@ test("terminal-kit driver applies mouse coordinates only to mouse commands", asy
     off(name: string) {
       listeners.delete(name);
     },
-  } as unknown as typeof terminalKit.terminal;
+  } as typeof terminalKit.terminal;
   const driver = createTerminalKitDriver(terminal);
 
   const wheelCommand = driver.nextCommand();

@@ -132,7 +132,7 @@ export class RealSdRepo {
     const backend = {
       run: (args: string[], { cwd }: { cwd?: string }) =>
         this.gitIn(cwd ?? this.cwd, [...args]),
-    } as unknown as GitBackend;
+    } as GitBackend;
     buildFixture(rootName, { repoRoot: this.cwd, backend });
   }
 

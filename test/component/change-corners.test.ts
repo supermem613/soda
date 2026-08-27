@@ -33,7 +33,7 @@ function hasChangelist(stdout: string, cl: string): boolean {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
   assert.equal(json.command, "opened");
-  const data = json.data as unknown as { changelists?: Array<{ cl: string }> };
+  const data = json.data as { changelists?: Array<{ cl: string }> };
   return (data.changelists ?? []).some((record) => record.cl === cl);
 }
 

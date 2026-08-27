@@ -1,13 +1,12 @@
 {
-  "total": 3029,
+  "total": 2923,
   "byRule": {
-    "anti-slop(require-safety-comment-for-type-assertion)": 1494,
-    "anti-slop(no-known-value-widening)": 193,
+    "anti-slop(require-safety-comment-for-type-assertion)": 1441,
+    "anti-slop(no-shape-in-symbol-names)": 89,
     "anti-slop(no-unknown-parameters)": 232,
-    "anti-slop(no-runtime-typeof)": 629,
     "anti-slop(no-unsafe-dictionary-type)": 286,
-    "anti-slop(no-conditional-empty-object-spread)": 53,
-    "anti-slop(no-chained-type-assertions)": 53,
-    "anti-slop(no-shape-in-symbol-names)": 89
+    "anti-slop(no-runtime-typeof)": 629,
+    "anti-slop(no-known-value-widening)": 193,
+    "anti-slop(no-conditional-empty-object-spread)": 53
   }
 }

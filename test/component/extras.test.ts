@@ -109,7 +109,7 @@ describe("opened / pending CL view", () => {
       const json = parseJson(out.stdout);
       assert.equal(json.ok, true);
       assert.equal(json.command, "opened");
-      const data = json.data as unknown as { changelists: Array<{ cl: string }> };
+      const data = json.data as { changelists: Array<{ cl: string }> };
       assert.ok(data.changelists.some((record) => record.cl === "default"));
     } finally {
       r.destroy();

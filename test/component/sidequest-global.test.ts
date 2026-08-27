@@ -213,8 +213,8 @@ describe("sd sidequest — global, repo-free verbs", () => {
     const sharedHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sidequest-reclaim-home-")));
     const elsewhere = nonRepoDir();
     try {
-      (firstRepo as unknown as { home: string }).home = sharedHome;
-      (secondRepo as unknown as { home: string }).home = sharedHome;
+      (firstRepo as { home: string }).home = sharedHome;
+      (secondRepo as { home: string }).home = sharedHome;
 
       ensureRepoIdentity(firstRepo.cwd);
       ensureRepoIdentity(secondRepo.cwd);

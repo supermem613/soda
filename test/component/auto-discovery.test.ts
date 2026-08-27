@@ -25,7 +25,7 @@ function openedRecords(stdout: string): JsonRecord[] {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
   assert.equal(json.command, "opened");
-  const data = json.data as unknown as {
+  const data = json.data as {
     changelists?: Array<{ cl: string; description?: string; files?: JsonRecord[] }>;
     conflicts?: JsonRecord[];
   };
@@ -617,7 +617,7 @@ describe("auto-discovery / no spurious writes", () => {
 
 function changelist(stdout: string, cl: string): { files: JsonRecord[]; collapsedDirs: Array<{ dir: string; count: number }> } {
   const json = parseJson(stdout);
-  const data = json.data as unknown as {
+  const data = json.data as {
     changelists?: Array<{ cl: string; files?: JsonRecord[]; collapsedDirs?: Array<{ dir: string; count: number }> }>;
   };
   const block = (data.changelists ?? []).find((c) => c.cl === cl);

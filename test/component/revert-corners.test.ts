@@ -14,7 +14,7 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: Js
 }
 
 function openedFiles(res: { stdout: string }): JsonRecord[] {
-  const data = json(res).data as unknown as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
+  const data = json(res).data as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 

@@ -33,7 +33,7 @@ function openedData(stdout: string): OpenedData {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
   assert.equal(json.command, "opened");
-  const data = json.data as unknown as OpenedData;
+  const data = json.data as OpenedData;
   assert.ok(Array.isArray(data.changelists));
   return data;
 }

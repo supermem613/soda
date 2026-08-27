@@ -157,7 +157,7 @@ export async function withLock<T>(
     // than the seam proxy, whose empty target breaks proper-lockfile's
     // non-configurable mtime-precision cache symbol.
     fs: getHostFs(),
-  } as unknown as Parameters<typeof lockfile.lock>[1];
+  } as Parameters<typeof lockfile.lock>[1];
   let release: () => Promise<void>;
   try {
     release = await lockfile.lock(lockTarget, lockOptions);
@@ -184,7 +184,7 @@ export async function isLockHeld(dir: string, staleMs: number = LOCK_STALE_MS): 
   }
   try {
     const { default: lockfile } = await import("proper-lockfile");
-    const checkOptions = { stale: staleMs, fs: getHostFs() } as unknown as Parameters<typeof lockfile.check>[1];
+    const checkOptions = { stale: staleMs, fs: getHostFs() } as Parameters<typeof lockfile.check>[1];
     return await lockfile.check(lockTarget, checkOptions);
   } catch {
     return false;

@@ -97,7 +97,7 @@ describe("validateSidequestMetadata bounds", () => {
   });
 
   it("refuses non-string values without truncating or coercing", () => {
-    const result = validateSidequestMetadata({ k1: 12 as unknown as string });
+    const result = validateSidequestMetadata({ k1: 12 as string });
     assert.equal(result.ok, false);
   });
 

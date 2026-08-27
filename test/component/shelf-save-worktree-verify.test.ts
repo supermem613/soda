@@ -37,7 +37,7 @@ describe("shelf save worktree restoration verifier", () => {
       const opened = await r.open("edit", ["a.txt"], { cl: src, content: "shelved\n" });
       assert.equal(opened.status, 0, opened.stderr);
 
-      const snap = r.readPending() as unknown as PendingState;
+      const snap = r.readPending() as PendingState;
       assert.deepEqual(
         collectUnrestoredPaths(snap, src, r.cwd),
         ["a.txt"],

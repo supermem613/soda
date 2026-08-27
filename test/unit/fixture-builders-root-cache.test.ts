@@ -32,7 +32,7 @@ function makeStubBackend(): StubBackend {
       return { sha: null, ref: null };
     },
   };
-  return backend as unknown as StubBackend;
+  return backend as StubBackend;
 }
 
 function makeContext(repoRoot: string, backend: StubBackend): FixtureBuilderContext {

@@ -77,5 +77,6 @@ describe("oxlint anti-slop", () => {
     assert.equal(counts["anti-slop(no-object-parameters)"] ?? 0, 0);
     assert.equal(counts["anti-slop(no-reflect-get)"] ?? 0, 0);
     assert.equal(counts["anti-slop(no-unknown-returns)"] ?? 0, 0);
+    assert.equal(counts["anti-slop(no-chained-type-assertions)"] ?? 0, 0);
   });
 });

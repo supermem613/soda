@@ -48,7 +48,7 @@ export function buildContentReference(
       encoding: "utf8",
       sha256,
       size,
-    } as unknown as SdDiffContentReference;
+    } as SdDiffContentReference;
   }
 
   const store = bundleStore ?? createBundleStore();
@@ -72,7 +72,7 @@ export function buildContentReference(
     encoding: bytes.includes(0) ? "base64" : "utf8",
     sha256,
     size,
-  } as unknown as SdDiffContentReference;
+  } as SdDiffContentReference;
 }
 
 export function toTextContent(bytes: Buffer | undefined): string | null {

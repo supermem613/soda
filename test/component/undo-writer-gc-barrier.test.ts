@@ -52,7 +52,7 @@ test("redo lease contention leaves the workspace and history at the undone state
     const release = lockfile.lockSync(lockTarget, {
       stale: 30_000,
       fs: getHostFs(),
-    } as unknown as Parameters<typeof lockfile.lockSync>[1]);
+    } as Parameters<typeof lockfile.lockSync>[1]);
     try {
       await assert.rejects(() => redoLast(fixture, "capture-1"));
     } finally {

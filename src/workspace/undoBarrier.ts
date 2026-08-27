@@ -54,6 +54,6 @@ function acquire(workspaceDir: string): () => void {
   const options = {
     stale: LOCK_STALE_MS,
     fs: getHostFs(),
-  } as unknown as Parameters<typeof lockfile.lockSync>[1];
+  } as Parameters<typeof lockfile.lockSync>[1];
   return lockfile.lockSync(target, options);
 }
