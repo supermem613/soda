@@ -11,6 +11,14 @@ import {
   type BoundReviewSession,
 } from "../review/sessionLifecycle.js";
 import {
+  abandonReviewTask,
+  listReviewTasks,
+  normalizeReviewTaskAnchor,
+  postReviewTask,
+  resolveReviewTask,
+  type ReviewTask,
+} from "../review/taskJournal.js";
+import {
   buildTdiffAction,
   tdiffActionRequiresConfirmation,
   type TdiffActionInput,
@@ -49,8 +57,119 @@ export async function runInteractiveTdiff(
   const liveSession = createReviewLiveSession();
   let fsWatch: ReviewFsWatchHandle | undefined;
   let boundSession: BoundReviewSession | null = null;
+  let overlayOpen = false;
+  let overlayComposer = "";
+  let selectedTaskId: string | undefined;
+  // tdiff has no line cursor yet. Compose anchors to line 1 of the selected file.
+  const selectedLine = 1;
+  let threads: ReviewTask[] = [];
   const sessionId = `tdiff-${process.pid}`;
   const startedAt = new Date().toISOString();
+  const refreshThreads = (): void => {
+    if (!boundSession) {
+      threads = [];
+      return;
+    }
+    try {
+      threads = listReviewTasks({
+        workspaceDir: boundSession.workspaceDir,
+        sessionId: boundSession.sessionId,
+      });
+    } catch {
+      // Parallel tdiff tests and UI close can delete the pid-keyed session while we list.
+      threads = [];
+      return;
+    }
+    if (selectedTaskId && !threads.some((thread) => thread.taskId === selectedTaskId)) {
+      selectedTaskId = threads[0]?.taskId;
+    }
+  };
+
+  const handleThreadCommand = async (
+    command: Extract<
+      TdiffTerminalCommand,
+      "threadOverlay" | "threadCompose" | "threadReply" | "threadResolve" | "threadAbandon"
+    >,
+    terminal: InteractiveTerminalDriver,
+  ): Promise<string> => {
+    if (command === "threadOverlay") {
+      overlayOpen = !overlayOpen;
+      refreshThreads();
+      return overlayOpen ? "threads open" : "threads closed";
+    }
+    if (!boundSession) {
+      return "review notes are unavailable until a soda workspace session binds";
+    }
+    overlayOpen = true;
+    const file = selectedFilePath(controller);
+    if (command === "threadCompose") {
+      const body = (await terminal.prompt("note")).trim();
+      overlayComposer = body;
+      if (!body) {
+        return "compose cancelled";
+      }
+      const anchor = normalizeReviewTaskAnchor({
+        file,
+        line: selectedLine,
+      });
+      const task = postReviewTask({
+        workspaceDir: boundSession.workspaceDir,
+        sessionId: boundSession.sessionId,
+        body,
+        actor: "human",
+        ...(anchor ? { anchor } : {}),
+      });
+      selectedTaskId = task.taskId;
+      refreshThreads();
+      return `note ${task.taskId}`;
+    }
+    if (!selectedTaskId) {
+      refreshThreads();
+      selectedTaskId = threads[0]?.taskId;
+    }
+    if (!selectedTaskId) {
+      return "no selected thread";
+    }
+    if (command === "threadReply") {
+      const body = (await terminal.prompt("reply")).trim();
+      overlayComposer = body;
+      if (!body) {
+        return "reply cancelled";
+      }
+      postReviewTask({
+        workspaceDir: boundSession.workspaceDir,
+        sessionId: boundSession.sessionId,
+        taskId: selectedTaskId,
+        body,
+        actor: "human",
+      });
+      refreshThreads();
+      return `reply ${selectedTaskId}`;
+    }
+    const message = (await terminal.prompt(command === "threadResolve" ? "resolve message" : "abandon message")).trim();
+    overlayComposer = message;
+    if (command === "threadResolve") {
+      resolveReviewTask({
+        workspaceDir: boundSession.workspaceDir,
+        sessionId: boundSession.sessionId,
+        taskId: selectedTaskId,
+        actor: "human",
+        ...(message ? { message } : {}),
+      });
+      refreshThreads();
+      return `resolved ${selectedTaskId}`;
+    }
+    abandonReviewTask({
+      workspaceDir: boundSession.workspaceDir,
+      sessionId: boundSession.sessionId,
+      taskId: selectedTaskId,
+      actor: "human",
+      ...(message ? { message } : {}),
+    });
+    refreshThreads();
+    return `abandoned ${selectedTaskId}`;
+  };
+
   boundSession = tryBindReviewSession({
     sessionId,
     surface: "tdiff",
@@ -76,6 +195,17 @@ export async function runInteractiveTdiff(
       sources: snapshot.sources,
       scrollOffset,
       focus,
+      threads,
+      overlay: overlayOpen
+        ? {
+          open: true,
+          file: selectedFilePath(controller),
+          line: selectedLine,
+          selectedTaskId,
+          composer: overlayComposer,
+          threads,
+        }
+        : undefined,
     });
     scrollOffset = frame.scrollOffset;
     lastMaxScroll = frame.maxScroll;
@@ -96,6 +226,7 @@ export async function runInteractiveTdiff(
         liveSession.endRefreshOk();
         status = silent ? "live updated" : "reloaded";
         tryRefreshReviewSessionStructure(boundSession, snapshot.records);
+        refreshThreads();
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -126,6 +257,7 @@ export async function runInteractiveTdiff(
       await Promise.all([controller.refresh(), controller.loadSources()]);
       status = "ready";
       tryRefreshReviewSessionStructure(boundSession, controller.snapshot().records);
+      refreshThreads();
       draw();
       while (true) {
         const command = await nextInteractiveCommand(driver, liveSession.snapshot().enabled);
@@ -215,6 +347,17 @@ export async function runInteractiveTdiff(
           draw();
           continue;
         }
+        if (
+          command === "threadOverlay"
+          || command === "threadCompose"
+          || command === "threadReply"
+          || command === "threadResolve"
+          || command === "threadAbandon"
+        ) {
+          status = await handleThreadCommand(command, driver);
+          draw();
+          continue;
+        }
         if (command === "source") {
           const source = await driver.prompt("source id");
           if (source) {
@@ -282,6 +425,14 @@ function cycleFocus(focus: PaneFocus, delta: number): PaneFocus {
   const panes: PaneFocus[] = ["files", "original", "modified"];
   const index = panes.indexOf(focus);
   return panes[(index + delta + panes.length) % panes.length];
+}
+
+function selectedFilePath(controller: ReviewController): string {
+  const selected = controller.selectedRecord();
+  if (selected && "path" in selected && typeof selected.path === "string" && selected.path.trim()) {
+    return selected.path.trim();
+  }
+  return "";
 }
 
 async function actionInput(
