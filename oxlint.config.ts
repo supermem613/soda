@@ -7,6 +7,24 @@ const syntaxBans = {
   "soda-bans/no-console-output": "error",
 } as const;
 
+const antiSlopWarn = {
+  "anti-slop/no-chained-type-assertions": "warn",
+  "anti-slop/no-conditional-empty-object-spread": "warn",
+  "anti-slop/no-known-value-widening": "warn",
+  "anti-slop/no-module-mocking": "warn",
+  "anti-slop/no-object-parameters": "warn",
+  "anti-slop/no-reflect-apply": "warn",
+  "anti-slop/no-reflect-get": "warn",
+  "anti-slop/no-runtime-typeof": "warn",
+  "anti-slop/no-shape-in-symbol-names": "warn",
+  "anti-slop/no-unknown-parameters": "warn",
+  "anti-slop/no-unknown-returns": "warn",
+  "anti-slop/no-unknown-type-aliases": "warn",
+  "anti-slop/no-unsafe-dictionary-type": "warn",
+  "anti-slop/no-widen-then-assert": "warn",
+  "anti-slop/require-safety-comment-for-type-assertion": "warn",
+} as const;
+
 export default defineConfig({
   // Default correctness stays off. Architecture bans live in the soda-bans JS plugin.
   ignorePatterns: ["dist", "node_modules", "tools/oxlint"],
@@ -19,7 +37,11 @@ export default defineConfig({
     style: "off",
     suspicious: "off",
   },
-  jsPlugins: ["./tools/oxlint/soda-bans/index.ts"],
+  jsPlugins: [
+    "./tools/oxlint/soda-bans/index.ts",
+    { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },
+  ],
+  rules: antiSlopWarn,
   overrides: [
     {
       files: ["src/**/*.ts", "fixtures/soda-bans/src/**/*.ts"],

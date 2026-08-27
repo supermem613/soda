@@ -120,7 +120,9 @@ describe("package scripts", () => {
       cwd: LIVE_ROOT,
       encoding: "utf8",
       shell: process.platform === "win32",
+      maxBuffer: 32 * 1024 * 1024,
     });
-    assert.equal(run.status, 0, `lint:oxlint must exit 0:\n${run.stdout}\n${run.stderr}`);
+    const tail = `${run.stdout}\n${run.stderr}`.slice(-500);
+    assert.equal(run.status, 0, `lint:oxlint must exit 0 (error=${String(run.error)}):\n${tail}`);
   });
 });
