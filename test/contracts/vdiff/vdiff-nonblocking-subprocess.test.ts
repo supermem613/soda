@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { initializeOrAdopt } from "../../../src/workspace/initialize.js";
 import { VdiffContractRepo } from "./harness.js";
+import type { JsonObject } from "../../../src/domain/json.js";
 
 describe("vdiff subprocess smoke", () => {
   it("returns quickly with worker diagnostics while the detached server stays healthy", async () => {
@@ -101,7 +102,7 @@ const record = JSON.parse(fs.readFileSync(path.join(sessionDir, entry), "utf8"))
 });
 
 function parseFirstRecord(stdout: string) {
-  type AssertionContract3 = { data?: Array<Record<string, unknown>> };
+  type AssertionContract3 = { data?: Array<JsonObject> };
 const parsed = JSON.parse(stdout) as AssertionContract3;
   const record = parsed.data?.[0];
   assert.ok(record, `expected a vdiff record in ${stdout}`);

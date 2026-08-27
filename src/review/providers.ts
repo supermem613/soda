@@ -3,6 +3,7 @@ import type { SdContext } from "../context.js";
 import type { PerfRecorder } from "../platform/perf.js";
 import type { BlameRecord } from "../vdiff/blame.js";
 import type { VdiffRecord } from "./records.js";
+import type { JsonValue } from "../domain/json.js";
 
 export interface VdiffProviderOptions {
   ctx: SdContext;
@@ -63,7 +64,7 @@ export interface VdiffSource {
   label: string;
   date?: string;
   user?: string;
-  [key: string]: unknown;
+  [key: string]: JsonValue;
 }
 
 export function createVdiffProviders(options: VdiffProviderOptions): VdiffProviders {

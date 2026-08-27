@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { registerStatus } from "../../src/commands/status.js";
 
@@ -31,7 +32,7 @@ function createHost(home: string) {
         ok: boolean;
         command: string;
         error?: string;
-        data?: { summary: Record<string, unknown> };
+        data?: { summary: JsonObject };
       },
     raw: () => stdout,
     exitCode: () => exitCodeValue,

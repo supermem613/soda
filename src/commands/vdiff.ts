@@ -35,6 +35,7 @@ import {
 import { applyVdiffSourceMeta, createVdiffProviderOperations, resultSetToRecords, startPerfMilestone } from "../vdiff/providerOperations.js";
 import { createVdiffProviders, type VdiffProviders } from "../review/providers.js";
 import { ReviewController } from "../review/controller.js";
+import type { JsonObject } from "../domain/json.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
@@ -908,11 +909,11 @@ async function moveChunkToDefaultChangelist(
   });
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function stringField(record: Record<string, unknown>, key: string): string {
+function stringField(record: JsonObject, key: string): string {
   const value = record[key];
   if (typeof value !== "string" || value.trim() === "") {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be a non-empty string.` });
@@ -920,7 +921,7 @@ function stringField(record: Record<string, unknown>, key: string): string {
   return value.trim();
 }
 
-function stringArrayField(record: Record<string, unknown>, key: string): string[] {
+function stringArrayField(record: JsonObject, key: string): string[] {
   const value = record[key];
   if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item.trim() !== "")) {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be a non-empty string array.` });
@@ -928,7 +929,7 @@ function stringArrayField(record: Record<string, unknown>, key: string): string[
   return value.map((item) => item.trim());
 }
 
-function numberField(record: Record<string, unknown>, key: string): number {
+function numberField(record: JsonObject, key: string): number {
   const value = record[key];
   if (typeof value !== "number" || !Number.isInteger(value)) {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be an integer.` });

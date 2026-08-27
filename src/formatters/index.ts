@@ -2,6 +2,7 @@ import type { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { SodaError } from "../errors.js";
 import { jsonFragments } from "../util/streamingJsonHash.js";
+import type { JsonObject } from "../domain/json.js";
 
 /** Matches ResultValue: scalars plus opaque string maps (e.g. sidequest metadata). */
 type JsonScalar = string | number | boolean | null | Readonly<Record<string, string>>;
@@ -133,7 +134,7 @@ export interface StructuredErrorEnvelopeDetails {
 }
 
 function addStructuredErrorDetails(
-  payload: Record<string, unknown>,
+  payload: JsonObject,
   details?: StructuredErrorEnvelopeDetails,
 ) {
   if (details?.missingParameter !== undefined) {

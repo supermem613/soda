@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { JsonObject } from "../../src/domain/json.js";
 
 async function loadPerfModule() {
   return import("../../src/platform/perf.js");
@@ -88,6 +89,6 @@ async function runDelayedCommandWithSpan(
   }
 }
 
-function isPayloadRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isPayloadRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

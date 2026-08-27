@@ -3,6 +3,7 @@ import { normalizeVdiffRecords } from "../review/normalize.js";
 import { buildReviewPathTree, flattenReviewPathTree } from "../review/fileTree.js";
 import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getReviewStreamFileAction, getReviewStreamFileAdditions, getReviewStreamFileCl, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePath, getReviewStreamFilePathContext, getReviewStreamFiles } from "./reviewStream.js";
 import type { VdiffRecord } from "../review/records.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
 export type { VdiffRecord } from "../review/records.js";
 
 /**
@@ -17,7 +18,7 @@ export interface VdiffSource {
   label: string;
   date?: string;
   user?: string;
-  [key: string]: unknown;
+  [key: string]: JsonValue;
 }
 
 // The soda mark (a 24-ray sun) reused from extensions/vscode/media/activity-icon.svg
@@ -180,7 +181,7 @@ export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", optio
   const resolvedBundle = normalizeVdiffRecords(bundle);
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   const perfEnabledLiteral = perfEnabled ? "true" : "false";
-  const sourceMeta = resolvedBundle.find((record) => record.kind === "meta") as Record<string, unknown> | undefined;
+  const sourceMeta = resolvedBundle.find((record) => record.kind === "meta") as JsonObject | undefined;
   const sourceKind = String(sourceMeta?.sourceKind || sourceMeta?.previewKind || "");
   const sourceId = String(sourceMeta?.sourceId || sourceMeta?.previewStream || sourceMeta?.previewCommit || "");
   const workspaceStream = String(sourceMeta?.stream || "");

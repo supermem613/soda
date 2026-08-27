@@ -11,6 +11,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import os from "node:os";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 /** Create a bare remote, wire it as origin, and publish the seeded main. */
 function withOrigin(r: TestRepo): string {
@@ -61,7 +62,7 @@ function findNestedValue<TUnparsed>(root: TUnparsed, key: string): object | stri
   }
 
   if (root && typeof root === "object") {
-    const record = root as Record<string, unknown>;
+    const record = root as JsonObject;
     if (key in record) {
       return record[key];
     }
@@ -640,7 +641,7 @@ describe("stream publishing", () => {
       assert.ok(typeof eventId === "string", "sync emitted an event id");
       const journal = await r.runSdRaw(["journal", eventId]);
       assert.equal(journal.status, 0, `journal failed: ${journal.stdout}${journal.stderr}`);
-      const payload = JSON.parse(journal.stdout) as { data: { operation?: { detail?: Record<string, unknown> } } };
+      const payload = JSON.parse(journal.stdout) as { data: { operation?: { detail?: JsonObject } } };
       const detail = payload.data.operation?.detail;
       assert.ok(detail, "journal operation exposes command detail");
       assert.equal(detail.reason, "default-stream-binding-diverged");

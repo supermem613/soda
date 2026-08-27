@@ -30,6 +30,7 @@ import { emitAutoDiscoveryWarnings, previewAutoDiscoveredPending } from "../reco
 import type { SdContext } from "../context.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { invocationWorkingDir } from "./pathPolicy.js";
+import type { JsonObject } from "../domain/json.js";
 
 /**
  * sd diff [file...] — show diff between have-rev and workspace.
@@ -86,7 +87,7 @@ export function registerDiff(globals: SdGlobalOpts) {
   };
 }
 
-export type StreamPreviewRecord = Record<string, unknown>;
+export type StreamPreviewRecord = JsonObject;
 
 export async function buildStreamPreviewManifestRecords(
   ctx: SdContext,

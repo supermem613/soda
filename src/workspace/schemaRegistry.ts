@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fs } from "../platform/hostFs.js";
 import { SodaError } from "../errors.js";
+import type { JsonObject } from "../domain/json.js";
 
 export type PersistentStoreScope = "profile" | "workspace" | "worktree" | "external";
 export type PersistentStorePathKind = "json-file" | "plain-file" | "directory" | "archive" | "external-artifact";
@@ -75,7 +76,7 @@ function numericVersion<TUnparsed>(raw: TUnparsed): number | null {
   return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 

@@ -5,6 +5,7 @@ import { formatTopLevelHelp, renderCommandHelp, type HelpOutputForm } from "./cl
 import { productionHost, ExitSignal } from "./platform/host.js";
 import { applyExitOverride, createRouteOption, type CommandAction } from "./cli/route-runner.js";
 import { moduleDir, readSodaVersion } from "./platform/installRoot.js";
+import type { JsonObject } from "./domain/json.js";
 
 const VERSION = readSodaVersion(moduleDir(import.meta.url));
 
@@ -19,7 +20,7 @@ function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputForm {
 }
 
 function extractCommandOpts(args: unknown[]) {
-  const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
+  const maybeCommand = args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
   if (maybeCommand && typeof maybeCommand.opts === "function") {
     const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;

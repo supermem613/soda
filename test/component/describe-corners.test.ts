@@ -1,8 +1,9 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
-function json(res: { stdout: string }): { ok: boolean; command: string; data: Array<Record<string, unknown>>; error?: string; hint?: string } {
+function json(res: { stdout: string }): { ok: boolean; command: string; data: Array<JsonObject>; error?: string; hint?: string } {
   return JSON.parse(res.stdout);
 }
 

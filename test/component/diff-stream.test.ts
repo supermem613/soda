@@ -15,6 +15,7 @@ import {
 import { createPerfSink } from "../../src/platform/perf.js";
 import { mutateGlobalSidequests } from "../../src/workspace/globalSidequests.js";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 interface DiffRecord {
   kind?: string;
@@ -54,7 +55,7 @@ function fileRecord(data: DiffRecord[], pathName: string): DiffRecord {
   return rec!;
 }
 
-function stringField(record: Record<string, unknown>, field: string): string {
+function stringField(record: JsonObject, field: string): string {
   const value = record[field];
   if (typeof value !== "string") {
     throw new Error(`${field} is not a string`);

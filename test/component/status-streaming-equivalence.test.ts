@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { ChildCliHarness } from "./childCli.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 const BASELINE_PATH = path.resolve("test/fixtures/status-streaming-equivalence/baseline.json");
 
@@ -38,12 +39,12 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
 
     const fullPayload = JSON.parse(full.stdout) as {
       data: {
-        summary: Record<string, unknown>;
+        summary: JsonObject;
       };
     };
     const summaryPayload = JSON.parse(summary.stdout) as {
       data: {
-        summary: Record<string, unknown>;
+        summary: JsonObject;
       };
     };
 
@@ -64,7 +65,7 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     const repeatedFull = await harness!.runStatus({ heapMb: 256, collectOutput: true });
     const repeatedFullPayload = JSON.parse(repeatedFull.stdout) as {
       data: {
-        summary: Record<string, unknown>;
+        summary: JsonObject;
       };
     };
     assert.equal(repeatedFullPayload.data.summary.sodaStateToken, fullSummary.sodaStateToken);
@@ -75,7 +76,7 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     const mutated = await harness!.runStatus({ heapMb: 256, collectOutput: true });
     const mutatedPayload = JSON.parse(mutated.stdout) as {
       data: {
-        summary: Record<string, unknown>;
+        summary: JsonObject;
       };
     };
 
@@ -88,15 +89,15 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     assert.equal(mutatedPayload.data.summary.opened, (fullSummary.opened as number) + 1);
 
     const normalizedFull = normalizeStatusPayload(fullPayload, harness!.worktreeRoot, harness!.home);
-    const baseline = JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8")) as Record<string, unknown>;
+    const baseline = JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8")) as JsonObject;
 
     assert.deepEqual(normalizedFull.data, baseline);
   });
 });
 
-function normalizeStatusPayload<TUnparsed>(payload: TUnparsed, worktreeRoot: string, home: string): { data: Record<string, unknown> } {
+function normalizeStatusPayload<TUnparsed>(payload: TUnparsed, worktreeRoot: string, home: string): { data: JsonObject } {
   const baseName = path.basename(worktreeRoot);
-  return normalizeValue(payload, worktreeRoot, home, baseName) as { data: Record<string, unknown> };
+  return normalizeValue(payload, worktreeRoot, home, baseName) as { data: JsonObject };
 }
 
 function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home: string, baseName: string): object | string | number | boolean | bigint | symbol | null | undefined {
@@ -104,8 +105,8 @@ function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home:
     return value.map((entry) => normalizeValue(entry, worktreeRoot, home, baseName));
   }
   if (value && typeof value === "object") {
-    const result: Record<string, unknown> = {};
-    for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+    const result: JsonObject = {};
+    for (const [key, inner] of Object.entries(value as JsonObject)) {
       if (key === "timingMs" && typeof inner === "number") {
         result[key] = 0;
       } else if ((key === "snapshotToken" || key === "sodaStateToken") && typeof inner === "string") {

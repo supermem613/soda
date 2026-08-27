@@ -12,6 +12,7 @@ import path from "node:path";
 import { TestRepo } from "./harness.js";
 import { resolveContentReferences } from "../../src/diff/bundleStore.js";
 import { renderVdiffHtml } from "../../src/vdiff/html.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 interface BundleRef {
   kind?: string;
@@ -37,9 +38,9 @@ interface Rec {
   type?: string;
   orig?: BundleRef;
   changed?: BundleRef;
-  source?: Record<string, unknown>;
+  source?: JsonObject;
   readOnly?: boolean;
-  context?: Record<string, unknown>;
+  context?: JsonObject;
 }
 
 async function bundle(r: TestRepo): Promise<Rec[]> {
@@ -115,7 +116,7 @@ describe("diff bundle / content references", () => {
       const outFile = path.join(offlineDir, "offline.html");
       fs.writeFileSync(diffFile, diff.stdout);
 
-      const payload = JSON.parse(fs.readFileSync(diffFile, "utf8")) as { data: Array<Record<string, unknown>> };
+      const payload = JSON.parse(fs.readFileSync(diffFile, "utf8")) as { data: Array<JsonObject> };
       fs.writeFileSync(outFile, renderVdiffHtml(resolveContentReferences(payload.data)), "utf8");
 
       const html = fs.readFileSync(outFile, "utf8");

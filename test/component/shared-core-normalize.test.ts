@@ -6,6 +6,7 @@ import { expandVdiffRecords } from "../../src/vdiff/expandDiff.js";
 import { renderVdiffHtml } from "../../src/vdiff/html.js";
 import { normalizeVdiffRecords } from "../../src/review/normalize.js";
 import type { VdiffRecord } from "../../src/review/records.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 const captureUrl = new URL("../fixtures/shared-core/diff-one.capture.json", import.meta.url);
 const goldenUrl = new URL("../fixtures/shared-core/vdiff-html-render.golden.html", import.meta.url);
@@ -23,7 +24,7 @@ function capturedContent<TUnparsed>(value: TUnparsed): CapturedContent {
   if (!value || typeof value !== "object") {
     throw new Error("captured content must be an object");
   }
-  const record = value as Record<string, unknown>;
+  const record = value as JsonObject;
   if (
     (record.kind !== "inline" && record.kind !== "opaque")
     || typeof record.content !== "string"

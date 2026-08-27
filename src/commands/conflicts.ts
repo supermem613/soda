@@ -8,6 +8,7 @@ import { chunksOf } from "../merge/conflictRegions.js";
 import { joinLines } from "../chunks/lines.js";
 import type { ChunkSide } from "../chunks/materialize3.js";
 import type { CarryConflict, PendingState, SdGlobalOpts } from "../domain/types.js";
+import type { JsonObject } from "../domain/json.js";
 
 /**
  * sd conflicts — list the carried conflicts a stream `sd pull` recorded. Each
@@ -34,7 +35,7 @@ export function buildConflictsResult(
   wtName: string,
   opts: { repoRoot?: string; chunks?: boolean; pending?: PendingState } = {},
 ): StructuredResult {
-  const records: Array<Record<string, unknown>> = [];
+  const records: Array<JsonObject> = [];
   const { conflicts } = readConflicts(workspaceDir, wtName);
   const pending = opts.pending ?? readPending(workspaceDir, wtName);
   for (const c of conflicts) {
@@ -63,7 +64,7 @@ export function buildConflictsResult(
  *  file is absent (a delete/modify) is reported as null, reusing the same
  *  null-side convention as the whole-file `sd conflicts` view so an agent reads
  *  "this side deletes the file" without a separate flag. */
-function addChunkRecords(records: Array<Record<string, unknown>>, c: CarryConflict, owners: string[], repoRoot: string): void {
+function addChunkRecords(records: Array<JsonObject>, c: CarryConflict, owners: string[], repoRoot: string): void {
   const { chunks } = chunksOf(repoRoot, c);
   let ordinal = 0;
   for (const chunk of chunks) {

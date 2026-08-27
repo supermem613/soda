@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { JsonObject } from "../domain/json.js";
 
 // Chunk size for both hashing and streamed output. It is a tradeoff: smaller
 // chunks hold less transient memory, larger chunks mean fewer writes. Measured
@@ -249,10 +250,10 @@ function* emitJsonValue<TUnparsed>(value: TUnparsed, context: "top" | "array" | 
       }
 
       yield "{";
-      const keys = Object.keys(resolvedValue as Record<string, unknown>);
+      const keys = Object.keys(resolvedValue as JsonObject);
       let hasWrittenProperty = false;
       for (const key of keys) {
-        const propertyValue = (resolvedValue as Record<string, unknown>)[key];
+        const propertyValue = (resolvedValue as JsonObject)[key];
         if (!canEmitJsonValue(propertyValue, "object")) {
           continue;
         }

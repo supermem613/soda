@@ -7,13 +7,14 @@ import {
   type ContractManifest,
   type ContractManifestContract,
 } from "../contracts/dsl/manifest.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 // Local stubs only — unit tests must not import the contract harness module.
 interface GitCardRunContext {}
 type GitManifestHandlersFactory = (
   ctx: GitCardRunContext,
   commands: unknown[],
-) => Record<string, unknown>;
+) => JsonObject;
 
 type StepExpectation = {
   id: string;

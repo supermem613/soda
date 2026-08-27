@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { fs } from "../../src/platform/hostFs.js";
 import { TestRepo } from "./harness.js";
@@ -88,7 +89,7 @@ describe("sd doctor repo metadata", () => {
 
       const preview = await repo.runSd(["push", "-n"]);
       assert.equal(preview.status, 0, preview.stdout);
-      const previewEnvelope = JSON.parse(preview.stdout) as { data: Array<Record<string, unknown>> };
+      const previewEnvelope = JSON.parse(preview.stdout) as { data: Array<JsonObject> };
       const previewRecord = previewEnvelope.data.find((record) => record.status === "preview" && record.branch === "main");
       assert.ok(previewRecord, preview.stdout);
     } finally {

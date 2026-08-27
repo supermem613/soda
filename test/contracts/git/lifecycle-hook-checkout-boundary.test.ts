@@ -3,6 +3,7 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import type { JsonObject } from "../../../src/domain/json.js";
 
 import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
@@ -22,7 +23,7 @@ type HookEnvelope = {
   warning?: string;
   warnings?: Array<unknown>;
   data?: {
-    hooks?: Array<Record<string, unknown>>;
+    hooks?: Array<JsonObject>;
   };
 };
 
@@ -54,9 +55,9 @@ function parseEnvelope(stdout: string): HookEnvelope {
   return JSON.parse(stdout) as HookEnvelope;
 }
 
-function getHookEntry(envelope: HookEnvelope, hookName: string): Record<string, unknown> | undefined {
+function getHookEntry(envelope: HookEnvelope, hookName: string): JsonObject | undefined {
   const hooks = Array.isArray(envelope.data?.hooks) ? envelope.data!.hooks! : [];
-  return hooks.find((entry) => entry.hook === hookName) as Record<string, unknown> | undefined;
+  return hooks.find((entry) => entry.hook === hookName) as JsonObject | undefined;
 }
 
 function buildHookBody(markerPath: string): string {

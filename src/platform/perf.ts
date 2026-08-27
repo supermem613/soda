@@ -1,9 +1,10 @@
 import path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fs } from "./hostFs.js";
+import type { JsonValue } from "../domain/json.js";
 
 export interface PerfPayloadValue {
-  [key: string]: unknown;
+  [key: string]: JsonValue;
 }
 
 export interface PerfPhase {

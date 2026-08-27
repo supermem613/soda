@@ -1,4 +1,5 @@
 import type { VdiffRecord } from "./records.js";
+import type { JsonObject } from "../domain/json.js";
 
 export interface ReviewFileIndexEntry {
   id: string;
@@ -71,14 +72,14 @@ export function getReviewFilePathContext(file: VdiffRecord): string {
 }
 
 export function getReviewFileAdditions(file: VdiffRecord): number | null {
-  const record = file as Record<string, unknown>;
+  const record = file as JsonObject;
   const direct = coerceCount(record.additions);
   if (direct !== null) {
     return direct;
   }
   const stats = record.stats;
   if (stats && typeof stats === "object") {
-    const nested = coerceCount((stats as Record<string, unknown>).additions);
+    const nested = coerceCount((stats as JsonObject).additions);
     if (nested !== null) {
       return nested;
     }
@@ -87,14 +88,14 @@ export function getReviewFileAdditions(file: VdiffRecord): number | null {
 }
 
 export function getReviewFileDeletions(file: VdiffRecord): number | null {
-  const record = file as Record<string, unknown>;
+  const record = file as JsonObject;
   const direct = coerceCount(record.deletions);
   if (direct !== null) {
     return direct;
   }
   const stats = record.stats;
   if (stats && typeof stats === "object") {
-    const nested = coerceCount((stats as Record<string, unknown>).deletions);
+    const nested = coerceCount((stats as JsonObject).deletions);
     if (nested !== null) {
       return nested;
     }

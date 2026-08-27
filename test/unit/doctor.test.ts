@@ -6,6 +6,7 @@ import path from "node:path";
 import { getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import { ensureRepoIdentity } from "../../src/workspace/repoIdentity.js";
 import { testGitBackend } from "../support/testBackend.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function createDoctorFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-doctor-unit-"));
@@ -35,7 +36,7 @@ function createHost(home: string) {
       exitCode: () => exitCodeValue,
       homeDir: () => home,
     },
-    readJson: () => JSON.parse(stdout) as { ok: boolean; data: Record<string, unknown>[] },
+    readJson: () => JSON.parse(stdout) as { ok: boolean; data: JsonObject[] },
     exitCode: () => exitCodeValue,
   };
 }
@@ -316,7 +317,7 @@ describe("doctor", () => {
         assert.equal(fs.existsSync(otherHusk), true, "another repo's husk is left intact");
 
         const registry = JSON.parse(fs.readFileSync(path.join(home, ".sd", "sidequests.json"), "utf8")) as {
-          sidequests: Record<string, unknown>;
+          sidequests: JsonObject;
         };
         assert.equal(registry.sidequests["own-husk"], undefined, "reclaimed husk's registry entry is dropped");
         assert.ok(registry.sidequests["other-husk"], "another repo's registry entry is preserved");

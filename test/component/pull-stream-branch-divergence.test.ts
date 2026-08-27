@@ -18,6 +18,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 type GitInResultContract = { status: number; stdout: string; stderr: string };
 function gitIn(repo: TestRepo, cwd: string, args: string[]): GitInResultContract {
@@ -494,7 +495,7 @@ assert.equal(
 
       const preview = await r.runSdRaw(["pull", "-n"]);
       assert.equal(preview.status, 0, `preview pull must report the bound-stream divergence: ${preview.stderr || preview.stdout}`);
-      type AssertionContract11 = { data: Array<Record<string, unknown>> };
+      type AssertionContract11 = { data: Array<JsonObject> };
 const previewRecord = (JSON.parse(preview.stdout) as AssertionContract11).data[0]!;
       assert.equal(previewRecord.current, currentTip, "preview reports the current local tip");
       assert.equal(previewRecord.incoming, remoteTip, "preview reports the incoming remote tip");
@@ -509,7 +510,7 @@ const previewRecord = (JSON.parse(preview.stdout) as AssertionContract11).data[0
 
       const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, `the bound default-stream pull must record the pending merge: ${pull.stderr || pull.stdout}`);
-      type AssertionContract12 = { data: Array<Record<string, unknown>> };
+      type AssertionContract12 = { data: Array<JsonObject> };
 const pullRecord = (JSON.parse(pull.stdout) as AssertionContract12).data[0]!;
       assert.match(JSON.stringify(pullRecord), /conflict|merge|shared/i, "pull surfaces the pending merge state");
       assert.equal(pullRecord.bindingRemoteBranch, "shared", "pull surfaces the bound remote branch in the merge state");

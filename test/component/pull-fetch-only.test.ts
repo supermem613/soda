@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { TestRepo } from "./harness.js";
 
@@ -85,7 +86,7 @@ describe("sd pull -e", () => {
 
       const res = await repo.runSdRaw(["pull", "-e"]);
       assert.equal(res.status, 0, res.stderr || res.stdout);
-      const record = (JSON.parse(res.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const record = (JSON.parse(res.stdout) as { data: Array<JsonObject> }).data[0]!;
 
       assert.equal(record.status, "fetched");
       assert.equal(record.fetched, remoteTip, "reports the fetched remote tip");
@@ -122,7 +123,7 @@ describe("sd pull -e", () => {
 
       const res = await repo.runSdRaw(["pull", "-e"]);
       assert.equal(res.status, 0, res.stderr || res.stdout);
-      const record = (JSON.parse(res.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const record = (JSON.parse(res.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(record.fetched, tip);
       assert.equal(record.behind, 0);
       assert.equal(record.worktreeUpdated, false);

@@ -6,6 +6,7 @@ import path from "node:path";
 import { runChecks } from "../../src/commands/doctor.js";
 import { pendingPath } from "../../src/workspace/paths.js";
 import { testGitBackend } from "../support/testBackend.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function createFixture() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-schema-pending-migration-")));
@@ -66,7 +67,7 @@ describe("pending state schema migration", () => {
       assert.equal(pendingRecord!.ok, true);
       assert.equal(pendingRecord!.action, "migrated");
 
-      const migrated = JSON.parse(fs.readFileSync(pendingFile, "utf8")) as { version: number; chunkOwnership?: Record<string, unknown> };
+      const migrated = JSON.parse(fs.readFileSync(pendingFile, "utf8")) as { version: number; chunkOwnership?: JsonObject };
       assert.equal(migrated.version, 2);
       assert.deepEqual(migrated.chunkOwnership, {});
     } finally {

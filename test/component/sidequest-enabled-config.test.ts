@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import path from "node:path";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { TestRepo } from "./harness.js";
 import { fs } from "../../src/platform/hostFs.js";
@@ -8,7 +9,7 @@ import { fs } from "../../src/platform/hostFs.js";
 interface ConfigEnvelope {
   ok: boolean;
   command: string;
-  data: Array<Record<string, unknown>>;
+  data: Array<JsonObject>;
 }
 
 function configEnvelope(stdout: string): ConfigEnvelope {
@@ -180,7 +181,7 @@ describe("sidequest.enabled config", () => {
       await r.runSd(["sidequest", "recover", "legacy", "-t", "HEAD"]);
 
       const legacyRegistry = JSON.parse(fs.readFileSync(legacyPath, "utf8")) as {
-        sidequests: Record<string, unknown>;
+        sidequests: JsonObject;
       };
       assert.ok(legacyRegistry.sidequests.legacy, "the blocked command must leave the legacy entry in place");
     } finally {

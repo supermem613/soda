@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { buildSchema } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 type DeclaredEnvelopesResultContract = { success: string[]; error: string[] };
 function declaredEnvelopes(): DeclaredEnvelopesResultContract {
@@ -24,7 +25,7 @@ describe("envelope contract: schema declaration matches actual output", () => {
     try {
       const res = await r.runSd(["opened"]);
       assert.equal(res.status, 0, res.stderr);
-      const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+      const parsed = JSON.parse(res.stdout) as JsonObject;
       assert.equal(parsed.ok, true);
       const declared = declaredEnvelopes().success;
       assert.deepEqual(
@@ -44,7 +45,7 @@ describe("envelope contract: schema declaration matches actual output", () => {
       // sets `hint`, so every declared error key is present.
       const res = await r.runSd(["doctor", "--text"]);
       assert.notEqual(res.status, 0, "--text is not a valid flag");
-      const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+      const parsed = JSON.parse(res.stdout) as JsonObject;
       assert.equal(parsed.ok, false);
       const declared = declaredEnvelopes().error;
       assert.deepEqual(

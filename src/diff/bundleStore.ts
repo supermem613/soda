@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { SdDiffContentReference } from "../domain/types.js";
+import type { JsonObject } from "../domain/json.js";
 
 export interface DiffBundleStoreEntry {
   kind: "inline" | "opaque";
@@ -104,7 +105,7 @@ function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?:
     return value.map((item) => resolveContentReferencesImpl(item, bundleStore));
   }
   if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
+    const record = value as JsonObject;
     if (record.kind === "bundleRef" && typeof record.ref === "string") {
       const entry = bundleStore?.entries[record.ref];
       if (entry) {
@@ -118,7 +119,7 @@ function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?:
       }
     }
 
-    const next: Record<string, unknown> = {};
+    const next: JsonObject = {};
     const nestedStore = (record.bundleStore && typeof record.bundleStore === "object")
       ? (record.bundleStore as DiffBundleStore)
       : bundleStore;

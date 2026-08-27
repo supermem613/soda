@@ -5,6 +5,7 @@ import { TestRepo } from "./harness.js";
 import { getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import { shelfPath } from "../../src/workspace/shelves.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
@@ -39,7 +40,7 @@ async function withFaultyFs<T>(overrides: Partial<HostFs>, fn: () => Promise<T>)
   const wrapper = new Proxy(real, {
     get(target, prop, recv) {
       if (prop in overrides) {
-        return (overrides as Record<string | symbol, unknown>)[prop];
+        return (overrides as JsonObject)[prop];
       }
       const v = target[prop as keyof HostFs];
       return typeof v === "function" ? v.bind(target) : v;

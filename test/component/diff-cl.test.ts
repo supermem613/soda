@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 interface DiffRecord {
   kind?: string;
@@ -77,7 +78,7 @@ describe("sd diff changelist scope", () => {
 
       const out = await r.runSdRaw(["diff", "-c", sha]);
       assert.equal(out.status, 0, out.stderr);
-      const payload = JSON.parse(out.stdout) as { data: Array<Record<string, unknown>> };
+      const payload = JSON.parse(out.stdout) as { data: Array<JsonObject> };
       const meta = payload.data.find((d) => d.kind === "meta");
       const rec = payload.data.find((d) => d.kind === "file" && d.path === "a.txt");
       assert.ok(meta, "meta record present");
@@ -198,7 +199,7 @@ describe("sd diff changelist scope", () => {
 
       const out = await r.runSdRaw(["diff", "-c", cl]);
       assert.equal(out.status, 0, out.stderr);
-      const payload = JSON.parse(out.stdout) as { data: Array<Record<string, unknown>> };
+      const payload = JSON.parse(out.stdout) as { data: Array<JsonObject> };
       const rec = payload.data.find((d) => d.kind === "file" && d.path === "a.txt")!;
       assert.ok(rec, "a.txt file record present");
       const orig = rec.orig as { content?: string } | undefined;
@@ -228,7 +229,7 @@ describe("sd diff changelist scope", () => {
 
       const out = await target.runSd(["diff", "-c", cl]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
-      const payload = JSON.parse(out.stdout) as { data: Array<Record<string, unknown>> };
+      const payload = JSON.parse(out.stdout) as { data: Array<JsonObject> };
       const files = diffData(out.stdout).filter((d) => d.kind === "file");
       const editRecord = files.find((d) => d.path === "edit.txt");
       const deleteRecord = files.find((d) => d.path === "gone.txt");

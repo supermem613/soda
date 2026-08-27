@@ -2,11 +2,12 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 import { changeArchivePath } from "../support/archivePath.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 type JsonEnvelope = {
   ok: boolean;
   command: string;
-  data?: Array<Record<string, unknown>>;
+  data?: Array<JsonObject>;
   error?: string;
   hint?: string;
 };
@@ -44,7 +45,7 @@ describe("apply", () => {
       const envelope = parseJson(applyOut.stdout);
       assert.equal(envelope.ok, true);
       assert.equal(envelope.command, "apply");
-      const cl = (envelope.data?.[0] as Record<string, unknown> | undefined)?.cl;
+      const cl = (envelope.data?.[0] as JsonObject | undefined)?.cl;
       assert.equal(typeof cl, "string");
 
       const pending = r.readPending() as PendingState;

@@ -1,11 +1,12 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 type JsonEnvelope = {
   ok: boolean;
   command: string;
-  data?: Array<Record<string, unknown>>;
+  data?: Array<JsonObject>;
   error?: string;
   hint?: string;
 };
@@ -24,7 +25,7 @@ describe("label", () => {
       const envelope = parseJson(out.stdout);
       assert.equal(envelope.ok, true);
       assert.equal(envelope.command, "label");
-      assert.equal((envelope.data?.[0] as Record<string, unknown> | undefined)?.action, "created");
+      assert.equal((envelope.data?.[0] as JsonObject | undefined)?.action, "created");
 
       const tagName = r.runGit(["tag", "--list", "release-1"]).stdout.trim();
       assert.equal(tagName, "release-1");
@@ -51,7 +52,7 @@ describe("label", () => {
 
       const envelope = parseJson(deleteOut.stdout);
       assert.equal(envelope.ok, true);
-      assert.equal((envelope.data?.[0] as Record<string, unknown> | undefined)?.action, "deleted");
+      assert.equal((envelope.data?.[0] as JsonObject | undefined)?.action, "deleted");
       assert.equal(r.runGit(["tag", "--list", "release-2"]).stdout.trim(), "");
     } finally {
       r.destroy();

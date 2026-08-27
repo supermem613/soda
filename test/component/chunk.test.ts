@@ -4,9 +4,10 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
-function parseEnvelope(stdout: string): { data: Array<Record<string, unknown>>; error?: string; hint?: string } {
-  return JSON.parse(stdout) as { data: Array<Record<string, unknown>>; error?: string; hint?: string };
+function parseEnvelope(stdout: string): { data: Array<JsonObject>; error?: string; hint?: string } {
+  return JSON.parse(stdout) as { data: Array<JsonObject>; error?: string; hint?: string };
 }
 
 describe("chunk / split one file across changelists", () => {

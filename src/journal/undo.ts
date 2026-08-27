@@ -15,6 +15,7 @@ import { tryWithUndoWriterLease, withUndoWriterLease, withUndoWriterLeaseAsync }
 import { ConfigResolver } from "../config/resolver.js";
 import { undoRetentionFromConfig, type UndoRetention } from "../config/undoRetention.js";
 import type { UndoWorktreeRecorder } from "../domain/types.js";
+import type { JsonObject } from "../domain/json.js";
 
 const INDEX_VERSION = 1 as const;
 const SNAPSHOT_VERSION = 1 as const;
@@ -1019,8 +1020,8 @@ function normalizeStateValue<TUnparsed>(value: TUnparsed): object | string | num
   if (!value || typeof value !== "object") {
     return value;
   }
-  const out: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+  const out: JsonObject = {};
+  for (const [key, entry] of Object.entries(value as JsonObject)) {
     if (key === "createdAt" || key === "updatedAt") {
       continue;
     }
@@ -1034,7 +1035,7 @@ function stableStringify<TUnparsed>(value: TUnparsed): string {
     return `[${value.map((entry) => stableStringify(entry)).join(",")}]`;
   }
   if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+    const entries = Object.entries(value as JsonObject).sort(([a], [b]) => a.localeCompare(b));
     return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
   }
   return JSON.stringify(value);

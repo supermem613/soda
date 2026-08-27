@@ -19,6 +19,7 @@ import { readHeadDirect } from "../git/head.js";
 import { currentStream, readStreams } from "../workspace/streams.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { resolvePendingClOperand } from "../workspace/resolveOperand.js";
+import type { JsonValue } from "../domain/json.js";
 
 /**
  * sd pack [change] [-o file.dpk] — serialize a changelist into a .dpk
@@ -36,7 +37,7 @@ import { resolvePendingClOperand } from "../workspace/resolveOperand.js";
  *
  * Output file path: defaults to <cl>.dpk in the current directory.
  */
-type PackCommandOpts = { o?: string; fromDiff?: string; inspect?: string; verify?: string; [key: string]: unknown };
+type PackCommandOpts = { o?: string; fromDiff?: string; inspect?: string; verify?: string; [key: string]: JsonValue };
 
 export function registerPack(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: PackCommandOpts) => {

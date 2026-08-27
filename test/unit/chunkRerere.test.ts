@@ -20,6 +20,7 @@ import { resolutionCachePath } from "../../src/workspace/paths.js";
 import { chunksOf } from "../../src/merge/conflictRegions.js";
 import { preResolveChunks } from "../../src/merge/chunkRerere.js";
 import type { ResolutionCache } from "../../src/domain/types.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 const repoRoot = process.cwd();
 
@@ -53,7 +54,7 @@ describe("chunk rerere cache (chunk: namespace)", () => {
       recordChunkResolution(dir, "chunkid-1", "theirs", "take-chunk-ref:origin/main");
       const raw = JSON.parse(fs.readFileSync(resolutionCachePath(dir), "utf8")) as {
         version: number;
-        entries: Record<string, unknown>;
+        entries: JsonObject;
       };
       assert.equal(raw.version, 2, "writing stays version 2");
       assert.ok(raw.entries["chunk:chunkid-1"], "stored under the chunk: namespace");

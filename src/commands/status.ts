@@ -1,6 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import crypto from "node:crypto";
 import path from "node:path";
+import type { JsonObject } from "../domain/json.js";
 
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { formatErrorJson, structuredFragments } from "../formatters/index.js";
@@ -26,7 +27,7 @@ import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
 
 function extractCommandOpts(args: unknown[]) {
-  const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
+  const maybeCommand = args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
   if (maybeCommand && typeof maybeCommand.opts === "function") {
     const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
@@ -638,7 +639,7 @@ function readStatusBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: st
   return metadata;
 }
 
-function attachOrphanedSidequestSummary(summaryView: Record<string, unknown>, repoRoot: string, wtName: string, homeDir?: string): void {
+function attachOrphanedSidequestSummary(summaryView: JsonObject, repoRoot: string, wtName: string, homeDir?: string): void {
   const sidequest = sidequestEntryForWorktree(repoRoot, wtName, homeDir);
   if (sidequest?.state !== "orphaned") {
     return;

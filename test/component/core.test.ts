@@ -9,8 +9,9 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = JsonObject;
 
 function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[]; error?: string } {
   return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[]; error?: string };

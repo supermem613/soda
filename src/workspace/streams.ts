@@ -6,6 +6,7 @@ import { ensureDir, streamsPath } from "./paths.js";
 import { SodaError } from "../errors.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { Stream, StreamPrMetadata, StreamsState } from "../domain/types.js";
+import type { JsonObject } from "../domain/json.js";
 
 const STREAMS_SCHEMA_VERSION = 4 as const;
 
@@ -103,7 +104,7 @@ function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
   fs.renameSync(tmp, p);
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 

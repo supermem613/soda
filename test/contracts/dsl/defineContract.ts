@@ -8,8 +8,9 @@ import {
   type ContractStep,
   type ParameterRole,
 } from "./types.js";
+import type { JsonObject } from "../../../src/domain/json.js";
 
-function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 

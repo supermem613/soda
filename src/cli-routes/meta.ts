@@ -4,9 +4,10 @@ import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, VERSION, type CommandAction } from "../cli/route-runner.js";
 import { productionHost } from "../platform/host.js";
+import type { JsonObject } from "../domain/json.js";
 
 function extractCommandOpts(args: unknown[]) {
-  const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
+  const maybeCommand = args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
   if (maybeCommand && typeof maybeCommand.opts === "function") {
     const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;

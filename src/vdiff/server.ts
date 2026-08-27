@@ -6,6 +6,7 @@ import { createReviewFsWatch, type ReviewFsWatchHandle } from "../review/fsWatch
 import type { BlameRecord } from "./blame.js";
 import { renderVdiffHtml, type VdiffRecord, type VdiffSource } from "./html.js";
 import { createPerfSink, type PerfRecorder } from "../platform/perf.js";
+import type { JsonObject } from "../domain/json.js";
 
 // Persisted viewer layout for the history/source browser. Kept as a small file
 // under the repo's `.sd/` state dir so collapse state and pane widths survive a
@@ -30,7 +31,7 @@ function clampWidth<TUnparsed>(value: TUnparsed, fallback: number): number {
   return Math.max(LAYOUT_MIN_W, Math.min(LAYOUT_MAX_W, Math.round(n)));
 }
 
-function sanitizeLayout(base: VdiffLayout, partial: Record<string, unknown>): VdiffLayout {
+function sanitizeLayout(base: VdiffLayout, partial: JsonObject): VdiffLayout {
   return {
     histCollapsed: "histCollapsed" in partial ? Boolean(partial.histCollapsed) : base.histCollapsed,
     filesCollapsed: "filesCollapsed" in partial ? Boolean(partial.filesCollapsed) : base.filesCollapsed,
@@ -53,7 +54,7 @@ export function readVdiffLayout(stateDir: string): VdiffLayout {
   return { ...DEFAULT_LAYOUT };
 }
 
-export function writeVdiffLayout(stateDir: string, partial: Record<string, unknown>): VdiffLayout {
+export function writeVdiffLayout(stateDir: string, partial: JsonObject): VdiffLayout {
   const next = sanitizeLayout(readVdiffLayout(stateDir), partial);
   fs.mkdirSync(stateDir, { recursive: true });
   fs.writeFileSync(path.join(stateDir, LAYOUT_FILE), JSON.stringify(next), "utf8");

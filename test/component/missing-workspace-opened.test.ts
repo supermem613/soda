@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import path from "node:path";
 import { fs } from "../../src/platform/hostFs.js";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function json(res: { stdout: string }): {
   ok: boolean;
@@ -32,7 +33,7 @@ type DoctorRow = {
 };
 
 function doctorRows(res: { stdout: string }, name: string): DoctorRow[] {
-  const data = json(res).data as Array<Record<string, unknown>>;
+  const data = json(res).data as Array<JsonObject>;
   return data.filter((row) => row.name === name) as DoctorRow[];
 }
 

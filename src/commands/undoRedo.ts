@@ -4,11 +4,12 @@ import { SodaError } from "../errors.js";
 import { runMutatingCommand } from "../runtime.js";
 import { redoLast, undoLast, type UndoHistoryMoveOutcome } from "../journal/undo.js";
 import { productionHost } from "../platform/host.js";
+import type { JsonObject } from "../domain/json.js";
 
 type ParseUndoRedoArgsResultContract = { eventId: string; dryRun: boolean };
 function parseUndoRedoArgs(args: unknown[]): ParseUndoRedoArgsResultContract {
-  const commandLike = args[1] as { opts?: () => Record<string, unknown> } | undefined;
-  const opts = (commandLike && typeof commandLike.opts === "function" ? commandLike.opts() : args[1]) as Record<string, unknown> | undefined;
+  const commandLike = args[1] as { opts?: () => JsonObject } | undefined;
+  const opts = (commandLike && typeof commandLike.opts === "function" ? commandLike.opts() : args[1]) as JsonObject | undefined;
   const dryRun = opts?.dryRun === true;
 
   const first = args[0];

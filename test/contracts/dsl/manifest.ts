@@ -4,6 +4,7 @@ import {
   type CallCategory,
   type ParameterRole,
 } from "./types.js";
+import type { JsonObject } from "../../../src/domain/json.js";
 
 export interface ContractManifestContractSource {
   file: string;
@@ -44,7 +45,7 @@ export interface ContractManifest {
   contracts: ContractManifestContract[];
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 

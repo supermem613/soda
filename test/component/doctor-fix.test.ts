@@ -3,6 +3,7 @@ import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { worktreeName } from "../../src/git/head.js";
 import { pendingPath, repoWorkspaceDir, findRepoRoot } from "../../src/workspace/paths.js";
@@ -180,7 +181,7 @@ describe("sd doctor health checks", () => {
 
       const fix = await r.runSd(["doctor", "fix"]);
       assert.equal(fix.status, 0, fix.stdout);
-      const afterRegistry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, unknown> };
+      const afterRegistry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: JsonObject };
       assert.ok(afterRegistry.sidequests["other-broken"], "doctor fix leaves unrelated repo sidequest bookkeeping untouched");
       assert.ok(fs.existsSync(unrelatedWorktree), "doctor fix leaves unrelated repo sidequest files untouched");
     } finally {
@@ -298,7 +299,7 @@ describe("sd doctor health checks", () => {
       assert.ok(!fs.existsSync(repoSafeIssueDir), "doctor fix removes the safe repo structural issue");
       assert.ok(!fs.existsSync(path.join(r.home, ".sd", "sidequests", "empty-bookkeeping")), "doctor fix removes empty sidequest bookkeeping");
 
-      const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: Record<string, unknown> };
+      const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: JsonObject };
       assert.equal(registry.sidequests["empty-bookkeeping"], undefined, "doctor fix removes broken empty sidequest bookkeeping");
 
       assert.ok(!fs.existsSync(profileUnsafeIssueDir), "doctor fix removes the profile structural issue with content");

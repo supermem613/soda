@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { buildMergeRecords } from "../../src/vdiff/mergeRecords.js";
 import { classifyVdiffRecord, type NormalizedVdiffRecord } from "../../src/review/records.js";
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = JsonObject;
 
 interface Capture {
   data: JsonRecord[];

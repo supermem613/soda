@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
 import { testGitBackend } from "../support/testBackend.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-root-")));
@@ -34,10 +35,10 @@ function readSidequestRegistryEntry(r: TestRepo, name: string): {
   return registry.sidequests[name];
 }
 
-function rewriteSidequestRegistryEntry(r: TestRepo, name: string, patch: Record<string, unknown>): void {
+function rewriteSidequestRegistryEntry(r: TestRepo, name: string, patch: JsonObject): void {
   const p = path.join(r.home, ".sd", "sidequests.json");
   const registry = JSON.parse(fs.readFileSync(p, "utf8")) as {
-    sidequests: Record<string, Record<string, unknown>>;
+    sidequests: Record<string, JsonObject>;
   };
   registry.sidequests[name] = { ...registry.sidequests[name], ...patch };
   fs.writeFileSync(p, JSON.stringify(registry, null, 2) + "\n");
@@ -916,7 +917,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(resolved.status, 0, `resolve failed: ${resolved.stderr || resolved.stdout}`);
       const continued = await r.runSdIn(sqPath, ["continue"]);
       assert.equal(continued.status, 0, `continue failed: ${continued.stderr || continued.stdout}`);
-      const continuedData = JSON.parse(continued.stdout) as { data: Array<Record<string, unknown>> };
+      const continuedData = JSON.parse(continued.stdout) as { data: Array<JsonObject> };
       assert.match(JSON.stringify(continuedData.data[0] ?? {}), /synced|pushed/i, "continue reports synced/pushed");
 
       const mergedTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();

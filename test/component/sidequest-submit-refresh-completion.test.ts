@@ -4,6 +4,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
 import { TestRepo, normalize } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sidequest-submit-refresh-")));
@@ -17,8 +18,8 @@ function readSidequestRegistryEntry(r: TestRepo, name: string): { baseSha: strin
   return registry.sidequests[name];
 }
 
-function parseEnvelope(output: string): { data: Array<Record<string, unknown>> } {
-  return JSON.parse(output) as { data: Array<Record<string, unknown>> };
+function parseEnvelope(output: string): { data: Array<JsonObject> } {
+  return JSON.parse(output) as { data: Array<JsonObject> };
 }
 
 function describeOutput(output: string, repo: TestRepo): string {

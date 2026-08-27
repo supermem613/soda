@@ -11,6 +11,7 @@ import { decodeManifest, encodeManifest, facetNames, facetStem } from "../../src
 import { buildMeta } from "../../src/pack/pending.js";
 import { readArchive, writeArchive } from "../../src/pack/zip.js";
 import { registerPack } from "../../src/commands/pack.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function patchStdout() {
   const chunks: string[] = [];
@@ -45,7 +46,7 @@ async function createPendingDpk(repo: TestRepo, outPath: string): Promise<void> 
   }
 }
 
-async function buildCanonicalBundleFromDpk(repoRoot: string, dpkPath: string): Promise<Record<string, unknown>[]> {
+async function buildCanonicalBundleFromDpk(repoRoot: string, dpkPath: string): Promise<JsonObject[]> {
   const archive = await readArchive(dpkPath);
   const manifestText = archive.get("_MANIFEST")?.toString("utf8");
   assert.ok(manifestText, "pack manifest is present");
@@ -88,10 +89,10 @@ async function packBundleToDpk(bundlePath: string, repoRoot: string, outPath: st
   await writeArchive(outPath, [{ name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") }, ...transform.entries]);
 }
 
-async function bundleFromWorkspaceDiff(repo: TestRepo): Promise<Record<string, unknown>[]> {
+async function bundleFromWorkspaceDiff(repo: TestRepo): Promise<JsonObject[]> {
   const ctx = await buildContext({ cwd: repo.cwd, globals: { workingDir: repo.cwd } });
   const rs = await buildDiffResultSet(ctx, [], {}, true);
-  const payload = JSON.parse(formatResult(rs)).data as Array<Record<string, unknown>>;
+  const payload = JSON.parse(formatResult(rs)).data as Array<JsonObject>;
   return payload
     .filter((record) => record.kind === "file")
     .map((record) => {

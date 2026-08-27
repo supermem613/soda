@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { buildSchema } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function declaredSchema(command: string): string {
   const schema = buildSchema("1.0.0") as {
@@ -77,7 +78,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
         const data = dataOf(await r.runSd(c.args), c.command);
         assert.ok(data && typeof data === "object" && !Array.isArray(data), `${c.command} data must be an object`);
         for (const k of c.keys) {
-          assert.ok(k in (data as Record<string, unknown>), `${c.command} data missing key ${k}`);
+          assert.ok(k in (data as JsonObject), `${c.command} data missing key ${k}`);
         }
         for (const k of c.schemaKeys ?? c.keys) {
           assert.match(declared, new RegExp(`\\b${k}\\b`), `${c.command} schema must mention ${k}`);
@@ -96,13 +97,13 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
       await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
       assert.equal((await r.runSd(["change", "-b", cl, "-d", "protect"])).status, 0);
 
-      const data = dataOf(await r.runSd(["status"]), "status") as Record<string, unknown>;
+      const data = dataOf(await r.runSd(["status"]), "status") as JsonObject;
       assert.ok("summary" in data, "status data missing summary");
-      const summary = data.summary as Record<string, unknown>;
+      const summary = data.summary as JsonObject;
       assert.ok(summary && typeof summary === "object", "status summary should be an object");
       assert.ok(Array.isArray(summary.blockedSubmit), "status summary should expose blockedSubmit");
       assert.ok((summary.blockedSubmit as string[]).includes(cl), "status summary should list the blocked CL");
-      const files = data.files as Array<Record<string, unknown>>;
+      const files = data.files as Array<JsonObject>;
       assert.ok(Array.isArray(files), "status data should keep files as an array");
       assert.ok(files.some((file) => file.path === "a.txt"), "status files should still report file entries");
     } finally {
@@ -122,10 +123,10 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
     try {
       const switched = await r.runSd(["stream", "create", "feature-x"]);
       assert.equal(switched.status, 0, `stream failed: ${switched.stderr}\n${switched.stdout}`);
-      const data = dataOf(await r.runSd(["status"]), "status") as Record<string, unknown>;
+      const data = dataOf(await r.runSd(["status"]), "status") as JsonObject;
       assert.ok("summary" in data, "status data missing summary");
       assert.ok(!("branch" in data), "status data should not have top-level branch");
-      const summary = data.summary as Record<string, unknown>;
+      const summary = data.summary as JsonObject;
       assert.ok(summary && typeof summary === "object", "status summary should be an object");
       assert.equal(summary.stream, "feature-x");
       assert.equal(summary.branch, null);
@@ -155,7 +156,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
       const declared = declaredSchema("pack");
       assert.match(declared, /^\[/, `pack schema should be an array: ${declared}`);
       await r.open("edit", ["a.txt"]);
-      const data = dataOf(await r.runSd(["pack", "default", "-o", "p.dpk"]), "pack") as Array<Record<string, unknown>>;
+      const data = dataOf(await r.runSd(["pack", "default", "-o", "p.dpk"]), "pack") as Array<JsonObject>;
       assert.ok(Array.isArray(data) && data.length === 1, "pack data must be a one-record array");
       for (const k of ["cl", "file", "fileCount", "paths"]) {
         assert.ok(k in data[0], `pack record missing ${k}`);
@@ -175,7 +176,7 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
       await r.open("edit", ["a.txt"]);
       const sub = await r.runSd(["submit", "-d", "edit a"]);
       const change = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange);
-      const data = dataOf(await r.runSd(["revert", change]), "revert") as Array<Record<string, unknown>>;
+      const data = dataOf(await r.runSd(["revert", change]), "revert") as Array<JsonObject>;
       assert.ok(Array.isArray(data) && data.length === 1, "revert data must be a one-record array");
       for (const k of ["cl", "revertOf", "paths"]) {
         assert.ok(k in data[0], `revert record missing ${k}`);

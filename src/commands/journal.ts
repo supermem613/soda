@@ -13,6 +13,7 @@ import { assertInitialized } from "../runtime.js";
 import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
+import type { JsonObject } from "../domain/json.js";
 
 interface JournalOptions {
   limit?: string;
@@ -41,7 +42,7 @@ type JournalOperation = {
   undoable: boolean;
   undoReason?: string;
   redoable: boolean;
-  detail?: Record<string, unknown>;
+  detail?: JsonObject;
   published?: boolean;
 };
 
@@ -218,7 +219,7 @@ function toOperation(group: JournalOperationGroup): JournalOperation | null {
   };
 }
 
-function parseOutputPreviewDetail(outputPreview: string | undefined): Record<string, unknown> | undefined {
+function parseOutputPreviewDetail(outputPreview: string | undefined): JsonObject | undefined {
   if (!outputPreview) {
     return undefined;
   }
@@ -232,13 +233,13 @@ const payload = parsed as AssertionContract;
     if (Array.isArray(payload.data) && payload.data.length > 0) {
       const item = payload.data[0];
       if (item && typeof item === "object" && !Array.isArray(item)) {
-        return item as Record<string, unknown>;
+        return item as JsonObject;
       }
     }
     if (payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)) {
-      return payload.data as Record<string, unknown>;
+      return payload.data as JsonObject;
     }
-    return parsed as Record<string, unknown>;
+    return parsed as JsonObject;
   } catch (err) {
     if (!(err instanceof SyntaxError)) {
       throw err;

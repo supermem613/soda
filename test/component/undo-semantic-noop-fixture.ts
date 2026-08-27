@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { fs } from "../../src/platform/hostFs.js";
 import {
@@ -30,7 +31,7 @@ export function createUndoSemanticNoopFixture(): UndoSemanticNoopFixture {
 
 export function rewriteStreamTimestamps(fixture: UndoSemanticNoopFixture): void {
   const streams = JSON.parse(fs.readFileSync(fixture.streamsPath, "utf8")) as {
-    streams: { default: Record<string, unknown> };
+    streams: { default: JsonObject };
   };
   streams.streams.default.createdAt = "2026-02-01T00:00:00.000Z";
   streams.streams.default.updatedAt = "2026-02-01T00:00:00.000Z";
@@ -39,7 +40,7 @@ export function rewriteStreamTimestamps(fixture: UndoSemanticNoopFixture): void 
 
 export function changeStreamContent(fixture: UndoSemanticNoopFixture): void {
   const streams = JSON.parse(fs.readFileSync(fixture.streamsPath, "utf8")) as {
-    streams: { default: Record<string, unknown> };
+    streams: { default: JsonObject };
   };
   streams.streams.default.remote = "origin";
   writeStreams(fixture.streamsPath, streams);

@@ -3,18 +3,19 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 interface HistoryPayload {
   ok: boolean;
   command: string;
-  data?: { submitted?: Array<Record<string, unknown>> };
+  data?: { submitted?: Array<JsonObject> };
 }
 
 function parseJson(stdout: string): HistoryPayload {
   return JSON.parse(stdout) as HistoryPayload;
 }
 
-function submitted(stdout: string): Array<Record<string, unknown>> {
+function submitted(stdout: string): Array<JsonObject> {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
   assert.equal(json.command, "history");

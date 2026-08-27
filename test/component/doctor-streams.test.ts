@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { describe, it } from "node:test";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { TestRepo } from "./harness.js";
 
@@ -130,13 +131,13 @@ describe("sd doctor stream diagnostics", () => {
       const streamEntry = findRecord(records, "streams-stream-entry");
       assert.ok(streamEntry, "doctor reports the missing stream entry");
       assert.equal(streamEntry!.ok, false);
-      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, unknown> };
+      const afterRead = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: JsonObject };
       assert.equal(afterRead.streams.default, undefined, "plain doctor reports missing stream entry without repairing it");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, unknown> };
+      const persisted = JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: JsonObject };
       assert.ok(persisted.streams.default, "doctor fix restores the missing current stream entry");
     } finally {
       repo.destroy();

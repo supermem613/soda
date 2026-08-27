@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { TestRepo } from "./harness.js";
 
@@ -98,7 +99,7 @@ describe("bound default-stream divergence repair", () => {
 
       const preview = await repo.runSdRaw(["pull", "-n"]);
       assert.equal(preview.status, 0, preview.stderr || preview.stdout);
-      const previewRecord = (JSON.parse(preview.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const previewRecord = (JSON.parse(preview.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(previewRecord.status, "preview");
       assert.equal(previewRecord.branch, "main");
       assert.equal(previewRecord.branchTarget, "main");
@@ -114,7 +115,7 @@ describe("bound default-stream divergence repair", () => {
 
       const pull = await repo.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, pull.stderr || pull.stdout);
-      const pullRecord = (JSON.parse(pull.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const pullRecord = (JSON.parse(pull.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(pullRecord.status, "conflicted");
       assert.equal(pullRecord.bindingRemote, "origin");
       assert.equal(pullRecord.bindingRemoteBranch, "main");
@@ -134,7 +135,7 @@ describe("bound default-stream divergence repair", () => {
 
       const journal = await repo.runSdRaw(["journal", "-c", "pull", "-m", "1"]);
       assert.equal(journal.status, 0, journal.stderr || journal.stdout);
-      const operation = (JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: Record<string, unknown> }> } }).data.operations[0]!;
+      const operation = (JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: JsonObject }> } }).data.operations[0]!;
       assert.equal(operation.detail?.status, "conflicted");
       assert.equal(operation.detail?.reason, "default-stream-binding-diverged");
       assert.equal(operation.detail?.current, localTip);
@@ -168,14 +169,14 @@ describe("bound default-stream divergence repair", () => {
 
       const preview = await repo.runSdRaw(["sync", "-n"]);
       assert.equal(preview.status, 0, preview.stderr || preview.stdout);
-      const previewRecord = (JSON.parse(preview.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const previewRecord = (JSON.parse(preview.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(previewRecord.status, "preview");
       assert.match(String(previewRecord.publishPlan ?? ""), /publish/i);
       assert.deepEqual(asArray(previewRecord.conflictPath as string | string[] | undefined), ["conf.txt"]);
 
       const sync = await repo.runSdRaw(["sync"]);
       assert.equal(sync.status, 0, sync.stderr || sync.stdout);
-      const syncRecord = (JSON.parse(sync.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const syncRecord = (JSON.parse(sync.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(syncRecord.status, "conflicted");
       assert.equal(syncRecord.published, false);
       assert.equal(syncRecord.current, localTip);
@@ -184,7 +185,7 @@ describe("bound default-stream divergence repair", () => {
       assert.equal((await repo.runSdRaw(["resolve", "conf.txt", "-a", "origin/main"])).status, 0);
       const cont = await repo.runSdRaw(["continue"]);
       assert.equal(cont.status, 0, cont.stderr || cont.stdout);
-      const contRecord = (JSON.parse(cont.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const contRecord = (JSON.parse(cont.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(contRecord.status, "synced");
       assert.equal(contRecord.pushed, true);
 

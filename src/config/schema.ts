@@ -1,3 +1,4 @@
+import type { JsonObject } from "../domain/json.js";
 export const CONFIG_VERSION = 1;
 
 export const CHECKOUT_WORKERS_CONFIG_KEY = "checkout.workers";
@@ -530,6 +531,6 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   return next;
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -6,6 +6,7 @@ import { diffHunks } from "../git/diff.js";
 import { depotToRepoRel } from "../runtime.js";
 import { decodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
 import { readArchive, type DpkEntry } from "../pack/zip.js";
+import type { JsonObject } from "../domain/json.js";
 
 export interface DiffBundleTransformResult {
   records: PackRecord[];
@@ -192,7 +193,7 @@ function extractBundleRecords<TUnparsed>(bundle: TUnparsed): unknown[] {
     return bundle;
   }
   if (bundle && typeof bundle === "object") {
-    const container = bundle as Record<string, unknown>;
+    const container = bundle as JsonObject;
     for (const key of ["records", "items", "results", "resultSet", "entries"]) {
       const value = container[key];
       if (Array.isArray(value)) {
@@ -206,14 +207,14 @@ function extractBundleRecords<TUnparsed>(bundle: TUnparsed): unknown[] {
   return [];
 }
 
-function toFieldMap<TUnparsed>(record: TUnparsed): Record<string, unknown> {
+function toFieldMap<TUnparsed>(record: TUnparsed): JsonObject {
   if (!record || typeof record !== "object") {
     return {};
   }
   if (Array.isArray(record)) {
-    return record.reduce<Record<string, unknown>>((acc, entry) => {
+    return record.reduce<JsonObject>((acc, entry) => {
       if (entry && typeof entry === "object") {
-        const field = entry as Record<string, unknown>;
+        const field = entry as JsonObject;
         const tag = typeof field.tag === "string" ? field.tag : undefined;
         if (tag !== undefined) {
           acc[tag] = field.value;
@@ -222,7 +223,7 @@ function toFieldMap<TUnparsed>(record: TUnparsed): Record<string, unknown> {
       return acc;
     }, {});
   }
-  return record as Record<string, unknown>;
+  return record as JsonObject;
 }
 
 function normalizeAction<TUnparsed>(action: TUnparsed): PackRecord["action"] | null {
@@ -271,14 +272,14 @@ function normalizeBaseRev<TUnparsed>(baseRev: TUnparsed, action: PackRecord["act
 
 function describeBundle<TUnparsed>(bundle: TUnparsed): string | undefined {
   if (bundle && typeof bundle === "object") {
-    const container = bundle as Record<string, unknown>;
+    const container = bundle as JsonObject;
     const description = container.description;
     if (typeof description === "string" && description.length > 0) {
       return description;
     }
     const meta = container.meta;
     if (meta && typeof meta === "object") {
-      const metaDescription = (meta as Record<string, unknown>).description;
+      const metaDescription = (meta as JsonObject).description;
       if (typeof metaDescription === "string" && metaDescription.length > 0) {
         return metaDescription;
       }
@@ -287,7 +288,7 @@ function describeBundle<TUnparsed>(bundle: TUnparsed): string | undefined {
   return undefined;
 }
 
-function readFacetData(fields: Record<string, unknown>, facet: "orig" | "changed"): Buffer | null {
+function readFacetData(fields: JsonObject, facet: "orig" | "changed"): Buffer | null {
   const candidates = [
     facet,
     `${facet}Data`,
@@ -309,7 +310,7 @@ function readFacetData(fields: Record<string, unknown>, facet: "orig" | "changed
 
   const payload = fields.payload;
   if (payload && typeof payload === "object") {
-    const nested = (payload as Record<string, unknown>)[facet];
+    const nested = (payload as JsonObject)[facet];
     const data = decodeFacetValue(nested);
     if (data !== null) {
       return data;
@@ -318,7 +319,7 @@ function readFacetData(fields: Record<string, unknown>, facet: "orig" | "changed
 
   const facets = fields.facets;
   if (facets && typeof facets === "object") {
-    const nested = (facets as Record<string, unknown>)[facet];
+    const nested = (facets as JsonObject)[facet];
     const data = decodeFacetValue(nested);
     if (data !== null) {
       return data;
@@ -359,7 +360,7 @@ function decodeFacetValue<TUnparsed>(value: TUnparsed): Buffer | null {
     return Buffer.from(trimmed, "utf8");
   }
   if (typeof value === "object") {
-    const container = value as Record<string, unknown>;
+    const container = value as JsonObject;
     if (typeof container.base64 === "string") {
       return Buffer.from(container.base64, "base64");
     }

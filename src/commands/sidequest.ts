@@ -43,6 +43,7 @@ import type { SdGlobalOpts, SideRef, SidequestEntry } from "../domain/types.js";
 import type { SdContext, GlobalCtx } from "../context.js";
 import { productionHost } from "../platform/host.js";
 import { formatRawError } from "../formatters/index.js";
+import type { JsonObject } from "../domain/json.js";
 
 const WINDOWS_MAX_PATH = 260;
 const WINDOWS_SHORT_SIDEQUEST_ROOT = "s";
@@ -263,7 +264,7 @@ async function runWithDisabledState(
       hint?: string;
       exitCode: number;
       code?: string;
-      detail: Record<string, unknown>;
+      detail: JsonObject;
       cause: unknown;
     };
 const sodaError: SodaErrorValueContract = {
@@ -1384,7 +1385,7 @@ interface PublishedSidequestReviewState {
   localTip: string | null;
   remoteTip: string | null;
   drift: PublishedSidequestDrift;
-  pr: Record<string, unknown> | null;
+  pr: JsonObject | null;
 }
 
 function statusSidequest(ctx: SdContext, name: string | undefined): StructuredResult {
@@ -1620,7 +1621,7 @@ async function finishBatch(ctx: SdContext, dryRun: boolean, force: boolean, owne
       const originTip = revParse(entry.originRef, entry.repoRoot);
       if (originTip && originTip !== entry.baseSha) {
         const refreshed = await refreshSidequest(ctx, entry.name);
-        const refreshRec = (refreshed.data as Array<Record<string, unknown>>)[0];
+        const refreshRec = (refreshed.data as Array<JsonObject>)[0];
         if (refreshRec && refreshRec.status === "conflicted") {
           records.push({ ...refreshRec, status: "needs-refresh" });
           continue;

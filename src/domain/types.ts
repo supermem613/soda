@@ -17,14 +17,14 @@ export interface SdDiffSourceMetadata {
   formatVersion?: number;
   origin?: string;
   producedAt?: string;
-  [key: string]: unknown;
+  [key: string]: JsonValue;
 }
 
 export interface SdDiffContext {
   recordIndex?: number;
   seqNo?: string;
   manifestVersion?: number;
-  [key: string]: unknown;
+  [key: string]: JsonValue;
 }
 
 export interface SdDiffChunkOwnershipMetadata {
@@ -57,7 +57,7 @@ export interface SdDiffChangeBundleRecord {
   context?: SdDiffContext;
   chunkOwnership?: SdDiffChunkOwnershipMetadata | null;
   contentRefs?: Record<string, SdDiffContentReference>;
-  passthrough?: Record<string, unknown>;
+  passthrough?: JsonObject;
 }
 
 export interface OpenedFile {
@@ -513,6 +513,7 @@ export type LegacySidequestEntry = Omit<SidequestEntry, "repoRoot">;
 import type { PlatformHost } from "../platform/host.js";
 import type { PerfRecorder } from "../platform/perf.js";
 import type { JournalLifecycleHook } from "../journal/types.js";
+import type { JsonObject, JsonValue } from "./json.js";
 
 export interface RepoMeta {
   version: 1;

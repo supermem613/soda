@@ -20,6 +20,7 @@ import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { buildContext } from "../../src/context.js";
 import { handleVdiffAction } from "../../src/commands/vdiff.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -410,7 +411,7 @@ describe("vdiff / standalone HTML", () => {
       const out = await r.runSdRaw(["vdiff", "-o", outFile]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
 
-      const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
+      const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Array<JsonObject> };
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "vdiff");
       assert.equal(payload.data[0].path, "vdiff.html");
@@ -679,7 +680,7 @@ describe("vdiff / standalone HTML", () => {
       const outFile = path.join(offlineDir, "offline.html");
       fs.writeFileSync(diffFile, captured.stdout);
 
-      const payload = JSON.parse(fs.readFileSync(diffFile, "utf8")) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
+      const payload = JSON.parse(fs.readFileSync(diffFile, "utf8")) as { ok: boolean; command: string; data: Array<JsonObject> };
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "diff");
       fs.writeFileSync(outFile, renderVdiffHtml(resolveContentReferences(payload.data)), "utf8");
@@ -849,7 +850,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "chunk", cl: chunkCl, file: "f.txt", line: 2 }),
       });
       assert.equal(chunkActionResponse.status, 200);
-      const chunkActionPayload = await chunkActionResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      const chunkActionPayload = await chunkActionResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(chunkActionPayload.ok, true);
       assert.ok(chunkActionPayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === chunkCl));
 
@@ -859,7 +860,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "chunk", cl: "default", file: "f.txt", line: 2 }),
       });
       assert.equal(defaultChunkResponse.status, 200);
-      const defaultChunkPayload = await defaultChunkResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      const defaultChunkPayload = await defaultChunkResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(defaultChunkPayload.ok, true);
       assert.ok(!defaultChunkPayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === chunkCl));
 
@@ -870,7 +871,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "assign", cl, files: ["f.txt"] }),
       });
       assert.equal(actionResponse.status, 200);
-      const actionPayload = await actionResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      const actionPayload = await actionResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(actionPayload.ok, true);
       assert.ok(actionPayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === cl));
 
@@ -880,7 +881,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "assign", cl: "default", files: ["f.txt"] }),
       });
       assert.equal(defaultFileResponse.status, 200);
-      const defaultFilePayload = await defaultFileResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      const defaultFilePayload = await defaultFileResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(defaultFilePayload.ok, true);
       assert.ok(defaultFilePayload.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === "default"));
 
@@ -891,7 +892,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "assign", cl: revertCl, files: ["g.txt"] }),
       });
       assert.equal(moveRevertFileResponse.status, 200);
-      const moveRevertFilePayload = await moveRevertFileResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      const moveRevertFilePayload = await moveRevertFileResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(moveRevertFilePayload.ok, true);
       assert.ok(moveRevertFilePayload.data.some((record) => record.kind === "file" && record.path === "g.txt" && record.cl === revertCl));
 
@@ -901,7 +902,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "revertCl", cl: revertCl }),
       });
       assert.equal(revertClResponse.status, 200);
-      const revertClPayload = await revertClResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      const revertClPayload = await revertClResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(revertClPayload.ok, true);
       assert.ok(!revertClPayload.data.some((record) => record.kind === "file" && record.path === "g.txt"));
 
@@ -909,7 +910,7 @@ describe("vdiff / standalone HTML", () => {
       dataUrl.pathname = "/data";
       const dataResponse = await fetch(dataUrl);
       assert.equal(dataResponse.status, 200);
-      const live = await dataResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      const live = await dataResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(live.ok, true);
       assert.ok(live.data.some((record) => record.kind === "file" && record.path === "f.txt" && record.cl === "default"));
 
@@ -919,7 +920,7 @@ describe("vdiff / standalone HTML", () => {
         body: JSON.stringify({ action: "submitCl", cl: "default" }),
       });
       assert.equal(submitClResponse.status, 200);
-      const submitClPayload = await submitClResponse.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      const submitClPayload = await submitClResponse.json() as { ok: boolean; data: Array<JsonObject> };
       assert.equal(submitClPayload.ok, true);
       assert.ok(!submitClPayload.data.some((record) => record.kind === "file" && record.path === "f.txt"));
     } finally {

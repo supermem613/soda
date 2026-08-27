@@ -1,5 +1,6 @@
 import path from "node:path";
 import crypto from "node:crypto";
+import type { JsonObject } from "../domain/json.js";
 
 import { fs } from "../platform/hostFs.js";
 import { ensureDir, gitInterlockMetaPath } from "../workspace/paths.js";
@@ -81,7 +82,7 @@ function fromDurableMeta(meta: DurableGitInterlockMeta): GitInterlockProvenanceR
   };
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 

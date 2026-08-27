@@ -38,6 +38,7 @@ import {
   inspectOpaqueStore,
   inspectVersionedJsonFile,
 } from "./schemaRegistry.js";
+import type { JsonObject } from "../domain/json.js";
 
 const STREAMS_SCHEMA_VERSION = 4;
 const CONFLICTS_VERSION = 3;
@@ -244,7 +245,7 @@ function readJson(filePath: string) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -315,7 +316,7 @@ function migrateConflicts(ctx: PersistentStoreContext): PersistentStoreMigration
   return { changed: true, detail: `migrated conflicts store to version ${CONFLICTS_VERSION}.`, path: filePath };
 }
 
-function namespaceResolutionEntries(entries: Record<string, unknown>) {
+function namespaceResolutionEntries(entries: JsonObject) {
   const next = {};
   for (const [key, value] of Object.entries(entries)) {
     const normalizedKey = key.startsWith("file:") || key.startsWith("chunk:") ? key : `file:${key}`;

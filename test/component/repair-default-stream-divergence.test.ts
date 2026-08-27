@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { TestRepo } from "./harness.js";
 
@@ -128,7 +129,7 @@ describe("default-stream divergence repair", () => {
       assert.equal(branchCheckout.status, 0, branchCheckout.stderr || branchCheckout.stdout);
       const branchRepair = await repo.runSdRaw(["repair"]);
       assert.equal(branchRepair.status, 0, branchRepair.stderr || branchRepair.stdout);
-      const branchRecord = (JSON.parse(branchRepair.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const branchRecord = (JSON.parse(branchRepair.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(branchRecord.status, "refused");
       assert.equal(branchRecord.reason, "branch-safety");
       assert.equal(repo.runGit(["rev-parse", "HEAD"]).stdout.trim(), localTip);
@@ -138,7 +139,7 @@ describe("default-stream divergence repair", () => {
       assert.equal(detach.status, 0, detach.stderr || detach.stdout);
       const detachedRepair = await repo.runSdRaw(["repair"]);
       assert.equal(detachedRepair.status, 0, detachedRepair.stderr || detachedRepair.stdout);
-      const detachedRecord = (JSON.parse(detachedRepair.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const detachedRecord = (JSON.parse(detachedRepair.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(detachedRecord.status, "refused");
       assert.equal(detachedRecord.reason, "branch-safety");
       assert.equal(repo.runGit(["rev-parse", "HEAD"]).stdout.trim(), localTip);
@@ -157,13 +158,13 @@ describe("default-stream divergence repair", () => {
 
       const upToDate = await repo.runSdRaw(["repair"]);
       assert.equal(upToDate.status, 0, upToDate.stderr || upToDate.stdout);
-      const upToDateRecord = (JSON.parse(upToDate.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const upToDateRecord = (JSON.parse(upToDate.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(upToDateRecord.status, "up-to-date");
       assert.equal(upToDateRecord.pushed, false);
 
       const upToDatePublish = await repo.runSdRaw(["repair", "-p"]);
       assert.equal(upToDatePublish.status, 0, upToDatePublish.stderr || upToDatePublish.stdout);
-      const upToDatePublishRecord = (JSON.parse(upToDatePublish.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const upToDatePublishRecord = (JSON.parse(upToDatePublish.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(upToDatePublishRecord.status, "up-to-date");
       assert.equal(upToDatePublishRecord.pushed, false);
       assert.equal(remoteBranchSha(repo, remote, "main"), localTip);
@@ -174,14 +175,14 @@ describe("default-stream divergence repair", () => {
       const aheadTip = repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
       const aheadRepair = await repo.runSdRaw(["repair"]);
       assert.equal(aheadRepair.status, 0, aheadRepair.stderr || aheadRepair.stdout);
-      const aheadRecord = (JSON.parse(aheadRepair.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const aheadRecord = (JSON.parse(aheadRepair.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(aheadRecord.status, "ahead");
       assert.equal(aheadRecord.pushed, false);
       assert.equal(remoteBranchSha(repo, remote, "main"), localTip);
 
       const aheadPublish = await repo.runSdRaw(["repair", "-p"]);
       assert.equal(aheadPublish.status, 0, aheadPublish.stderr || aheadPublish.stdout);
-      const aheadPublishRecord = (JSON.parse(aheadPublish.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const aheadPublishRecord = (JSON.parse(aheadPublish.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(aheadPublishRecord.status, "ahead");
       assert.equal(aheadPublishRecord.pushed, true);
       assert.equal(remoteBranchSha(repo, remote, "main"), aheadTip);
@@ -200,14 +201,14 @@ describe("default-stream divergence repair", () => {
       assert.equal(fetch.status, 0, fetch.stderr || fetch.stdout);
       const fastForwardRepair = await repo.runSdRaw(["repair"]);
       assert.equal(fastForwardRepair.status, 0, fastForwardRepair.stderr || fastForwardRepair.stdout);
-      const fastForwardRecord = (JSON.parse(fastForwardRepair.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const fastForwardRecord = (JSON.parse(fastForwardRepair.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(fastForwardRecord.status, "fast-forward");
       assert.equal(fastForwardRecord.worktreeUpdated, true);
       assert.equal(repo.runGit(["rev-parse", "HEAD"]).stdout.trim(), remoteTip);
 
       const publishRepair = await repo.runSdRaw(["repair", "-p"]);
       assert.equal(publishRepair.status, 0, publishRepair.stderr || publishRepair.stdout);
-      const publishRecord = (JSON.parse(publishRepair.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const publishRecord = (JSON.parse(publishRepair.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(publishRecord.status, "up-to-date");
       assert.equal(publishRecord.pushed, false);
       assert.equal(remoteBranchSha(repo, remote, "main"), remoteTip);
@@ -225,7 +226,7 @@ describe("default-stream divergence repair", () => {
 
       const preview = await repo.runSdRaw(["repair", "-n"]);
       assert.equal(preview.status, 0, preview.stderr || preview.stdout);
-      const previewRecord = (JSON.parse(preview.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const previewRecord = (JSON.parse(preview.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(previewRecord.status, "preview");
       assert.equal(previewRecord.reason, "default-stream-divergence");
       assert.equal(previewRecord.current, localTip);
@@ -236,7 +237,7 @@ describe("default-stream divergence repair", () => {
       fs.writeFileSync(path.join(repo.cwd, "scratch.txt"), "dirty\n");
       const dirtyExecute = await repo.runSdRaw(["repair"]);
       assert.equal(dirtyExecute.status, 0, dirtyExecute.stderr || dirtyExecute.stdout);
-      assert.equal((JSON.parse(dirtyExecute.stdout) as { data: Array<Record<string, unknown>> }).data[0]?.status, "refused");
+      assert.equal((JSON.parse(dirtyExecute.stdout) as { data: Array<JsonObject> }).data[0]?.status, "refused");
     } finally {
       repo.destroy();
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -251,7 +252,7 @@ describe("default-stream divergence repair", () => {
 
       const execute = await repo.runSdRaw(["repair"]);
       assert.equal(execute.status, 0, execute.stderr || execute.stdout);
-      const executeRecord = (JSON.parse(execute.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const executeRecord = (JSON.parse(execute.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(executeRecord.status, "conflicted");
       assert.equal(executeRecord.current, localTip);
       assert.equal(executeRecord.incoming, remoteTip);
@@ -262,7 +263,7 @@ describe("default-stream divergence repair", () => {
 
       const journal = await repo.runSdRaw(["journal", "-c", "repair", "-m", "1"]);
       assert.equal(journal.status, 0, journal.stderr || journal.stdout);
-      const operation = (JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: Record<string, unknown> }> } }).data.operations[0]!;
+      const operation = (JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: JsonObject }> } }).data.operations[0]!;
       assert.equal(operation.detail?.status, "conflicted");
       assert.equal(operation.detail?.reason, "default-stream-divergence");
       assert.equal(operation.detail?.transactionId, transactionId);
@@ -273,7 +274,7 @@ describe("default-stream divergence repair", () => {
 
       const cont = await repo.runSdRaw(["continue"]);
       assert.equal(cont.status, 0, cont.stderr || cont.stdout);
-      const continued = (JSON.parse(cont.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const continued = (JSON.parse(cont.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(continued.status, "merged");
     } finally {
       repo.destroy();
@@ -303,7 +304,7 @@ describe("default-stream divergence repair", () => {
 
       const cont = await repo.runSdRaw(["continue"]);
       assert.equal(cont.status, 0, cont.stderr || cont.stdout);
-      const continued = (JSON.parse(cont.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const continued = (JSON.parse(cont.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(continued.status, "merged");
 
       const newTip = repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
@@ -352,7 +353,7 @@ describe("default-stream divergence repair", () => {
       const { localTip, remoteTip, remote, up } = await makeBoundDefaultDivergence(repo, tmp);
       const execute = await repo.runSdRaw(["repair", "-p"]);
       assert.equal(execute.status, 0, execute.stderr || execute.stdout);
-      const executeRecord = (JSON.parse(execute.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const executeRecord = (JSON.parse(execute.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(executeRecord.status, "conflicted");
       assert.equal(executeRecord.current, localTip);
       assert.equal(executeRecord.incoming, remoteTip);
@@ -368,7 +369,7 @@ describe("default-stream divergence repair", () => {
         console.error("continue output", JSON.stringify(cont));
       }
       assert.equal(cont.status, 0, cont.stderr || cont.stdout);
-      const continued = (JSON.parse(cont.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const continued = (JSON.parse(cont.stdout) as { data: Array<JsonObject> }).data[0]!;
       assert.equal(continued.status, "synced");
       assert.equal(continued.pushed, true);
 

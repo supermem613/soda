@@ -11,6 +11,7 @@ import type { JournalBeginRecord, JournalEndRecord } from "../journal/types.js";
 import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
+import type { JsonObject } from "../domain/json.js";
 
 interface BundledJournalEntry {
   name: string;
@@ -174,7 +175,7 @@ export function registerReport(globals: SdGlobalOpts) {
         const archive = await readArchive(archivePath);
         const manifest = readArchiveManifest(archive);
         const archiveEntryNames = Array.from(archive.keys());
-        const journalEntries = Array.isArray(manifest.entries) ? (manifest.entries as Array<Record<string, unknown>>) : [];
+        const journalEntries = Array.isArray(manifest.entries) ? (manifest.entries as Array<JsonObject>) : [];
 
         type AssertionContract = { name?: unknown };
 return new StructuredResult("report", {

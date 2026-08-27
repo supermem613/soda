@@ -1,9 +1,10 @@
-export type VdiffRecord = Record<string, unknown>;
+import type { JsonObject, JsonValue } from "../domain/json.js";
+export type VdiffRecord = JsonObject;
 
 export interface VdiffMetaRecord {
   kind: "meta";
   head?: string;
-  [key: string]: unknown;
+  [key: string]: JsonValue;
 }
 
 interface VdiffFileContent {
@@ -53,7 +54,7 @@ export interface VdiffFileRecord {
   source?: VdiffFileSource;
   readOnly?: boolean;
   context?: VdiffFileContext;
-  [key: string]: unknown;
+  [key: string]: JsonValue;
 }
 
 export interface VdiffChunkRecord {
@@ -65,7 +66,7 @@ export interface VdiffChunkRecord {
   headStart: number;
   headLines: number;
   cl: string;
-  [key: string]: unknown;
+  [key: string]: JsonValue;
 }
 
 export interface VdiffMergeRecord {
@@ -82,7 +83,7 @@ export interface VdiffMergeRecord {
   result: string | null;
   total: number;
   unresolved: number;
-  [key: string]: unknown;
+  [key: string]: JsonValue;
 }
 
 export interface VdiffMergeChunkRecord {
@@ -99,7 +100,7 @@ export interface VdiffMergeChunkRecord {
   other: string | null;
   status: "resolved" | "unresolved";
   accepted: string | null;
-  [key: string]: unknown;
+  [key: string]: JsonValue;
 }
 
 export type NormalizedVdiffRecord =

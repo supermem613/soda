@@ -6,6 +6,7 @@ import type {
   ManifestOracleContext,
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 type ManifestStep = {
   id: string;
@@ -26,7 +27,7 @@ type SpawnCountBaseline = {
   };
 };
 
-function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return typeof value === "object" && value !== null;
 }
 
@@ -90,7 +91,7 @@ describe("push manifest execution wiring", () => {
       isRecord(cardsValue),
       "interlock-contract-cards.js must export a module namespace",
     );
-    const cards: Record<string, unknown> = cardsValue;
+    const cards: JsonObject = cardsValue;
 
     const contractValue = cards.rawUserGitPushContract;
     assert.ok(

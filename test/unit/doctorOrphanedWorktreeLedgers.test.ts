@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fs } from "../../src/platform/hostFs.js";
 import * as doctorAudit from "../../src/doctor/audit.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function writeJson<TUnparsed>(filePath: string, value: TUnparsed): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -17,7 +18,7 @@ function ledgerName<TUnparsed>(entry: TUnparsed): string | null {
   if (!entry || typeof entry !== "object") {
     return null;
   }
-  const record = entry as Record<string, unknown>;
+  const record = entry as JsonObject;
   for (const key of ["name", "worktreeName", "ledgerName", "id"]) {
     if (typeof record[key] === "string") {
       return record[key];
@@ -33,7 +34,7 @@ function warningText<TUnparsed>(entry: TUnparsed): string {
   if (!entry || typeof entry !== "object") {
     return "";
   }
-  const record = entry as Record<string, unknown>;
+  const record = entry as JsonObject;
   for (const key of ["warningReason", "warning", "reason", "detail"]) {
     if (typeof record[key] === "string") {
       return record[key];

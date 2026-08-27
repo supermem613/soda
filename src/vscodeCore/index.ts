@@ -1,4 +1,5 @@
 import { SCHEMA_VERSION } from "../formatters/index.js";
+import type { JsonObject } from "../domain/json.js";
 
 export const VSCODE_CORE_SCHEMA_VERSION = SCHEMA_VERSION;
 
@@ -310,6 +311,6 @@ function formatBinaryValue(value: number | string | null | undefined, suffix = "
   return suffix ? `${value} ${suffix}` : String(value);
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is Record<string, unknown> {
+function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
   return typeof value === "object" && value !== null;
 }

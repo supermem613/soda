@@ -4,8 +4,9 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = JsonObject;
 
 function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[] } {
   return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };

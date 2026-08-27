@@ -6,6 +6,7 @@ import type {
   ManifestOracleContext,
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 type BasicManifestCase = {
   id: string;
@@ -85,7 +86,7 @@ function inertContext(): ManifestOracleContext {
 describe("basic manifest execution wiring", () => {
   for (const c of CASES) {
     it(`keeps ${c.id} handlers ordered and deletes the PAL wrapper`, async () => {
-      const cards = (await import("../contracts/git/basic-contract-cards.js")) as Record<string, unknown>;
+      const cards = (await import("../contracts/git/basic-contract-cards.js")) as JsonObject;
       const contract = cards[c.contractExport] as { id?: string; steps?: Array<{ id: string }> };
       assert.equal(contract?.id, c.id);
       const expectedStepIds = (contract.steps ?? []).map((step) => step.id);

@@ -3,8 +3,9 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = JsonObject;
 
 function openedFiles(res: { stdout: string }): JsonRecord[] {
   const parsed = JSON.parse(res.stdout) as {

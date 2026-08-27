@@ -9,6 +9,7 @@ import { writeArchive, type DpkEntry } from "../pack/zip.js";
 import type { SdContext } from "../context.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { isProtectedCleanPath, pruneEmptyDirs } from "../util/pruneEmptyDirs.js";
+import type { JsonValue } from "../domain/json.js";
 export { isProtectedCleanPath } from "../util/pruneEmptyDirs.js";
 
 /**
@@ -29,7 +30,7 @@ export { isProtectedCleanPath } from "../util/pruneEmptyDirs.js";
  * untracked (`??`) entries, and `--ignored` adds ignored (`!!`) entries for
  * `-x`. The PAL is the sole git boundary.
  */
-type CleanCommandOpts = { n?: boolean; x?: boolean; [key: string]: unknown };
+type CleanCommandOpts = { n?: boolean; x?: boolean; [key: string]: JsonValue };
 
 const RECOVERY_MANIFEST_ENTRY = "_CLEAN_RECOVERY.json";
 

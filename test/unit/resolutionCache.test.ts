@@ -11,6 +11,7 @@ import {
 } from "../../src/workspace/resolutionCache.js";
 import { resolutionCachePath } from "../../src/workspace/paths.js";
 import { migratePersistentStore } from "../../src/workspace/persistentStores.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function tmpWorkspace(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-rcache-")));
@@ -98,7 +99,7 @@ describe("resolution cache (content-addressed, versioned)", () => {
       });
       // On disk the key is namespaced so a future chunk:<sig> namespace cannot
       // collide with a whole-file key.
-      const raw = JSON.parse(fs.readFileSync(resolutionCachePath(dir), "utf8")) as { version: number; entries: Record<string, unknown> };
+      const raw = JSON.parse(fs.readFileSync(resolutionCachePath(dir), "utf8")) as { version: number; entries: JsonObject };
       assert.equal(raw.version, 2, "writing stamps version 2 so an older soda refuses the namespaced store");
       assert.ok(raw.entries["file:abc123"], "the entry is stored under the file: namespace");
       assert.equal(raw.entries["abc123"], undefined, "no bare-hash key is written");
@@ -128,7 +129,7 @@ describe("resolution cache (content-addressed, versioned)", () => {
       const hit = lookupResolution(dir, "legacyhash");
       assert.ok(hit, "a legacy bare-hash entry is still found");
       assert.equal(Buffer.from(hit!.resolution!, "base64").toString("utf8"), "L\n");
-      const raw = JSON.parse(fs.readFileSync(resolutionCachePath(dir), "utf8")) as { version: number; entries: Record<string, unknown> };
+      const raw = JSON.parse(fs.readFileSync(resolutionCachePath(dir), "utf8")) as { version: number; entries: JsonObject };
       assert.equal(raw.version, 2);
       assert.ok(raw.entries["file:legacyhash"]);
       assert.equal(raw.entries.legacyhash, undefined);

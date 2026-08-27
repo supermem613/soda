@@ -14,8 +14,9 @@ import { strict as assert } from "node:assert";
 import path from "node:path";
 import { fs } from "../../src/platform/hostFs.js";
 import { TestRepo, canSymlink } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = JsonObject;
 
 type ParseJsonResultContract = { ok: boolean; command: string; data?: JsonRecord[] };
 function parseJson(stdout: string): ParseJsonResultContract {

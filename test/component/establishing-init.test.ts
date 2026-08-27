@@ -4,13 +4,14 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
-function assertOkEnvelope(out: { status: number; stdout: string; stderr: string }, command: string): Record<string, unknown> {
+function assertOkEnvelope(out: { status: number; stdout: string; stderr: string }, command: string): JsonObject {
   assert.equal(out.status, 0, `${command} failed: ${out.stderr || out.stdout}`);
-  const js = JSON.parse(out.stdout) as { ok?: boolean; command?: string; data?: Record<string, unknown> };
+  const js = JSON.parse(out.stdout) as { ok?: boolean; command?: string; data?: JsonObject };
   assert.equal(js.ok, true, `${command} returned an error envelope: ${out.stdout}`);
   assert.equal(js.command, command);
-  return js as Record<string, unknown>;
+  return js as JsonObject;
 }
 
 function assertCompleteWorkspaceArtifacts(dir: string): void {

@@ -6,6 +6,7 @@ import type {
   ManifestOracleContext,
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 describe("basic-phantom manifest execution wiring", () => {
   it("uses the frozen manifest contract and ordered handler map", async () => {
@@ -24,7 +25,7 @@ describe("basic-phantom manifest execution wiring", () => {
     assert.ok(contract, "m03-basic-b.manifest.json must contain the basic-phantom contract");
     const expectedStepIds = contract.steps.map((step) => step.id);
 
-    const cards = (await import("../contracts/git/basic-contract-cards.js")) as Record<string, unknown>;
+    const cards = (await import("../contracts/git/basic-contract-cards.js")) as JsonObject;
 
     const handlersMessage =
       "basic-contract-cards.js must export phantomStatusHandlers as a GitManifestHandlersFactory";

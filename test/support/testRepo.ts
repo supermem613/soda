@@ -18,6 +18,7 @@ import { fs, setHostFs } from "../../src/platform/hostFs.js";
 import { createMemFs } from "./memfs.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { runCheck } from "../../src/platform/proc.js";
+import type { JsonObject } from "../../src/domain/json.js";
 export { distAvailable, normalize, type NormalizeContext } from "./goldenHelpers.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -79,7 +80,7 @@ async function inProcessRun(
   args: string[],
   home: string,
   env: NodeJS.ProcessEnv,
-  cliOverrides: Record<string, unknown> = {},
+  cliOverrides: JsonObject = {},
 ): Promise<RunResult> {
   const stdoutChunks: string[] = [];
   const stderrChunks: string[] = [];
@@ -185,7 +186,7 @@ export interface RunOptions {
 export interface CliHarnessOptions extends RunOptions {
   cwd?: string;
   skipJournalContract?: boolean;
-  cliOverrides?: Record<string, unknown>;
+  cliOverrides?: JsonObject;
 }
 
 export interface TestRepoOptions {

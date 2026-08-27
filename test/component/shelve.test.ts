@@ -1,9 +1,10 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
-function json(res: { stdout: string }): { ok: boolean; command: string; data: Array<Record<string, unknown>> } {
-  return JSON.parse(res.stdout) as { ok: boolean; command: string; data: Array<Record<string, unknown>> };
+function json(res: { stdout: string }): { ok: boolean; command: string; data: Array<JsonObject> } {
+  return JSON.parse(res.stdout) as { ok: boolean; command: string; data: Array<JsonObject> };
 }
 
 function shelfId(res: { stdout: string }): string {
@@ -29,7 +30,7 @@ describe("sd shelf surface", () => {
 
       const openedAfter = await r.runSd(["opened"]);
       assert.equal(openedAfter.status, 0, openedAfter.stderr);
-      const openedPayload = JSON.parse(openedAfter.stdout) as { data?: { changelists?: Array<{ cl: string; files?: Array<Record<string, unknown>> }> } };
+      const openedPayload = JSON.parse(openedAfter.stdout) as { data?: { changelists?: Array<{ cl: string; files?: Array<JsonObject> }> } };
       const present = (openedPayload.data?.changelists ?? []).some((entry) => entry.cl === src);
       assert.equal(present, false, `expected ${src} to be drained from opened: ${openedAfter.stdout}`);
     } finally {

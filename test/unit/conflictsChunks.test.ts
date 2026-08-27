@@ -9,6 +9,7 @@ import { ensureRepoLayout } from "../../src/workspace/paths.js";
 import { parseDiff3Markers } from "../../src/chunks/materialize3.js";
 import { threeWayMergeBlob } from "../../src/merge/threeWayMerge.js";
 import type { CarryConflict } from "../../src/domain/types.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 const repoRoot = process.cwd();
 
@@ -34,8 +35,8 @@ function twoConflictRecord(decisions?: CarryConflict["decisions"]): CarryConflic
   };
 }
 
-function recordsFor(rs: ReturnType<typeof buildConflictsResult>): Array<Record<string, unknown>> {
-  return rs.data as Array<Record<string, unknown>>;
+function recordsFor(rs: ReturnType<typeof buildConflictsResult>): Array<JsonObject> {
+  return rs.data as Array<JsonObject>;
 }
 
 describe("sd conflicts -cs (per-conflict-region view)", () => {

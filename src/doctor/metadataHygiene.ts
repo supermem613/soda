@@ -7,6 +7,7 @@ import {
   type SidequestMetadata,
 } from "../sidequest/metadata.js";
 import { mutateGlobalSidequests, readGlobalSidequests } from "../workspace/globalSidequests.js";
+import type { JsonObject } from "../domain/json.js";
 
 export type MetadataHygieneClass = "invalid-pair" | "oversized-bag" | "orphan-bag";
 
@@ -39,7 +40,7 @@ function classifyInvalid<TUnparsed>(entryName: string, metadata: TUnparsed): Met
     return findings;
   }
 
-  const entries = Object.entries(metadata as Record<string, unknown>);
+  const entries = Object.entries(metadata as JsonObject);
   if (entries.length === 0) {
     findings.push({
       entryName,

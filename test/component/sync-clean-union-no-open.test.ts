@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { TestRepo } from "./harness.js";
 
@@ -104,7 +105,7 @@ describe("sd sync clean-union divergence finalizes without opening files", () =>
 
       const sync = await repo.runSdRaw(["sync"]);
       assert.equal(sync.status, 0, sync.stderr || sync.stdout);
-      const syncRecord = (JSON.parse(sync.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const syncRecord = (JSON.parse(sync.stdout) as { data: Array<JsonObject> }).data[0]!;
 
       // Forensics: the journal must capture WHICH incoming file the sync
       // integrated, so a later investigator can reconstruct what changed from
