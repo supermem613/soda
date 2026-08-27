@@ -1,11 +1,14 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getRepositoryRoot } from "../support/repoRoot.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
+const LIVE_ROOT = getRepositoryRoot(import.meta.url);
 
 describe("package scripts", () => {
   it("keeps CI on the build plus precompiled suite contract", () => {
@@ -81,5 +84,43 @@ describe("package scripts", () => {
       .sort();
 
     assert.deepEqual(offenders, [], `test backend routing stays inside test/run.mjs: ${offenders.join(", ")}`);
+  });
+
+  it("dual-runs oxlint beside eslint while eslint still gates CI", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(LIVE_ROOT, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const lint = pkg.scripts?.lint ?? "";
+    const lintEslint = pkg.scripts?.["lint:eslint"] ?? "";
+    const lintOxlint = pkg.scripts?.["lint:oxlint"] ?? "";
+    const configPath = path.join(LIVE_ROOT, "oxlint.config.ts");
+    const config = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf8") : "";
+
+    assert.match(lintEslint, /\beslint\b/);
+    assert.match(lintEslint, /\bsrc\//);
+    assert.match(lintEslint, /\btest\//);
+    assert.match(lintEslint, /\bscripts\//);
+    assert.match(lintOxlint, /\boxlint\b/);
+    assert.match(lintOxlint, /\bsrc\//);
+    assert.match(lintOxlint, /\btest\//);
+    assert.match(lintOxlint, /\bscripts\//);
+    assert.match(lint, /\bnpm run lint:eslint\b/);
+    assert.match(lint, /\bnpm run lint:oxlint\b/);
+    assert.match(lint, /\btsc --noEmit\b/);
+    assert.match(lint, /\btsc --noEmit -p test\/tsconfig\.json\b/);
+    assert.ok(pkg.devDependencies?.oxlint, "expected oxlint in devDependencies");
+    assert.ok(pkg.devDependencies?.["@oxlint/plugins"], "expected @oxlint/plugins in devDependencies");
+    assert.equal(fs.existsSync(configPath), true, "expected oxlint.config.ts at repo root");
+    assert.match(config, /\bdist\b/);
+    assert.match(config, /\bnode_modules\b/);
+    assert.match(config, /tools\/oxlint/);
+
+    const run = spawnSync("npm", ["run", "lint:oxlint"], {
+      cwd: LIVE_ROOT,
+      encoding: "utf8",
+      shell: process.platform === "win32",
+    });
+    assert.equal(run.status, 0, `lint:oxlint must exit 0:\n${run.stdout}\n${run.stderr}`);
   });
 });
