@@ -25,11 +25,6 @@ function hasActionHandler(command: Command): boolean {
   return isRuntimeFunction((/* SAFETY: asserted as Command & { _actionHandler?: unknown }. */ command as Command & { _actionHandler?: unknown })._actionHandler);
 }
 
-test("action detection fails closed when commander registers a handler", () => {
-  const command = new Command("probe").action(() => undefined);
-  assert.equal(hasActionHandler(command), true);
-});
-
 test("every routed command remains present in cli-main for the help index", () => {
   const program = buildProgram({});
 

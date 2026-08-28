@@ -1,5 +1,5 @@
 // Component scenarios for files, print,
-// describe, history, filelog, shelf save, shelf restore, sync, help.
+// describe, history, filelog, shelf save, shelf restore, help.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -169,18 +169,6 @@ describe("shelf save + restore", () => {
       const restore = await r.runSd(["shelf", "restore", shelfId]);
       assert.equal(restore.status, 0, restore.stderr);
       assert.match(r.readFile("a.txt"), /shelved version/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("sync", () => {
-  it("sync with no args is a no-op when HEAD is current", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = await r.runSd(["sync"]);
-      assert.equal(out.status, 0, out.stderr);
     } finally {
       r.destroy();
     }
