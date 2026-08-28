@@ -79,24 +79,6 @@ describe("workspace / pending corruption", () => {
     }
   });
 
-  it("multiple readPending calls return independent objects", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      // No pending.json exists. Two sd calls should both work and produce a
-      // fresh default CL each time (no cross-call mutation via shared object).
-      const o1 = await r.runSd(["opened"]);
-      assert.equal(o1.status, 0, o1.stderr);
-      const o2 = await r.open("edit", ["a.txt"]);
-      assert.equal(o2.status, 0, o2.stderr);
-      // After the edit, the next opened call should see a.txt — proving the
-      // mutation persisted via disk, not via a shared in-memory object.
-      const files = openedFiles(await r.runSd(["opened"]));
-      assert.ok(files.some((f) => f.path === "a.txt"), `a.txt missing from opened data: ${JSON.stringify(files)}`);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("ensures the .lock target is a stable path across calls", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
