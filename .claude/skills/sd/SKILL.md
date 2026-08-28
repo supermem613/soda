@@ -105,7 +105,7 @@ Navigate the live UI (no hang):
 
 1. CLI: `sd review navigate -f path [-l n] [-k hunkId]`.
 2. Returns immediately with `accepted` when the live runtime advertises `navigate`
-   (vdiff worker), or `unavailable` when the surface cannot navigate.
+   (vdiff worker or tdiff process), or `unavailable` when the surface cannot navigate.
 3. The worker records `runtime/command.json` and best-effort POSTs `/navigate`.
    The browser polls `/live` for `pendingNavigate`, applies, and acks. Do not wait
    for UI apply in the agent turn.

@@ -44,9 +44,12 @@ The renderer-neutral seam has these modules:
   `POST /note` into the same journal.
 - `src/review/navigate.ts` owns capability-negotiated agent navigation
   (`sd review navigate`). Live runtimes advertise `capabilities: ["navigate"]`
-  (vdiff worker). The CLI writes `runtime/command.json`, returns immediately
-  (`accepted`/`unavailable`/`failed`), and best-effort notifies the worker.
-  The browser consumes `pendingNavigate` from `/live` and acks via `POST /navigate`.
+  (vdiff worker and tdiff process). The CLI writes `runtime/command.json`,
+  returns immediately (`accepted`/`unavailable`/`failed`), and best-effort
+  notifies the vdiff worker HTTP channel when a URL exists. The browser
+  consumes `pendingNavigate` from `/live` and acks via `POST /navigate`.
+  tdiff has no HTTP URL. It polls `runtime/command.json` on the live tick
+  and acks applied or failed.
 
 `src/vdiff/providerOperations.ts` is the single repository-bound adapter that
 constructs the provider operations bag. It is not part of the renderer-neutral

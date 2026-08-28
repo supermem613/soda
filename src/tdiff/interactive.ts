@@ -4,6 +4,12 @@ import {
   formatReviewLiveStatus,
 } from "../review/liveSession.js";
 import { ReviewController } from "../review/controller.js";
+import { getReviewFiles } from "../review/fileIndex.js";
+import {
+  ackReviewNavigateCommand,
+  readPendingReviewNavigate,
+} from "../review/navigate.js";
+import type { VdiffRecord } from "../review/records.js";
 import {
   tryBindReviewSession,
   tryDisposeBoundReviewSession,
@@ -60,8 +66,8 @@ export async function runInteractiveTdiff(
   let overlayOpen = false;
   let overlayComposer = "";
   let selectedTaskId: string | undefined;
-  // tdiff has no line cursor yet. Compose anchors to line 1 of the selected file.
-  const selectedLine = 1;
+  // tdiff has no independent line cursor yet. Compose and navigate share this line.
+  let selectedLine = 1;
   let threads: ReviewTask[] = [];
   const sessionId = `tdiff-${process.pid}`;
   const startedAt = new Date().toISOString();
@@ -170,6 +176,42 @@ export async function runInteractiveTdiff(
     return `abandoned ${selectedTaskId}`;
   };
 
+  const applyPendingNavigate = async (): Promise<boolean> => {
+    if (!boundSession) {
+      return false;
+    }
+    const pending = readPendingReviewNavigate(boundSession.workspaceDir, boundSession.sessionId);
+    if (!pending) {
+      return false;
+    }
+    const files = getReviewFiles(controller.snapshot().records as VdiffRecord[]);
+    const index = files.findIndex((file) => file.path === pending.target.file);
+    if (index < 0) {
+      ackReviewNavigateCommand({
+        workspaceDir: boundSession.workspaceDir,
+        sessionId: boundSession.sessionId,
+        commandId: pending.id,
+        status: "failed",
+        error: `file not in review: ${pending.target.file}`,
+      });
+      status = `navigate failed ${pending.target.file}`;
+      return true;
+    }
+    await controller.selectFileIndex(index);
+    if (typeof pending.target.line === "number") {
+      selectedLine = pending.target.line;
+    }
+    scrollOffset = 0;
+    ackReviewNavigateCommand({
+      workspaceDir: boundSession.workspaceDir,
+      sessionId: boundSession.sessionId,
+      commandId: pending.id,
+      status: "applied",
+    });
+    status = `navigate ${pending.target.file}`;
+    return true;
+  };
+
   boundSession = tryBindReviewSession({
     sessionId,
     surface: "tdiff",
@@ -180,6 +222,8 @@ export async function runInteractiveTdiff(
       pid: process.pid,
       startedAt,
       heartbeatAt: startedAt,
+      // tdiff applies agent navigation from runtime/command.json on liveTick.
+      capabilities: ["navigate"],
     },
   });
 
@@ -260,7 +304,7 @@ export async function runInteractiveTdiff(
       refreshThreads();
       draw();
       while (true) {
-        const command = await nextInteractiveCommand(driver, liveSession.snapshot().enabled);
+        const command = await nextInteractiveCommand(driver);
         if (command === "exit") {
           return;
         }
@@ -282,6 +326,10 @@ export async function runInteractiveTdiff(
         if (command === "liveTick") {
           if (pendingWatchReload) {
             await applyReload(true);
+          }
+          const navigated = await applyPendingNavigate();
+          if (navigated && !pendingWatchReload) {
+            draw();
           }
           continue;
         }
@@ -410,11 +458,9 @@ export async function runInteractiveTdiff(
 
 async function nextInteractiveCommand(
   driver: InteractiveTerminalDriver,
-  liveEnabled: boolean,
 ): Promise<TdiffTerminalCommand> {
-  if (!liveEnabled) {
-    return driver.nextCommand();
-  }
+  // Always poll so agent navigate applies without a keypress. Live reload
+  // uses the same tick. Measured with Live on: 1000ms keeps redraws calm.
   return driver.nextCommand({
     timeoutMs: TDIFF_LIVE_POLL_MS,
     timeoutCommand: "liveTick",
