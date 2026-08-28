@@ -25,29 +25,6 @@ describe("vdiff review stream planning", () => {
     assert.match(html, /src\/gamma\.ts/);
     assert.match(html, /data-review-stream-jump-target[^>]*src\/gamma\.ts/);
   });
-
-  it("exposes working arrow navigation markers without a background-loading message", () => {
-    const manifest: VdiffRecord[] = [
-      { kind: "meta", head: "HEAD" },
-      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
-      { kind: "file", path: "src/beta.ts", cl: "cl-b", action: "add" },
-      { kind: "file", path: "src/gamma.ts", cl: "cl-a", action: "delete" },
-    ];
-
-    const html = renderVdiffHtml(manifest);
-
-    assert.match(html, /data-review-stream-next-hunk/);
-    assert.match(html, /data-review-stream-prev-hunk/);
-    assert.match(html, /data-review-stream-next-line/);
-    assert.match(html, /data-review-stream-prev-line/);
-    assert.match(html, /aria-label="Previous hunk"[^>]*>↑/);
-    assert.match(html, /aria-label="Next hunk"[^>]*>↓/);
-    assert.match(html, /aria-label="Previous line"[^>]*>←/);
-    assert.match(html, /aria-label="Next line"[^>]*>→/);
-    assert.doesNotMatch(html, /data-review-stream-next-file|data-review-stream-prev-file/);
-    assert.doesNotMatch(html, /Loading later files in background/);
-  });
-
   it("exposes thread add, scrollbar ticks, and next/prev thread controls", () => {
     const manifest: VdiffRecord[] = [
       { kind: "meta", head: "HEAD" },

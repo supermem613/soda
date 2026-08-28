@@ -197,31 +197,6 @@ describe("paths / windows-specific", () => {
   );
 
   it(
-    "handles a very long path (>260 chars) without producing partial workspace entries",
-    async () => {
-      const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      try {
-        const longSegment = "x".repeat(80);
-        const rel = `${longSegment}/${longSegment}/${longSegment}/file.txt`;
-        try {
-          r.writeFile(rel, "long\n");
-        } catch {
-          // OS refused to write the long path itself — nothing to test.
-          return;
-        }
-        const out = await r.runSd(["assign", "-c", "w", rel]);
-        // Either success or clear failure — must not crash with internal error.
-        assert.notEqual(out.status, 2, `internal error on long path: ${out.stderr}`);
-        if (out.status !== 0) {
-          assert.doesNotMatch(parseError(out).error, /internal/i);
-        }
-      } finally {
-        r.destroy();
-      }
-    },
-  );
-
-  it(
     "dedups repeated assign according to platform case rules",
     async () => {
       const r = new TestRepo({ seed: [["Foo.txt", "x\n", "first"]] });

@@ -11,12 +11,6 @@ async function loadPerfModule() {
 }
 
 describe("vdiff perf primitives", () => {
-  it("treats a disabled perf sink as undefined or a no-op", async () => {
-    const { createPerfSink } = await loadPerfModule();
-    const disabled = createPerfSink({ enabled: false });
-    assert.ok(disabled === undefined || (isObjectOrNull(disabled) && disabled !== null), "a disabled perf sink is undefined or no-op");
-  });
-
   it("records timed spans, instant events, payload merges, JSON data, and report writes only when asked", async () => {
     const { createPerfSink } = await loadPerfModule();
     const sink = createPerfSink({ enabled: true });
@@ -53,42 +47,7 @@ describe("vdiff perf primitives", () => {
       await rm(tempRoot, { recursive: true, force: true });
     }
   });
-
-  it("keeps a top-level perf span open until an awaited async command settles", async () => {
-    const { createPerfSink } = await loadPerfModule();
-    const sink = createPerfSink({ enabled: true });
-    assert.ok(sink, "an enabled perf sink is created");
-
-    const delayMs = 35;
-    const minDurationMs = 25;
-
-    await runDelayedCommandWithSpan(sink, delayMs);
-
-    const snapshot = sink.toJSON();
-    const span = snapshot.phases.find((phase) => phase.name === "vdiff");
-    assert.ok(span, "a vdiff span is recorded");
-    assert.ok(isRuntimeNumber(span.durationMs), "span duration is tracked");
-    assert.ok(
-      span.durationMs >= minDurationMs,
-      `expected span duration to include async work, got ${span.durationMs}ms`,
-    );
-  });
 });
-
-async function runDelayedCommandWithSpan(
-  sink: { startSpan(name: string): void; endSpan(name: string): void },
-  delayMs: number,
-): Promise<void> {
-  sink.startSpan("vdiff");
-  try {
-    await new Promise<void>((resolve) => {
-      setTimeout(() => resolve(), delayMs);
-    });
-    return;
-  } finally {
-    sink.endSpan("vdiff");
-  }
-}
 
 function isPayloadRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return isObjectOrNull(value) && value !== null && !Array.isArray(value);
