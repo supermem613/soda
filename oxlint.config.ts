@@ -44,6 +44,7 @@ export default defineConfig({
   },
   jsPlugins: [
     "./tools/oxlint/soda-bans/index.ts",
+    "./tools/oxlint/soda-anti-slop/index.ts",
     { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },
   ],
   rules: {
@@ -83,6 +84,13 @@ export default defineConfig({
       files: ["src/review/**/*.ts", "fixtures/soda-bans/src/review/**/*.ts"],
       rules: {
         "soda-bans/no-review-renderer-imports": "error",
+      },
+    },
+    {
+      files: ["test/**/*.ts", "fixtures/soda-anti-slop/**/*.ts"],
+      rules: {
+        "soda-anti-slop/no-mock-call-order": "error",
+        "soda-anti-slop/no-private-test-import": "error",
       },
     },
     {
