@@ -282,6 +282,12 @@ export function chunkSpec(filePath: string, chunk: ChunkDiffRecord): string {
   return `${filePath}:${chunk.worktreeStart}-${end}`;
 }
 
+/** True when sd cannot operate here. The VS Code host must stop later soda work. */
+export function isSodaIneligibleWorkspaceError(message: string): boolean {
+  return message.includes("not in a git repository") ||
+    message.includes("not a soda workspace");
+}
+
 function isSdSuccessEnvelope<TUnparsed>(value: TUnparsed): value is TUnparsed & SdSuccessEnvelope {
   if (!isRecord(value)) {
     return false;
