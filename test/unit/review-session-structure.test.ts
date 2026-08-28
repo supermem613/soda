@@ -22,6 +22,7 @@ function makeWorkspace(): string {
 }
 
 test("buildReviewSessionStructure is structure-first from file records", () => {
+  // SAFETY: fixture records match VdiffRecord.
   const records = [
     {
       kind: "file",
@@ -71,6 +72,7 @@ test("write/read structure persists under the session artifact", () => {
     const structure = buildReviewSessionStructure({
       sessionId: "s-struct",
       records: [
+        // SAFETY: fixture record matches VdiffRecord.
         {
           kind: "file",
           path: "README.md",

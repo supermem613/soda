@@ -18,6 +18,7 @@ import path from "node:path";
 
 import { atomicWriteFileSync } from "../platform/atomicWrite.js";
 import { fs } from "../platform/hostFs.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 import {
   reviewSessionDir as workspaceReviewSessionDir,
   reviewSessionsRoot as workspaceReviewSessionsRoot,
@@ -92,6 +93,11 @@ export interface DisposeReviewSessionInput {
   now?: () => Date;
 }
 
+export interface CreateReviewSessionResult {
+  sessionId: string;
+  dir: string;
+}
+
 export type DisposeReviewSessionOutcome =
   | { outcome: "deleted"; sessionId: string }
   | { outcome: "missing"; sessionId: string };
@@ -104,7 +110,7 @@ export function reviewSessionDir(workspaceDir: string, sessionId: string): strin
   return workspaceReviewSessionDir(workspaceDir, sanitizeSessionId(sessionId));
 }
 
-export function createReviewSession(input: CreateReviewSessionInput): { sessionId: string; dir: string } {
+export function createReviewSession(input: CreateReviewSessionInput): CreateReviewSessionResult {
   const sessionId = sanitizeSessionId(input.sessionId);
   if (!sessionId) {
     throw new Error("review session id is required");
@@ -125,8 +131,10 @@ export function createReviewSession(input: CreateReviewSessionInput): { sessionI
     cwd: input.cwd,
     openTaskCount: input.openTaskCount ?? 0,
     rev: 0,
-    ...(input.title !== undefined ? { title: input.title } : {}),
   };
+  if (input.title !== undefined) {
+    manifest.title = input.title;
+  }
 
   writeManifest(dir, manifest);
   const journalPath = path.join(dir, "journal.ndjson");
@@ -141,7 +149,7 @@ export function updateReviewSessionRuntime(input: UpdateReviewSessionRuntimeInpu
   const manifest = readManifestFile(path.join(dir, "manifest.json"));
   const now = (input.now ?? (() => new Date()))().toISOString();
   const capabilities = input.runtime.capabilities?.filter(
-    (value) => typeof value === "string" && value.length > 0,
+    (value) => isRuntimeString(value) && value.length > 0,
   );
   const runtime: ReviewSessionRuntime = {
     schemaVersion: REVIEW_SESSION_SCHEMA_VERSION,
@@ -149,9 +157,13 @@ export function updateReviewSessionRuntime(input: UpdateReviewSessionRuntimeInpu
     pid: input.runtime.pid,
     startedAt: input.runtime.startedAt,
     heartbeatAt: input.runtime.heartbeatAt,
-    ...(input.runtime.url !== undefined ? { url: input.runtime.url } : {}),
-    ...(capabilities && capabilities.length > 0 ? { capabilities } : {}),
   };
+  if (input.runtime.url !== undefined) {
+    runtime.url = input.runtime.url;
+  }
+  if (capabilities && capabilities.length > 0) {
+    runtime.capabilities = capabilities;
+  }
   atomicWriteFileSync(runtimePath(dir), `${JSON.stringify(runtime)}\n`);
   writeManifest(dir, {
     ...manifest,
@@ -192,13 +204,13 @@ export function readReviewSessionStructure(
   if (!fs.existsSync(filePath)) {
     return null;
   }
-  const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<ReviewSessionStructure>;
+  const raw = /* SAFETY: asserted as Partial<ReviewSessionStructure>. */ JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<ReviewSessionStructure>;
   if (raw.schemaVersion !== REVIEW_SESSION_SCHEMA_VERSION) {
     throw new Error(
       `unsupported review structure schemaVersion: ${String(raw.schemaVersion)} (expected ${REVIEW_SESSION_SCHEMA_VERSION})`,
     );
   }
-  if (typeof raw.sessionId !== "string" || !raw.sessionId) {
+  if (!isRuntimeString(raw.sessionId) || !raw.sessionId) {
     throw new Error("review structure missing sessionId");
   }
   if (!Array.isArray(raw.files)) {
@@ -213,8 +225,8 @@ export function readReviewSessionStructure(
       path: String(file.path ?? ""),
       cl: String(file.cl ?? "default"),
       action: String(file.action ?? ""),
-      additions: typeof file.additions === "number" ? file.additions : null,
-      deletions: typeof file.deletions === "number" ? file.deletions : null,
+      additions: isRuntimeNumber(file.additions) ? file.additions : null,
+      deletions: isRuntimeNumber(file.deletions) ? file.deletions : null,
     })),
   };
 }
@@ -422,7 +434,7 @@ export function defaultIsProcessAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = /* SAFETY: asserted as NodeJS.ErrnoException. */ (error as NodeJS.ErrnoException).code;
     // Windows can throw EPERM for a live process the caller cannot signal.
     if (code === "EPERM") {
       return true;
@@ -452,13 +464,13 @@ function writeManifest(sessionDir: string, manifest: ReviewSessionManifest): voi
 }
 
 function readManifestFile(filePath: string): ReviewSessionManifest {
-  const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<ReviewSessionManifest>;
+  const raw = /* SAFETY: asserted as Partial<ReviewSessionManifest>. */ JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<ReviewSessionManifest>;
   if (raw.schemaVersion !== REVIEW_SESSION_SCHEMA_VERSION) {
     throw new Error(
       `unsupported review session schemaVersion: ${String(raw.schemaVersion)} (expected ${REVIEW_SESSION_SCHEMA_VERSION})`,
     );
   }
-  if (typeof raw.sessionId !== "string" || !raw.sessionId) {
+  if (!isRuntimeString(raw.sessionId) || !raw.sessionId) {
     throw new Error("review session manifest missing sessionId");
   }
   if (raw.surface !== "vdiff" && raw.surface !== "tdiff") {
@@ -467,7 +479,7 @@ function readManifestFile(filePath: string): ReviewSessionManifest {
   if (raw.status !== "running" && raw.status !== "suspended" && raw.status !== "closed") {
     throw new Error(`review session manifest has invalid status: ${String(raw.status)}`);
   }
-  return {
+  const manifest: ReviewSessionManifest = {
     schemaVersion: REVIEW_SESSION_SCHEMA_VERSION,
     sessionId: raw.sessionId,
     surface: raw.surface,
@@ -478,15 +490,18 @@ function readManifestFile(filePath: string): ReviewSessionManifest {
     cwd: String(raw.cwd ?? ""),
     openTaskCount: Number(raw.openTaskCount ?? 0),
     rev: Number(raw.rev ?? 0),
-    ...(typeof raw.title === "string" ? { title: raw.title } : {}),
   };
+  if (isRuntimeString(raw.title)) {
+    manifest.title = raw.title;
+  }
+  return manifest;
 }
 
 function readRuntimeFile(filePath: string): ReviewSessionRuntime | null {
   if (!fs.existsSync(filePath)) {
     return null;
   }
-  const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<ReviewSessionRuntime>;
+  const raw = /* SAFETY: asserted as Partial<ReviewSessionRuntime>. */ JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<ReviewSessionRuntime>;
   if (raw.schemaVersion !== REVIEW_SESSION_SCHEMA_VERSION) {
     throw new Error(
       `unsupported review session runtime schemaVersion: ${String(raw.schemaVersion)} (expected ${REVIEW_SESSION_SCHEMA_VERSION})`,
@@ -499,17 +514,22 @@ function readRuntimeFile(filePath: string): ReviewSessionRuntime | null {
     throw new Error("review session runtime missing pid");
   }
   const capabilities = Array.isArray(raw.capabilities)
-    ? raw.capabilities.filter((value): value is string => typeof value === "string" && value.length > 0)
+    ? raw.capabilities.filter((value): value is string => isRuntimeString(value) && value.length > 0)
     : undefined;
-  return {
+  const runtime: ReviewSessionRuntime = {
     schemaVersion: REVIEW_SESSION_SCHEMA_VERSION,
     kind: raw.kind,
-    pid: raw.pid as number,
+    pid: /* SAFETY: asserted as number after Number.isInteger validation. */ raw.pid as number,
     startedAt: String(raw.startedAt ?? ""),
     heartbeatAt: String(raw.heartbeatAt ?? ""),
-    ...(typeof raw.url === "string" ? { url: raw.url } : {}),
-    ...(capabilities && capabilities.length > 0 ? { capabilities } : {}),
   };
+  if (isRuntimeString(raw.url)) {
+    runtime.url = raw.url;
+  }
+  if (capabilities && capabilities.length > 0) {
+    runtime.capabilities = capabilities;
+  }
+  return runtime;
 }
 
 function sanitizeSessionId(sessionId: string): string {

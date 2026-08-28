@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PassThrough } from "node:stream";
 import { handleReviewMcpMessage, runReviewMcpStdio } from "../../src/review/mcp.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
+
+type ReviewMcpOptions = { session: string; state: string };
 
 test("review MCP initialize advertises tools capability", async () => {
   const response = await handleReviewMcpMessage({
@@ -14,11 +17,12 @@ test("review MCP initialize advertises tools capability", async () => {
   assert.equal(response.jsonrpc, "2.0");
   assert.equal(response.id, 0);
   assert.equal(response.result && "protocolVersion" in response.result ? response.result.protocolVersion : "", "2024-11-05");
+  // SAFETY: the initialize result discriminant establishes the serverInfo shape.
   const serverInfo = response.result && "serverInfo" in response.result
     ? response.result.serverInfo as { name?: string; version?: string }
     : undefined;
   assert.equal(serverInfo?.name, "sd-review");
-  assert.equal(typeof serverInfo?.version, "string");
+  assert.equal(isRuntimeString(serverInfo?.version), true);
   assert.ok(serverInfo?.version && serverInfo.version.length > 0);
 });
 
@@ -61,7 +65,7 @@ test("review MCP lists the review control-plane tools", async () => {
 });
 
 test("review MCP tools/call review_inbox forwards to the review inbox verb", async () => {
-  const calls: Array<{ verb: string; target: string | undefined; options: Record<string, unknown> }> = [];
+  const calls: Array<{ verb: string; target: string | undefined; options: ReviewMcpOptions }> = [];
   const response = await handleReviewMcpMessage(
     {
       jsonrpc: "2.0",
@@ -74,7 +78,14 @@ test("review MCP tools/call review_inbox forwards to the review inbox verb", asy
     },
     {
       runReview: (verb, target, options) => {
-        calls.push({ verb, target, options });
+        if (!isRuntimeString(options.session) || !isRuntimeString(options.state)) {
+          throw new Error("review_inbox options must include session and state strings");
+        }
+        const forwardedOptions: ReviewMcpOptions = {
+          session: options.session,
+          state: options.state,
+        };
+        calls.push({ verb, target, options: forwardedOptions });
         return { sessionId: String(target ?? ""), tasks: [] };
       },
     },
@@ -106,6 +117,7 @@ test("review MCP stdio answers initialize over newline-delimited JSON-RPC", asyn
 
   const line = Buffer.concat(chunks).toString("utf8").split("\n").find((entry) => entry.trim());
   assert.ok(line, "stdio must emit a newline-delimited JSON-RPC line");
+  // SAFETY: the emitted line is the initialize response produced by the stdio server.
   const parsed = JSON.parse(line) as {
     id?: unknown;
     result?: { protocolVersion?: string; serverInfo?: { name?: string; version?: string } };
@@ -113,7 +125,7 @@ test("review MCP stdio answers initialize over newline-delimited JSON-RPC", asyn
   assert.equal(parsed.id, 0);
   assert.equal(parsed.result?.protocolVersion, "2024-11-05");
   assert.equal(parsed.result?.serverInfo?.name, "sd-review");
-  assert.equal(typeof parsed.result?.serverInfo?.version, "string");
+  assert.equal(isRuntimeString(parsed.result?.serverInfo?.version), true);
   assert.ok(parsed.result?.serverInfo?.version && parsed.result.serverInfo.version.length > 0);
 });
 
@@ -133,6 +145,7 @@ test("review MCP stdio answers tools/list over Content-Length frames", async () 
   const text = Buffer.concat(chunks).toString("utf8");
   const line = text.split("\n").find((entry) => entry.includes("review_inbox"));
   assert.ok(line, "tools/list must emit a newline-delimited JSON-RPC line that lists review_inbox");
+  // SAFETY: the emitted line is the tools/list response produced by the stdio server.
   const parsed = JSON.parse(line.replace(/\r$/, "")) as { result?: { tools?: Array<{ name: string }> } };
   const names = (parsed.result?.tools ?? []).map((tool) => tool.name);
   assert.ok(names.includes("review_inbox"));

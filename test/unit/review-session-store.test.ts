@@ -50,6 +50,7 @@ test("createReviewSession writes unified artifact layout under .sd/review/sessio
     assert.ok(fs.existsSync(path.join(created.dir, "runtime")));
     assert.ok(fs.existsSync(path.join(created.dir, "logs")));
 
+    // SAFETY: manifest.json was written by createReviewSession with the ReviewSessionManifest shape.
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as ReviewSessionManifest;
     assert.equal(manifest.schemaVersion, REVIEW_SESSION_SCHEMA_VERSION);
     assert.equal(manifest.sessionId, "sess-a");

@@ -7,7 +7,7 @@ import type { BlameRecord } from "./blame.js";
 import { renderVdiffHtml, type VdiffRecord, type VdiffSource } from "./html.js";
 import { createPerfSink, type PerfRecorder } from "../platform/perf.js";
 import type { JsonObject } from "../domain/json.js";
-import { isObjectOrNull, isRuntimeBoolean, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
+import { isObjectOrNull, isRuntimeBoolean, isRuntimeFunction, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 // Persisted viewer layout for the history/source browser. Kept as a small file
 // under the repo's `.sd/` state dir so collapse state and pane widths survive a
@@ -69,6 +69,93 @@ export interface VdiffServer {
 
 export type VdiffActionHandler = <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>;
 
+type VdiffRequestContract = JsonObject;
+
+export interface VdiffNoteInput {
+  body?: string;
+  file?: string;
+  line?: number;
+  hunkId?: string;
+  actor?: string;
+  taskId?: string;
+  action?: "note" | "resolve" | "abandon";
+}
+
+interface VdiffNoteMessageContract {
+  messageId: string;
+  ts: string;
+  role: string;
+  actor: string;
+  body: string;
+}
+
+interface VdiffNoteAnchorContract {
+  file?: string;
+  line?: number;
+  hunkId?: string;
+}
+
+export interface VdiffThreadContract {
+  taskId?: string;
+  threadId?: string;
+  status?: string;
+  state?: string;
+  queue?: string;
+  needsAgent?: boolean;
+  messages?: VdiffNoteMessageContract[];
+  body?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  anchor?: VdiffNoteAnchorContract;
+  actor?: string;
+  claimedBy?: string;
+  claimedAt?: string;
+  lastMessage?: string;
+  lastRole?: string;
+  lastReason?: string;
+}
+
+export interface VdiffNoteResultContract {
+  taskId: string;
+  threadId?: string;
+  status?: string;
+  state: string;
+  queue?: string;
+  body: string;
+  messages?: VdiffNoteMessageContract[];
+  anchor?: VdiffNoteAnchorContract;
+  openTaskCount: number;
+  rev: number;
+  threadRev?: number;
+  sessionId: string;
+}
+
+export interface VdiffThreadsResultContract {
+  threads: VdiffThreadContract[];
+  threadRev: number;
+  sessionId?: string;
+}
+
+export interface VdiffNavigateTargetContract {
+  file: string;
+  line?: number;
+  hunkId?: string;
+}
+
+export interface VdiffNavigateCommandContract {
+  id: string;
+  type?: string;
+  status?: string;
+  target: VdiffNavigateTargetContract;
+  ts?: string;
+}
+
+export interface VdiffNavigateAckInput {
+  commandId: string;
+  status: "applied" | "failed";
+  error?: string;
+}
+
 export interface VdiffServerOptions {
   // Optional performance recorder for route timings and client perf batches.
   perf?: PerfRecorder | boolean;
@@ -116,61 +203,14 @@ export interface VdiffServerOptions {
   // Optional note bridge into the unified review task journal. When absent,
   // POST /note reports that agent notes are unavailable for this session.
   // action defaults to "note" (create/append). resolve|abandon close a thread.
-  onNote?: (input: {
-    body?: string;
-    file?: string;
-    line?: number;
-    hunkId?: string;
-    actor?: string;
-    taskId?: string;
-    action?: "note" | "resolve" | "abandon";
-  }) => Promise<{
-    taskId: string;
-    threadId?: string;
-    status?: string;
-    state: string;
-    queue?: string;
-    body: string;
-    messages?: Array<{
-      messageId: string;
-      ts: string;
-      role: string;
-      actor: string;
-      body: string;
-    }>;
-    anchor?: { file?: string; line?: number; hunkId?: string };
-    openTaskCount: number;
-    rev: number;
-    threadRev?: number;
-    sessionId: string;
-  }>;
+  onNote?: (input: VdiffNoteInput) => Promise<VdiffNoteResultContract>;
   // Optional thread list for the side panel. Cheap revision probe is separate.
-  getThreads?: () =>
-    | {
-        threads: Array<Record<string, unknown>>;
-        threadRev: number;
-        sessionId?: string;
-      }
-    | Promise<{
-        threads: Array<Record<string, unknown>>;
-        threadRev: number;
-        sessionId?: string;
-      }>;
+  getThreads?: () => VdiffThreadsResultContract | Promise<VdiffThreadsResultContract>;
   getThreadRevision?: () => number;
   // Optional agent navigate bridge. Disk-backed pending commands are read on
   // /live; HTTP POST /navigate sets in-memory pending for snappy delivery.
-  getPendingNavigate?: () => {
-    id: string;
-    type?: string;
-    status?: string;
-    target: { file: string; line?: number; hunkId?: string };
-    ts?: string;
-  } | null;
-  onNavigateAck?: (input: {
-    commandId: string;
-    status: "applied" | "failed";
-    error?: string;
-  }) => void;
+  getPendingNavigate?: () => VdiffNavigateCommandContract | null;
+  onNavigateAck?: (input: VdiffNavigateAckInput) => void;
 }
 
 const DEFAULT_IDLE_GRACE_MS = 90_000;
@@ -194,13 +234,7 @@ export async function startVdiffServer(
   let lastSeen = Date.now();
   let watchdog: NodeJS.Timeout | undefined;
   let liveRevision = 0;
-  let pendingNavigate: {
-    id: string;
-    type?: string;
-    status?: string;
-    target: { file: string; line?: number; hunkId?: string };
-    ts?: string;
-  } | null = null;
+  let pendingNavigate: VdiffNavigateCommandContract | null = null;
   let fsWatch: ReviewFsWatchHandle | undefined;
   const markActivity = (): void => {
     armed = true;
@@ -334,10 +368,10 @@ export async function startVdiffServer(
       return;
     }
     const raw = await readJson(req);
-    const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
+    const bodyObj: VdiffRequestContract = raw && isObjectOrNull(raw) && !Array.isArray(raw)
+      ? (/* SAFETY: asserted as VdiffRequestContract. */ raw as VdiffRequestContract)
       : {};
-    const actionRaw = typeof bodyObj.action === "string" ? bodyObj.action.trim() : "note";
+    const actionRaw = isRuntimeString(bodyObj.action) ? bodyObj.action.trim() : "note";
     const action =
       actionRaw === "resolve" || actionRaw === "abandon" || actionRaw === "note"
         ? actionRaw
@@ -346,19 +380,19 @@ export async function startVdiffServer(
       writeJson(res, 400, { ok: false, error: "note action must be note, resolve, or abandon" });
       return;
     }
-    const text = typeof bodyObj.body === "string" ? bodyObj.body.trim() : "";
+    const text = isRuntimeString(bodyObj.body) ? bodyObj.body.trim() : "";
     if (action === "note" && !text) {
       writeJson(res, 400, { ok: false, error: "note body is required" });
       return;
     }
-    const file = typeof bodyObj.file === "string" ? bodyObj.file : undefined;
-    const hunkId = typeof bodyObj.hunkId === "string" ? bodyObj.hunkId : undefined;
-    const actor = typeof bodyObj.actor === "string" ? bodyObj.actor : undefined;
-    const taskId = typeof bodyObj.taskId === "string" ? bodyObj.taskId : undefined;
+    const file = isRuntimeString(bodyObj.file) ? bodyObj.file : undefined;
+    const hunkId = isRuntimeString(bodyObj.hunkId) ? bodyObj.hunkId : undefined;
+    const actor = isRuntimeString(bodyObj.actor) ? bodyObj.actor : undefined;
+    const taskId = isRuntimeString(bodyObj.taskId) ? bodyObj.taskId : undefined;
     let line: number | undefined;
-    if (typeof bodyObj.line === "number" && Number.isInteger(bodyObj.line)) {
+    if (isRuntimeNumber(bodyObj.line) && Number.isInteger(bodyObj.line)) {
       line = bodyObj.line;
-    } else if (typeof bodyObj.line === "string" && bodyObj.line.trim()) {
+    } else if (isRuntimeString(bodyObj.line) && bodyObj.line.trim()) {
       const parsed = Number(bodyObj.line.trim());
       if (Number.isInteger(parsed)) {
         line = parsed;
@@ -369,15 +403,26 @@ export async function startVdiffServer(
       return;
     }
     try {
-      const data = await options.onNote({
-        action,
-        ...(text ? { body: text } : {}),
-        ...(file ? { file } : {}),
-        ...(line !== undefined ? { line } : {}),
-        ...(hunkId ? { hunkId } : {}),
-        ...(actor ? { actor } : {}),
-        ...(taskId ? { taskId } : {}),
-      });
+      const noteInput: VdiffNoteInput = { action };
+      if (text) {
+        noteInput.body = text;
+      }
+      if (file) {
+        noteInput.file = file;
+      }
+      if (line !== undefined) {
+        noteInput.line = line;
+      }
+      if (hunkId) {
+        noteInput.hunkId = hunkId;
+      }
+      if (actor) {
+        noteInput.actor = actor;
+      }
+      if (taskId) {
+        noteInput.taskId = taskId;
+      }
+      const data = await options.onNote(noteInput);
       writeJson(res, 200, { ok: true, data });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -391,52 +436,55 @@ export async function startVdiffServer(
       return;
     }
     const raw = await readJson(req);
-    const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
+    const bodyObj: VdiffRequestContract = raw && isObjectOrNull(raw) && !Array.isArray(raw)
+      ? (/* SAFETY: asserted as VdiffRequestContract. */ raw as VdiffRequestContract)
       : {};
     if (bodyObj.ack === true) {
-      const commandId = typeof bodyObj.id === "string" ? bodyObj.id : "";
+      const commandId = isRuntimeString(bodyObj.id) ? bodyObj.id : "";
       if (!commandId) {
         writeJson(res, 400, { ok: false, error: "navigate ack requires id" });
         return;
       }
       const status = bodyObj.status === "failed" ? "failed" : "applied";
-      const error = typeof bodyObj.error === "string" ? bodyObj.error : undefined;
+      const error = isRuntimeString(bodyObj.error) ? bodyObj.error : undefined;
       if (pendingNavigate?.id === commandId) {
         pendingNavigate = null;
       }
-      options?.onNavigateAck?.({
-        commandId,
-        status,
-        ...(error ? { error } : {}),
-      });
+      const ackInput: VdiffNavigateAckInput = { commandId, status };
+      if (error) {
+        ackInput.error = error;
+      }
+      options?.onNavigateAck?.(ackInput);
       writeJson(res, 200, { ok: true, data: { id: commandId, status } });
       return;
     }
-    const id = typeof bodyObj.id === "string" ? bodyObj.id : "";
-    const targetRaw = bodyObj.target && typeof bodyObj.target === "object" && !Array.isArray(bodyObj.target)
-      ? (bodyObj.target as Record<string, unknown>)
+    const id = isRuntimeString(bodyObj.id) ? bodyObj.id : "";
+    const targetRaw: VdiffRequestContract | null = bodyObj.target && isObjectOrNull(bodyObj.target) && !Array.isArray(bodyObj.target)
+      ? (/* SAFETY: asserted as VdiffRequestContract. */ bodyObj.target as VdiffRequestContract)
       : null;
-    const file = typeof targetRaw?.file === "string" ? targetRaw.file.trim() : "";
+    const file = isRuntimeString(targetRaw?.file) ? targetRaw.file.trim() : "";
     if (!id || !file) {
       writeJson(res, 400, { ok: false, error: "navigate requires id and target.file" });
       return;
     }
     let line: number | undefined;
-    if (typeof targetRaw?.line === "number" && Number.isInteger(targetRaw.line)) {
+    if (isRuntimeNumber(targetRaw?.line) && Number.isInteger(targetRaw.line)) {
       line = targetRaw.line;
     }
-    const hunkId = typeof targetRaw?.hunkId === "string" ? targetRaw.hunkId : undefined;
+    const hunkId = isRuntimeString(targetRaw?.hunkId) ? targetRaw.hunkId : undefined;
+    const target: VdiffNavigateTargetContract = { file };
+    if (line !== undefined) {
+      target.line = line;
+    }
+    if (hunkId) {
+      target.hunkId = hunkId;
+    }
     pendingNavigate = {
       id,
       type: "navigate",
-      status: typeof bodyObj.status === "string" ? bodyObj.status : "pending",
-      ts: typeof bodyObj.ts === "string" ? bodyObj.ts : undefined,
-      target: {
-        file,
-        ...(line !== undefined ? { line } : {}),
-        ...(hunkId ? { hunkId } : {}),
-      },
+      status: isRuntimeString(bodyObj.status) ? bodyObj.status : "pending",
+      ts: isRuntimeString(bodyObj.ts) ? bodyObj.ts : undefined,
+      target,
     };
     // Bump so Live clients that only watch revision also notice navigate.
     liveRevision += 1;
@@ -698,7 +746,7 @@ export async function startVdiffServer(
     }
     if (requestUrl.pathname === "/live") {
       const threadRev =
-        typeof options?.getThreadRevision === "function" ? options.getThreadRevision() : 0;
+        isRuntimeFunction(options?.getThreadRevision) ? options.getThreadRevision() : 0;
       writeJson(res, 200, {
         ok: true,
         liveRevision,

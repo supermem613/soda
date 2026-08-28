@@ -12,11 +12,12 @@ import {
   createReviewSession,
   updateReviewSessionRuntime,
   writeReviewSessionStructure,
+  type ReviewSessionRuntime,
 } from "../../src/review/sessionStore.js";
 import { REVIEW_SESSION_SCHEMA_VERSION } from "../../src/review/sessionStore.js";
 import { removeTempDir } from "../support/temp.js";
 
-function makeWorkspace(): { repoRoot: string; workspaceDir: string } {
+function makeWorkspace() {
   const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-review-nav-"));
   const workspaceDir = path.join(repoRoot, ".sd");
   fs.mkdirSync(workspaceDir, { recursive: true });
@@ -37,17 +38,20 @@ function seedLiveSession(
     cwd: repoRoot,
     now: () => new Date("2026-08-14T10:00:00.000Z"),
   });
+  const runtime: Omit<ReviewSessionRuntime, "schemaVersion"> = {
+    kind: "vdiff-worker",
+    pid: process.pid,
+    url: "http://127.0.0.1:9/?token=test",
+    startedAt: "2026-08-14T10:00:00.000Z",
+    heartbeatAt: "2026-08-14T10:00:00.000Z",
+  };
+  if (capabilities) {
+    runtime.capabilities = capabilities;
+  }
   updateReviewSessionRuntime({
     workspaceDir,
     sessionId,
-    runtime: {
-      kind: "vdiff-worker",
-      pid: process.pid,
-      url: "http://127.0.0.1:9/?token=test",
-      startedAt: "2026-08-14T10:00:00.000Z",
-      heartbeatAt: "2026-08-14T10:00:00.000Z",
-      ...(capabilities ? { capabilities } : {}),
-    },
+    runtime,
     now: () => new Date("2026-08-14T10:00:01.000Z"),
   });
   writeReviewSessionStructure(workspaceDir, sessionId, {

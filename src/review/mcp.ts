@@ -1,34 +1,70 @@
+import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 import { moduleDir, readSodaVersion } from "../platform/installRoot.js";
+
+interface ReviewMcpCallParamsContract {
+  name?: JsonValue;
+  arguments?: JsonValue;
+}
+
+interface ReviewMcpCapabilitiesContract {
+  tools?: JsonObject;
+}
+
+interface ReviewMcpServerInfoContract {
+  name: string;
+  version?: string;
+}
+
+interface ReviewMcpToolContract {
+  name: string;
+  description?: string;
+  inputSchema?: JsonObject;
+}
+
+interface ReviewMcpContentContract {
+  type: string;
+  text: string;
+}
+
+interface ReviewMcpResultContract {
+  protocolVersion?: string;
+  capabilities?: ReviewMcpCapabilitiesContract;
+  serverInfo?: ReviewMcpServerInfoContract;
+  tools?: ReviewMcpToolContract[];
+  content?: ReviewMcpContentContract[];
+}
+
+interface ReviewMcpErrorContract {
+  code: number;
+  message: string;
+}
+
+export type ReviewMcpRunResult = JsonValue | object;
 
 export interface ReviewMcpRequest {
   jsonrpc: "2.0";
   id?: string | number | null;
   method?: string;
-  params?: unknown;
+  params?: JsonValue;
 }
 
 export interface ReviewMcpResponse {
   jsonrpc: "2.0";
   id: string | number | null;
-  result?: {
-    protocolVersion?: string;
-    capabilities?: { tools?: Record<string, unknown> };
-    serverInfo?: { name: string; version?: string };
-    tools?: Array<{ name: string; description?: string; inputSchema?: unknown }>;
-    content?: Array<{ type: string; text: string }>;
-  };
-  error?: { code: number; message: string };
+  result?: ReviewMcpResultContract;
+  error?: ReviewMcpErrorContract;
 }
 
 export type ReviewMcpRun = (
   verb: string,
   target: string | undefined,
-  options: Record<string, unknown>,
-) => unknown | Promise<unknown>;
+  options: JsonObject,
+) => ReviewMcpRunResult | Promise<ReviewMcpRunResult>;
 
 const SERVER_VERSION = readSodaVersion(moduleDir(import.meta.url));
 
-const REVIEW_TOOL_INPUT_SCHEMA = {
+const REVIEW_TOOL_INPUT_SCHEMA: JsonObject = {
   type: "object",
   properties: {
     session: { type: "string", description: "Review session id." },
@@ -42,7 +78,7 @@ const REVIEW_TOOL_INPUT_SCHEMA = {
   },
 };
 
-const REVIEW_TOOLS: NonNullable<ReviewMcpResponse["result"]>["tools"] = [
+const REVIEW_TOOLS: ReviewMcpToolContract[] = [
   { name: "review_list", description: "List live review sessions.", inputSchema: REVIEW_TOOL_INPUT_SCHEMA },
   { name: "review_inbox", description: "List review threads, optionally filtered by queue state.", inputSchema: REVIEW_TOOL_INPUT_SCHEMA },
   { name: "review_show", description: "Show a live review session or one file projection.", inputSchema: REVIEW_TOOL_INPUT_SCHEMA },
@@ -93,11 +129,14 @@ export async function handleReviewMcpMessage(
 
 async function callReviewTool(
   id: string | number | null,
-  params: unknown,
+  params: JsonValue | undefined,
   runReview: ReviewMcpRun | undefined,
 ): Promise<ReviewMcpResponse> {
-  const body = params && typeof params === "object" ? params as { name?: unknown; arguments?: unknown } : {};
-  const name = typeof body.name === "string" ? body.name : "";
+  const body: ReviewMcpCallParamsContract =
+    isObjectOrNull(params) && params !== null && !Array.isArray(params)
+      ? /* SAFETY: asserted as ReviewMcpCallParamsContract after object and array checks. */ params as ReviewMcpCallParamsContract
+      : {};
+  const name = isRuntimeString(body.name) ? body.name : "";
   const verb = TOOL_VERBS.get(name);
   if (!verb) {
     return { jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool: ${name}` } };
@@ -105,9 +144,10 @@ async function callReviewTool(
   if (!runReview) {
     return { jsonrpc: "2.0", id, error: { code: -32603, message: "Review runner is not configured." } };
   }
-  const args = body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments)
-    ? { ...(body.arguments as Record<string, unknown>) }
-    : {};
+  const args: JsonObject =
+    isObjectOrNull(body.arguments) && body.arguments !== null && !Array.isArray(body.arguments)
+      ? /* SAFETY: asserted as JsonObject after object and array checks. */ body.arguments as JsonObject
+      : {};
   const target = firstString(args.thread, args.session, args.sessionId);
   try {
     const result = await runReview(verb, target, mapReviewToolArgs(args));
@@ -125,18 +165,18 @@ async function callReviewTool(
   }
 }
 
-function firstString(...values: unknown[]): string | undefined {
+function firstString<TUnparsed>(...values: TUnparsed[]): string | undefined {
   for (const value of values) {
-    if (typeof value === "string" && value.trim()) {
+    if (isRuntimeString(value) && value.trim()) {
       return value;
     }
   }
   return undefined;
 }
 
-export function mapReviewToolArgs(args: Record<string, unknown>): Record<string, unknown> {
+export function mapReviewToolArgs(args: JsonObject): JsonObject {
   const mapped = { ...args };
-  if (typeof args.body === "string" && args.body.trim() && typeof args.message !== "string") {
+  if (isRuntimeString(args.body) && args.body.trim() && !isRuntimeString(args.message)) {
     mapped.message = args.body;
   }
   if (args.rev !== undefined && args.ifMatch === undefined) {
@@ -162,7 +202,7 @@ export async function runReviewMcpStdio(options: {
       pending = taken.rest;
       let request: ReviewMcpRequest;
       try {
-        request = JSON.parse(taken.body) as ReviewMcpRequest;
+        request = /* SAFETY: asserted as ReviewMcpRequest after JSON parsing the MCP frame. */ JSON.parse(taken.body) as ReviewMcpRequest;
       } catch {
         writeMcpFrame(stdout, {
           jsonrpc: "2.0",
@@ -171,7 +211,7 @@ export async function runReviewMcpStdio(options: {
         });
         continue;
       }
-      if (typeof request.method === "string" && request.method.startsWith("notifications/")) {
+      if (isRuntimeString(request.method) && request.method.startsWith("notifications/")) {
         continue;
       }
       const response = await handleReviewMcpMessage(request, { runReview });
@@ -224,9 +264,9 @@ function writeMcpFrame(stdout: NodeJS.WritableStream, message: ReviewMcpResponse
   stdout.write(`${JSON.stringify(message)}\n`);
 }
 
-function mcpErrorMessage(err: unknown): string {
-  if (err && typeof err === "object" && "sdMessage" in err && typeof (err as { sdMessage: unknown }).sdMessage === "string") {
-    return (err as { sdMessage: string }).sdMessage;
+function mcpErrorMessage<TUnparsed>(err: TUnparsed): string {
+  if (isObjectOrNull(err) && err !== null && "sdMessage" in err && isRuntimeString(err.sdMessage)) {
+    return err.sdMessage;
   }
   return err instanceof Error ? err.message : String(err);
 }

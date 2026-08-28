@@ -12,6 +12,11 @@
 
 import path from "node:path";
 
+import {
+  isObjectOrNull,
+  isRuntimeNumber,
+  isRuntimeString,
+} from "../domain/runtime-type.js";
 import { atomicWriteFileSync } from "../platform/atomicWrite.js";
 import { fs } from "../platform/hostFs.js";
 import {
@@ -36,6 +41,18 @@ export interface ReviewNavigateCommand {
   target: ReviewTaskAnchor & { file: string };
   actor?: string;
   reason?: string;
+  error?: string;
+}
+
+type ReviewNavigateJournalEventType = "nav.requested" | "nav.applied" | "nav.failed";
+
+interface ReviewNavigateJournalEvent {
+  schemaVersion: typeof REVIEW_NAV_SCHEMA_VERSION;
+  type: ReviewNavigateJournalEventType;
+  ts: string;
+  commandId: string;
+  target: ReviewTaskAnchor & { file: string };
+  actor?: string;
   error?: string;
 }
 
@@ -96,33 +113,48 @@ export function readReviewNavigateCommand(
     return null;
   }
   try {
-    const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<ReviewNavigateCommand>;
+    const raw = /* SAFETY: asserted as Partial<ReviewNavigateCommand>. */ JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<ReviewNavigateCommand>;
     if (raw.schemaVersion !== REVIEW_NAV_SCHEMA_VERSION || raw.type !== "navigate") {
       return null;
     }
-    if (typeof raw.id !== "string" || !raw.id) {
+    if (!isRuntimeString(raw.id) || !raw.id) {
       return null;
     }
-    if (!raw.target || typeof raw.target.file !== "string" || !raw.target.file.trim()) {
+    if (
+      !isObjectOrNull(raw.target)
+      || raw.target === null
+      || !isRuntimeString(raw.target.file)
+      || !raw.target.file.trim()
+    ) {
       return null;
     }
-    return {
+    const target: ReviewTaskAnchor & { file: string } = {
+      file: raw.target.file.trim(),
+    };
+    if (isRuntimeNumber(raw.target.line)) {
+      target.line = raw.target.line;
+    }
+    if (isRuntimeString(raw.target.hunkId) && raw.target.hunkId) {
+      target.hunkId = raw.target.hunkId;
+    }
+    const command: ReviewNavigateCommand = {
       schemaVersion: REVIEW_NAV_SCHEMA_VERSION,
       type: "navigate",
       id: raw.id,
       ts: String(raw.ts ?? ""),
-      status: (raw.status as ReviewNavigateStatus) || "pending",
-      target: {
-        file: raw.target.file.trim(),
-        ...(typeof raw.target.line === "number" ? { line: raw.target.line } : {}),
-        ...(typeof raw.target.hunkId === "string" && raw.target.hunkId
-          ? { hunkId: raw.target.hunkId }
-          : {}),
-      },
-      ...(typeof raw.actor === "string" ? { actor: raw.actor } : {}),
-      ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
-      ...(typeof raw.error === "string" ? { error: raw.error } : {}),
+      status: raw.status || "pending",
+      target,
     };
+    if (isRuntimeString(raw.actor)) {
+      command.actor = raw.actor;
+    }
+    if (isRuntimeString(raw.reason)) {
+      command.reason = raw.reason;
+    }
+    if (isRuntimeString(raw.error)) {
+      command.error = raw.error;
+    }
+    return command;
   } catch {
     return null;
   }
@@ -145,17 +177,22 @@ export function ackReviewNavigateCommand(input: {
     ...current,
     status: input.status,
     ts: now,
-    ...(input.error ? { error: input.error } : {}),
   };
+  if (input.error) {
+    next.error = input.error;
+  }
   writeCommand(reviewSessionDir(input.workspaceDir, input.sessionId), next);
-  appendNavJournal(reviewSessionDir(input.workspaceDir, input.sessionId), {
+  const event: ReviewNavigateJournalEvent = {
     schemaVersion: REVIEW_NAV_SCHEMA_VERSION,
     type: input.status === "applied" ? "nav.applied" : "nav.failed",
     ts: now,
     commandId: current.id,
     target: current.target,
-    ...(input.error ? { error: input.error } : {}),
-  });
+  };
+  if (input.error) {
+    event.error = input.error;
+  }
+  appendNavJournal(reviewSessionDir(input.workspaceDir, input.sessionId), event);
   return next;
 }
 
@@ -195,9 +232,13 @@ export async function requestReviewNavigate(
     });
     target = {
       file,
-      ...(anchor?.line !== undefined ? { line: anchor.line } : {}),
-      ...(anchor?.hunkId ? { hunkId: anchor.hunkId } : {}),
     };
+    if (anchor?.line !== undefined) {
+      target.line = anchor.line;
+    }
+    if (anchor?.hunkId) {
+      target.hunkId = anchor.hunkId;
+    }
   } catch (error) {
     return {
       status: "failed",
@@ -264,14 +305,15 @@ export async function requestReviewNavigate(
     actor: input.actor?.trim() || "agent",
   };
   writeCommand(session.dir, command);
-  appendNavJournal(session.dir, {
+  const event: ReviewNavigateJournalEvent = {
     schemaVersion: REVIEW_NAV_SCHEMA_VERSION,
     type: "nav.requested",
     ts: now,
     commandId: command.id,
     target,
     actor: command.actor,
-  });
+  };
+  appendNavJournal(session.dir, event);
 
   let notifiedWorker = false;
   if (session.runtime.url) {
@@ -328,7 +370,7 @@ function writeCommand(sessionDir: string, command: ReviewNavigateCommand): void 
 
 function appendNavJournal(
   sessionDir: string,
-  event: Record<string, unknown>,
+  event: ReviewNavigateJournalEvent,
 ): void {
   const journalPath = path.join(sessionDir, "journal.ndjson");
   fs.mkdirSync(sessionDir, { recursive: true });

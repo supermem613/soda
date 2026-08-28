@@ -69,6 +69,7 @@ test("interactive tdiff accepts and applies agent navigate", async () => {
             isProcessAlive: () => true,
           });
           navigateStatus = result.status;
+          // SAFETY: liveTick is a valid TdiffTerminalCommand emitted by the driver.
           return "liveTick" as TdiffTerminalCommand;
         }
         return "exit";

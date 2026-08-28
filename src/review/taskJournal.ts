@@ -24,6 +24,7 @@ import {
   reviewSessionDir,
   type ReviewSessionManifest,
 } from "./sessionStore.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export const REVIEW_TASK_SCHEMA_VERSION = 1 as const;
 
@@ -53,6 +54,16 @@ export interface ReviewTaskAnchor {
   hunkId?: string;
 }
 
+type ReviewTaskFinalizeInput = Omit<
+  ReviewTask,
+  "threadId" | "state" | "queue" | "needsAgent" | "lastMessage" | "lastRole"
+> & Partial<Pick<ReviewTask, "lastMessage" | "lastReason">>;
+
+interface ReviewSessionHandle {
+  dir: string;
+  manifest: ReviewSessionManifest;
+}
+
 export function normalizeReviewTaskAnchor(input: {
   file?: string;
   line?: string | number;
@@ -62,7 +73,7 @@ export function normalizeReviewTaskAnchor(input: {
   const hunkId = input.hunkId?.trim() || undefined;
   let line: number | undefined;
   if (input.line !== undefined && input.line !== null && String(input.line).trim() !== "") {
-    const parsed = typeof input.line === "number" ? input.line : Number(String(input.line).trim());
+    const parsed = isRuntimeNumber(input.line) ? input.line : Number(String(input.line).trim());
     if (!Number.isInteger(parsed) || parsed < 1) {
       throw new Error("review note line must be a positive integer");
     }
@@ -74,11 +85,17 @@ export function normalizeReviewTaskAnchor(input: {
   if (!file && line === undefined && !hunkId) {
     return undefined;
   }
-  return {
-    ...(file ? { file } : {}),
-    ...(line !== undefined ? { line } : {}),
-    ...(hunkId ? { hunkId } : {}),
-  };
+  const anchor: ReviewTaskAnchor = {};
+  if (file) {
+    anchor.file = file;
+  }
+  if (line !== undefined) {
+    anchor.line = line;
+  }
+  if (hunkId) {
+    anchor.hunkId = hunkId;
+  }
+  return anchor;
 }
 
 export interface ReviewTaskEventBase {
@@ -441,7 +458,7 @@ function appendCreated(
   },
 ): void {
   const messageId = mintMessageId(opts.now, "h");
-  appendEvent(sessionDir, {
+  const event: ReviewTaskEvent = {
     schemaVersion: REVIEW_TASK_SCHEMA_VERSION,
     type: "task.created",
     ts: opts.now,
@@ -451,17 +468,17 @@ function appendCreated(
     messageId,
     role: "human",
     actor: opts.actor,
-    ...(opts.anchor ? { anchor: opts.anchor } : {}),
     rev: manifest.rev,
-  });
+  };
+  if (opts.anchor) {
+    event.anchor = opts.anchor;
+  }
+  appendEvent(sessionDir, event);
   const openTaskCount = countOpenTasks(sessionDir);
   bumpManifest(sessionDir, manifest, { openTaskCount, now: opts.now });
 }
 
-function requireSession(workspaceDir: string, sessionId: string): {
-  dir: string;
-  manifest: ReviewSessionManifest;
-} {
+function requireSession(workspaceDir: string, sessionId: string): ReviewSessionHandle {
   const snap = readReviewSession(workspaceDir, sessionId);
   if (!snap) {
     throw new Error(`review session not found: ${sessionId}`);
@@ -515,7 +532,7 @@ function projectTasks(events: readonly ReviewTaskEvent[]): Map<string, ReviewTas
         actor,
         body,
       };
-      tasks.set(event.taskId, finalizeTask({
+      const createdTask: ReviewTaskFinalizeInput = {
         taskId: event.taskId,
         status: "active",
         messages: [msg],
@@ -523,8 +540,11 @@ function projectTasks(events: readonly ReviewTaskEvent[]): Map<string, ReviewTas
         createdAt: event.ts,
         updatedAt: event.ts,
         actor,
-        ...(event.anchor ? { anchor: event.anchor } : {}),
-      }));
+      };
+      if (event.anchor) {
+        createdTask.anchor = event.anchor;
+      }
+      tasks.set(event.taskId, finalizeTask(createdTask));
       continue;
     }
 
@@ -641,7 +661,7 @@ function projectTasks(events: readonly ReviewTaskEvent[]): Map<string, ReviewTas
   return tasks;
 }
 
-function finalizeTask(task: Omit<ReviewTask, "threadId" | "state" | "queue" | "needsAgent" | "lastMessage" | "lastRole"> & Partial<Pick<ReviewTask, "lastMessage" | "lastReason">>): ReviewTask {
+function finalizeTask(task: ReviewTaskFinalizeInput): ReviewTask {
   const last = task.messages[task.messages.length - 1];
   const lastRole = last?.role;
   // Prefer the transcript tip. Callers may override lastMessage after finalize
@@ -665,7 +685,7 @@ function finalizeTask(task: Omit<ReviewTask, "threadId" | "state" | "queue" | "n
   const state: ReviewTaskState =
     task.status === "active" ? queue : task.status;
 
-  return {
+  const projected: ReviewTask = {
     taskId: task.taskId,
     threadId: task.taskId,
     status: task.status,
@@ -676,14 +696,29 @@ function finalizeTask(task: Omit<ReviewTask, "threadId" | "state" | "queue" | "n
     body: task.body || task.messages[0]?.body || "",
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
-    ...(task.anchor ? { anchor: task.anchor } : {}),
-    ...(task.actor ? { actor: task.actor } : {}),
-    ...(task.claimedBy ? { claimedBy: task.claimedBy } : {}),
-    ...(task.claimedAt ? { claimedAt: task.claimedAt } : {}),
-    ...(lastMessage ? { lastMessage } : {}),
-    ...(lastRole ? { lastRole } : {}),
-    ...(task.lastReason ? { lastReason: task.lastReason } : {}),
   };
+  if (task.anchor) {
+    projected.anchor = task.anchor;
+  }
+  if (task.actor) {
+    projected.actor = task.actor;
+  }
+  if (task.claimedBy) {
+    projected.claimedBy = task.claimedBy;
+  }
+  if (task.claimedAt) {
+    projected.claimedAt = task.claimedAt;
+  }
+  if (lastMessage) {
+    projected.lastMessage = lastMessage;
+  }
+  if (lastRole) {
+    projected.lastRole = lastRole;
+  }
+  if (task.lastReason) {
+    projected.lastReason = task.lastReason;
+  }
+  return projected;
 }
 
 function readJournalEvents(sessionDir: string): ReviewTaskEvent[] {
@@ -701,7 +736,7 @@ function readJournalEvents(sessionDir: string): ReviewTaskEvent[] {
       continue;
     }
     try {
-      const raw = JSON.parse(line) as Partial<ReviewTaskEvent>;
+      const raw = /* SAFETY: asserted as Partial<ReviewTaskEvent>. */ JSON.parse(line) as Partial<ReviewTaskEvent>;
       if (raw.schemaVersion !== REVIEW_TASK_SCHEMA_VERSION) {
         continue;
       }
@@ -716,27 +751,44 @@ function readJournalEvents(sessionDir: string): ReviewTaskEvent[] {
       ) {
         continue;
       }
-      if (typeof raw.taskId !== "string" || !raw.taskId) {
+      if (!isRuntimeString(raw.taskId) || !raw.taskId) {
         continue;
       }
       const role =
         raw.role === "human" || raw.role === "agent"
           ? raw.role
           : undefined;
-      events.push({
+      const event: ReviewTaskEvent = {
         schemaVersion: REVIEW_TASK_SCHEMA_VERSION,
         type: raw.type,
         ts: String(raw.ts ?? ""),
         taskId: raw.taskId,
-        ...(typeof raw.actor === "string" ? { actor: raw.actor } : {}),
-        ...(role ? { role } : {}),
-        ...(typeof raw.messageId === "string" ? { messageId: raw.messageId } : {}),
-        ...(typeof raw.message === "string" ? { message: raw.message } : {}),
-        ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
-        ...(typeof raw.body === "string" ? { body: raw.body } : {}),
-        ...(raw.anchor && typeof raw.anchor === "object" ? { anchor: raw.anchor as ReviewTaskAnchor } : {}),
-        ...(typeof raw.rev === "number" ? { rev: raw.rev } : {}),
-      });
+      };
+      if (isRuntimeString(raw.actor)) {
+        event.actor = raw.actor;
+      }
+      if (role) {
+        event.role = role;
+      }
+      if (isRuntimeString(raw.messageId)) {
+        event.messageId = raw.messageId;
+      }
+      if (isRuntimeString(raw.message)) {
+        event.message = raw.message;
+      }
+      if (isRuntimeString(raw.reason)) {
+        event.reason = raw.reason;
+      }
+      if (isRuntimeString(raw.body)) {
+        event.body = raw.body;
+      }
+      if (isObjectOrNull(raw.anchor) && raw.anchor !== null) {
+        event.anchor = raw.anchor;
+      }
+      if (isRuntimeNumber(raw.rev)) {
+        event.rev = raw.rev;
+      }
+      events.push(event);
     } catch {
       // Malformed journal lines are doctor territory; skip for projection.
     }

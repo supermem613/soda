@@ -4,7 +4,12 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
-import { startVdiffServer, type VdiffServerOptions } from "../vdiff/server.js";
+import {
+  startVdiffServer,
+  type VdiffNoteResultContract,
+  type VdiffServerOptions,
+  type VdiffThreadsResultContract,
+} from "../vdiff/server.js";
 import { type PerfRecorder } from "../platform/perf.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { parseVdiffWorkerReadiness, sendVdiffWorkerReadiness, writeVdiffWorkerReadiness, type VdiffWorkerReadyChannel, type VdiffWorkerReadiness } from "../vdiff/session.js";
@@ -52,6 +57,9 @@ import {
   postReviewTask,
   resolveReviewTask,
   reviewThreadRevision,
+  type PostReviewTaskInput,
+  type ReviewTask,
+  type TaskMutationInput,
 } from "../review/taskJournal.js";
 import { readReviewSession } from "../review/sessionStore.js";
 import type { JsonObject } from "../domain/json.js";
@@ -60,6 +68,8 @@ import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runt
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
 }
+
+type VdiffNavigateAckRequestContract = Parameters<typeof ackReviewNavigateCommand>[0];
 
 type VdiffCommandOptions = { html?: string; fromDiff?: string; stdin?: boolean; c?: string; stream?: string; m?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags;
 
@@ -573,29 +583,35 @@ async function serveProgressive(
       }
       const actor = input.actor?.trim() || "human";
       const action = input.action ?? "note";
-      let task;
+      let task: ReviewTask;
       if (action === "resolve") {
         if (!input.taskId?.trim()) {
           throw new Error("taskId is required to resolve a thread");
         }
-        task = resolveReviewTask({
+        const mutationInput: TaskMutationInput = {
           workspaceDir: bound.workspaceDir,
           sessionId: bound.sessionId,
           taskId: input.taskId,
           actor,
-          ...(input.body?.trim() ? { message: input.body.trim() } : {}),
-        });
+        };
+        if (input.body?.trim()) {
+          mutationInput.message = input.body.trim();
+        }
+        task = resolveReviewTask(mutationInput);
       } else if (action === "abandon") {
         if (!input.taskId?.trim()) {
           throw new Error("taskId is required to abandon a thread");
         }
-        task = abandonReviewTask({
+        const mutationInput: TaskMutationInput = {
           workspaceDir: bound.workspaceDir,
           sessionId: bound.sessionId,
           taskId: input.taskId,
           actor,
-          ...(input.body?.trim() ? { message: input.body.trim() } : {}),
-        });
+        };
+        if (input.body?.trim()) {
+          mutationInput.message = input.body.trim();
+        }
+        task = abandonReviewTask(mutationInput);
       } else {
         const anchor = normalizeReviewTaskAnchor({
           file: input.file,
@@ -605,17 +621,22 @@ async function serveProgressive(
         if (!input.body?.trim()) {
           throw new Error("note body is required");
         }
-        task = postReviewTask({
+        const postInput: PostReviewTaskInput = {
           workspaceDir: bound.workspaceDir,
           sessionId: bound.sessionId,
           body: input.body,
           actor,
-          ...(input.taskId?.trim() ? { taskId: input.taskId } : {}),
-          ...(anchor ? { anchor } : {}),
-        });
+        };
+        if (input.taskId?.trim()) {
+          postInput.taskId = input.taskId;
+        }
+        if (anchor) {
+          postInput.anchor = anchor;
+        }
+        task = postReviewTask(postInput);
       }
       const session = readReviewSession(bound.workspaceDir, bound.sessionId);
-      return {
+      const data: VdiffNoteResultContract = {
         taskId: task.taskId,
         threadId: task.threadId ?? task.taskId,
         status: task.status,
@@ -623,12 +644,15 @@ async function serveProgressive(
         queue: task.queue,
         body: task.body,
         messages: task.messages,
-        ...(task.anchor ? { anchor: task.anchor } : {}),
         openTaskCount: session?.manifest.openTaskCount ?? 0,
         rev: session?.manifest.rev ?? 0,
         threadRev: reviewThreadRevision(bound.workspaceDir, bound.sessionId),
         sessionId: bound.sessionId,
       };
+      if (task.anchor) {
+        data.anchor = task.anchor;
+      }
+      return data;
     },
     getThreads: async () => {
       const bound = boundSession;
@@ -639,11 +663,12 @@ async function serveProgressive(
         workspaceDir: bound.workspaceDir,
         sessionId: bound.sessionId,
       });
-      return {
-        threads: threads as unknown as Array<Record<string, unknown>>,
+      const result: VdiffThreadsResultContract = {
+        threads,
         threadRev: reviewThreadRevision(bound.workspaceDir, bound.sessionId),
         sessionId: bound.sessionId,
       };
+      return result;
     },
     getThreadRevision: () => {
       const bound = boundSession;
@@ -664,13 +689,16 @@ async function serveProgressive(
       if (!bound) {
         return;
       }
-      ackReviewNavigateCommand({
+      const ackInput: VdiffNavigateAckRequestContract = {
         workspaceDir: bound.workspaceDir,
         sessionId: bound.sessionId,
         commandId: input.commandId,
         status: input.status,
-        ...(input.error ? { error: input.error } : {}),
-      });
+      };
+      if (input.error) {
+        ackInput.error = input.error;
+      }
+      ackReviewNavigateCommand(ackInput);
     },
     ...extra,
   });

@@ -1,8 +1,14 @@
 import { StructuredResult } from "../domain/StructuredResult.js";
+import type { JsonObject } from "../domain/json.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { SodaError } from "../errors.js";
 import type { SdContext } from "../context.js";
-import { mapReviewToolArgs, runReviewMcpStdio } from "../review/mcp.js";
+import {
+  mapReviewToolArgs,
+  runReviewMcpStdio,
+  type ReviewMcpRunResult,
+} from "../review/mcp.js";
 import { runReadCommand, runTextReadCommand } from "../runtime.js";
 import {
   listReviewSessions,
@@ -24,6 +30,7 @@ import {
   releaseReviewTask,
   replyReviewTask,
   resolveReviewTask,
+  type PostReviewTaskInput,
   type ReviewTaskState,
 } from "../review/taskJournal.js";
 
@@ -69,7 +76,7 @@ export function registerReview(globals: SdGlobalOpts) {
           runReview: async (toolVerb, toolTarget, args) => {
             const mapped = mapReviewToolArgs(args);
             const result = await executeReview(ctx, toolVerb, toolTarget, toolArgsToOptions(mapped));
-            return result.data;
+            return /* SAFETY: executeReview data is emitted through the JSON formatter. */ result.data as ReviewMcpRunResult;
           },
         });
         return undefined;
@@ -171,14 +178,19 @@ async function executeReview(
         line: options.line,
         hunkId: options.hunk,
       });
-      const task = postReviewTask({
+      const taskInput: PostReviewTaskInput = {
         workspaceDir: ctx.workspaceDir,
         sessionId,
         body,
         actor: options.actor?.trim() || "human",
-        ...(threadId ? { taskId: threadId } : {}),
-        ...(anchor ? { anchor } : {}),
-      });
+      };
+      if (threadId) {
+        taskInput.taskId = threadId;
+      }
+      if (anchor) {
+        taskInput.anchor = anchor;
+      }
+      const task = postReviewTask(taskInput);
       const session = requireSession(ctx.workspaceDir, sessionId);
       return new StructuredResult("review", {
         op: "note",
@@ -349,7 +361,7 @@ async function executeReview(
   }
 }
 
-function toolArgsToOptions(args: Record<string, unknown>): ReviewCommandOptions {
+function toolArgsToOptions(args: JsonObject): ReviewCommandOptions {
   return {
     file: optionalString(args.file),
     patch: args.patch === true,
@@ -363,11 +375,11 @@ function toolArgsToOptions(args: Record<string, unknown>): ReviewCommandOptions 
   };
 }
 
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value : undefined;
+function optionalString<TUnparsed>(value: TUnparsed): string | undefined {
+  return isRuntimeString(value) && value.trim() ? value : undefined;
 }
 
-function mapTaskError(error: unknown): SodaError | unknown {
+function mapTaskError<TUnparsed>(error: TUnparsed): SodaError | TUnparsed {
   if (error instanceof ReviewTaskConflictError) {
     return new SodaError({
       sdMessage: `soda: ${error.message}`,
@@ -426,24 +438,25 @@ function parseStateFilter(value: string | undefined): ReviewTaskState | ReviewTa
     return undefined;
   }
   const parts = value.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean);
-  const allowed = new Set<ReviewTaskState>([
-    "active",
-    "resolved",
-    "abandoned",
-    "waiting",
-    "claimed",
-    "idle",
-    "replied",
-  ]);
   const states: ReviewTaskState[] = [];
   for (const part of parts) {
-    if (!allowed.has(part as ReviewTaskState)) {
+    if (!isReviewTaskState(part)) {
       throw new SodaError({
         sdMessage: `soda: invalid inbox state '${part}'.`,
         hint: "Use active, resolved, abandoned, waiting, claimed, idle (comma-separated).",
       });
     }
-    states.push(part as ReviewTaskState);
+    states.push(part);
+  }
+
+  function isReviewTaskState(value: string): value is ReviewTaskState {
+    return value === "active"
+      || value === "resolved"
+      || value === "abandoned"
+      || value === "waiting"
+      || value === "claimed"
+      || value === "idle"
+      || value === "replied";
   }
   return states.length === 1 ? states[0] : states;
 }
@@ -454,18 +467,23 @@ function parseStateFilter(value: string | undefined): ReviewTaskState | ReviewTa
  * - bare session id → create on that session
  * - bare thread id (not a session) → append/create-id on the sole session
  */
+type ReviewNoteTarget = { sessionId: string; threadId?: string };
+
 function resolveNoteTarget(
   workspaceDir: string,
   sessionOpt: string | undefined,
   target: string | undefined,
-): { sessionId: string; threadId?: string } {
+): ReviewNoteTarget {
   const explicitSession = sessionOpt?.trim() || undefined;
   const token = target?.trim() || undefined;
   if (explicitSession) {
-    return {
+    const result: ReviewNoteTarget = {
       sessionId: resolveSessionId(workspaceDir, explicitSession),
-      ...(token ? { threadId: token } : {}),
     };
+    if (token) {
+      result.threadId = token;
+    }
+    return result;
   }
   if (token) {
     if (readReviewSession(workspaceDir, token)) {

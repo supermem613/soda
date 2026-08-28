@@ -7,12 +7,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startVdiffServer } from "../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
+import type { VdiffServerOptions } from "../../src/vdiff/server.js";
 import { selectBlameContent } from "../../src/vdiff/blame.js";
 import type { JsonObject } from "../../src/domain/json.js";
 import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
 const vdiffProviderSourcePath = fileURLToPath(new URL("../../src/review/providers.ts", import.meta.url));
+type NoteInput = Parameters<NonNullable<VdiffServerOptions["onNote"]>>[0];
 
 const sourceBundleA: VdiffRecord[] = [
   { kind: "meta", head: "aaaaaaa" },
@@ -58,10 +60,10 @@ describe("vdiff server lifecycle", () => {
   });
 
   it("posts /note through onNote when provided", async () => {
-    const seen: Array<Record<string, unknown>> = [];
+    const seen: NoteInput[] = [];
     const server = await startVdiffServer(() => records, undefined, {
       onNote: async (input) => {
-        seen.push(input as unknown as Record<string, unknown>);
+        seen.push(input);
         return {
           taskId: "t-note",
           state: "waiting",
@@ -82,6 +84,7 @@ describe("vdiff server lifecycle", () => {
         body: JSON.stringify({ body: "fix me", file: "a.ts", line: 9 }),
       });
       assert.equal(res.status, 200);
+      // SAFETY: /note returns the route's task envelope asserted below.
       const json = await res.json() as { ok: boolean; data: { taskId: string } };
       assert.equal(json.ok, true);
       assert.equal(json.data.taskId, "t-note");
@@ -94,10 +97,10 @@ describe("vdiff server lifecycle", () => {
   });
 
   it("posts /note resolve/abandon and serves /threads + threadRev on /live", async () => {
-    const seen: Array<Record<string, unknown>> = [];
+    const seen: NoteInput[] = [];
     const server = await startVdiffServer(() => records, undefined, {
       onNote: async (input) => {
-        seen.push(input as unknown as Record<string, unknown>);
+        seen.push(input);
         return {
           taskId: String(input.taskId || "t-1"),
           threadId: String(input.taskId || "t-1"),
@@ -135,6 +138,7 @@ describe("vdiff server lifecycle", () => {
       threadsUrl.pathname = "/threads";
       const threadsRes = await fetch(threadsUrl);
       assert.equal(threadsRes.status, 200);
+      // SAFETY: /threads returns the route's thread envelope asserted below.
       const threadsJson = await threadsRes.json() as {
         ok: boolean;
         data: { threadRev: number; threads: Array<{ taskId: string }> };
@@ -146,6 +150,7 @@ describe("vdiff server lifecycle", () => {
       const liveUrl = new URL(server.url);
       liveUrl.pathname = "/live";
       const liveRes = await fetch(liveUrl);
+      // SAFETY: /live returns the route's live envelope asserted below.
       const liveJson = await liveRes.json() as { ok: boolean; threadRev: number };
       assert.equal(liveJson.ok, true);
       assert.equal(liveJson.threadRev, 4);
@@ -165,6 +170,7 @@ describe("vdiff server lifecycle", () => {
         body: JSON.stringify({ body: "x" }),
       });
       assert.equal(res.status, 400);
+      // SAFETY: /note error response matches the asserted error envelope.
       const json = await res.json() as { ok: boolean; error: string };
       assert.equal(json.ok, false);
       assert.match(json.error, /unavailable/i);
@@ -199,6 +205,7 @@ describe("vdiff server lifecycle", () => {
       liveUrl.pathname = "/live";
       const live = await fetch(liveUrl);
       assert.equal(live.status, 200);
+      // SAFETY: /live returns the pending navigate envelope asserted below.
       const liveJson = await live.json() as {
         ok: boolean;
         pendingNavigate: { id: string; target: { file: string } } | null;
@@ -216,6 +223,7 @@ describe("vdiff server lifecycle", () => {
       assert.deepEqual(acks, [{ commandId: "nav-abc", status: "applied" }]);
 
       const liveAfter = await fetch(liveUrl);
+      // SAFETY: /live returns the pending navigate envelope asserted below.
       const liveAfterJson = await liveAfter.json() as { pendingNavigate: unknown };
       assert.equal(liveAfterJson.pendingNavigate, null);
     } finally {

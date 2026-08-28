@@ -30,7 +30,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-k <hunkId>", "note/navigate: hunk id (requires -f)", "hunk"))
     .action(lazyAction(async () => {
       const { registerReview } = await import("../commands/review.js");
-      return registerReview(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerReview(globals) as CommandAction;
     }));
 
   program

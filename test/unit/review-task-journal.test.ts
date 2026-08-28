@@ -19,7 +19,7 @@ import {
 } from "../../src/review/taskJournal.js";
 import { removeTempDir } from "../support/temp.js";
 
-function makeWorkspace(): { repoRoot: string; workspaceDir: string } {
+function makeWorkspace() {
   const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-review-tasks-"));
   const workspaceDir = path.join(repoRoot, ".sd");
   fs.mkdirSync(workspaceDir, { recursive: true });

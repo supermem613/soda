@@ -22,7 +22,9 @@ import {
   normalizeReviewTaskAnchor,
   postReviewTask,
   resolveReviewTask,
+  type PostReviewTaskInput,
   type ReviewTask,
+  type TaskMutationInput,
 } from "../review/taskJournal.js";
 import {
   buildTdiffAction,
@@ -37,6 +39,7 @@ import {
   type ReviewFrame,
 } from "./frame.js";
 import { withTerminalSession, type InteractiveTerminalDriver, type TdiffTerminalCommand } from "./terminal.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 // Measured with Live on: 1000ms keeps terminal redraws calm while still catching
 // FS-watch-coalesced saves that already debounced at 150ms.
@@ -118,13 +121,16 @@ export async function runInteractiveTdiff(
         file,
         line: selectedLine,
       });
-      const task = postReviewTask({
+      const postInput: PostReviewTaskInput = {
         workspaceDir: boundSession.workspaceDir,
         sessionId: boundSession.sessionId,
         body,
         actor: "human",
-        ...(anchor ? { anchor } : {}),
-      });
+      };
+      if (anchor) {
+        postInput.anchor = anchor;
+      }
+      const task = postReviewTask(postInput);
       selectedTaskId = task.taskId;
       refreshThreads();
       return `note ${task.taskId}`;
@@ -155,23 +161,29 @@ export async function runInteractiveTdiff(
     const message = (await terminal.prompt(command === "threadResolve" ? "resolve message" : "abandon message")).trim();
     overlayComposer = message;
     if (command === "threadResolve") {
-      resolveReviewTask({
+      const mutationInput: TaskMutationInput = {
         workspaceDir: boundSession.workspaceDir,
         sessionId: boundSession.sessionId,
         taskId: selectedTaskId,
         actor: "human",
-        ...(message ? { message } : {}),
-      });
+      };
+      if (message) {
+        mutationInput.message = message;
+      }
+      resolveReviewTask(mutationInput);
       refreshThreads();
       return `resolved ${selectedTaskId}`;
     }
-    abandonReviewTask({
+    const mutationInput: TaskMutationInput = {
       workspaceDir: boundSession.workspaceDir,
       sessionId: boundSession.sessionId,
       taskId: selectedTaskId,
       actor: "human",
-      ...(message ? { message } : {}),
-    });
+    };
+    if (message) {
+      mutationInput.message = message;
+    }
+    abandonReviewTask(mutationInput);
     refreshThreads();
     return `abandoned ${selectedTaskId}`;
   };
@@ -184,7 +196,10 @@ export async function runInteractiveTdiff(
     if (!pending) {
       return false;
     }
-    const files = getReviewFiles(controller.snapshot().records as VdiffRecord[]);
+    const files = getReviewFiles(
+      /* SAFETY: ReviewController snapshots expose normalized JSON records. */
+      controller.snapshot().records as VdiffRecord[],
+    );
     const index = files.findIndex((file) => file.path === pending.target.file);
     if (index < 0) {
       ackReviewNavigateCommand({
@@ -198,7 +213,7 @@ export async function runInteractiveTdiff(
       return true;
     }
     await controller.selectFileIndex(index);
-    if (typeof pending.target.line === "number") {
+    if (isRuntimeNumber(pending.target.line)) {
       selectedLine = pending.target.line;
     }
     scrollOffset = 0;
@@ -475,7 +490,7 @@ function cycleFocus(focus: PaneFocus, delta: number): PaneFocus {
 
 function selectedFilePath(controller: ReviewController): string {
   const selected = controller.selectedRecord();
-  if (selected && "path" in selected && typeof selected.path === "string" && selected.path.trim()) {
+  if (selected && "path" in selected && isRuntimeString(selected.path) && selected.path.trim()) {
     return selected.path.trim();
   }
   return "";
