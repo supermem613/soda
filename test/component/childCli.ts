@@ -10,11 +10,6 @@ import { fileURLToPath } from "node:url";
 // at 8, 12,944 ms at 16, and 11,125 ms at 32; 32 is the measured fastest value.
 const FIXTURE_IO_CONCURRENCY = 32;
 
-// Kept in sync with opened-streaming-flatcost marks so prepare-tests can warm
-// the shared tiered fixture before the suite pays a cold high-mark file write.
-export const OPENED_FLATCOST_LOW_MARK = 2_000;
-export const OPENED_FLATCOST_HIGH_MARK = 10_000;
-
 async function forEachPooled<T>(items: readonly T[], worker: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
   const runners = Array.from({ length: Math.min(FIXTURE_IO_CONCURRENCY, items.length) }, async () => {
@@ -43,10 +38,6 @@ export interface RunStatusOptions {
   collectOutput?: boolean;
 }
 
-type AttachUntrackedTieredFixtureResultContract = {
-    highRel: string;
-    lowRel: string;
-  };
 export class ChildCliHarness {
   readonly repoRoot: string;
   worktreeRoot = "";
@@ -57,9 +48,6 @@ export class ChildCliHarness {
   // bundled CLI locates its install root by walking up from its own location.
   bundleDir = "";
   env: NodeJS.ProcessEnv = {};
-  // Junction/symlink fixture roots must be unlinked before recursive teardown.
-  // readdir({recursive}) follows them and would delete the shared cache.
-  private fixtureLinks: string[] = [];
 
   constructor(repoRoot = resolveRepoRoot()) {
     this.repoRoot = repoRoot;
@@ -238,86 +226,6 @@ const meta = /* SAFETY: asserted as AssertionContract. */ JSON.parse(fs.readFile
     };
   }
 
-  /** Fixture directory shared by seed/trim so path length stays constant. */
-  untrackedFixtureDir(): string {
-    // One long segment keeps repo-relative paths near 195 chars for heap-retention
-    // sensitivity without nested-directory walk cost on create/unlink. Interleaved
-    // same-scope medians: long 44711ms vs deep-13 66556ms (n=3 each, all PASS).
-    return path.join(this.worktreeRoot, "c".repeat(180));
-  }
-
-  /** Write `count` small untracked files into the worktree. */
-  async seedUntracked(count: number): Promise<void> {
-    // Long repo-relative paths are what peak memory retains per entry, so the
-    // fixture keeps repo-relative paths around 195 characters. Every file shares
-    // one directory and differs only by name, so the directory is created once.
-    const dir = this.untrackedFixtureDir();
-    fs.mkdirSync(dir, { recursive: true });
-    const indices = Array.from({ length: count }, (_, i) => i);
-    await forEachPooled(indices, async (i) => {
-      await fsp.writeFile(path.join(dir, `file-${i.toString(36)}.txt`), `${i}\n`, "utf8");
-    });
-  }
-
-  /**
-   * Drop untracked fixture files with index >= keepCount. Indices match
-   * seedUntracked naming (`file-${i.toString(36)}.txt`).
-   */
-  async trimUntrackedTo(keepCount: number): Promise<void> {
-    const dir = this.untrackedFixtureDir();
-    let names: string[];
-    try {
-      names = await fsp.readdir(dir);
-    } catch (err) {
-      if ((/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code === "ENOENT") {
-        return;
-      }
-      throw err;
-    }
-    const doomed = names.filter((name) => {
-      const match = /^file-([0-9a-z]+)\.txt$/i.exec(name);
-      if (!match) {
-        return false;
-      }
-      return Number.parseInt(match[1]!, 36) >= keepCount;
-    });
-    await forEachPooled(doomed, async (name) => {
-      await fsp.unlink(path.join(dir, name));
-    });
-  }
-
-  /**
-   * Junction (Windows) or directory symlink (POSIX) a cached tiered untracked
-   * tree into the worktree. Layout: `<long>/low` has `lowCount` files and
-   * `<long>/extra` has `highCount - lowCount`. Unscoped `sd opened` sees
-   * highCount entries; `sd opened <long>/low` sees lowCount. Microbench: 10k
-   * pooled writes ~10s, junction attach ~4ms once the shared cache exists.
-   */
-  attachUntrackedTieredFixture(lowCount: number, highCount: number): AttachUntrackedTieredFixtureResultContract {
-    if (!Number.isInteger(lowCount) || !Number.isInteger(highCount) || lowCount < 1 || highCount <= lowCount) {
-      throw new Error(`attachUntrackedTieredFixture expects 1 <= low < high (got low=${lowCount}, high=${highCount})`);
-    }
-    const templateRoot = ensureTieredUntrackedTemplate(this.repoRoot, lowCount, highCount);
-    const dest = this.untrackedFixtureDir();
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    try {
-      fs.lstatSync(dest);
-      fs.rmSync(dest, { recursive: true, force: true });
-    } catch (err) {
-      if ((/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw err;
-      }
-    }
-    const linkType = process.platform === "win32" ? "junction" : "dir";
-    fs.symlinkSync(templateRoot, dest, linkType);
-    this.fixtureLinks.push(dest);
-    const highRel = path.basename(dest);
-    return {
-      highRel,
-      lowRel: path.join(highRel, "low"),
-    };
-  }
-
   /** Wipe on-disk soda state and re-init so a second measurement is cold. */
   resetSodaState(): void {
     fs.rmSync(path.join(this.worktreeRoot, ".sd"), { recursive: true, force: true });
@@ -325,14 +233,6 @@ const meta = /* SAFETY: asserted as AssertionContract. */ JSON.parse(fs.readFile
   }
 
   async destroy(): Promise<void> {
-    for (const link of this.fixtureLinks.splice(0)) {
-      try {
-        fs.lstatSync(link);
-        fs.unlinkSync(link);
-      } catch {
-        // Already gone or not a link; recursive remove below still owns cleanup.
-      }
-    }
     await Promise.all([
       removeTreePooled(this.worktreeRoot),
       removeTreePooled(this.home),
@@ -341,12 +241,6 @@ const meta = /* SAFETY: asserted as AssertionContract. */ JSON.parse(fs.readFile
   }
 }
 
-/**
- * Build-once tiered untracked fixture. Prefer repo `test-results/fixtures`
- * (warmed by prepare-tests) and fall back to os.tmpdir. Concurrent creators
- * race on the same marker path; the winner's tree is reused. Measured attach
- * path is a junction/symlink, not a copy (~4ms vs ~10s write of 10k files).
- */
 /**
  * Build-once seeded worktree + home for ChildCliHarness.createSeeded.
  * Worktree has seed.txt committed and `sd init` already applied; home has the
@@ -396,49 +290,6 @@ export function ensureSeededChildCliTemplates(repoRoot: string): EnsureSeededChi
     }
   }
   return { worktree, home };
-}
-
-export function ensureTieredUntrackedTemplate(
-  repoRoot: string,
-  lowCount: number = OPENED_FLATCOST_LOW_MARK,
-  highCount: number = OPENED_FLATCOST_HIGH_MARK,
-): string {
-  const name = `untracked-tiered-v1-${lowCount}-${highCount}`;
-  // Repo-local first so prepare-tests leaves a durable warm fixture for the suite.
-  // tmpdir is a secondary hit only when test-results was cleaned mid-session.
-  const preferred = path.join(repoRoot, "test-results", "fixtures", name);
-  const fallback = path.join(os.tmpdir(), "soda-childcli-fixtures", name);
-  for (const root of [preferred, fallback]) {
-    if (fs.existsSync(path.join(root, ".complete"))) {
-      return root;
-    }
-  }
-  const root = preferred;
-  const marker = path.join(root, ".complete");
-  const staging = `${root}.building-${process.pid}-${Date.now()}`;
-  fs.rmSync(staging, { recursive: true, force: true });
-  const lowDir = path.join(staging, "low");
-  const extraDir = path.join(staging, "extra");
-  fs.mkdirSync(lowDir, { recursive: true });
-  fs.mkdirSync(extraDir, { recursive: true });
-  for (let i = 0; i < lowCount; i += 1) {
-    fs.writeFileSync(path.join(lowDir, `file-${i.toString(36)}.txt`), `${i}\n`, "utf8");
-  }
-  for (let i = lowCount; i < highCount; i += 1) {
-    fs.writeFileSync(path.join(extraDir, `file-${i.toString(36)}.txt`), `${i}\n`, "utf8");
-  }
-  fs.writeFileSync(path.join(staging, ".complete"), `${lowCount}:${highCount}\n`, "utf8");
-  fs.mkdirSync(path.dirname(root), { recursive: true });
-  try {
-    fs.renameSync(staging, root);
-  } catch {
-    // Another process finished first; drop our staging tree and use theirs.
-    fs.rmSync(staging, { recursive: true, force: true });
-    if (!fs.existsSync(marker)) {
-      throw new Error(`failed to publish untracked tiered fixture at ${root}`);
-    }
-  }
-  return root;
 }
 
 // Unlinking the leaves through a pool first turns the recursive remove into a

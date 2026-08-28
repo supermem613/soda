@@ -13,6 +13,7 @@ import { emitAutoDiscoveryWarnings, streamDefaultDiscovery } from "../reconcile/
 import { retireConsumedOpened } from "../reconcile/selfHeal.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { isRuntimeString } from "../domain/runtime-type.js";
+import { OPENED_COLLAPSE_THRESHOLD, createOpenedCollapse } from "./openedCollapse.js";
 
 interface OpenedFile {
   path: string;
@@ -31,10 +32,6 @@ interface OpenedCandidate {
   haveRev: string;
   dirKey: string;
 }
-
-// A directory holding more than this many opened files collapses to a single
-// summary line in `sd opened` output. Drill into it with `sd opened <dir>`.
-const COLLAPSE_THRESHOLD = 1024;
 
 interface CollapsedDir {
   dir: string;
@@ -101,11 +98,9 @@ export function registerOpened(globals: SdGlobalOpts) {
       // persists, so the global opened set outside the scope stays untouched.
       const scopeRel = pathArg !== undefined ? repoRelative(resolveFileArg(pathArg, ctx), ctx) : "";
       // Scope matching goes through normalizePath so a mistyped-case argument on
-      // a case-insensitive filesystem still selects the subtree, and depth is
-      // counted in path segments so stripping the scope prefix never depends on
-      // raw string length. An empty scope means the whole repo.
+      // a case-insensitive filesystem still selects the subtree. An empty scope
+      // means the whole repo.
       const scopeRelNorm = normalizePath(scopeRel);
-      const scopeDepth = scopeRel ? scopeRel.split("/").length : 0;
       const inScope = (rel: string): boolean => {
         if (!scopeRelNorm) {
           return true;
@@ -167,49 +162,10 @@ export function registerOpened(globals: SdGlobalOpts) {
 
           // One pass counts opened files per immediate child directory under the
           // scope and buffers only the files in directories that have not yet
-          // collapsed. A child directory over the threshold renders as one
-          // summary line instead of thousands of entries; the moment a directory
-          // crosses the threshold its buffered entries are dropped and later
-          // entries in it are never retained, so peak memory stays bounded on a
-          // pathological tree. Files directly under the scope, and child
-          // directories under the threshold, are always listed individually.
-          // Held pending files are considered first, then streamed
+          // collapsed. Held pending files are considered first, then streamed
           // auto-discovered files, matching the order the merged changelist used.
-          const groups = new Map<string, { dir: string; count: number }>();
-          const collapsedKeys = new Set<string>();
-          let buffered: OpenedCandidate[] = [];
-          let visibleCount = 0;
-
-          const consider = (cand: OpenedCandidate): void => {
-            if (!inScope(cand.rel)) {
-              return;
-            }
-            visibleCount += 1;
-            const segs = cand.rel.split("/");
-            if (segs.length <= scopeDepth + 1) {
-              buffered.push(cand);
-              return;
-            }
-            const dir = segs.slice(0, scopeDepth + 1).join("/");
-            const key = normalizePath(dir);
-            const entry = groups.get(key);
-            const nextCount = (entry?.count ?? 0) + 1;
-            if (entry) {
-              entry.count = nextCount;
-            } else {
-              groups.set(key, { dir, count: nextCount });
-            }
-            if (collapsedKeys.has(key)) {
-              return;
-            }
-            if (nextCount > COLLAPSE_THRESHOLD) {
-              collapsedKeys.add(key);
-              buffered = buffered.filter((c) => c.dirKey !== key);
-              return;
-            }
-            cand.dirKey = key;
-            buffered.push(cand);
-          };
+          const collapse = createOpenedCollapse<OpenedCandidate>(scopeRel);
+          const consider = collapse.consider;
 
           for (const f of ch.files) {
             if (!fileVisibleForChangelist(pending, ctx.repoRoot, cl, f)) {
@@ -273,6 +229,8 @@ export function registerOpened(globals: SdGlobalOpts) {
             }
           }
 
+          const { buffered, collapsedDirs, visibleCount } = collapse.snapshot();
+
           // A changelist only shows up while it still owns at least one opened
           // file inside the active scope.
           if (visibleCount === 0) {
@@ -283,7 +241,7 @@ export function registerOpened(globals: SdGlobalOpts) {
           // collapse threshold fall back to the discovery-time type, which needs
           // no I/O, so a pathological flat directory never re-reads a million
           // files.
-          const exactType = buffered.length <= COLLAPSE_THRESHOLD;
+          const exactType = buffered.length <= OPENED_COLLAPSE_THRESHOLD;
 
           const files: OpenedFile[] = [];
           for (const c of buffered) {
@@ -301,11 +259,6 @@ export function registerOpened(globals: SdGlobalOpts) {
             }
             files.push(file);
           }
-
-          const collapsedDirs: CollapsedDir[] = [...collapsedKeys]
-            .map((key) => groups.get(key)!)
-            .map((entry) => ({ dir: entry.dir, count: entry.count }))
-            .sort((a, b) => a.dir.localeCompare(b.dir));
 
           const blockRecord: OpenedChangelist = {
             cl,
