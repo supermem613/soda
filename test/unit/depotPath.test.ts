@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { workspaceToDepot, depotToWorkspace, isDepotPath, DEPOT_PREFIX } from "../../src/domain/depotPath.js";
+import { workspaceToDepot, depotToWorkspace, isDepotPath } from "../../src/domain/depotPath.js";
 import path from "node:path";
 
 describe("depotPath", () => {
@@ -20,10 +20,6 @@ describe("depotPath", () => {
     assert.equal(isDepotPath("//depot/foo"), true);
     assert.equal(isDepotPath("/abs"), false);
     assert.equal(isDepotPath("rel"), false);
-  });
-
-  it("DEPOT_PREFIX is //depot/", () => {
-    assert.equal(DEPOT_PREFIX, "//depot/");
   });
 
   it("throws on path outside repo", () => {

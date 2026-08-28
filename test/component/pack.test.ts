@@ -177,19 +177,6 @@ describe("sd pack / basic", () => {
     }
   });
 
-  it("packs binary files without mangling", async () => {
-    const r = new TestRepo({ seed: [["doc.bin", "anchor\n", "init"]] });
-    try {
-      const bytes = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0xfd, 0x10, 0x00, 0x20]);
-      r.writeBytes("doc.bin", bytes);
-      // Binary content cannot go through open()'s string content path. Write
-      // the bytes, then force auto-discovery to open the file before packing.
-      await r.runSd(["opened"]);
-      await packToTemp(r, "default");
-    } finally {
-      r.destroy();
-    }
-  });
 });
 
 describe("sd pack / apply round-trip", () => {

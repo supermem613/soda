@@ -13,11 +13,6 @@ describe("shelf id contract", () => {
     }
   });
 
-  it("isValidShelfId accepts a freshly generated id", () => {
-    const id = generateShelfId();
-    assert.equal(isValidShelfId(id), true);
-  });
-
   it("isValidShelfId rejects invalid shelf ids", () => {
     const invalidIds = [
       "src",

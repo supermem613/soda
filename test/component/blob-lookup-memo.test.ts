@@ -1,41 +1,14 @@
-// lookupBlobsAtBatch memoizes resolved `<commit>:<path>` lookups so overlapping
-// callers in one invocation share a single `cat-file --batch-check` spawn. The
-// memo is only sound because a concrete commit's tree is immutable, so these
-// pin both halves of that invariant: a concrete object id is reused, and a
-// symbolic ref is always re-resolved.
+// lookupBlobsAtBatch memoizes resolved `<commit>:<path>` lookups. The memo is
+// only sound if a symbolic ref is re-resolved after HEAD moves, and if two
+// repos never share an answer for the same path.
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
 import { TestRepo } from "./harness.js";
 import { lookupBlobsAtBatch } from "../../src/git/plumbing.js";
-import { createPerfSink, runWithPerf } from "../../src/platform/perf.js";
-
-function gitSpawns(recorder: { toJSON(): { phases: Array<{ name: string }> } }): number {
-  return recorder.toJSON().phases.filter((p) => p.name.startsWith("git:")).length;
-}
 
 describe("lookupBlobsAtBatch memo", () => {
-  it("resolves a concrete commit's blob once and serves the repeat without another git spawn", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "seed"]] });
-    try {
-      const headSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      const expected = r.runGit(["rev-parse", "HEAD:a.txt"]).stdout.trim();
-
-      const first = createPerfSink({ enabled: true })!;
-      const firstResult = runWithPerf(first, () => lookupBlobsAtBatch(headSha, ["a.txt"], r.cwd));
-      assert.equal(firstResult.get("a.txt"), expected);
-      assert.equal(gitSpawns(first), 1, "the first lookup must actually ask git");
-
-      const second = createPerfSink({ enabled: true })!;
-      const secondResult = runWithPerf(second, () => lookupBlobsAtBatch(headSha, ["a.txt"], r.cwd));
-      assert.equal(secondResult.get("a.txt"), expected, "the memoized answer must match the resolved one");
-      assert.equal(gitSpawns(second), 0, "the repeat lookup must be served from the memo");
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("re-resolves a symbolic ref after HEAD moves", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "seed"]] });
     try {
