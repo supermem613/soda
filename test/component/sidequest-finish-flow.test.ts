@@ -17,7 +17,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
 
@@ -50,7 +50,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       const staleBlob = r.runGitIn(sqPath, ["hash-object", "-w", "--stdin"], { input: "stale-index\n" });
       assert.equal(staleBlob.status, 0, staleBlob.stderr);
@@ -73,7 +73,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "origin\n");
       assert.equal((await r.runSd(["submit", "-d", "origin change"])).status, 0, "origin submit failed");
@@ -98,7 +98,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "origin\n");
       assert.equal((await r.runSd(["submit", "-d", "origin change"])).status, 0, "origin submit failed");
@@ -131,7 +131,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "origin\n");
       assert.equal((await r.runSd(["submit", "-d", "origin change"])).status, 0, "origin submit failed");
@@ -181,14 +181,14 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "work"])).status, 0, "sidequest submit failed");
 
       const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish failed: ${finish.stderr || finish.stdout}`);
-      const fin = JSON.parse(finish.stdout).data[0] as { status: string; cleanup: string };
+      const fin = /* SAFETY: asserted as { status: string; cleanup: string }. */ JSON.parse(finish.stdout).data[0] as { status: string; cleanup: string };
       assert.equal(fin.status, "finished");
       assert.equal(fin.cleanup, "pruned", "a normal successful finish classifies cleanup as pruned");
     } finally {
@@ -203,7 +203,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -232,7 +232,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -257,7 +257,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -330,7 +330,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -384,7 +384,7 @@ describe("sd sidequest finish flow", () => {
       );
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -394,7 +394,7 @@ describe("sd sidequest finish flow", () => {
       const finish = await r.runSd(["sidequest", "finish", "feat"]);
       assert.notEqual(finish.status, 0, "a failing finish check must block finish");
       assert.match(finish.stdout, /finish check for sidequest feat failed/i, "finish reports the failed check");
-      const failure = JSON.parse(finish.stdout) as {
+      const failure = /* SAFETY: asserted as { detail?: { sidequest?: { name?: string; state?: string }; finishCheck?: { command?: string; cwd?: string; exitCode?: number }; next?: string[]; }; }. */ JSON.parse(finish.stdout) as {
         detail?: {
           sidequest?: { name?: string; state?: string };
           finishCheck?: { command?: string; cwd?: string; exitCode?: number };
@@ -437,7 +437,7 @@ describe("sd sidequest finish flow", () => {
       );
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -460,7 +460,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -486,7 +486,7 @@ describe("sd sidequest finish flow", () => {
       );
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -522,7 +522,7 @@ describe("sd sidequest finish flow", () => {
       );
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -555,17 +555,17 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
 
       const originTip = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
-      const streamTip = JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0].tip as string;
+      const streamTip = /* SAFETY: asserted as string. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0].tip as string;
 
       const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish from inside the sidequest failed: ${finish.stderr || finish.stdout}`);
-      const fin = JSON.parse(finish.stdout).data[0] as { status: string; commit: string; parents: string[] };
+      const fin = /* SAFETY: asserted as { status: string; commit: string; parents: string[] }. */ JSON.parse(finish.stdout).data[0] as { status: string; commit: string; parents: string[] };
       assert.equal(fin.status, "finished", "finish from inside the sidequest lands the merge");
       assert.deepEqual(fin.parents, [originTip, streamTip], "clean finish records a 2-parent merge of origin and stream tips");
 
@@ -592,14 +592,14 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
 
       const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
-      const mergeCommit = JSON.parse(finish.stdout).data[0].commit as string;
+      const mergeCommit = /* SAFETY: asserted as string. */ JSON.parse(finish.stdout).data[0].commit as string;
 
       // Finish MUST leave the origin worktree matching the fold on its own. In
       // the incident the follow-up origin command ran an older sd binary with no
@@ -630,14 +630,14 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
 
       const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
-      const mergeCommit = JSON.parse(finish.stdout).data[0].commit as string;
+      const mergeCommit = /* SAFETY: asserted as string. */ JSON.parse(finish.stdout).data[0].commit as string;
 
       // Finish already synced the origin worktree to the fold in its own process.
       // A follow-up origin command must therefore see a clean, fully materialized
@@ -654,7 +654,7 @@ describe("sd sidequest finish flow", () => {
         "the origin worktree HEAD is the fold merge commit",
       );
 
-      const openedData = (JSON.parse(opened.stdout) as {
+      const openedData = (/* SAFETY: asserted as { data: { changelists?: Array<{ files?: unknown[] }> }; }. */ JSON.parse(opened.stdout) as {
         data: { changelists?: Array<{ files?: unknown[] }> };
       }).data;
       const openedFileCount = (openedData.changelists ?? []).reduce((n, cl) => n + (cl.files?.length ?? 0), 0);
@@ -671,14 +671,14 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
 
       const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
-      const finishResult = JSON.parse(finish.stdout).data[0] as { commit: string; status: string };
+      const finishResult = /* SAFETY: asserted as { commit: string; status: string }. */ JSON.parse(finish.stdout).data[0] as { commit: string; status: string };
       assert.equal(finishResult.status, "finished", "from-inside finish lands the sidequest");
       const mergeCommit = finishResult.commit;
 
@@ -706,7 +706,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "b.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -750,7 +750,7 @@ describe("sd sidequest finish flow", () => {
       try {
         const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
         assert.equal(start.status, 0, `start failed for ${scenario.name}: ${start.stderr || start.stdout}`);
-        const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+        const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
         fs.writeFileSync(path.join(sqPath, "b.txt"), "sidequest\n");
         assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, `sidequest submit failed for ${scenario.name}`);
@@ -775,7 +775,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
@@ -815,7 +815,7 @@ describe("sd sidequest finish flow", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");

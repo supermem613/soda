@@ -22,7 +22,7 @@ export function registerContinue(globals: SdGlobalOpts) {
       let commit: string | null = null;
       if (txn.origin === "sidequest-refresh" || txn.origin === "sidequest-finish") {
         const finalized = await finalizeMerge(ctx, {});
-        commit = (finalized.records[0]?.fields.find((f) => f.tag === "commit")?.value ?? null) as string | null;
+        commit = /* SAFETY: asserted as string | null. */ (finalized.records[0]?.fields.find((f) => f.tag === "commit")?.value ?? null) as string | null;
       }
       if (txn.origin === "sidequest-refresh") {
         const rs = new ResultSet("continue");
@@ -37,7 +37,7 @@ export function registerContinue(globals: SdGlobalOpts) {
         return rs;
       }
       if (txn.origin === "sidequest-finish") {
-        const sidequestName = sidequestNameForTransaction(ctx, txn as MergeTransaction, "finishing");
+        const sidequestName = sidequestNameForTransaction(ctx, /* SAFETY: asserted as MergeTransaction. */ txn as MergeTransaction, "finishing");
         const completed = await completeSidequestFinishAfterContinue(ctx, sidequestName, txn.incomingCommit, String(commit ?? ""));
         const rs = new ResultSet("continue");
         rs.addRecord(
@@ -52,7 +52,7 @@ export function registerContinue(globals: SdGlobalOpts) {
         return rs;
       }
       const finalized = await finalizeMerge(ctx, {});
-      commit = (finalized.records[0]?.fields.find((f) => f.tag === "commit")?.value ?? null) as string | null;
+      commit = /* SAFETY: asserted as string | null. */ (finalized.records[0]?.fields.find((f) => f.tag === "commit")?.value ?? null) as string | null;
       if (txn.origin === "sync-step") {
         if (!txn.remote || !commit) {
           throw new SodaError({

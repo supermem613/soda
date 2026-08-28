@@ -61,7 +61,7 @@ type SyntheticRunResult = {
 
 type RunnerOptions = {
   discoverFiles?: (patterns: readonly string[]) => readonly string[];
-  runFileInProcess?: (file: string, opts?: unknown, env?: NodeJS.ProcessEnv) => Promise<SyntheticRunResult>;
+  runFileInProcess?: <TUnparsed>(file: string, opts?: TUnparsed, env?: NodeJS.ProcessEnv) => Promise<SyntheticRunResult>;
 };
 
 async function runRunner(args: readonly string[], envOverrides: NodeJS.ProcessEnv = {}, runnerOptions: RunnerOptions = {}) {

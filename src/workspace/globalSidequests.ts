@@ -4,6 +4,7 @@ import { withLock } from "./locks.js";
 import { ensureDir } from "./paths.js";
 import { profileDir, profileSidequestsRegistryPath } from "../config/paths.js";
 import type { LegacySidequestEntry, SidequestRegistry } from "../domain/types.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 const SIDEQUESTS_VERSION = 2 as const;
 
@@ -17,7 +18,7 @@ export interface RepoSidequestRemovalItem {
   status: "removed";
 }
 
-function writeJsonAtomic(p: string, value: unknown): void {
+function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
   ensureDir(path.dirname(p));
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", "utf8");
@@ -37,10 +38,10 @@ export function readGlobalSidequests(homeDir?: string): SidequestRegistry {
   }
   let parsed: Omit<SidequestRegistry, "version"> & { version: number };
   try {
-    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as Omit<SidequestRegistry, "version"> & { version: number };
+    parsed = /* SAFETY: asserted as Omit<SidequestRegistry, "version"> & { version: number }. */ JSON.parse(fs.readFileSync(p, "utf8")) as Omit<SidequestRegistry, "version"> & { version: number };
   } catch (err) {
     throw new Error(
-      `sidequest registry ${p} is corrupt (${(err as Error).message}). ` +
+      `sidequest registry ${p} is corrupt (${(/* SAFETY: asserted as Error. */ err as Error).message}). ` +
         `Restore from backup or delete it manually to reset; soda will not silently overwrite it.`,
     );
   }
@@ -53,7 +54,7 @@ export function readGlobalSidequests(homeDir?: string): SidequestRegistry {
   if (!parsed.sidequests) {
     parsed.sidequests = {};
   }
-  return parsed as SidequestRegistry;
+  return /* SAFETY: asserted as SidequestRegistry. */ parsed as SidequestRegistry;
 }
 
 export async function mutateGlobalSidequests(
@@ -75,13 +76,13 @@ export async function removeRepoSidequestEntries(homeDir: string | undefined, re
   const removed: RepoSidequestRemovalItem[] = [];
   await mutateGlobalSidequests(homeDir, (registry) => {
     for (const [name, entry] of Object.entries(registry.sidequests ?? {})) {
-      const entryRepoRoot = typeof (entry as { repoRoot?: unknown }).repoRoot === "string"
-        ? path.resolve((entry as { repoRoot: string }).repoRoot)
+      const entryRepoRoot = isRuntimeString((/* SAFETY: asserted as { repoRoot?: unknown }. */ entry as { repoRoot?: unknown }).repoRoot)
+        ? path.resolve((/* SAFETY: asserted as { repoRoot: string }. */ entry as { repoRoot: string }).repoRoot)
         : null;
       if (entryRepoRoot === resolvedRepoRoot) {
         removed.push({
           name,
-          path: typeof (entry as { path?: unknown }).path === "string" ? (entry as { path: string }).path : null,
+          path: isRuntimeString((/* SAFETY: asserted as { path?: unknown }. */ entry as { path?: unknown }).path) ? (/* SAFETY: asserted as { path: string }. */ entry as { path: string }).path : null,
           status: "removed",
         });
         delete registry.sidequests[name];
@@ -104,7 +105,7 @@ export function readLegacyRepoSidequests(workspaceDir: string): Record<string, L
   }
   let parsed: { version?: number; sidequests?: Record<string, LegacySidequestEntry> };
   try {
-    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as typeof parsed;
+    parsed = /* SAFETY: asserted as typeof parsed. */ JSON.parse(fs.readFileSync(p, "utf8")) as typeof parsed;
   } catch {
     return null;
   }

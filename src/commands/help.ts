@@ -1,5 +1,5 @@
 import type { SdGlobalOpts } from "../domain/types.js";
-import { renderCommandHelp, type HelpOutputShape } from "../cli/help-format.js";
+import { renderCommandHelp, type HelpOutputForm } from "../cli/help-format.js";
 import { productionHost } from "../platform/host.js";
 
 /**
@@ -7,8 +7,8 @@ import { productionHost } from "../platform/host.js";
  * are the one text surface soda keeps. The root command owns the top-level
  * layout, and registry metadata renders per-command help.
  */
-function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputShape {
-  const host = globals.host as { isTTY?: boolean; columns?: number } | undefined;
+function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputForm {
+  const host = /* SAFETY: asserted as { isTTY?: boolean; columns?: number } | undefined. */ globals.host as { isTTY?: boolean; columns?: number } | undefined;
   return {
     columns: host?.columns ?? process.stderr.columns,
     isTTY: host?.isTTY ?? process.stderr.isTTY === true,

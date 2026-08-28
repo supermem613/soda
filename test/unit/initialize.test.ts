@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { materializePlainSeed } from "../contracts/git/plain-seed.js";
 import { removeTempDir } from "../support/temp.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 /** Zero-git SETUP: checked-in plain tip (README + hello on main). */
 function makeRepo(): string {
@@ -23,7 +24,7 @@ describe("initializeOrAdopt", () => {
       const meta = await initializeOrAdopt(repoRoot);
       const workspaceDir = repoWorkspaceDir(repoRoot);
 
-      assert.equal(typeof meta.repoId, "string");
+      assert.equal(runtimeTypeName(meta.repoId), "string");
       assert.ok(meta.repoId.length > 0);
 
       const repoIdPath = path.join(workspaceDir, "repo-id");

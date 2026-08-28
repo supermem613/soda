@@ -7,6 +7,7 @@ import { readGitInterlockProvenance } from "../git/interlockMeta.js";
 import { runGitRaw } from "../platform/proc.js";
 import { runGlobalCommand } from "../runtime.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export interface HooksCommandOptions {
   preview?: boolean;
@@ -15,7 +16,7 @@ export interface HooksCommandOptions {
 }
 
 function normalizeHooksPath(value: string | null | undefined): string | null {
-  if (typeof value !== "string") {
+  if (!isRuntimeString(value)) {
     return null;
   }
   const trimmed = value.trim();

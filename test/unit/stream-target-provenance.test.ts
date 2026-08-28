@@ -12,7 +12,7 @@ type StreamWithTargetSource = Stream & {
 
 describe("stream target provenance", () => {
   it("preserves explicit review targets and records default provenance", () => {
-    const explicitStream = {
+    const explicitStream = /* SAFETY: asserted as StreamWithTargetSource. */ {
       name: "review",
       createdAt: "2024-01-01T00:00:00.000Z",
       pr: {
@@ -32,7 +32,7 @@ describe("stream target provenance", () => {
     assert.equal(explicitStream.pr?.targetSource, "explicit");
     assert.equal(explicitStream.pr?.sourceRef, "refs/heads/review");
 
-    const defaultStream = {
+    const defaultStream = /* SAFETY: asserted as StreamWithTargetSource. */ {
       name: "default-target",
       createdAt: "2024-01-01T00:00:00.000Z",
     } as StreamWithTargetSource;

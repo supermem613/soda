@@ -83,10 +83,10 @@ test("Obsidian extension project covers source and tests", () => {
 });
 
 test("Obsidian package metadata stays aligned", () => {
-  const packageJson = JSON.parse(
+  const packageJson = /* SAFETY: asserted as { version: string }. */ JSON.parse(
     fs.readFileSync(path.join(EXT_DIR, "package.json"), "utf8"),
   ) as { version: string };
-  const manifest = JSON.parse(
+  const manifest = /* SAFETY: asserted as { id: string; version: string; isDesktopOnly: boolean }. */ JSON.parse(
     fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8"),
   ) as { id: string; version: string; isDesktopOnly: boolean };
 

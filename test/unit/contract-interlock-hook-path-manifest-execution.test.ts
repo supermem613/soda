@@ -6,6 +6,9 @@ import type {
   ManifestOracleContext,
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
+import type { JsonObject, JsonValue } from "../../src/domain/json.js";
+import * as interlockCards from "../contracts/git/interlock-contract-cards.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type ManifestStep = {
   id: string;
@@ -16,7 +19,7 @@ type ManifestContract = {
   steps: ManifestStep[];
 };
 
-type ManifestShape = {
+type ManifestRecord = {
   contracts: ManifestContract[];
 };
 
@@ -26,34 +29,34 @@ type SpawnCountBaseline = {
   };
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
+  return isObjectOrNull(value) && value !== null;
 }
 
-function isManifestShape(value: unknown): value is ManifestShape {
+function isManifestRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & ManifestRecord {
   if (!isRecord(value) || !Array.isArray(value.contracts)) {
     return false;
   }
   return value.contracts.every((candidate) => {
     if (
       !isRecord(candidate) ||
-      typeof candidate.id !== "string" ||
+      !isRuntimeString(candidate.id) ||
       !Array.isArray(candidate.steps)
     ) {
       return false;
     }
     return candidate.steps.every(
-      (step) => isRecord(step) && typeof step.id === "string",
+      (step: JsonValue) => isRecord(step) && isRuntimeString(step.id),
     );
   });
 }
 
-function isSpawnCountBaseline(value: unknown): value is SpawnCountBaseline {
+function isSpawnCountBaseline<TUnparsed>(value: TUnparsed): value is TUnparsed & SpawnCountBaseline {
   if (!isRecord(value) || !isRecord(value.spawnCounts)) {
     return false;
   }
   return (
-    typeof value.spawnCounts.parent === "number" &&
+    isRuntimeNumber(value.spawnCounts.parent) &&
     Number.isInteger(value.spawnCounts.parent) &&
     value.spawnCounts.parent >= 0
   );
@@ -71,7 +74,7 @@ describe("hook-path manifest execution wiring", () => {
       ),
     );
     assert.ok(
-      isManifestShape(manifestValue),
+      isManifestRecord(manifestValue),
       "m06-interlock-a.manifest.json must contain typed contract definitions",
     );
     const contract = manifestValue.contracts.find(
@@ -83,14 +86,7 @@ describe("hook-path manifest execution wiring", () => {
     );
     const expectedStepIds = contract.steps.map((step) => step.id);
 
-    const cardsValue: unknown = await import(
-      "../contracts/git/interlock-contract-cards.js"
-    );
-    assert.ok(
-      isRecord(cardsValue),
-      "interlock-contract-cards.js must export a module namespace",
-    );
-    const cards: Record<string, unknown> = cardsValue;
+    const cards = interlockCards;
 
     const contractValue = cards.userGitHookPathContract;
     assert.ok(
@@ -121,8 +117,8 @@ describe("hook-path manifest execution wiring", () => {
       },
     };
     const handlersValue = cards.userGitHookPathHandlers;
-    assert.equal(typeof handlersValue, "function", handlersMessage);
-    const handlersFactory = handlersValue as ManifestOracleHandlersFactory;
+    assert.equal(runtimeTypeName(handlersValue), "function", handlersMessage);
+    const handlersFactory = /* SAFETY: asserted as ManifestOracleHandlersFactory. */ handlersValue as ManifestOracleHandlersFactory;
     const handlers = handlersFactory(inertContext, []);
     assert.deepEqual(Object.keys(handlers), expectedStepIds);
 

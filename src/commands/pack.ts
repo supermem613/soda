@@ -19,6 +19,8 @@ import { readHeadDirect } from "../git/head.js";
 import { currentStream, readStreams } from "../workspace/streams.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { resolvePendingClOperand } from "../workspace/resolveOperand.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 
 /**
  * sd pack [change] [-o file.dpk] — serialize a changelist into a .dpk
@@ -36,19 +38,19 @@ import { resolvePendingClOperand } from "../workspace/resolveOperand.js";
  *
  * Output file path: defaults to <cl>.dpk in the current directory.
  */
-type PackCommandOpts = { o?: string; fromDiff?: string; inspect?: string; verify?: string; [key: string]: unknown };
+type PackCommandOpts = { o?: string; fromDiff?: string; inspect?: string; verify?: string; [key: string]: JsonValue | undefined };
 
 export function registerPack(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: PackCommandOpts) => {
-    const inspectFile = typeof cmdOpts.inspect === "string" ? cmdOpts.inspect : undefined;
-    const verifyFile = typeof cmdOpts.verify === "string" ? cmdOpts.verify : undefined;
+    const inspectFile = isRuntimeString(cmdOpts.inspect) ? cmdOpts.inspect : undefined;
+    const verifyFile = isRuntimeString(cmdOpts.verify) ? cmdOpts.verify : undefined;
     const inspectMode = inspectFile !== undefined;
     const verifyMode = verifyFile !== undefined;
     const modeCount = Number(inspectMode) + Number(verifyMode);
 
     if (inspectMode || verifyMode) {
       return runReadCommand("pack", globals, async () => {
-        const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
+        const fromDiff = isRuntimeString(cmdOpts.fromDiff) ? cmdOpts.fromDiff : (isRuntimeString(cmdOpts["from-diff"]) ? cmdOpts["from-diff"] : undefined);
         const workingDir = invocationWorkingDir(globals);
         if (modeCount > 1) {
           throw new SodaError({ sdMessage: "Usage: pack -i <file.dpk> | pack -v <file.dpk>" });
@@ -61,7 +63,7 @@ export function registerPack(globals: SdGlobalOpts) {
     }
 
     return runCommand("pack", globals, async (ctx) => {
-      const fromDiff = typeof cmdOpts.fromDiff === "string" ? cmdOpts.fromDiff : (typeof cmdOpts["from-diff"] === "string" ? cmdOpts["from-diff"] : undefined);
+      const fromDiff = isRuntimeString(cmdOpts.fromDiff) ? cmdOpts.fromDiff : (isRuntimeString(cmdOpts["from-diff"]) ? cmdOpts["from-diff"] : undefined);
       const workingDir = invocationWorkingDir(globals);
 
       if (fromDiff) {
@@ -94,7 +96,7 @@ export function registerPack(globals: SdGlobalOpts) {
       // print and name the archive with is the full sha for submitted CLs.
       // Omitted change uses the unambiguous pending-CL resolver (not commits).
       const pending = readPending(ctx.workspaceDir, ctx.wtName);
-      let changeOperand = typeof cl === "string" ? cl.trim() : "";
+      let changeOperand = isRuntimeString(cl) ? cl.trim() : "";
       let inferred = false;
       if (!changeOperand) {
         const resolved = resolvePendingClOperand(undefined, pending, { commandHint: "sd pack" });
@@ -173,7 +175,8 @@ async function inspectOrVerifyPack(workingDir: string, inspectFile: string | und
   if (!manifestText) {
     throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${inspectFile ?? verifyFile}: missing _MANIFEST` });
   }
-  let decoded: { meta: unknown; records: PackRecord[] };
+  type DecodedValueContract = { meta: unknown; records: PackRecord[] };
+let decoded: DecodedValueContract;
   try {
     decoded = decodeManifest(manifestText.toString("utf8"));
   } catch (err) {
@@ -216,11 +219,13 @@ function formatVerifySummary(dpkPath: string, decoded: { meta: unknown; records:
   ].join("\n");
 }
 
-function describePackageIdentity(meta: unknown): string {
-  const source = (meta ?? {}) as Record<string, unknown>;
+function describePackageIdentity<TUnparsed>(meta: TUnparsed): string {
+  const source: JsonObject = Boolean(meta) && isObjectOrNull(meta) && !Array.isArray(meta)
+    ? /* SAFETY: asserted as JsonObject. */ meta as JsonObject
+    : {};
   for (const candidate of ["package", "packageName", "packageId", "identity", "name", "id"]) {
     const value = source[candidate];
-    if (typeof value === "string" && value.trim().length > 0) {
+    if (isRuntimeString(value) && value.trim().length > 0) {
       return value;
     }
   }
@@ -254,7 +259,7 @@ async function loadArchive(dpkPath: string, label: string): Promise<Map<string, 
     if (!(archiveEntries instanceof Map)) {
       throw new Error("archive did not contain entries");
     }
-    return archiveEntries as Map<string, Buffer>;
+    return /* SAFETY: asserted as Map<string, Buffer>. */ archiveEntries as Map<string, Buffer>;
   } catch (err) {
     throw new SodaError({ sdMessage: `soda: invalid .dpk archive ${label}: ${String(err)}` });
   }
@@ -275,7 +280,7 @@ function validateArchivePayloads(records: PackRecord[], archiveEntries: Map<stri
   }
 }
 
-function buildProvenance(repoRoot: string, workspaceDir: string, wtName: string, journalEventId: string | undefined): Record<string, string> {
+function buildProvenance(repoRoot: string, workspaceDir: string, wtName: string, journalEventId: string | undefined) {
   const head = readHeadDirect(repoRoot);
   const stream = currentStream(readStreams(workspaceDir), wtName);
   return {

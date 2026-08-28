@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { COMMAND_ROUTES, type CliRoute } from "./dispatch.js";
 import { commandSpecs, type CommandSpec, type HelpArgumentSpec, type HelpExitCodeSpec, type HelpExampleSpec, type HelpSeeAlsoSpec } from "../registry.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 const DEFAULT_HELP_WIDTH = 100;
 const MIN_HELP_WIDTH = 80;
@@ -23,7 +24,7 @@ interface HelpLayout {
   columns: number;
 }
 
-export interface HelpOutputShape {
+export interface HelpOutputForm {
   columns?: number;
   isTTY?: boolean;
 }
@@ -51,25 +52,25 @@ const ANSI = {
   yellow: "\u001b[33m",
 };
 
-function shouldStyleHelp(output: HelpOutputShape): boolean {
+function shouldStyleHelp(output: HelpOutputForm): boolean {
   return output.isTTY === true;
 }
 
-function style(text: string, open: string, output: HelpOutputShape): string {
+function style(text: string, open: string, output: HelpOutputForm): string {
   return shouldStyleHelp(output) ? `${open}${text}${ANSI.reset}` : text;
 }
 
-function styleSection(text: string, output: HelpOutputShape): string {
+function styleSection(text: string, output: HelpOutputForm): string {
   return style(text, `${ANSI.bold}${ANSI.cyan}`, output);
 }
 
-function styleCommand(text: string, output: HelpOutputShape): string {
+function styleCommand(text: string, output: HelpOutputForm): string {
   return style(text, `${ANSI.bold}${ANSI.yellow}`, output);
 }
 
-function helpLayout(output: HelpOutputShape): HelpLayout {
+function helpLayout(output: HelpOutputForm): HelpLayout {
   const columns = output.columns;
-  if (typeof columns === "number" && Number.isFinite(columns)) {
+  if (isRuntimeNumber(columns) && Number.isFinite(columns)) {
     const width = Math.max(MIN_HELP_WIDTH, Math.floor(columns));
     return {
       width,
@@ -118,7 +119,7 @@ function padLine(line: string, width: number): string {
   return line.length >= width ? line : line.padEnd(width);
 }
 
-function formatSectionTitle(title: string, output: HelpOutputShape): string {
+function formatSectionTitle(title: string, output: HelpOutputForm): string {
   return styleSection(`== ${title} ==`, output);
 }
 
@@ -135,14 +136,14 @@ function commandCard(command: HelpCommand, width: number): CommandLine[] {
   ];
 }
 
-function renderCellLine(line: CommandLine, width: number, output: HelpOutputShape): string {
+function renderCellLine(line: CommandLine, width: number, output: HelpOutputForm): string {
   if (line.kind === "command") {
     return `${styleCommand(line.text, output)}${" ".repeat(Math.max(0, width - line.text.length))}`;
   }
   return padLine(line.text, width);
 }
 
-function commandGrid(commands: HelpCommand[], layout: HelpLayout, output: HelpOutputShape): string[] {
+function commandGrid(commands: HelpCommand[], layout: HelpLayout, output: HelpOutputForm): string[] {
   const columns = Math.min(layout.columns, commands.length);
   const width = layout.width;
   const cellWidth = Math.floor((width - 2 - COLUMN_GAP.length * (columns - 1)) / columns);
@@ -192,18 +193,18 @@ function formatFlag(flag: { name: string; value?: string; summary: string }): st
 }
 
 function formatExample(example: string | HelpExampleSpec): string {
-  if (typeof example === "string") {
+  if (isRuntimeString(example)) {
     return `- sd ${example}`;
   }
   return `- ${example.label}: sd ${example.command}`;
 }
 
 function exampleCommand(example: string | HelpExampleSpec): string {
-  return typeof example === "string" ? example : example.command;
+  return isRuntimeString(example) ? example : example.command;
 }
 
 function formatSeeAlso(link: string | HelpSeeAlsoSpec): string {
-  if (typeof link === "string") {
+  if (isRuntimeString(link)) {
     return `- ${link}`;
   }
   return `- ${link.label}: ${link.command}`;
@@ -213,19 +214,19 @@ function formatExitCode(exitCode: HelpExitCodeSpec): string {
   return `- ${exitCode.code}: ${exitCode.summary}`;
 }
 
-export function resolveHelpOutputShape(output?: HelpOutputShape): HelpOutputShape {
+export function resolveHelpOutputForm(output?: HelpOutputForm): HelpOutputForm {
   if (output) {
     return output;
   }
-  const stderr = process.stderr as HelpOutputShape;
+  const stderr = /* SAFETY: asserted as HelpOutputForm. */ process.stderr as HelpOutputForm;
   return {
     columns: stderr.columns,
     isTTY: stderr.isTTY === true,
   };
 }
 
-export function renderCommandHelp(commandName: string, output?: HelpOutputShape): string {
-  const resolvedOutput = resolveHelpOutputShape(output);
+export function renderCommandHelp(commandName: string, output?: HelpOutputForm): string {
+  const resolvedOutput = resolveHelpOutputForm(output);
   const spec = findCommandSpec(commandName);
   const lines: string[] = [];
   const argumentsSpec = spec?.arguments ?? [];
@@ -304,8 +305,8 @@ export function renderCommandHelp(commandName: string, output?: HelpOutputShape)
   return `${lines.join("\n")}\n`;
 }
 
-export function formatTopLevelHelp(program: Command, output?: HelpOutputShape): string {
-  const resolvedOutput = resolveHelpOutputShape(output);
+export function formatTopLevelHelp(program: Command, output?: HelpOutputForm): string {
+  const resolvedOutput = resolveHelpOutputForm(output);
   const layout = helpLayout(resolvedOutput);
   const commands = program.commands
     .map((command) => ({

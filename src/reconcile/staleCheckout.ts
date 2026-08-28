@@ -75,7 +75,7 @@ export async function refreshStaleCheckout(
 
   const delta = pal.diff.nameStatusZBetween(from, to, repoRoot);
   if (delta.status === 0) {
-    const deletedPaths = [] as string[];
+    const deletedPaths = /* SAFETY: asserted as string[]. */ [] as string[];
     const parts = delta.stdout.split("\0");
     for (let i = 0; i + 1 < parts.length; i += 2) {
       const status = parts[i];

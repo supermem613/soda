@@ -1,5 +1,6 @@
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 import { fs } from "../platform/hostFs.js";
 import { ensureCapturedPriorHooks, requireGitBackend, runGitRaw, runGitRawAsync, runGitStreamAsync } from "../platform/proc.js";
@@ -43,7 +44,7 @@ export function git(args: string[], opts: GitRunOptions): GitResult {
   // string input, which throws "Unknown encoding: buffer". Convert strings
   // to a Buffer ourselves so callers can pass either.
   const stdin =
-    typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
+    isRuntimeString(opts.stdin) ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
   const r = runGitRaw(args, { cwd: opts.cwd, stdin, env: opts.env });
   return {
     status: r.status,
@@ -163,7 +164,7 @@ function appendLsTreeRecursive(gitDir: string, commitOrTree: string, prefix: str
 
 export async function gitAsync(args: string[], opts: GitRunOptions): Promise<GitResult> {
   const stdin =
-    typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
+    isRuntimeString(opts.stdin) ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
   const r = await runGitRawAsync(args, { cwd: opts.cwd, stdin, env: opts.env });
   return {
     status: r.status,
@@ -184,7 +185,7 @@ export async function gitStreamAsync(
   opts: GitRunOptions,
   onText: (text: string) => void,
 ): Promise<{ status: number; stderr: string }> {
-  const stdin = typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
+  const stdin = isRuntimeString(opts.stdin) ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
   const decoder = new StringDecoder("utf8");
   const result = await runGitStreamAsync(args, { cwd: opts.cwd, stdin, env: opts.env }, (chunk) => {
     const text = decoder.write(chunk);
@@ -199,8 +200,9 @@ export async function gitStreamAsync(
   return result;
 }
 
-export function gitBuf(args: string[], opts: GitRunOptions): { status: number; stdout: Buffer; stderr: string } {
-  const stdin = typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
+type GitBufResultContract = { status: number; stdout: Buffer; stderr: string };
+export function gitBuf(args: string[], opts: GitRunOptions): GitBufResultContract {
+  const stdin = isRuntimeString(opts.stdin) ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
   const r = runGitRaw(args, { cwd: opts.cwd, stdin, env: opts.env });
   return {
     status: r.status,
@@ -215,7 +217,7 @@ export function gitBuf(args: string[], opts: GitRunOptions): { status: number; s
 // keeps stdout as raw bytes so binary blob content is not corrupted by a utf8
 // round trip.
 export async function gitBufAsync(args: string[], opts: GitRunOptions): Promise<{ status: number; stdout: Buffer; stderr: string }> {
-  const stdin = typeof opts.stdin === "string" ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
+  const stdin = isRuntimeString(opts.stdin) ? Buffer.from(opts.stdin, "utf8") : opts.stdin;
   const r = await runGitRawAsync(args, { cwd: opts.cwd, stdin, env: opts.env });
   return {
     status: r.status,
@@ -874,7 +876,8 @@ export function statusBranchV2ZViaFs(cwd: string): GitResult | null {
     return null;
   }
   ensureCapturedPriorHooks(cwd);
-  let head: { sha: string | null; ref: string | null };
+  type HeadValueContract = { sha: string | null; ref: string | null };
+let head: HeadValueContract;
   try {
     head = readHeadDirect(cwd);
   } catch {

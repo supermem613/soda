@@ -23,7 +23,7 @@ test("sd doctor reports undo hygiene counts without deleting", async () => {
     const before = readUndoHygieneBytes(fixture);
 
     const result = await repo.runSd(["doctor"]);
-    const records = (JSON.parse(result.stdout) as { data: DoctorRecord[] }).data;
+    const records = (/* SAFETY: asserted as { data: DoctorRecord[] }. */ JSON.parse(result.stdout) as { data: DoctorRecord[] }).data;
     const report = records.find((record) => record.name === "undo-hygiene");
 
     assert.ok(

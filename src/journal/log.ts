@@ -78,7 +78,7 @@ export function readRecords(dir: string, limit?: number): JournalRecord[] {
       const lines = fs.readFileSync(segment.path, "utf8").split(/\r?\n/).filter(Boolean);
       for (const line of lines.reverse()) {
         try {
-          records.push(JSON.parse(line) as JournalRecord);
+          records.push(/* SAFETY: asserted as JournalRecord. */ JSON.parse(line) as JournalRecord);
           if (limit !== undefined && records.length >= limit) {
             return records;
           }

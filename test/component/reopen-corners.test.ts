@@ -86,7 +86,7 @@ describe("assign / basic", () => {
       const move = await r.runSd(["assign", "-c", target, "a.txt"]);
       assert.equal(move.status, 0, move.stderr);
 
-      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };
       assert.equal(opened.data.changelists.some((c) => c.cl === source), false, "emptied source CL should be pruned");

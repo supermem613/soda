@@ -18,7 +18,7 @@ interface DiffRecord {
 async function diffData(r: TestRepo, args: string[]): Promise<DiffRecord[]> {
   const out = await r.runSdRaw(["diff", ...args]);
   assert.equal(out.status, 0, out.stderr || out.stdout);
-  const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: DiffRecord[] };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: DiffRecord[] }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data: DiffRecord[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "diff");
   return payload.data;

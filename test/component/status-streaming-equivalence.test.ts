@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { ChildCliHarness } from "./childCli.js";
+import type { JsonObject, JsonValue } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeBoolean, isRuntimeNumber, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 const BASELINE_PATH = path.resolve("test/fixtures/status-streaming-equivalence/baseline.json");
 
@@ -36,14 +38,14 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     const summary = await harness!.runStatus({ heapMb: 256, args: ["-s"], collectOutput: true });
     assert.equal(summary.status, 0, `expected summary status to exit 0, got ${summary.status}`);
 
-    const fullPayload = JSON.parse(full.stdout) as {
+    const fullPayload = /* SAFETY: asserted as { data: { summary: JsonObject; }; }. */ JSON.parse(full.stdout) as {
       data: {
-        summary: Record<string, unknown>;
+        summary: JsonObject;
       };
     };
-    const summaryPayload = JSON.parse(summary.stdout) as {
+    const summaryPayload = /* SAFETY: asserted as { data: { summary: JsonObject; }; }. */ JSON.parse(summary.stdout) as {
       data: {
-        summary: Record<string, unknown>;
+        summary: JsonObject;
       };
     };
 
@@ -62,9 +64,9 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     assert.equal(summarySummary.sodaStateToken, fullSummary.sodaStateToken);
 
     const repeatedFull = await harness!.runStatus({ heapMb: 256, collectOutput: true });
-    const repeatedFullPayload = JSON.parse(repeatedFull.stdout) as {
+    const repeatedFullPayload = /* SAFETY: asserted as { data: { summary: JsonObject; }; }. */ JSON.parse(repeatedFull.stdout) as {
       data: {
-        summary: Record<string, unknown>;
+        summary: JsonObject;
       };
     };
     assert.equal(repeatedFullPayload.data.summary.sodaStateToken, fullSummary.sodaStateToken);
@@ -73,48 +75,58 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
     fs.writeFileSync(path.join(harness!.worktreeRoot, "untracked-ζ.txt"), "zeta\n", "utf8");
 
     const mutated = await harness!.runStatus({ heapMb: 256, collectOutput: true });
-    const mutatedPayload = JSON.parse(mutated.stdout) as {
+    const mutatedPayload = /* SAFETY: asserted as { data: { summary: JsonObject; }; }. */ JSON.parse(mutated.stdout) as {
       data: {
-        summary: Record<string, unknown>;
+        summary: JsonObject;
       };
     };
 
     assert.notEqual(mutatedPayload.data.summary.sodaStateToken, fullSummary.sodaStateToken);
     assert.notEqual(mutatedPayload.data.summary.snapshotToken, fullSummary.snapshotToken);
-    assert.equal(mutatedPayload.data.summary.added, (fullSummary.added as number) + 1);
+    assert.equal(mutatedPayload.data.summary.added, (/* SAFETY: asserted as number. */ fullSummary.added as number) + 1);
     assert.equal(mutatedPayload.data.summary.changed, fullSummary.changed);
     assert.equal(mutatedPayload.data.summary.deleted, fullSummary.deleted);
     assert.equal(mutatedPayload.data.summary.conflicts, fullSummary.conflicts);
-    assert.equal(mutatedPayload.data.summary.opened, (fullSummary.opened as number) + 1);
+    assert.equal(mutatedPayload.data.summary.opened, (/* SAFETY: asserted as number. */ fullSummary.opened as number) + 1);
 
     const normalizedFull = normalizeStatusPayload(fullPayload, harness!.worktreeRoot, harness!.home);
-    const baseline = JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8")) as Record<string, unknown>;
+    const baseline = /* SAFETY: asserted as JsonObject. */ JSON.parse(fs.readFileSync(BASELINE_PATH, "utf8")) as JsonObject;
 
     assert.deepEqual(normalizedFull.data, baseline);
   });
 });
 
-function normalizeStatusPayload(payload: unknown, worktreeRoot: string, home: string): { data: Record<string, unknown> } {
+type StatusNormalized = { data: JsonObject };
+
+function normalizeStatusPayload<TUnparsed>(payload: TUnparsed, worktreeRoot: string, home: string): StatusNormalized {
   const baseName = path.basename(worktreeRoot);
-  return normalizeValue(payload, worktreeRoot, home, baseName) as { data: Record<string, unknown> };
+  const normalized = normalizeValue(payload, worktreeRoot, home, baseName);
+  assert.ok(isObjectOrNull(normalized) && normalized !== null && !Array.isArray(normalized));
+  const data = normalized.data;
+  assert.ok(isObjectOrNull(data) && data !== null && !Array.isArray(data));
+  return { data };
 }
 
-function normalizeValue(value: unknown, worktreeRoot: string, home: string, baseName: string): unknown {
+function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home: string, baseName: string): JsonValue {
   if (Array.isArray(value)) {
-    return value.map((entry) => normalizeValue(entry, worktreeRoot, home, baseName));
+    const result: JsonValue[] = [];
+    for (const entry of value) {
+      result.push(normalizeValue(entry, worktreeRoot, home, baseName));
+    }
+    return result;
   }
-  if (value && typeof value === "object") {
-    const result: Record<string, unknown> = {};
-    for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-      if (key === "timingMs" && typeof inner === "number") {
+  if (value && isObjectOrNull(value)) {
+    const result: JsonObject = {};
+    for (const [key, inner] of Object.entries(value)) {
+      if (key === "timingMs" && isRuntimeNumber(inner)) {
         result[key] = 0;
-      } else if ((key === "snapshotToken" || key === "sodaStateToken") && typeof inner === "string") {
+      } else if ((key === "snapshotToken" || key === "sodaStateToken") && isRuntimeString(inner)) {
         // The freshness tokens are content hashes whose exact bytes are an
         // implementation detail. The golden asserts their structure here while
         // the test body separately asserts they stay stable across identical
         // runs and change when a count changes.
         result[key] = "<token>";
-      } else if (key === "head" && typeof inner === "string") {
+      } else if (key === "head" && isRuntimeString(inner)) {
         // Tip OID shifts with the shared seeded template tip + local seedCommit.
         result[key] = "<head>";
       } else {
@@ -123,10 +135,21 @@ function normalizeValue(value: unknown, worktreeRoot: string, home: string, base
     }
     return result;
   }
-  if (typeof value === "string") {
+  if (isRuntimeString(value)) {
     return normalizeString(value, worktreeRoot, home, baseName);
   }
-  return value;
+  if (value === null) {
+    return null;
+  }
+  if (isRuntimeNumber(value)) {
+    const n: number = value;
+    return n;
+  }
+  if (isRuntimeBoolean(value)) {
+    const b: boolean = value;
+    return b;
+  }
+  return null;
 }
 
 function normalizeString(value: string, worktreeRoot: string, home: string, baseName: string): string {

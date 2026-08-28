@@ -13,7 +13,8 @@ import { requireGitBackend } from "../platform/proc.js";
  * disk so parser tests can exercise loose, packed, detached, and linked
  * worktree layouts under MemoryPal.
  */
-export function readHeadDirect(repoRoot: string): { sha: string | null; ref: string | null; gitDir: string } {
+type ReadHeadDirectResultContract = { sha: string | null; ref: string | null; gitDir: string };
+export function readHeadDirect(repoRoot: string): ReadHeadDirectResultContract {
   const gitDir = resolveGitDir(repoRoot);
   const backend = requireGitBackend();
   const ownsRepo = backend.hasRepo?.(repoRoot);
@@ -30,7 +31,8 @@ export function readHeadDirect(repoRoot: string): { sha: string | null; ref: str
  * RealGitBackend's readHead implementation and the production hot path.
  * Returns the current commit SHA, or null if HEAD is detached and unborn.
  */
-export function readHeadShaRef(repoRoot: string): { sha: string | null; ref: string | null } {
+type ReadHeadShaRefResultContract = { sha: string | null; ref: string | null };
+export function readHeadShaRef(repoRoot: string): ReadHeadShaRefResultContract {
   const gitDir = resolveGitDir(repoRoot);
   const headFile = path.join(gitDir, "HEAD");
   const head = fs.readFileSync(headFile, "utf8").trim();

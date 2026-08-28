@@ -19,7 +19,7 @@ function deriveRegistryStructuralCanonicalDirectoryBasenames(scope: "profile" | 
     if (descriptor.scope !== scope) {
       continue;
     }
-    const resolvedPaths = descriptor.resolvePaths(ctx) as string[];
+    const resolvedPaths = /* SAFETY: asserted as string[]. */ descriptor.resolvePaths(ctx) as string[];
     for (const resolvedPath of resolvedPaths) {
       if (!resolvedPath) {
         continue;

@@ -1,5 +1,6 @@
 import { fs } from '../platform/hostFs.js';
 import path from 'node:path';
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export type PackageManager = 'npm' | 'yarn' | 'pnpm' | 'rush';
 
@@ -39,12 +40,12 @@ export function detectSetupPlan(worktreePath: string): SetupPlan | null {
   let packageJson: { packageManager?: unknown } | undefined;
   try {
     const packageJsonContents = fs.readFileSync(packageJsonPath, 'utf8');
-    packageJson = JSON.parse(packageJsonContents) as { packageManager?: unknown };
+    packageJson = /* SAFETY: asserted as { packageManager?: unknown }. */ JSON.parse(packageJsonContents) as { packageManager?: unknown };
   } catch {
     packageJson = undefined;
   }
 
-  if (packageJson && typeof packageJson.packageManager === 'string') {
+  if (packageJson && isRuntimeString(packageJson.packageManager)) {
     const packageManager = packageJson.packageManager;
     if (packageManager.startsWith('yarn@')) {
       return {
@@ -132,13 +133,13 @@ export function detectCheckPlan(worktreePath: string): CheckPlan | null {
   let packageJson: { scripts?: { test?: unknown } } | undefined;
   try {
     const packageJsonContents = fs.readFileSync(packageJsonPath, 'utf8');
-    packageJson = JSON.parse(packageJsonContents) as { scripts?: { test?: unknown } };
+    packageJson = /* SAFETY: asserted as { scripts?: { test?: unknown } }. */ JSON.parse(packageJsonContents) as { scripts?: { test?: unknown } };
   } catch {
     return null;
   }
 
   const testScript = packageJson?.scripts?.test;
-  if (typeof testScript !== 'string' || testScript.trim().length === 0) {
+  if (!isRuntimeString(testScript) || testScript.trim().length === 0) {
     return null;
   }
 

@@ -43,6 +43,8 @@ import type { SdGlobalOpts, SideRef, SidequestEntry } from "../domain/types.js";
 import type { SdContext, GlobalCtx } from "../context.js";
 import { productionHost } from "../platform/host.js";
 import { formatRawError } from "../formatters/index.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 
 const WINDOWS_MAX_PATH = 260;
 const WINDOWS_SHORT_SIDEQUEST_ROOT = "s";
@@ -231,12 +233,12 @@ function addDisabledState(result: ResultSet | StructuredResult): ResultSet | Str
     const data = result.data.length === 0
       ? [{ enabled: false }]
       : result.data.map((item) =>
-        typeof item === "object" && item !== null && !Array.isArray(item)
+        isObjectOrNull(item) && item !== null && !Array.isArray(item)
           ? { enabled: false, ...item }
           : { enabled: false, value: item });
     return structured(result.command, data);
   }
-  if (typeof result.data === "object" && result.data !== null) {
+  if (isObjectOrNull(result.data) && result.data !== null) {
     return structured(result.command, { enabled: false, ...result.data });
   }
   return structured(result.command, { enabled: false, value: result.data });
@@ -253,19 +255,32 @@ async function runWithDisabledState(
     if (!disabled || !(error instanceof SodaError)) {
       throw error;
     }
-    const existingDetail = typeof error.detail === "object" && error.detail !== null && !Array.isArray(error.detail)
+    const existingDetail = isObjectOrNull(error.detail) && error.detail !== null && !Array.isArray(error.detail)
       ? error.detail
       : error.detail === undefined
         ? {}
         : { commandDetail: error.detail };
-    throw new SodaError({
+    type SodaErrorValueContract = {
+      sdMessage: string;
+      hint?: string;
+      exitCode: number;
+      code?: string;
+      detail: JsonObject;
+      cause: unknown;
+    };
+const sodaError: SodaErrorValueContract = {
       sdMessage: error.sdMessage,
-      ...(error.hint !== undefined ? { hint: error.hint } : {}),
       exitCode: error.exitCode,
-      ...(error.code !== undefined ? { code: error.code } : {}),
       detail: { ...existingDetail, enabled: false },
       cause: error,
-    });
+    };
+    if (error.hint !== undefined) {
+      sodaError.hint = error.hint;
+    }
+    if (error.code !== undefined) {
+      sodaError.code = error.code;
+    }
+    throw new SodaError(sodaError);
   }
 }
 
@@ -421,7 +436,7 @@ function parseAllFromArgv(argv: string[]): boolean {
  * stale registry with `sd doctor fix`.
  */
 function belongsToRepo(entry: SidequestEntry, hereIdentity: RepoIdentity): boolean {
-  return entry.repoIdentity !== undefined && sameRepoIdentity(entry.repoIdentity as RepoIdentity, hereIdentity);
+  return entry.repoIdentity !== undefined && sameRepoIdentity(/* SAFETY: asserted as RepoIdentity. */ entry.repoIdentity as RepoIdentity, hereIdentity);
 }
 
 /** The main repo root (parent of the common `.git`) — the stable repo identity. */
@@ -575,7 +590,7 @@ async function startSidequest(
       validated = metadataFromAssignments(metadataPairs);
     } catch (err) {
       throw new SodaError({
-        sdMessage: `soda: ${(err as Error).message}`,
+        sdMessage: `soda: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
         hint: "Pass -m key=value (repeatable).",
       });
     }
@@ -607,11 +622,15 @@ async function startSidequest(
     originStream,
     originRef,
     baseSha,
-    ...(owner !== undefined ? { owner } : {}),
-    ...(startMetadata !== undefined ? { metadata: startMetadata } : {}),
     state: sidequestState,
     createdAt,
   };
+  if (owner !== undefined) {
+    entry.owner = owner;
+  }
+  if (startMetadata !== undefined) {
+    entry.metadata = startMetadata;
+  }
   // Re-check global uniqueness UNDER THE LOCK, not just at the early read above:
   // two concurrent starts can both pass the unlocked check, so the authoritative
   // decision happens here while the registry is held. The loser rolls back every
@@ -991,7 +1010,7 @@ async function updateSidequestMetadataCommand(
       throw err;
     }
     throw new SodaError({
-      sdMessage: `soda: ${(err as Error).message}`,
+      sdMessage: `soda: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
       hint: "Pass -p key=value / -i key=value.",
     });
   }
@@ -1032,13 +1051,17 @@ async function updateSidequestMetadataCommand(
     }
   });
   if (failReason) {
-    throw new SodaError({
+    type SodaErrorValueContract2 = { sdMessage: string; hint: string; code?: string };
+const sodaError: SodaErrorValueContract2 = {
       sdMessage: `soda: ${failReason}.`,
       hint: casFailed
         ? "Re-read metadata with 'sd sidequest list' and retry with matching -i values."
         : "Run 'sd sidequest list' to inspect sidequests.",
-      ...(casFailed ? { code: "metadata-cas-failed" } : {}),
-    });
+    };
+    if (casFailed) {
+      sodaError.code = "metadata-cas-failed";
+    }
+    throw new SodaError(sodaError);
   }
 
   const rs = new ResultSet("sidequest");
@@ -1130,7 +1153,7 @@ function diagnoseSidequests(gctx: GlobalCtx, name: string | undefined): Structur
   return structured("sidequest", scoped.map((entry) => diagnoseOne(entry)));
 }
 
-function diagnoseOne(entry: SidequestEntry): Record<string, unknown> {
+function diagnoseOne(entry: SidequestEntry) {
   const tip = safeStreamTip(entry);
   const originTip = revParse(entry.originRef, entry.repoRoot);
   const mergeBase = tip && originTip ? pal.history.mergeBase(tip, originTip, entry.repoRoot).stdout.trim() || null : null;
@@ -1363,7 +1386,7 @@ interface PublishedSidequestReviewState {
   localTip: string | null;
   remoteTip: string | null;
   drift: PublishedSidequestDrift;
-  pr: Record<string, unknown> | null;
+  pr: JsonObject | null;
 }
 
 function statusSidequest(ctx: SdContext, name: string | undefined): StructuredResult {
@@ -1371,7 +1394,7 @@ function statusSidequest(ctx: SdContext, name: string | undefined): StructuredRe
   return structured("sidequest", [inspectSidequestStatus(entry)]);
 }
 
-function inspectSidequestStatus(entry: SidequestEntry): Record<string, unknown> {
+function inspectSidequestStatus(entry: SidequestEntry) {
   const localTip = safeStreamTip(entry);
   if (entry.state !== "published") {
     return {
@@ -1431,7 +1454,7 @@ function resolvePublishedSidequestReview(entry: SidequestEntry): PublishedSidequ
     localTip,
     remoteTip,
     drift: classifyPublishedSidequestDrift(localTip, remoteTip, entry.repoRoot),
-    pr: stream.pr ? { ...stream.pr } as Record<string, unknown> : null,
+    pr: stream.pr ? { ...stream.pr } : null,
   };
 }
 
@@ -1475,9 +1498,21 @@ async function closePublishedSidequest(
   entry: SidequestEntry,
   review: PublishedSidequestReviewState,
 ): Promise<StructuredResult> {
+  const leaseTip = review.localTip;
+  if (!leaseTip) {
+    throw new SodaError({ sdMessage: `soda: sidequest stream ${entry.stream} has no commits to close.` });
+  }
+  type PruneOptsValueContract = { leaseTip: string; mergedCommit: null; worktree?: "hollow" };
+const pruneOpts: PruneOptsValueContract = {
+    leaseTip,
+    mergedCommit: null,
+  };
+  if (ctx.wtName === entry.wtName) {
+    pruneOpts.worktree = "hollow";
+  }
   const pruneOutcome = await pruneSidequest(
     entry,
-    { leaseTip: review.localTip, mergedCommit: null, ...(ctx.wtName === entry.wtName ? { worktree: "hollow" as const } : {}) },
+    pruneOpts,
     ctx.homeDir,
   );
   if (pruneOutcome === "leaseFailed") {
@@ -1591,7 +1626,7 @@ async function finishBatch(ctx: SdContext, dryRun: boolean, force: boolean, owne
       const originTip = revParse(entry.originRef, entry.repoRoot);
       if (originTip && originTip !== entry.baseSha) {
         const refreshed = await refreshSidequest(ctx, entry.name);
-        const refreshRec = (refreshed.data as Array<Record<string, unknown>>)[0];
+        const refreshRec = (/* SAFETY: asserted as Array<JsonObject>. */ refreshed.data as Array<JsonObject>)[0];
         if (refreshRec && refreshRec.status === "conflicted") {
           records.push({ ...refreshRec, status: "needs-refresh" });
           continue;
@@ -1600,7 +1635,7 @@ async function finishBatch(ctx: SdContext, dryRun: boolean, force: boolean, owne
       }
     }
     const result = await finishEntry(ctx, entry, dryRun, force);
-    for (const rec of result.data as unknown[]) {
+    for (const rec of /* SAFETY: asserted as unknown[]. */ result.data as unknown[]) {
       records.push(rec);
     }
   }
@@ -1725,16 +1760,31 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
             path: entry.path,
             stream: entry.stream,
           },
-          finishCheck: {
-            status: finishCheck.status,
-            command: finishCheck.command,
-            cwd: entry.path,
-            exitCode: finishCheck.exitCode,
-            timedOut: finishCheck.timedOut,
-            durationMs: finishCheck.durationMs,
-            ...(finishCheck.stdout ? { stdout: finishCheck.stdout } : {}),
-            ...(finishCheck.stderr ? { stderr: finishCheck.stderr } : {}),
-          },
+          finishCheck: (() => {
+            const check: JsonObject = {
+              status: finishCheck.status,
+              cwd: entry.path,
+            };
+            if (finishCheck.command !== undefined) {
+              check.command = finishCheck.command;
+            }
+            if (finishCheck.exitCode !== undefined) {
+              check.exitCode = finishCheck.exitCode;
+            }
+            if (finishCheck.timedOut !== undefined) {
+              check.timedOut = finishCheck.timedOut;
+            }
+            if (finishCheck.durationMs !== undefined) {
+              check.durationMs = finishCheck.durationMs;
+            }
+            if (finishCheck.stdout) {
+              check.stdout = finishCheck.stdout;
+            }
+            if (finishCheck.stderr) {
+              check.stderr = finishCheck.stderr;
+            }
+            return check;
+          })(),
           next: [
             "fix the failing check in the sidequest worktree",
             `sd sidequest finish ${entry.name}`,
@@ -2321,7 +2371,8 @@ function pathEqualsHead(repoRoot: string, rel: string): boolean {
 /** Outcome of a prune: the husk was removed, left orphaned, or the lease failed. */
 type PruneOutcome = "removed" | "orphaned" | "leaseFailed";
 
-export function finishCleanup(outcome: PruneOutcome): { cleanup: "pruned" | "orphaned" | "finishing"; reason: string | null } {
+type FinishCleanupResultContract = { cleanup: "pruned" | "orphaned" | "finishing"; reason: string | null };
+export function finishCleanup(outcome: PruneOutcome): FinishCleanupResultContract {
   switch (outcome) {
     case "removed":
       return { cleanup: "pruned", reason: null };

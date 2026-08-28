@@ -301,7 +301,7 @@ export class MemGitRepo {
     const seen = new Set<string>();
     const stack = [...tips];
     while (stack.length > 0) {
-      const oid = stack.pop() as string;
+      const oid = /* SAFETY: asserted as string. */ stack.pop() as string;
       if (seen.has(oid)) {
         continue;
       }
@@ -447,16 +447,16 @@ export class MemGitRepo {
       return this.resolveHead();
     }
     if (this.refs.has(name)) {
-      return this.refs.get(name) as string;
+      return /* SAFETY: asserted as string. */ this.refs.get(name) as string;
     }
     if (this.refs.has(`refs/heads/${name}`)) {
-      return this.refs.get(`refs/heads/${name}`) as string;
+      return /* SAFETY: asserted as string. */ this.refs.get(`refs/heads/${name}`) as string;
     }
     if (this.refs.has(`refs/remotes/${name}`)) {
-      return this.refs.get(`refs/remotes/${name}`) as string;
+      return /* SAFETY: asserted as string. */ this.refs.get(`refs/remotes/${name}`) as string;
     }
     if (this.refs.has(`refs/tags/${name}`)) {
-      return this.refs.get(`refs/tags/${name}`) as string;
+      return /* SAFETY: asserted as string. */ this.refs.get(`refs/tags/${name}`) as string;
     }
     if (this.isFullOid(name) && this.objects.has(name)) {
       return name;

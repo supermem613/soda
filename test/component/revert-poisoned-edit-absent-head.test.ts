@@ -28,7 +28,7 @@ describe("revert / poisoned edit absent HEAD", () => {
       assert.equal(rev.status, 0, `revert failed: ${rev.stdout}\n${rev.stderr}`);
       assert.equal(r.exists("ghost.txt"), false, "revert must unlink the workspace file");
 
-      const after = JSON.parse((await r.runSd(["status"])).stdout) as {
+      const after = /* SAFETY: asserted as { data: { files: Array<{ path: string }> }; }. */ JSON.parse((await r.runSd(["status"])).stdout) as {
         data: { files: Array<{ path: string }> };
       };
       assert.equal(

@@ -9,11 +9,13 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = JsonObject;
 
-function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[]; error?: string } {
-  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[]; error?: string };
+function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonObject | JsonObject[]; error?: string } {
+  return /* SAFETY: asserted as { ok: boolean; command: string; data?: JsonObject | JsonObject[]; error?: string }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonObject | JsonObject[]; error?: string };
 }
 
 function successData(stdout: string, command: string): JsonRecord[] {
@@ -33,9 +35,41 @@ function openedData(stdout: string): OpenedData {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
   assert.equal(json.command, "opened");
-  const data = json.data as unknown as OpenedData;
-  assert.ok(Array.isArray(data.changelists));
-  return data;
+  assert.ok(json.data !== undefined && !Array.isArray(json.data));
+  const changelistsValue = json.data.changelists;
+  const conflictsValue = json.data.conflicts;
+  assert.ok(Array.isArray(changelistsValue));
+  assert.ok(conflictsValue === undefined || Array.isArray(conflictsValue));
+  const changelists: OpenedData["changelists"] = [];
+  for (const entry of changelistsValue) {
+    assert.ok(isObjectOrNull(entry) && entry !== null && !Array.isArray(entry));
+    assert.ok(isRuntimeString(entry.cl));
+    const filesValue = entry.files;
+    assert.ok(Array.isArray(filesValue));
+    const files: JsonRecord[] = [];
+    for (const file of filesValue) {
+      assert.ok(isObjectOrNull(file) && file !== null && !Array.isArray(file));
+      files.push(file);
+    }
+    changelists.push({
+      cl: entry.cl,
+      description: isRuntimeString(entry.description) ? entry.description : undefined,
+      files,
+    });
+  }
+  const conflicts: OpenedData["conflicts"] = [];
+  for (const entry of conflictsValue ?? []) {
+    assert.ok(isObjectOrNull(entry) && entry !== null && !Array.isArray(entry));
+    assert.ok(isRuntimeString(entry.path));
+    assert.ok(Array.isArray(entry.cls));
+    const cls: string[] = [];
+    for (const cl of entry.cls) {
+      assert.ok(isRuntimeString(cl));
+      cls.push(cl);
+    }
+    conflicts.push({ path: entry.path, cls });
+  }
+  return { changelists, conflicts };
 }
 
 function openedFiles(stdout: string): Array<JsonRecord & { cl: string }> {
@@ -50,8 +84,8 @@ function errorMessage(stdout: string, command: string): string {
   const json = parseJson(stdout);
   assert.equal(json.ok, false);
   assert.equal(json.command, command);
-  assert.equal(typeof json.error, "string");
-  return json.error as string;
+  assert.equal(runtimeTypeName(json.error), "string");
+  return /* SAFETY: asserted as string. */ json.error as string;
 }
 
 function hasOpenedFile(stdout: string, pathName: string): boolean {
@@ -109,7 +143,7 @@ describe("diff", () => {
       const diff = await r.runSd(["diff"]);
       assert.equal(diff.status, 0, diff.stderr);
       const fileDiff = successData(diff.stdout, "diff").find((record) => record.kind === "file" && record.path === "a.txt");
-      assert.ok(typeof fileDiff?.diff === "string");
+      assert.ok(isRuntimeString(fileDiff?.diff));
       assert.match(fileDiff.diff, /\+world/);
     } finally {
       r.destroy();
@@ -197,8 +231,8 @@ describe("submit", () => {
       const out = await r.runSd(["submit", "-d", "x"]);
       assert.equal(out.status, 0, out.stderr);
       const submitted = successData(out.stdout, "submit")[0];
-      assert.ok(typeof submitted.submittedChange === "string");
-      assert.ok(typeof submitted.commit === "string");
+      assert.ok(isRuntimeString(submitted.submittedChange));
+      assert.ok(isRuntimeString(submitted.commit));
       assert.match(submitted.submittedChange, /^[0-9a-f]{7,}$/i);
       assert.equal(submitted.submittedChange, submitted.commit);
       assert.notEqual(submitted.submittedChange, "default");

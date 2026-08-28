@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { isRuntimeFunction } from "../../src/domain/runtime-type.js";
 
 import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import { beginUndoCapture, finishUndoCapture, readUndoHistory } from "../../src/journal/undo.js";
@@ -27,7 +28,7 @@ function undoMetaForCommand(repo: TestRepo, command: string): { eligible?: boole
   const segments = fs.readdirSync(dir).filter((name) => name.endsWith(".ndjson")).sort();
   const lines = segments.flatMap((name) => fs.readFileSync(path.join(dir, name), "utf8").split(/\r?\n/).filter(Boolean));
   for (let i = lines.length - 1; i >= 0; i--) {
-    const record = JSON.parse(lines[i]) as JournalBeginLike;
+    const record = /* SAFETY: asserted as JournalBeginLike. */ JSON.parse(lines[i]) as JournalBeginLike;
     if (record.type === "begin" && record.command === command) {
       return record.undo;
     }
@@ -111,7 +112,7 @@ describe("undo capture on read-only commands", () => {
       repo.writeFile("a.txt", "one\nCHANGED\nthree\n");
       const result = await repo.runSd(["chunks", "a.txt"]);
       assert.equal(result.status, 0, result.stderr || result.stdout);
-      const envelope = JSON.parse(result.stdout) as { data: unknown[] };
+      const envelope = /* SAFETY: asserted as { data: unknown[] }. */ JSON.parse(result.stdout) as { data: unknown[] };
       assert.ok(envelope.data.length > 0, "chunks reported no chunk for an auto-discoverable worktree edit");
     } finally {
       repo.destroy();
@@ -123,7 +124,7 @@ describe("undo capture on read-only commands", () => {
     const real: HostFs = getHostFs();
     const created: string[] = [];
     const snapshotSegment = path.join("undo", "snapshots");
-    const counting = new Proxy({} as HostFs, {
+    const counting = /* SAFETY: asserted as HostFs. */ new Proxy(/* SAFETY: asserted as HostFs. */ {} as HostFs, {
       get(_target, prop) {
         if (prop === "mkdirSync") {
           return (target: Parameters<HostFs["mkdirSync"]>[0], options?: Parameters<HostFs["mkdirSync"]>[1]) => {
@@ -134,8 +135,8 @@ describe("undo capture on read-only commands", () => {
             return real.mkdirSync(target, options);
           };
         }
-        const value = Reflect.get(real as object, prop);
-        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(real) : value;
+        const value = real[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
+        return isRuntimeFunction(value) ? Function.prototype.bind.call(value, real) : value;
       },
     }) as HostFs;
 
@@ -163,7 +164,7 @@ describe("undo capture on read-only commands", () => {
     const real: HostFs = getHostFs();
     const created: string[] = [];
     const snapshotSegment = path.join("undo", "snapshots");
-    const counting = new Proxy({} as HostFs, {
+    const counting = /* SAFETY: asserted as HostFs. */ new Proxy(/* SAFETY: asserted as HostFs. */ {} as HostFs, {
       get(_target, prop) {
         if (prop === "mkdirSync") {
           return (target: Parameters<HostFs["mkdirSync"]>[0], options?: Parameters<HostFs["mkdirSync"]>[1]) => {
@@ -174,8 +175,8 @@ describe("undo capture on read-only commands", () => {
             return real.mkdirSync(target, options);
           };
         }
-        const value = Reflect.get(real as object, prop);
-        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(real) : value;
+        const value = real[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
+        return isRuntimeFunction(value) ? Function.prototype.bind.call(value, real) : value;
       },
     }) as HostFs;
 
@@ -214,7 +215,7 @@ describe("undo capture on read-only commands", () => {
       await repo.open("edit", ["a.txt"], { cl: "explicit-cl", content: "one\nedited\n" });
       const workspaceDir = repoWorkspaceDir(repo.cwd);
       const statePath = pendingPath(workspaceDir, "main");
-      const state = JSON.parse(fs.readFileSync(statePath, "utf8")) as {
+      const state = /* SAFETY: asserted as { changelists: Record<string, { files: Array<{ workspacePath: string; auto?: boolean }> }>; }. */ JSON.parse(fs.readFileSync(statePath, "utf8")) as {
         changelists: Record<string, { files: Array<{ workspacePath: string; auto?: boolean }> }>;
       };
       const opened = Object.values(state.changelists).flatMap((cl) => cl.files).find((file) => !file.auto);

@@ -40,7 +40,7 @@ export function removeTempDir(dir: string): void {
       fs.rmSync(dir, { recursive: true, force: true });
       return;
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
+      const code = (/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code;
       if (!fs.existsSync(dir) || !RETRYABLE_REMOVE_CODES.has(code ?? "") || Date.now() >= deadline) {
         throw err;
       }

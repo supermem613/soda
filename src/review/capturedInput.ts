@@ -1,6 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import { SodaError } from "../errors.js";
 import type { VdiffRecord } from "./records.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 
 export function readDiffFile(diffPath: string): VdiffRecord[] {
   let text: string;
@@ -8,7 +9,7 @@ export function readDiffFile(diffPath: string): VdiffRecord[] {
     text = fs.readFileSync(diffPath, "utf8");
   } catch (err) {
     throw new SodaError({
-      sdMessage: `soda: cannot read sd diff JSON ${diffPath}: ${(err as Error).message}`,
+      sdMessage: `soda: cannot read sd diff JSON ${diffPath}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
     });
   }
   return readDiffJson(text, diffPath);
@@ -20,7 +21,7 @@ export function readDiffJson(text: string, source: string): VdiffRecord[] {
     parsed = JSON.parse(text);
   } catch (err) {
     throw new SodaError({
-      sdMessage: `soda: cannot parse sd diff JSON from ${source}: ${(err as Error).message}`,
+      sdMessage: `soda: cannot parse sd diff JSON from ${source}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
     });
   }
   if (!isDiffEnvelope(parsed)) {
@@ -46,13 +47,13 @@ export function readStdin(stream: NodeJS.ReadableStream = process.stdin): Promis
   });
 }
 
-function isDiffEnvelope(value: unknown): value is { ok: true; command: "diff"; data: VdiffRecord[] } {
-  if (typeof value !== "object" || value === null) {
+function isDiffEnvelope<TUnparsed>(value: TUnparsed): value is TUnparsed & { ok: true; command: "diff"; data: VdiffRecord[] } {
+  if (!isObjectOrNull(value) || value === null) {
     return false;
   }
-  const envelope = value as { ok?: unknown; command?: unknown; data?: unknown };
+  const envelope = /* SAFETY: asserted as { ok?: unknown; command?: unknown; data?: unknown }. */ value as { ok?: unknown; command?: unknown; data?: unknown };
   return envelope.ok === true
     && envelope.command === "diff"
     && Array.isArray(envelope.data)
-    && envelope.data.every((record) => typeof record === "object" && record !== null);
+    && envelope.data.every((record) => isObjectOrNull(record) && record !== null);
 }

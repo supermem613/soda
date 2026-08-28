@@ -18,7 +18,7 @@ async function idForSource(r: TestRepo, sourceCl: string): Promise<string> {
   const listed = json(await r.runSd(["shelf", "list"]));
   const row = listed.data.find((e) => e.sourceCl === sourceCl);
   assert.ok(row, `no shelf for source ${sourceCl}: ${JSON.stringify(listed.data)}`);
-  return row.id as string;
+  return /* SAFETY: asserted as string. */ row.id as string;
 }
 
 describe("sd shelf restore preserves have-rev", () => {
@@ -64,7 +64,7 @@ describe("sd shelf restore preserves have-rev", () => {
       const rev = await r.runSd(["revert", "-c", dst, "b.txt"]);
       assert.equal(rev.status, 0, rev.stderr);
 
-      const after = JSON.parse((await r.runSd(["status"])).stdout) as {
+      const after = /* SAFETY: asserted as { data: { files: Array<{ path: string; action: string }> }; }. */ JSON.parse((await r.runSd(["status"])).stdout) as {
         data: { files: Array<{ path: string; action: string }> };
       };
       const stillOpenForDelete = after.data.files.some(
@@ -93,7 +93,7 @@ describe("sd shelf restore preserves have-rev", () => {
       const restore = await r.runSd(["shelf", "restore", shelfId, "-c", dst]);
       assert.equal(restore.status, 0, restore.stderr);
       assert.equal(r.readFile("removed.txt"), "shelved\n");
-      const restored = JSON.parse((await r.runSd(["status"])).stdout) as {
+      const restored = /* SAFETY: asserted as { data: { files: Array<{ path: string; action: string }> }; }. */ JSON.parse((await r.runSd(["status"])).stdout) as {
         data: { files: Array<{ path: string; action: string }> };
       };
       const restoredEntry = restored.data.files.find((f) => f.path === "removed.txt");
@@ -103,7 +103,7 @@ describe("sd shelf restore preserves have-rev", () => {
       assert.equal(restoredEntry?.action, "add", "restore must classify the path against current HEAD");
       assert.equal(r.exists("removed.txt"), false, "revert must restore the current HEAD state");
 
-      const after = JSON.parse((await r.runSd(["status"])).stdout) as {
+      const after = /* SAFETY: asserted as { data: { files: Array<{ path: string; action: string }> }; }. */ JSON.parse((await r.runSd(["status"])).stdout) as {
         data: { files: Array<{ path: string; action: string }> };
       };
       assert.equal(

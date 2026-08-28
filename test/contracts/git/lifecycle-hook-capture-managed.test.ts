@@ -1,6 +1,7 @@
 import path from "node:path";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
+import { isRuntimeString } from "../../../src/domain/runtime-type.js";
 
 import { inspectGitInterlock } from "../../../src/git/interlock.js";
 import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
@@ -10,7 +11,7 @@ import { gitInterlockHooksDir, repoWorkspaceDir } from "../../../src/workspace/p
 import { RealSdRepo } from "../../support/realSdRepo.js";
 
 function combineOutput(result: { stdout: string | Buffer; stderr: string }): string {
-  const stdout = typeof result.stdout === "string" ? result.stdout : result.stdout.toString("utf8");
+  const stdout = isRuntimeString(result.stdout) ? result.stdout : result.stdout.toString("utf8");
   return `${stdout}\n${result.stderr}`.trim();
 }
 

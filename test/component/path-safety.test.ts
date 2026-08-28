@@ -15,6 +15,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import os from "node:os";
 import { canSymlink, TestRepo } from "./harness.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type SdResult = Awaited<ReturnType<TestRepo["runSd"]>>;
 type SdScalar = string | number | boolean | undefined;
@@ -41,15 +42,15 @@ interface OpenedFile extends SdRecord {
 function parseError(res: SdResult): ErrorEnvelope {
   assert.notEqual(res.status, 0, "command must fail");
   assert.equal(res.stderr, "", `errors must be JSON on stdout only: ${res.stderr}`);
-  const j = JSON.parse(res.stdout) as Envelope;
+  const j = /* SAFETY: asserted as Envelope. */ JSON.parse(res.stdout) as Envelope;
   assert.equal(j.ok, false, res.stdout);
-  assert.equal(typeof j.error, "string", res.stdout);
-  return j as ErrorEnvelope;
+  assert.equal(runtimeTypeName(j.error), "string", res.stdout);
+  return /* SAFETY: asserted as ErrorEnvelope. */ j as ErrorEnvelope;
 }
 
 function openedFiles(res: SdResult): OpenedFile[] {
   assert.equal(res.stderr, "", `sd emitted stderr: ${res.stderr}`);
-  const j = JSON.parse(res.stdout) as { ok: boolean; data: { changelists: Array<{ cl: string; files: OpenedFile[] }> } };
+  const j = /* SAFETY: asserted as { ok: boolean; data: { changelists: Array<{ cl: string; files: OpenedFile[] }> } }. */ JSON.parse(res.stdout) as { ok: boolean; data: { changelists: Array<{ cl: string; files: OpenedFile[] }> } };
   assert.equal(j.ok, true, res.stdout);
   return j.data.changelists.flatMap((c) => c.files);
 }

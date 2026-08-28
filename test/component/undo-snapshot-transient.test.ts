@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { readUndoHistory } from "../../src/journal/undo.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
@@ -43,9 +44,9 @@ describe("vdiff undo snapshot TOCTOU", () => {
       const ws = repoWorkspaceDir(repo.cwd);
       fs.writeFileSync(path.join(ws, "racy-scratch.tmp"), "partial");
 
-      backend.copyFileSync = ((src: Parameters<typeof originalCopy>[0], dest: Parameters<typeof originalCopy>[1], mode?: number): void => {
-        if (typeof src === "string" && src.endsWith("racy-scratch.tmp")) {
-          const err = new Error("ENOENT: no such file or directory, copyfile") as NodeJS.ErrnoException;
+      backend.copyFileSync = /* SAFETY: asserted as typeof backend.copyFileSync. */ ((src: Parameters<typeof originalCopy>[0], dest: Parameters<typeof originalCopy>[1], mode?: number): void => {
+        if (isRuntimeString(src) && src.endsWith("racy-scratch.tmp")) {
+          const err = /* SAFETY: asserted as NodeJS.ErrnoException. */ new Error("ENOENT: no such file or directory, copyfile") as NodeJS.ErrnoException;
           err.code = "ENOENT";
           throw err;
         }
@@ -73,7 +74,7 @@ describe("vdiff undo snapshot TOCTOU", () => {
     const copyModes: number[] = [];
     try {
       await repo.open("edit", ["a.txt"], { content: "pending\n" });
-      backend.copyFileSync = ((src: Parameters<typeof originalCopy>[0], dest: Parameters<typeof originalCopy>[1], mode?: number): void => {
+      backend.copyFileSync = /* SAFETY: asserted as typeof backend.copyFileSync. */ ((src: Parameters<typeof originalCopy>[0], dest: Parameters<typeof originalCopy>[1], mode?: number): void => {
         copyModes.push(mode ?? 0);
         originalCopy(src, dest, mode);
       }) as typeof backend.copyFileSync;

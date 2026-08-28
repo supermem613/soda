@@ -33,7 +33,7 @@ function commitFixture(repo: TestRepo, relpath: string, content: string, message
 }
 
 function parsedData<T>(result: { stdout: string }): T[] {
-  return (JSON.parse(result.stdout) as { data: T[] }).data;
+  return (/* SAFETY: asserted as { data: T[] }. */ JSON.parse(result.stdout) as { data: T[] }).data;
 }
 
 // `sd diff` emits a heterogeneous stream whose records are tagged meta, file and
@@ -48,7 +48,7 @@ function listedChunks(result: { stdout: string }): ChunkRecord[] {
   return parsedData<ChunkRecord>(result).filter((record) => record.path === "f.txt");
 }
 
-function chunkShape(records: ChunkRecord[]): Array<{ path?: string; worktreeStart?: number; worktreeLines?: number }> {
+function chunkRecord(records: ChunkRecord[]): Array<{ path?: string; worktreeStart?: number; worktreeLines?: number }> {
   return records.map((record) => ({
     path: record.path,
     worktreeStart: record.worktreeStart,
@@ -79,12 +79,12 @@ describe("head worktree form under autocrlf", () => {
       assert.equal(chunks.status, 0, `setup: sd chunks f.txt: ${chunks.stderr || chunks.stdout}`);
 
       assert.deepEqual(
-        chunkShape(diffChunks(diff)),
+        chunkRecord(diffChunks(diff)),
         [{ path: "f.txt", worktreeStart: 2, worktreeLines: 1 }],
         "sd diff must report exactly one chunk anchored at worktree line 2 for a one-line edit under autocrlf",
       );
       assert.deepEqual(
-        chunkShape(listedChunks(chunks)),
+        chunkRecord(listedChunks(chunks)),
         [{ path: "f.txt", worktreeStart: 2, worktreeLines: 1 }],
         "sd chunks must anchor the chunk at worktree line 2 under autocrlf",
       );

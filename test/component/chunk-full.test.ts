@@ -76,11 +76,11 @@ describe("chunk-full / shelve", () => {
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
       const saved = await r.runSd(["shelf", "save", a]);
       assert.equal(saved.status, 0, saved.stderr);
-      const shelfId = (JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
+      const shelfId = (/* SAFETY: asserted as { data: Array<{ id: string }> }. */ JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
 
       const show = await r.runSd(["shelf", "show", shelfId]);
       assert.equal(show.status, 0, show.stderr);
-      const shown = JSON.parse(show.stdout) as { data: Array<{ path: string; action: string; type: string }> };
+      const shown = /* SAFETY: asserted as { data: Array<{ path: string; action: string; type: string }> }. */ JSON.parse(show.stdout) as { data: Array<{ path: string; action: string; type: string }> };
       assert.deepEqual(shown.data.map((file) => [file.path, file.action, file.type]), [["f.txt", "edit", "text"]]);
 
       const shelf = await readShelf(repoWorkspaceDir(r.cwd), shelfId);
@@ -106,7 +106,7 @@ describe("chunk-full / diff is chunk-scoped", () => {
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0); // B -> cl-a
       const out = await r.runSd(["diff", "-c", a]);
       assert.equal(out.status, 0, out.stderr);
-      const payload = JSON.parse(out.stdout) as { data: DiffRecord[] };
+      const payload = /* SAFETY: asserted as { data: DiffRecord[] }. */ JSON.parse(out.stdout) as { data: DiffRecord[] };
       const file = payload.data.find((d) => d.kind === "file" && d.path === "f.txt");
       assert.ok(file, "f.txt file diff is present");
       assert.match(file.diff!, /\+B/, "cl-a's chunk (B) must appear");
@@ -163,7 +163,7 @@ describe("chunk-full / stale ownership after a chunk moves away", () => {
 
       const diffOut = await r.runSd(["diff", "-c", a]);
       assert.equal(diffOut.status, 0, diffOut.stderr);
-      const payload = JSON.parse(diffOut.stdout) as { data: DiffRecord[] };
+      const payload = /* SAFETY: asserted as { data: DiffRecord[] }. */ JSON.parse(diffOut.stdout) as { data: DiffRecord[] };
       const file = payload.data.find((d) => d.kind === "file" && d.path === "f.txt");
       assert.ok(file, "f.txt file diff is present");
       assert.doesNotMatch(file.diff!, /\+B/, "cl-a should no longer report the chunk after it moved away");

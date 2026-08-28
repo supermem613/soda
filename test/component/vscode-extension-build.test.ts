@@ -98,7 +98,7 @@ describe("vscode extension stays consumable", () => {
     const block = src.match(/const REQUIRED_COMMANDS = \[([\s\S]*?)\];/);
     assert.ok(block, "extension must declare REQUIRED_COMMANDS");
     const required = [...block[1].matchAll(/"([^"]+)"/g)].map((entry) => entry[1]);
-    const summary = buildSchema("0.1.0", [], true) as { commandPaths: string[][] };
+    const summary = /* SAFETY: asserted as { commandPaths: string[][] }. */ buildSchema("0.1.0", [], true) as { commandPaths: string[][] };
     const advertised = new Set(summary.commandPaths.map((parts) => parts.join(" ")));
     const missing = required.filter((command) => !advertised.has(command));
     assert.deepEqual(

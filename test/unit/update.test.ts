@@ -5,7 +5,7 @@ import { runSelfUpdate, gitPullMadeNoChanges, updateCommand } from "../../src/co
 function captureStdout(fn: () => Promise<void>): Promise<string> {
   const chunks: string[] = [];
   const orig = process.stdout.write.bind(process.stdout);
-  (process.stdout as unknown as { write: (s: string) => boolean }).write = (s: string) => {
+  (/* SAFETY: asserted as { write: (s: string) => boolean }. */ process.stdout as { write: (s: string) => boolean }).write = (s: string) => {
     chunks.push(String(s));
     return true;
   };

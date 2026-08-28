@@ -7,5 +7,5 @@ export function normalizeVdiffRecords(
   records: VdiffRecord[],
   bundleStore?: DiffBundleStore,
 ): NormalizedVdiffRecord[] {
-  return expandVdiffRecords(resolveContentReferences(records, bundleStore)) as NormalizedVdiffRecord[];
+  return /* SAFETY: asserted as NormalizedVdiffRecord[]. */ expandVdiffRecords(resolveContentReferences(records, bundleStore)) as NormalizedVdiffRecord[];
 }

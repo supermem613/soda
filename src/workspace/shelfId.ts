@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 const CROCKFORD_BASE32_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 
@@ -24,7 +25,7 @@ export function generateShelfId(): string {
 }
 
 export function isValidShelfId(s: string): boolean {
-  if (typeof s !== "string") {
+  if (!isRuntimeString(s)) {
     return false;
   }
 

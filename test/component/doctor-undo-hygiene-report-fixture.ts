@@ -45,7 +45,7 @@ export function seedUndoHygieneFixture(repo: TestRepo): UndoHygieneFixture {
   return { snapshotRoot, tempPaths };
 }
 
-export function readUndoHygieneBytes(fixture: UndoHygieneFixture): Record<string, string> {
+export function readUndoHygieneBytes(fixture: UndoHygieneFixture) {
   const files: Record<string, string> = {};
   const stack = [fixture.snapshotRoot];
   while (stack.length > 0) {
@@ -77,7 +77,7 @@ function writeSnapshot(root: string, name: string, mtime: Date): void {
   );
 }
 
-function operation(eventId: string): Record<string, unknown> {
+function operation(eventId: string) {
   const ref = (label: string) => ({
     file: "",
     rel: `undo/snapshots/${eventId}-${label}`,

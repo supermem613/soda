@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import path from "node:path";
 import { fs } from "../../src/platform/hostFs.js";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function json(res: { stdout: string }): {
   ok: boolean;
@@ -15,7 +16,7 @@ function json(res: { stdout: string }): {
 }
 
 function openedPaths(res: { stdout: string }): string[] {
-  const data = json(res).data as {
+  const data = /* SAFETY: asserted as { changelists?: Array<{ files?: Array<{ path?: string }> }>; }. */ json(res).data as {
     changelists?: Array<{ files?: Array<{ path?: string }> }>;
   };
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => f.path ?? ""));
@@ -32,8 +33,8 @@ type DoctorRow = {
 };
 
 function doctorRows(res: { stdout: string }, name: string): DoctorRow[] {
-  const data = json(res).data as Array<Record<string, unknown>>;
-  return data.filter((row) => row.name === name) as DoctorRow[];
+  const data = /* SAFETY: asserted as Array<JsonObject>. */ json(res).data as Array<JsonObject>;
+  return /* SAFETY: asserted as DoctorRow[]. */ data.filter((row) => row.name === name) as DoctorRow[];
 }
 
 function poisonPending(

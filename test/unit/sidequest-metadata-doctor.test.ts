@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { auditSidequestMetadata, repairSidequestMetadata } from "../../src/doctor/metadataHygiene.js";
 import type { SidequestEntry } from "../../src/domain/types.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull } from "../../src/domain/runtime-type.js";
 import { mutateGlobalSidequests, readGlobalSidequests } from "../../src/workspace/globalSidequests.js";
 import { profileSidequestsRegistryPath } from "../../src/config/paths.js";
 
@@ -25,15 +27,28 @@ function makeEntry(name: string, extras: Partial<SidequestEntry> = {}): Sideques
   };
 }
 
+function isObjectRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
+}
+
+function writeInvalidMetadataPair(homeDir: string, name: string, key: string, value: number): void {
+  const registryPath = profileSidequestsRegistryPath(homeDir);
+  const parsed: unknown = JSON.parse(fs.readFileSync(registryPath, "utf8"));
+  assert.ok(isObjectRecord(parsed));
+  const sidequests = parsed.sidequests;
+  assert.ok(isObjectRecord(sidequests));
+  const entry = sidequests[name];
+  assert.ok(isObjectRecord(entry));
+  entry.metadata = { [key]: value };
+  fs.writeFileSync(registryPath, JSON.stringify(parsed));
+}
+
 describe("sidequest metadata doctor hygiene", () => {
   it("audits invalid pairs, oversized bags, and orphan bags without mutating on audit", async () => {
     const homeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-meta-doc-")));
     try {
       await mutateGlobalSidequests(homeDir, (registry) => {
-        registry.sidequests["bad-pair"] = makeEntry("bad-pair", {
-          // force invalid value type through cast
-          metadata: { k: 1 } as unknown as Record<string, string>,
-        });
+        registry.sidequests["bad-pair"] = makeEntry("bad-pair");
         registry.sidequests["empty-bag"] = makeEntry("empty-bag", {
           metadata: {},
         });
@@ -45,6 +60,7 @@ describe("sidequest metadata doctor hygiene", () => {
           metadata: { ok: "1" },
         });
       });
+      writeInvalidMetadataPair(homeDir, "bad-pair", "k", 1);
       const beforeBytes = fs.readFileSync(profileSidequestsRegistryPath(homeDir));
       const findings = auditSidequestMetadata(homeDir);
       const afterBytes = fs.readFileSync(profileSidequestsRegistryPath(homeDir));
@@ -63,14 +79,13 @@ describe("sidequest metadata doctor hygiene", () => {
     const homeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-meta-fix-")));
     try {
       await mutateGlobalSidequests(homeDir, (registry) => {
-        registry.sidequests["bad-pair"] = makeEntry("bad-pair", {
-          metadata: { k: 1 } as unknown as Record<string, string>,
-        });
+        registry.sidequests["bad-pair"] = makeEntry("bad-pair");
         registry.sidequests["orphan-husk"] = makeEntry("orphan-husk", {
           state: "orphaned",
           metadata: { run: "left" },
         });
       });
+      writeInvalidMetadataPair(homeDir, "bad-pair", "k", 1);
       const repair = await repairSidequestMetadata(homeDir);
       assert.ok(repair.repaired.includes("bad-pair"));
       assert.ok(repair.repaired.includes("orphan-husk"));

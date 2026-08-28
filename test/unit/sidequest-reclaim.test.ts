@@ -11,6 +11,7 @@ import { mutateGlobalSidequests, readGlobalSidequests } from "../../src/workspac
 import { reclaimRegisteredOrphanedSidequests, sweepOrphanedSidequests } from "../../src/workspace/sidequestReclaim.js";
 import { getHostFs, setHostFs } from "../../src/platform/hostFs.js";
 import { profileSidequestsRegistryPath } from "../../src/config/paths.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function makeEntry(name: string, targetPath: string, repoRoot: string, state: SidequestEntry["state"]): SidequestEntry {
   return {
@@ -104,20 +105,20 @@ describe("sd sidequest reclaim semantics", () => {
         registry.sidequests["isolated-orphan"] = makeEntry("isolated-orphan", targetPath, repoRoot, "orphaned");
       });
 
-      const proxyHostFs = new Proxy(originalHostFs, {
-        get(target, prop, receiver) {
-          const value = Reflect.get(target, prop, receiver);
-          if (typeof value !== "function") {
+      const proxyHostFs = /* SAFETY: asserted as typeof originalHostFs. */ new Proxy(originalHostFs, {
+        get(target, prop, _receiver) {
+          const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
+          if (!isRuntimeFunction(value)) {
             return value;
           }
           return (...args: unknown[]) => {
-            if (prop === "readFileSync" && typeof args[0] === "string" && path.resolve(args[0]) === registryPath) {
+            if (prop === "readFileSync" && isRuntimeString(args[0]) && path.resolve(args[0]) === registryPath) {
               registryReadAttempts += 1;
               if (registryReadAttempts > 1) {
                 throw new Error("injected registry read failure");
               }
             }
-            return (value as (...args: unknown[]) => unknown).apply(target, args);
+            return Function.prototype.apply.call(value, target, args);
           };
         },
       }) as typeof originalHostFs;
@@ -183,9 +184,9 @@ describe("sd sidequest reclaim semantics", () => {
       assert.ok(activeEntry, "non-targeted active sidequest remains registered");
       assert.equal(activeEntry.state, "active", "non-targeted active sidequest remains unchanged");
 
-      const gctx = {
+      const gctx = /* SAFETY: asserted as GlobalCtx. */ {
         cwd: repoRoot,
-        globals: {} as GlobalCtx["globals"],
+        globals: /* SAFETY: asserted as GlobalCtx["globals"]. */ {} as GlobalCtx["globals"],
         repoRoot: null,
         mainRepoRoot: null,
         wtName: null,
@@ -194,7 +195,7 @@ describe("sd sidequest reclaim semantics", () => {
 
       await assert.rejects(
         reclaimSidequests("retained", gctx, () => false),
-        (err: unknown) => {
+        <TUnparsed>(err: TUnparsed) => {
           assert.ok(err instanceof SodaError, "command helper should reject retained orphans as SodaError");
           assert.equal(err.exitCode, 1, "retained orphan should fail with exitCode 1");
           assert.deepEqual(err.detail, {

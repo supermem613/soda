@@ -2,6 +2,7 @@ import type { GitResult } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { parsePorcelainBlame, type BlameRecord } from "../git/blame.js";
 import type { VdiffRecord } from "../review/records.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export type { BlameRecord } from "../git/blame.js";
 export { parsePorcelainBlame } from "../git/blame.js";
@@ -29,13 +30,13 @@ function defaultRunner(call: BlamePorcelainCall): GitResult {
 export function selectBlameContent(record: VdiffRecord, side: string): string | undefined {
   const normalizedSide = side.trim().toLowerCase();
   if (normalizedSide === "target") {
-    return typeof record.newContent === "string" ? record.newContent : undefined;
+    return isRuntimeString(record.newContent) ? record.newContent : undefined;
   }
   if (normalizedSide === "old" || normalizedSide === "base") {
-    return typeof record.oldContent === "string" ? record.oldContent : undefined;
+    return isRuntimeString(record.oldContent) ? record.oldContent : undefined;
   }
   if (normalizedSide === "new" || normalizedSide === "current" || normalizedSide === "worktree") {
-    return typeof record.newContent === "string" ? record.newContent : undefined;
+    return isRuntimeString(record.newContent) ? record.newContent : undefined;
   }
   return undefined;
 }

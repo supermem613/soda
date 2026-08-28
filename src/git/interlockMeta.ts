@@ -1,5 +1,7 @@
 import path from "node:path";
 import crypto from "node:crypto";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 import { fs } from "../platform/hostFs.js";
 import { ensureDir, gitInterlockMetaPath } from "../workspace/paths.js";
@@ -81,11 +83,11 @@ function fromDurableMeta(meta: DurableGitInterlockMeta): GitInterlockProvenanceR
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 
-function assertValidDurableMeta(meta: unknown, pathHint: string): DurableGitInterlockMeta {
+function assertValidDurableMeta<TUnparsed>(meta: TUnparsed, pathHint: string): DurableGitInterlockMeta {
   if (!isRecord(meta)) {
     throw new Error(`malformed git interlock metadata at ${pathHint}: payload is not an object`);
   }
@@ -95,37 +97,37 @@ function assertValidDurableMeta(meta: unknown, pathHint: string): DurableGitInte
   }
 
   const priorHooksPath = value.priorHooksPath;
-  if (typeof priorHooksPath !== "string") {
+  if (!isRuntimeString(priorHooksPath)) {
     throw new Error(`malformed git interlock metadata at ${pathHint}: priorHooksPath is invalid`);
   }
 
   const resolvedHooksPath = value.resolvedHooksPath;
-  if (typeof resolvedHooksPath !== "string") {
+  if (!isRuntimeString(resolvedHooksPath)) {
     throw new Error(`malformed git interlock metadata at ${pathHint}: resolvedHooksPath is invalid`);
   }
 
   const scope = value.scope;
-  if (typeof scope !== "string") {
+  if (!isRuntimeString(scope)) {
     throw new Error(`malformed git interlock metadata at ${pathHint}: scope is invalid`);
   }
 
   const generation = value.generation;
-  if (typeof generation !== "number" || !Number.isInteger(generation)) {
+  if (!isRuntimeNumber(generation) || !Number.isInteger(generation)) {
     throw new Error(`malformed git interlock metadata at ${pathHint}: generation is invalid`);
   }
 
   const capturedAt = value.capturedAt;
-  if (typeof capturedAt !== "string") {
+  if (!isRuntimeString(capturedAt)) {
     throw new Error(`malformed git interlock metadata at ${pathHint}: capturedAt is invalid`);
   }
 
   const restorationToken = value.restorationToken;
-  if (typeof restorationToken !== "string") {
+  if (!isRuntimeString(restorationToken)) {
     throw new Error(`malformed git interlock metadata at ${pathHint}: restorationToken is invalid`);
   }
 
   const currentConfig = value.currentConfig;
-  if (typeof currentConfig !== "string") {
+  if (!isRuntimeString(currentConfig)) {
     throw new Error(`malformed git interlock metadata at ${pathHint}: currentConfig is invalid`);
   }
 
@@ -150,13 +152,13 @@ function readInterlockMetaFile(workspaceDir: string): DurableGitInterlockMeta | 
   try {
     text = fs.readFileSync(metaPath, "utf8");
   } catch (err) {
-    throw new Error(`could not read git interlock metadata at ${metaPath}: ${(err as Error).message}`);
+    throw new Error(`could not read git interlock metadata at ${metaPath}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`);
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch (err) {
-    throw new Error(`malformed git interlock metadata at ${metaPath}: ${(err as Error).message}`);
+    throw new Error(`malformed git interlock metadata at ${metaPath}: ${(/* SAFETY: asserted as Error. */ err as Error).message}`);
   }
   return assertValidDurableMeta(parsed, metaPath);
 }

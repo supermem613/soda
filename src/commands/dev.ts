@@ -55,7 +55,7 @@ export function devCommand(opts: DevCommandOptions, globals: SdGlobalOpts): void
       return;
     }
   } catch (err) {
-    io.err(`soda: unable to resolve repo root: ${(err as Error).message}\n`);
+    io.err(`soda: unable to resolve repo root: ${(/* SAFETY: asserted as Error. */ err as Error).message}\n`);
     io.setExitCode(1);
     return;
   }

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isRuntimeNumber } from "../../src/domain/runtime-type.js";
 
 import { runCli } from "../../src/cli/runCli.js";
 import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
@@ -129,10 +130,23 @@ export class RealSdRepo {
       return;
     }
     const rootName = rootNameForGitConfig(opts.gitConfig);
-    const backend = {
-      run: (args: string[], { cwd }: { cwd?: string }) =>
-        this.gitIn(cwd ?? this.cwd, [...args]),
-    } as unknown as GitBackend;
+    const backend: GitBackend = {
+      run: (args, opts) => {
+        const result = this.gitIn(opts.cwd, [...args]);
+        return {
+          status: result.status,
+          stdout: Buffer.from(result.stdout),
+          stderr: result.stderr,
+        };
+      },
+      readHead: (repoRoot) => {
+        const head = this.gitIn(repoRoot, ["rev-parse", "HEAD"]);
+        return {
+          sha: head.status === 0 ? head.stdout.trim() : null,
+          ref: null,
+        };
+      },
+    };
     buildFixture(rootName, { repoRoot: this.cwd, backend });
   }
 
@@ -156,16 +170,16 @@ export class RealSdRepo {
       recordDirectGitSpawn(performance.now() - started, { argv: args, cwd: dir, status: 0, stdout });
       return { status: 0, stdout, stderr: "" };
     } catch (err) {
-      const e = err as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string };
+      const e = /* SAFETY: asserted as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string }. */ err as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string };
       recordDirectGitSpawn(performance.now() - started, {
         argv: args,
         cwd: dir,
-        status: typeof e.status === "number" ? e.status : 1,
+        status: isRuntimeNumber(e.status) ? e.status : 1,
         stdout: e.stdout ? e.stdout.toString() : "",
         stderr: e.stderr ? e.stderr.toString() : String(err),
       });
       return {
-        status: typeof e.status === "number" ? e.status : 1,
+        status: isRuntimeNumber(e.status) ? e.status : 1,
         stdout: e.stdout ? e.stdout.toString() : "",
         stderr: e.stderr ? e.stderr.toString() : String(err),
       };

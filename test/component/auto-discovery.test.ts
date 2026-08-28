@@ -14,21 +14,26 @@ import { strict as assert } from "node:assert";
 import path from "node:path";
 import { fs } from "../../src/platform/hostFs.js";
 import { TestRepo, canSymlink } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = JsonObject;
 
-function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[] } {
-  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
+type ParseJsonResultContract = { ok: boolean; command: string; data?: JsonRecord[] };
+function parseJson(stdout: string): ParseJsonResultContract {
+  type AssertionContract = { ok: boolean; command: string; data?: JsonRecord[] };
+return /* SAFETY: asserted as AssertionContract. */ JSON.parse(stdout) as AssertionContract;
 }
 
 function openedRecords(stdout: string): JsonRecord[] {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
   assert.equal(json.command, "opened");
-  const data = json.data as unknown as {
+  type AssertionContract2 = {
     changelists?: Array<{ cl: string; description?: string; files?: JsonRecord[] }>;
     conflicts?: JsonRecord[];
   };
+const data = /* SAFETY: asserted as AssertionContract2. */ json.data as AssertionContract2;
   const records: JsonRecord[] = [];
   for (const cl of data.changelists ?? []) {
     records.push({ kind: "changelist", cl: cl.cl, description: cl.description, fileCount: (cl.files ?? []).length });
@@ -544,8 +549,8 @@ describe("auto-discovery / stale explicit opened diagnostics", () => {
       r.runGit(["restore", "a.txt"]);
 
       const pendingPath = r.workspacePendingPath();
-      const pending = JSON.parse(fs.readFileSync(pendingPath, "utf8")) as JsonRecord;
-      const changelists = pending.changelists as Record<string, { files?: JsonRecord[] }>;
+      const pending = /* SAFETY: asserted as JsonRecord. */ JSON.parse(fs.readFileSync(pendingPath, "utf8")) as JsonRecord;
+      const changelists = /* SAFETY: asserted as Record<string, { files?: JsonRecord[] }>. */ pending.changelists as Record<string, { files?: JsonRecord[] }>;
       const file = changelists["1234.0"]?.files?.[0];
       assert.ok(file, "expected explicit pending entry");
       file.haveRev = "bogus";
@@ -555,7 +560,8 @@ describe("auto-discovery / stale explicit opened diagnostics", () => {
 
       const opened = await r.runSd(["opened"]);
       assert.equal(opened.status, 0, opened.stderr);
-      const openedJson = JSON.parse(opened.stdout) as { data?: { diagnostics?: JsonRecord[] } };
+      type AssertionContract3 = { data?: { diagnostics?: JsonRecord[] } };
+const openedJson = /* SAFETY: asserted as AssertionContract3. */ JSON.parse(opened.stdout) as AssertionContract3;
       const openedDiagnostics = openedJson.data?.diagnostics ?? [];
       assert.equal(openedDiagnostics.length, 1, opened.stdout);
       assert.equal(openedDiagnostics[0]?.kind, "stale-opened");
@@ -564,7 +570,8 @@ describe("auto-discovery / stale explicit opened diagnostics", () => {
 
       const status = await r.runSd(["status"]);
       assert.equal(status.status, 0, status.stderr);
-      const statusJson = JSON.parse(status.stdout) as { data?: { diagnostics?: JsonRecord[]; summary?: { staleOpened?: number } } };
+      type AssertionContract4 = { data?: { diagnostics?: JsonRecord[]; summary?: { staleOpened?: number } } };
+const statusJson = /* SAFETY: asserted as AssertionContract4. */ JSON.parse(status.stdout) as AssertionContract4;
       const statusDiagnostics = statusJson.data?.diagnostics ?? [];
       assert.equal(statusDiagnostics.length, 1, status.stdout);
       assert.match(String(statusDiagnostics[0]?.repairHint ?? ""), /assign|repair/i, status.stdout);
@@ -615,11 +622,13 @@ describe("auto-discovery / no spurious writes", () => {
   });
 });
 
-function changelist(stdout: string, cl: string): { files: JsonRecord[]; collapsedDirs: Array<{ dir: string; count: number }> } {
+type ChangelistResultContract = { files: JsonRecord[]; collapsedDirs: Array<{ dir: string; count: number }> };
+function changelist(stdout: string, cl: string): ChangelistResultContract {
   const json = parseJson(stdout);
-  const data = json.data as unknown as {
+  type AssertionContract5 = {
     changelists?: Array<{ cl: string; files?: JsonRecord[]; collapsedDirs?: Array<{ dir: string; count: number }> }>;
   };
+const data = /* SAFETY: asserted as AssertionContract5. */ json.data as AssertionContract5;
   const block = (data.changelists ?? []).find((c) => c.cl === cl);
   return { files: block?.files ?? [], collapsedDirs: block?.collapsedDirs ?? [] };
 }
@@ -708,7 +717,7 @@ describe("auto-discovery / sd opened collapses oversized directories", () => {
       assert.ok(summary, "big/ should be collapsed into a summary");
       assert.equal(summary.count, count);
       assert.equal(
-        block.files.filter((f) => typeof f.path === "string" && (f.path as string).startsWith("big/")).length,
+        block.files.filter((f) => isRuntimeString(f.path) && (/* SAFETY: asserted as string. */ f.path as string).startsWith("big/")).length,
         0,
         "collapsed directory files must be omitted from the file list",
       );

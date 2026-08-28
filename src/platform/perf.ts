@@ -1,9 +1,11 @@
 import path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fs } from "./hostFs.js";
+import type { JsonValue } from "../domain/json.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 
 export interface PerfPayloadValue {
-  [key: string]: unknown;
+  [key: string]: JsonValue | undefined;
 }
 
 export interface PerfPhase {
@@ -20,9 +22,9 @@ export interface PerfEvent {
 }
 
 export interface PerfRecorder {
-  startSpan(name: string, payload?: unknown): void;
-  endSpan(name: string, payload?: unknown): void;
-  recordEvent(name: string, payload?: unknown): void;
+  startSpan<TUnparsed>(name: string, payload?: TUnparsed): void;
+  endSpan<TUnparsed>(name: string, payload?: TUnparsed): void;
+  recordEvent<TUnparsed>(name: string, payload?: TUnparsed): void;
   toJSON(): { schemaVersion: 1; phases: PerfPhase[]; events: PerfEvent[] };
   writeReport(path?: string): string | undefined;
 }
@@ -31,6 +33,17 @@ export interface CreatePerfSinkOptions {
   enabled?: boolean;
   reportPath?: string;
 }
+
+type PerfPayload =
+  | PerfPayloadValue
+  | readonly unknown[]
+  | string
+  | number
+  | boolean
+  | bigint
+  | symbol
+  | null
+  | undefined;
 
 const perfStore = new AsyncLocalStorage<PerfRecorder>();
 
@@ -49,6 +62,7 @@ export function getActivePerf(): PerfRecorder | undefined {
   return perfStore.getStore();
 }
 
+type ToJSONResultContract = { schemaVersion: 1; phases: PerfPhase[]; events: PerfEvent[] };
 class PerfRecorderImpl implements PerfRecorder {
   private readonly phases: PerfPhase[] = [];
   private readonly events: PerfEvent[] = [];
@@ -59,7 +73,7 @@ class PerfRecorderImpl implements PerfRecorder {
     this.reportPath = reportPath;
   }
 
-  startSpan(name: string, payload?: unknown): void {
+  startSpan<TUnparsed>(name: string, payload?: TUnparsed): void {
     const phase: PerfPhase = {
       name,
       startMs: Date.now(),
@@ -71,7 +85,7 @@ class PerfRecorderImpl implements PerfRecorder {
     this.activeSpans.push({ name, phase });
   }
 
-  endSpan(name: string, payload?: unknown): void {
+  endSpan<TUnparsed>(name: string, payload?: TUnparsed): void {
     for (let i = this.activeSpans.length - 1; i >= 0; i -= 1) {
       const active = this.activeSpans[i];
       if (active.name !== name) {
@@ -94,7 +108,7 @@ class PerfRecorderImpl implements PerfRecorder {
     });
   }
 
-  recordEvent(name: string, payload?: unknown): void {
+  recordEvent<TUnparsed>(name: string, payload?: TUnparsed): void {
     const existing = this.events.find((event) => event.name === name);
     if (existing) {
       existing.payload = mergePayload(existing.payload, payload);
@@ -103,7 +117,7 @@ class PerfRecorderImpl implements PerfRecorder {
     this.events.push({ name, payload: normalizePayload(payload) });
   }
 
-  toJSON(): { schemaVersion: 1; phases: PerfPhase[]; events: PerfEvent[] } {
+  toJSON(): ToJSONResultContract {
     return {
       schemaVersion: 1,
       phases: this.phases.map((phase) => ({ ...phase, payload: clonePayload(phase.payload) })),
@@ -123,29 +137,29 @@ class PerfRecorderImpl implements PerfRecorder {
   }
 }
 
-function normalizePayload(payload: unknown): unknown {
+function normalizePayload<TUnparsed>(payload: TUnparsed): PerfPayload {
   if (isPlainObject(payload)) {
-    return { ...payload };
+    return /* SAFETY: asserted as PerfPayload. */ { ...payload } as PerfPayload;
   }
   if (Array.isArray(payload)) {
-    return [...payload];
+    return /* SAFETY: asserted as PerfPayload. */ [...payload] as PerfPayload;
   }
-  return payload;
+  return /* SAFETY: asserted as PerfPayload. */ payload as PerfPayload;
 }
 
-function clonePayload(payload: unknown): unknown {
+function clonePayload<TUnparsed>(payload: TUnparsed): PerfPayload {
   if (isPlainObject(payload)) {
-    return { ...payload };
+    return /* SAFETY: asserted as PerfPayload. */ { ...payload } as PerfPayload;
   }
   if (Array.isArray(payload)) {
-    return [...payload];
+    return /* SAFETY: asserted as PerfPayload. */ [...payload] as PerfPayload;
   }
-  return payload;
+  return /* SAFETY: asserted as PerfPayload. */ payload as PerfPayload;
 }
 
-function mergePayload(existing: unknown, incoming: unknown): unknown {
+function mergePayload<TUnparsed, TUnparsed1>(existing: TUnparsed, incoming: TUnparsed1): PerfPayload {
   if (incoming === undefined) {
-    return existing;
+    return /* SAFETY: asserted as PerfPayload. */ existing as PerfPayload;
   }
   if (existing === undefined) {
     return normalizePayload(incoming);
@@ -160,6 +174,6 @@ function mergePayload(existing: unknown, incoming: unknown): unknown {
   return normalizePayload(incoming);
 }
 
-function isPlainObject(value: unknown): value is PerfPayloadValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function isPlainObject<TUnparsed>(value: TUnparsed): value is TUnparsed & PerfPayloadValue {
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }

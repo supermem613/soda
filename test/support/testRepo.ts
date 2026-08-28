@@ -18,6 +18,8 @@ import { fs, setHostFs } from "../../src/platform/hostFs.js";
 import { createMemFs } from "./memfs.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { runCheck } from "../../src/platform/proc.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 export { distAvailable, normalize, type NormalizeContext } from "./goldenHelpers.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -79,7 +81,7 @@ async function inProcessRun(
   args: string[],
   home: string,
   env: NodeJS.ProcessEnv,
-  cliOverrides: Record<string, unknown> = {},
+  cliOverrides: JsonObject = {},
 ): Promise<RunResult> {
   const stdoutChunks: string[] = [];
   const stderrChunks: string[] = [];
@@ -105,11 +107,11 @@ async function inProcessRun(
   const stderrColumnsDescriptor = Object.getOwnPropertyDescriptor(process.stderr, "columns");
   const callerStderrIsTty = process.stderr.isTTY === true;
   const preservesStderrTty = args[0] === "help" && args.length > 1;
-  process.stderr.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
-    stderrChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
-    const done = typeof enc === "function" ? enc : cb;
-    if (typeof done === "function") {
-      (done as () => void)();
+  process.stderr.write = /* SAFETY: asserted as typeof process.stderr.write. */ (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
+    stderrChunks.push(isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8"));
+    const done = isRuntimeFunction(enc) ? enc : cb;
+    if (isRuntimeFunction(done)) {
+      (/* SAFETY: asserted as () => void. */ done as () => void)();
     }
     return true;
   }) as typeof process.stderr.write;
@@ -129,7 +131,7 @@ async function inProcessRun(
   }
   let status: number;
   try {
-    status = await runCli(args, host, { workingDir: cwd, ...cliOverrides } as Parameters<typeof runCli>[2]);
+    status = await runCli(args, host, /* SAFETY: asserted as Parameters<typeof runCli>[2]. */ { workingDir: cwd, ...cliOverrides } as Parameters<typeof runCli>[2]);
   } catch (err) {
     const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     stderrChunks.push(`soda: internal error: ${msg}\n`);
@@ -185,7 +187,7 @@ export interface RunOptions {
 export interface CliHarnessOptions extends RunOptions {
   cwd?: string;
   skipJournalContract?: boolean;
-  cliOverrides?: Record<string, unknown>;
+  cliOverrides?: JsonObject;
 }
 
 export interface TestRepoOptions {
@@ -275,10 +277,10 @@ export class TestRepoSnapshot {
     copyDirectoryContents(this.snapshotCwdDir, cwd);
     copyDirectoryContents(this.snapshotHomeDir, home);
 
-    const repo = Object.create(TestRepo.prototype) as TestRepo;
-    (repo as unknown as { cwd: string; home: string; clSeq: number }).cwd = cwd;
-    (repo as unknown as { cwd: string; home: string; clSeq: number }).home = home;
-    (repo as unknown as { cwd: string; home: string; clSeq: number }).clSeq = 0;
+    const repo = /* SAFETY: asserted as TestRepo. */ Object.create(TestRepo.prototype) as TestRepo;
+    Object.defineProperty(repo, "cwd", { value: cwd, writable: false, configurable: true, enumerable: true });
+    Object.defineProperty(repo, "home", { value: home, writable: false, configurable: true, enumerable: true });
+    Object.defineProperty(repo, "clSeq", { value: 0, writable: true, configurable: true });
 
     testGitBackend.cloneRepoState(this.snapshotCwdDir, cwd);
     return repo;

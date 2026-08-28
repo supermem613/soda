@@ -395,7 +395,7 @@ export const scenarios: GoldenScenario[] = [
       const cl = await repo.newCl("to-shelve");
       await repo.open("edit", ["a.txt"], { cl, content: "shelved\n" });
       const saved = await repo.runSd(["shelf", "save", cl]);
-      const shelfId = (JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
+      const shelfId = (/* SAFETY: asserted as { data: Array<{ id: string }> }. */ JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
       await repo.runSd(["revert", "a.txt"]);
       repo.runGit(["checkout", "--", "a.txt"]);
       return { repo, result: await repo.runSd(["shelf", "restore", shelfId]) };
@@ -419,7 +419,7 @@ export const scenarios: GoldenScenario[] = [
       const repo = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
       await repo.open("edit", ["a.txt"], { content: "v2\n" });
       const sub = await repo.runSd(["submit", "-d", "second"]);
-      const sha = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange?: string }> }).data[0].submittedChange);
+      const sha = String((/* SAFETY: asserted as { data: Array<{ submittedChange?: string }> }. */ JSON.parse(sub.stdout) as { data: Array<{ submittedChange?: string }> }).data[0].submittedChange);
       return { repo, result: await repo.runSd(["revert", sha]) };
     },
   },
@@ -452,7 +452,7 @@ export const scenarios: GoldenScenario[] = [
       const repo = new TestRepo({ seed: [["a.txt", "base\n", "first"]] });
       await repo.open("edit", ["a.txt"], { content: "target\n" });
       const sub = await repo.runSd(["submit", "-d", "target"]);
-      const sha = String((JSON.parse(sub.stdout) as { data: Array<{ submittedChange?: string }> }).data[0].submittedChange);
+      const sha = String((/* SAFETY: asserted as { data: Array<{ submittedChange?: string }> }. */ JSON.parse(sub.stdout) as { data: Array<{ submittedChange?: string }> }).data[0].submittedChange);
       await repo.open("edit", ["a.txt"], { content: "tip\n" });
       await repo.runSd(["submit", "-d", "tip"]);
       return { repo, result: await repo.runSd(["rewind", `a.txt@${sha}`, "-n"]) };

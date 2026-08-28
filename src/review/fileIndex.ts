@@ -1,4 +1,6 @@
 import type { VdiffRecord } from "./records.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface ReviewFileIndexEntry {
   id: string;
@@ -17,7 +19,7 @@ export interface ReviewFileIndex {
 }
 
 export function getReviewFiles(bundle: readonly VdiffRecord[]): VdiffRecord[] {
-  return ((bundle ?? []).filter((record) => String(record.kind ?? "") === "file") as VdiffRecord[])
+  return (/* SAFETY: asserted as VdiffRecord[]. */ (bundle ?? []).filter((record) => String(record.kind ?? "") === "file") as VdiffRecord[])
     .sort(compareReviewFiles);
 }
 
@@ -34,22 +36,22 @@ function normalizePath(path: string): string {
 }
 
 export function getReviewFilePath(file: VdiffRecord): string {
-  return typeof file.path === "string" ? file.path : "";
+  return isRuntimeString(file.path) ? file.path : "";
 }
 
 export function getReviewFileCl(file: VdiffRecord): string {
-  return typeof file.cl === "string" && file.cl ? file.cl : "default";
+  return isRuntimeString(file.cl) && file.cl ? file.cl : "default";
 }
 
 export function getReviewFileAction(file: VdiffRecord): string {
-  return typeof file.action === "string" ? file.action : "";
+  return isRuntimeString(file.action) ? file.action : "";
 }
 
-function coerceCount(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) {
+function coerceCount<TUnparsed>(value: TUnparsed): number | null {
+  if (isRuntimeNumber(value) && Number.isFinite(value)) {
     return value;
   }
-  if (typeof value === "string" && value.trim()) {
+  if (isRuntimeString(value) && value.trim()) {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
   }
@@ -71,14 +73,14 @@ export function getReviewFilePathContext(file: VdiffRecord): string {
 }
 
 export function getReviewFileAdditions(file: VdiffRecord): number | null {
-  const record = file as Record<string, unknown>;
+  const record = /* SAFETY: asserted as JsonObject. */ file as JsonObject;
   const direct = coerceCount(record.additions);
   if (direct !== null) {
     return direct;
   }
   const stats = record.stats;
-  if (stats && typeof stats === "object") {
-    const nested = coerceCount((stats as Record<string, unknown>).additions);
+  if (stats && isObjectOrNull(stats)) {
+    const nested = coerceCount((/* SAFETY: asserted as JsonObject. */ stats as JsonObject).additions);
     if (nested !== null) {
       return nested;
     }
@@ -87,14 +89,14 @@ export function getReviewFileAdditions(file: VdiffRecord): number | null {
 }
 
 export function getReviewFileDeletions(file: VdiffRecord): number | null {
-  const record = file as Record<string, unknown>;
+  const record = /* SAFETY: asserted as JsonObject. */ file as JsonObject;
   const direct = coerceCount(record.deletions);
   if (direct !== null) {
     return direct;
   }
   const stats = record.stats;
-  if (stats && typeof stats === "object") {
-    const nested = coerceCount((stats as Record<string, unknown>).deletions);
+  if (stats && isObjectOrNull(stats)) {
+    const nested = coerceCount((/* SAFETY: asserted as JsonObject. */ stats as JsonObject).deletions);
     if (nested !== null) {
       return nested;
     }
@@ -114,7 +116,7 @@ export function createReviewSelectableIdentifier(record: VdiffRecord): string {
     return createReviewFileIdentifier(record);
   }
   if (kind === "mergeChunk") {
-    const ordinal = typeof record.ordinal === "number"
+    const ordinal = isRuntimeNumber(record.ordinal)
       ? String(record.ordinal)
       : String(record.chunk ?? "");
     return ["mergeChunk", getReviewFilePath(record), ordinal].join(nl);

@@ -1,6 +1,7 @@
 import terminalKit from "terminal-kit";
 import { SodaError } from "../errors.js";
 import type { FrameSegment, FrameStyle, ReviewFrame } from "./frame.js";
+import { isRuntimeNumber } from "../domain/runtime-type.js";
 
 const { terminal } = terminalKit;
 
@@ -10,8 +11,8 @@ export interface TerminalSessionDriver {
 }
 
 export interface TerminalSignalSource {
-  once(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
-  removeListener(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+  once(event: "SIGINT" | "SIGTERM", listener: () => void): void;
+  removeListener(event: "SIGINT" | "SIGTERM", listener: () => void): void;
 }
 
 export async function withTerminalSession<T>(
@@ -147,7 +148,7 @@ export function createTerminalKitDriver(term: typeof terminal = terminal): Inter
           }
         };
         const onMouse = (name: string, data?: { x?: number; y?: number }) => {
-          if (typeof data?.x === "number" && typeof data.y === "number") {
+          if (isRuntimeNumber(data?.x) && isRuntimeNumber(data.y)) {
             lastMousePosition = { x: data.x, y: data.y };
           }
           if (name === "MOUSE_WHEEL_UP") {
@@ -229,7 +230,7 @@ function stylePainter(term: typeof terminal, style: FrameStyle) {
 }
 
 export function terminalCommand(name: string): TdiffTerminalCommand | undefined {
-  const commands: Record<string, TdiffTerminalCommand> = {
+  const commands = {
     q: "exit",
     ESCAPE: "exit",
     CTRL_C: "exit",
@@ -253,6 +254,9 @@ export function terminalCommand(name: string): TdiffTerminalCommand | undefined 
     s: "submitCl",
     o: "resolveTakeRef",
     x: "resolveTakeChunk",
-  };
-  return commands[name];
+  } as const;
+  if (!Object.hasOwn(commands, name)) {
+    return undefined;
+  }
+  return commands[/* SAFETY: asserted as keyof typeof commands. */ name as keyof typeof commands];
 }

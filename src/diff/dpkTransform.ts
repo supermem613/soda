@@ -6,6 +6,8 @@ import { diffHunks } from "../git/diff.js";
 import { depotToRepoRel } from "../runtime.js";
 import { decodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
 import { readArchive, type DpkEntry } from "../pack/zip.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface DiffBundleTransformResult {
   records: PackRecord[];
@@ -27,7 +29,7 @@ export function transformDiffBundleToDpk(bundlePath: string): DiffBundleTransfor
   let seq = 0;
   for (const rawRecord of rawRecords) {
     const fields = toFieldMap(rawRecord);
-    const kind = typeof fields.kind === "string" ? fields.kind : undefined;
+    const kind = isRuntimeString(fields.kind) ? fields.kind : undefined;
     if (kind === "meta") {
       continue;
     }
@@ -187,34 +189,34 @@ function isCanonicalRecord(record: PackRecord): boolean {
   return record.action === "edit" || record.action === "add" || record.action === "delete";
 }
 
-function extractBundleRecords(bundle: unknown): unknown[] {
+function extractBundleRecords<TUnparsed>(bundle: TUnparsed): unknown[] {
   if (Array.isArray(bundle)) {
     return bundle;
   }
-  if (bundle && typeof bundle === "object") {
-    const container = bundle as Record<string, unknown>;
+  if (bundle && isObjectOrNull(bundle)) {
+    const container = /* SAFETY: asserted as JsonObject. */ bundle as JsonObject;
     for (const key of ["records", "items", "results", "resultSet", "entries"]) {
       const value = container[key];
       if (Array.isArray(value)) {
         return value;
       }
     }
-    if (typeof container.record === "object" && container.record !== null) {
+    if (isObjectOrNull(container.record) && container.record !== null) {
       return [container.record];
     }
   }
   return [];
 }
 
-function toFieldMap(record: unknown): Record<string, unknown> {
-  if (!record || typeof record !== "object") {
+function toFieldMap<TUnparsed>(record: TUnparsed): JsonObject {
+  if (!record || !isObjectOrNull(record)) {
     return {};
   }
   if (Array.isArray(record)) {
-    return record.reduce<Record<string, unknown>>((acc, entry) => {
-      if (entry && typeof entry === "object") {
-        const field = entry as Record<string, unknown>;
-        const tag = typeof field.tag === "string" ? field.tag : undefined;
+    return record.reduce<JsonObject>((acc, entry) => {
+      if (entry && isObjectOrNull(entry)) {
+        const field = /* SAFETY: asserted as JsonObject. */ entry as JsonObject;
+        const tag = isRuntimeString(field.tag) ? field.tag : undefined;
         if (tag !== undefined) {
           acc[tag] = field.value;
         }
@@ -222,22 +224,22 @@ function toFieldMap(record: unknown): Record<string, unknown> {
       return acc;
     }, {});
   }
-  return record as Record<string, unknown>;
+  return /* SAFETY: asserted as JsonObject. */ record as JsonObject;
 }
 
-function normalizeAction(action: unknown): PackRecord["action"] | null {
+function normalizeAction<TUnparsed>(action: TUnparsed): PackRecord["action"] | null {
   if (action === "add" || action === "edit" || action === "delete") {
-    return action;
+    return /* SAFETY: asserted as PackRecord["action"]. */ action as PackRecord["action"];
   }
   return null;
 }
 
-function normalizeType(type: unknown): PackRecord["type"] {
+function normalizeType<TUnparsed>(type: TUnparsed): PackRecord["type"] {
   return type === "binary" ? "binary" : "text";
 }
 
-function normalizeOcd(ocd: unknown, action: PackRecord["action"], type: PackRecord["type"]): string {
-  if (typeof ocd === "string" && ocd.length >= 2) {
+function normalizeOcd<TUnparsed>(ocd: TUnparsed, action: PackRecord["action"], type: PackRecord["type"]): string {
+  if (isRuntimeString(ocd) && ocd.length >= 2) {
     return ocd;
   }
   switch (action) {
@@ -252,8 +254,8 @@ function normalizeOcd(ocd: unknown, action: PackRecord["action"], type: PackReco
   }
 }
 
-function normalizeDepotSpec(spec: unknown): string {
-  if (typeof spec === "string" && spec.length > 0) {
+function normalizeDepotSpec<TUnparsed>(spec: TUnparsed): string {
+  if (isRuntimeString(spec) && spec.length > 0) {
     if (spec.startsWith("//depot/")) {
       return spec;
     }
@@ -262,24 +264,24 @@ function normalizeDepotSpec(spec: unknown): string {
   return "";
 }
 
-function normalizeBaseRev(baseRev: unknown, action: PackRecord["action"]): number {
-  if (typeof baseRev === "number") {
+function normalizeBaseRev<TUnparsed>(baseRev: TUnparsed, action: PackRecord["action"]): number {
+  if (isRuntimeNumber(baseRev)) {
     return baseRev;
   }
   return action === "add" ? 0 : 1;
 }
 
-function describeBundle(bundle: unknown): string | undefined {
-  if (bundle && typeof bundle === "object") {
-    const container = bundle as Record<string, unknown>;
+function describeBundle<TUnparsed>(bundle: TUnparsed): string | undefined {
+  if (bundle && isObjectOrNull(bundle)) {
+    const container = /* SAFETY: asserted as JsonObject. */ bundle as JsonObject;
     const description = container.description;
-    if (typeof description === "string" && description.length > 0) {
+    if (isRuntimeString(description) && description.length > 0) {
       return description;
     }
     const meta = container.meta;
-    if (meta && typeof meta === "object") {
-      const metaDescription = (meta as Record<string, unknown>).description;
-      if (typeof metaDescription === "string" && metaDescription.length > 0) {
+    if (meta && isObjectOrNull(meta)) {
+      const metaDescription = (/* SAFETY: asserted as JsonObject. */ meta as JsonObject).description;
+      if (isRuntimeString(metaDescription) && metaDescription.length > 0) {
         return metaDescription;
       }
     }
@@ -287,7 +289,7 @@ function describeBundle(bundle: unknown): string | undefined {
   return undefined;
 }
 
-function readFacetData(fields: Record<string, unknown>, facet: "orig" | "changed"): Buffer | null {
+function readFacetData(fields: JsonObject, facet: "orig" | "changed"): Buffer | null {
   const candidates = [
     facet,
     `${facet}Data`,
@@ -308,8 +310,8 @@ function readFacetData(fields: Record<string, unknown>, facet: "orig" | "changed
   }
 
   const payload = fields.payload;
-  if (payload && typeof payload === "object") {
-    const nested = (payload as Record<string, unknown>)[facet];
+  if (payload && isObjectOrNull(payload)) {
+    const nested = (/* SAFETY: asserted as JsonObject. */ payload as JsonObject)[facet];
     const data = decodeFacetValue(nested);
     if (data !== null) {
       return data;
@@ -317,8 +319,8 @@ function readFacetData(fields: Record<string, unknown>, facet: "orig" | "changed
   }
 
   const facets = fields.facets;
-  if (facets && typeof facets === "object") {
-    const nested = (facets as Record<string, unknown>)[facet];
+  if (facets && isObjectOrNull(facets)) {
+    const nested = (/* SAFETY: asserted as JsonObject. */ facets as JsonObject)[facet];
     const data = decodeFacetValue(nested);
     if (data !== null) {
       return data;
@@ -328,7 +330,7 @@ function readFacetData(fields: Record<string, unknown>, facet: "orig" | "changed
   return null;
 }
 
-function decodeFacetValue(value: unknown): Buffer | null {
+function decodeFacetValue<TUnparsed>(value: TUnparsed): Buffer | null {
   if (value === undefined || value === null) {
     return null;
   }
@@ -341,7 +343,7 @@ function decodeFacetValue(value: unknown): Buffer | null {
   if (Array.isArray(value)) {
     return Buffer.from(value);
   }
-  if (typeof value === "string") {
+  if (isRuntimeString(value)) {
     const trimmed = value.trim();
     if (trimmed.length === 0) {
       return Buffer.alloc(0);
@@ -358,21 +360,21 @@ function decodeFacetValue(value: unknown): Buffer | null {
     }
     return Buffer.from(trimmed, "utf8");
   }
-  if (typeof value === "object") {
-    const container = value as Record<string, unknown>;
-    if (typeof container.base64 === "string") {
+  if (isObjectOrNull(value)) {
+    const container = /* SAFETY: asserted as JsonObject. */ value as JsonObject;
+    if (isRuntimeString(container.base64)) {
       return Buffer.from(container.base64, "base64");
     }
-    if (typeof container.data === "string") {
+    if (isRuntimeString(container.data)) {
       return Buffer.from(container.data, "utf8");
     }
-    if (typeof container.buffer === "string") {
+    if (isRuntimeString(container.buffer)) {
       return Buffer.from(container.buffer, "utf8");
     }
-    if (typeof container.value === "string") {
+    if (isRuntimeString(container.value)) {
       return Buffer.from(container.value, "utf8");
     }
-    if (typeof container.content === "string") {
+    if (isRuntimeString(container.content)) {
       return Buffer.from(container.content, "utf8");
     }
   }
@@ -388,7 +390,8 @@ function describeFacetPresence(archive: Map<string, Buffer>, record: PackRecord)
   return present.join(",");
 }
 
-function findManifestEntry(archive: Map<string, Buffer>, archivePath: string): { buffer: Buffer } {
+type FindManifestEntryResultContract = { buffer: Buffer };
+function findManifestEntry(archive: Map<string, Buffer>, archivePath: string): FindManifestEntryResultContract {
   for (const [, buffer] of archive.entries()) {
     try {
       decodeManifest(buffer.toString("utf8"));

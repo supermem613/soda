@@ -7,13 +7,14 @@ import {
   type ContractManifest,
   type ContractManifestContract,
 } from "../contracts/dsl/manifest.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 // Local stubs only — unit tests must not import the contract harness module.
-type GitCardRunContext = object;
+interface GitCardRunContext {}
 type GitManifestHandlersFactory = (
   ctx: GitCardRunContext,
   commands: unknown[],
-) => Record<string, unknown>;
+) => JsonObject;
 
 type StepExpectation = {
   id: string;
@@ -297,7 +298,7 @@ const expectedStepIds = expectedSteps.map((step) => step.id);
 
 function readUninitContract(): ContractManifestContract {
   const manifest = validateContractManifest(
-    JSON.parse(
+    /* SAFETY: asserted as ContractManifest. */ JSON.parse(
       fs.readFileSync(
         path.resolve(process.cwd(), "test/contracts/dsl/manifests/m07-interlock-b.manifest.json"),
         "utf8",
@@ -348,7 +349,7 @@ describe("uninit manifest wiring oracle", () => {
       assertSourceEvidenceMatchesLiveLine(expected);
     });
 
-    const cards = await import("../contracts/git/interlock-contract-cards.js") as typeof import("../contracts/git/interlock-contract-cards.js") & {
+    const cards = /* SAFETY: asserted as typeof import("../contracts/git/interlock-contract-cards.js") & { uninitContract?: ContractManifestContract; uninitHandlers?: GitManifestHandlersFactory; }. */ await import("../contracts/git/interlock-contract-cards.js") as typeof import("../contracts/git/interlock-contract-cards.js") & {
       uninitContract?: ContractManifestContract;
       uninitHandlers?: GitManifestHandlersFactory;
     };
@@ -360,7 +361,7 @@ describe("uninit manifest wiring oracle", () => {
       "the exported uninit contract should come from the m07 manifest",
     );
 
-    const handlers = cards.uninitHandlers({} as GitCardRunContext, []);
+    const handlers = cards.uninitHandlers(/* SAFETY: asserted as GitCardRunContext. */ {} as GitCardRunContext, []);
     assert.deepEqual(
       Object.keys(handlers),
       expectedStepIds,
@@ -445,7 +446,7 @@ describe("uninit manifest wiring oracle", () => {
     );
     assert.ok(wrapperSource.includes("runGitManifestContract("), "the wrapper should run the manifest contract");
 
-    const baseline = JSON.parse(
+    const baseline = /* SAFETY: asserted as { spawnCounts?: { parent?: unknown; descendant?: unknown } }. */ JSON.parse(
       fs.readFileSync(
         path.resolve(process.cwd(), "test/contracts/dsl/baselines/interlock-uninit.json"),
         "utf8",

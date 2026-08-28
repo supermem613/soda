@@ -5,6 +5,7 @@ import { TestRepo } from "./harness.js";
 import { getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import { shelfPath } from "../../src/workspace/shelves.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
@@ -14,17 +15,17 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: Js
 }
 
 function shelfIds(res: { stdout: string }): string[] {
-  return json(res).data.map((row) => row.id as string);
+  return json(res).data.map((row) => /* SAFETY: asserted as string. */ row.id as string);
 }
 
 async function idForSource(r: TestRepo, sourceCl: string): Promise<string> {
   const row = json(await r.runSd(["shelf", "list"])).data.find((entry) => entry.sourceCl === sourceCl);
   assert.ok(row, `no shelf for source ${sourceCl}`);
-  return row.id as string;
+  return /* SAFETY: asserted as string. */ row.id as string;
 }
 
 function openCls(res: { stdout: string }): string[] {
-  const parsed = JSON.parse(res.stdout) as { data?: { changelists?: Array<{ cl: string }> } };
+  const parsed = /* SAFETY: asserted as { data?: { changelists?: Array<{ cl: string }> } }. */ JSON.parse(res.stdout) as { data?: { changelists?: Array<{ cl: string }> } };
   return (parsed.data?.changelists ?? []).map((c) => c.cl);
 }
 
@@ -36,13 +37,13 @@ function openCls(res: { stdout: string }): string[] {
  */
 async function withFaultyFs<T>(overrides: Partial<HostFs>, fn: () => Promise<T>): Promise<T> {
   const real = getHostFs();
-  const wrapper = new Proxy(real, {
-    get(target, prop, recv) {
-      if (prop in overrides) {
-        return (overrides as Record<string | symbol, unknown>)[prop];
+  const wrapper = /* SAFETY: asserted as HostFs. */ new Proxy(real, {
+    get(target, prop, _recv) {
+      if (isRuntimeString(prop) && prop in overrides) {
+        return overrides[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
       }
-      const v = Reflect.get(target as object, prop, recv);
-      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      const v = target[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
+      return isRuntimeFunction(v) ? Function.prototype.bind.call(v, target) : v;
     },
   }) as HostFs;
   setHostFs(wrapper);
@@ -54,7 +55,7 @@ async function withFaultyFs<T>(overrides: Partial<HostFs>, fn: () => Promise<T>)
 }
 
 function errno(code: string, message: string): NodeJS.ErrnoException {
-  const e = new Error(message) as NodeJS.ErrnoException;
+  const e = /* SAFETY: asserted as NodeJS.ErrnoException. */ new Error(message) as NodeJS.ErrnoException;
   e.code = code;
   return e;
 }
@@ -72,12 +73,12 @@ describe("sd shelf recoverability under fault injection", () => {
       const real = getHostFs();
       const saved = await withFaultyFs(
         {
-          writeFileSync: ((p: unknown, data: unknown, opts: unknown) => {
-            if (typeof p === "string" && p.endsWith("a.txt")) {
+          writeFileSync: /* SAFETY: asserted as HostFs["writeFileSync"]. */ ((p, data, opts) => {
+            if (isRuntimeString(p) && p.endsWith("a.txt")) {
               throw errno("EIO", "simulated worktree write failure");
             }
-            return (real.writeFileSync as (a: unknown, b: unknown, c: unknown) => unknown)(p, data, opts);
-          }) as unknown as HostFs["writeFileSync"],
+            return real.writeFileSync(p, data, opts);
+          }) as HostFs["writeFileSync"],
         },
         () => r.runSd(["shelf", "save", src]),
       );
@@ -105,8 +106,8 @@ describe("sd shelf recoverability under fault injection", () => {
       const real = getHostFs();
       const saved = await withFaultyFs(
         {
-          createWriteStream: ((p: unknown, opts: unknown) => {
-            if (typeof p === "string" && p.includes(".dpk")) {
+          createWriteStream: /* SAFETY: asserted as HostFs["createWriteStream"]. */ ((p, opts) => {
+            if (isRuntimeString(p) && p.includes(".dpk")) {
               // Model a real streaming ENOSPC: the stream opens, then errors
               // mid-write, so writeArchive's out.on("error") wraps it as a
               // SodaError rather than an unexpected raw throw.
@@ -114,8 +115,8 @@ describe("sd shelf recoverability under fault injection", () => {
               process.nextTick(() => s.destroy(errno("ENOSPC", "no space left on device, write")));
               return s;
             }
-            return (real.createWriteStream as (a: unknown, b: unknown) => unknown)(p, opts);
-          }) as unknown as HostFs["createWriteStream"],
+            return real.createWriteStream(p, opts);
+          }) as HostFs["createWriteStream"],
         },
         () => r.runSd(["shelf", "save", src]),
       );

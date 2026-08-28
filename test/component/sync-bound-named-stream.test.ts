@@ -130,7 +130,7 @@ describe("bound named-stream sync from the main worktree", () => {
       assert.equal((await r.runSd(["submit", "-d", "scratch step"])).status, 0, "submit scratch work");
 
       const res = await r.runSdRaw(["sync"]);
-      const error = JSON.parse(res.stdout) as { error?: string; hint?: string };
+      const error = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(res.stdout) as { error?: string; hint?: string };
       assert.deepEqual(
         {
           syncExit: res.status,
@@ -164,7 +164,7 @@ describe("bound named-stream sync from the main worktree", () => {
       const binding = readStreams(r).streams.review;
 
       const res = await r.runSdRaw(["sync", "-r", "upstream"]);
-      const error = JSON.parse(res.stdout) as { error?: string };
+      const error = /* SAFETY: asserted as { error?: string }. */ JSON.parse(res.stdout) as { error?: string };
       assert.deepEqual(
         {
           syncExit: res.status,

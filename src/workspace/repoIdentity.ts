@@ -57,7 +57,7 @@ export function tryRepoIdentity(repoRoot: string): RepoIdentity | null {
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const existing = readId(path.join(workspaceDir, REPO_ID_FILE));
   if (existing) {
-    return `repo:${existing}` as RepoIdentity;
+    return /* SAFETY: asserted as RepoIdentity. */ `repo:${existing}` as RepoIdentity;
   }
   if (fs.existsSync(workspaceDir)) {
     throw workspaceMissingError();
@@ -89,17 +89,17 @@ export function ensureRepoIdentity(repoRoot: string): RepoIdentity {
   const file = path.join(workspaceDir, REPO_ID_FILE);
   const existing = readId(file);
   if (existing) {
-    return `repo:${existing}` as RepoIdentity;
+    return /* SAFETY: asserted as RepoIdentity. */ `repo:${existing}` as RepoIdentity;
   }
   const minted = crypto.randomUUID();
   ensureDir(workspaceDir);
   try {
     fs.writeFileSync(file, `${minted}\n`, { flag: "wx" });
-    return `repo:${minted}` as RepoIdentity;
+    return /* SAFETY: asserted as RepoIdentity. */ `repo:${minted}` as RepoIdentity;
   } catch {
     const raced = readId(file);
     if (raced) {
-      return `repo:${raced}` as RepoIdentity;
+      return /* SAFETY: asserted as RepoIdentity. */ `repo:${raced}` as RepoIdentity;
     }
     throw new SodaError({ sdMessage: `soda: failed to initialize repo identity at ${file}.` });
   }

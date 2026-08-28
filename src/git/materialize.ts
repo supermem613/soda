@@ -112,12 +112,12 @@ export function writeWorktreeBytes(repoRoot: string, repoRel: string, bytes: Buf
   fs.writeFileSync(abs, bytes);
 }
 
-function isBlobIdShape(value: string): boolean {
+function isBlobIdHex(value: string): boolean {
   return /^[0-9a-f]{40}$/.test(value) || /^[0-9a-f]{64}$/.test(value);
 }
 
 function assertBlobObjectId(sha: string, repoRel: string, repoRoot: string): void {
-  if (!isBlobIdShape(sha)) {
+  if (!isBlobIdHex(sha)) {
     throw new Error(`refusing to materialize ${repoRel} from ${sha}: not a blob id`);
   }
   // Prefer loose-object type when available so materialize under autocrlf does

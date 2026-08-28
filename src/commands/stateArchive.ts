@@ -117,7 +117,7 @@ export async function importState(ctx: StateContext, from: string | undefined, c
   let sidequestCount = 0;
   if (sidequests) {
     const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
-    const parsed = JSON.parse(sidequests.toString("utf8")) as ReturnType<typeof readGlobalSidequests>;
+    const parsed = /* SAFETY: asserted as ReturnType<typeof readGlobalSidequests>. */ JSON.parse(sidequests.toString("utf8")) as ReturnType<typeof readGlobalSidequests>;
     await mutateGlobalSidequests(ctx.homeDir, (registry) => {
       for (const [name, entry] of Object.entries(parsed.sidequests ?? {})) {
         registry.sidequests[name] = { ...entry, repoRoot: mainRepoRoot };

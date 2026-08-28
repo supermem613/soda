@@ -248,7 +248,7 @@ export function materializeFinishBlobSeed(repoRoot: string): FinishBlobSeedMeta 
   materializeCheckedInSeed(repoRoot, FINISH_BLOB_SEED_FIXTURE);
   fs.writeFileSync(path.join(repoRoot, "conf.txt"), Buffer.from("a\r\nb\r\n", "utf8"));
   const metaPath = path.join(repoRoot, "meta.json");
-  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as FinishBlobSeedMeta;
+  const meta = /* SAFETY: asserted as FinishBlobSeedMeta. */ JSON.parse(fs.readFileSync(metaPath, "utf8")) as FinishBlobSeedMeta;
   // meta.json is fixture-only; keep the worktree free of untracked noise.
   fs.rmSync(metaPath, { force: true });
   return meta;
@@ -360,7 +360,7 @@ export function materializePlainBare(remoteDir: string): void {
  * Objects include advance2 so a later FS ref move needs no commit/push SETUP.
  */
 export function materializeHookAdvanceBare(remoteDir: string): HookAdvanceSeedMeta {
-  const meta = JSON.parse(
+  const meta = /* SAFETY: asserted as HookAdvanceSeedMeta. */ JSON.parse(
     fs.readFileSync(path.join(HOOK_ADVANCE_SEED_FIXTURE, "meta.json"), "utf8"),
   ) as HookAdvanceSeedMeta;
   writeBareSkeleton(remoteDir, HOOK_ADVANCE_SEED_DOT_GIT, meta.advance1);
@@ -380,7 +380,7 @@ export function writeBareMainRef(remoteDir: string, sha: string): void {
  * `sd stream` creates the stream so refs/index/worktree land together.
  */
 export function loadHookCheckoutStreamMeta(): HookCheckoutStreamSeedMeta {
-  return JSON.parse(
+  return /* SAFETY: asserted as HookCheckoutStreamSeedMeta. */ JSON.parse(
     fs.readFileSync(path.join(HOOK_CHECKOUT_STREAM_SEED_FIXTURE, "meta.json"), "utf8"),
   ) as HookCheckoutStreamSeedMeta;
 }
@@ -432,7 +432,7 @@ export function applyHookCheckoutStreamTip(repoRoot: string, streamName: string)
  * stream/origin bind so the bare tip moves ahead without a seed push.
  */
 export function materializePhantomFfBare(remoteDir: string): PhantomFfSeedMeta {
-  const meta = JSON.parse(
+  const meta = /* SAFETY: asserted as PhantomFfSeedMeta. */ JSON.parse(
     fs.readFileSync(path.join(PHANTOM_FF_SEED_FIXTURE, "meta.json"), "utf8"),
   ) as PhantomFfSeedMeta;
   writeBareSkeleton(remoteDir, PHANTOM_FF_SEED_DOT_GIT, meta.parent);
@@ -515,7 +515,8 @@ function readFlatTreeEntries(gitDir: string, treeOid: string): TreeEntry[] {
   return entries;
 }
 
-function resolveBranchTip(repoRoot: string): { gitDir: string; branchRef: string; parent: string } {
+type ResolveBranchTipResultContract = { gitDir: string; branchRef: string; parent: string };
+function resolveBranchTip(repoRoot: string): ResolveBranchTipResultContract {
   const gitDir = path.join(repoRoot, ".git");
   const headRaw = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
   const headMatch = /^ref:\s*(.+)$/.exec(headRaw);
@@ -577,12 +578,13 @@ export function refreshIndexFromHeadTreeViaFs(repoRoot: string): void {
  * Zero-git SETUP: commit root-level worktree files onto the current HEAD.
  * Parent tree must be flat (no subtrees).
  */
+type CommitRootWorktreeFilesOntoHeadViaFsResultContract = { parent: string; tip: string; blobs: Record<string, string> };
 export function commitRootWorktreeFilesOntoHeadViaFs(
   repoRoot: string,
   relPaths: readonly string[],
   message: string,
   opts: CommitRootWorktreeFilesOpts = {},
-): { parent: string; tip: string; blobs: Record<string, string> } {
+): CommitRootWorktreeFilesOntoHeadViaFsResultContract {
   if (relPaths.length === 0) {
     throw new Error("commitRootWorktreeFilesOntoHeadViaFs needs at least one path");
   }
@@ -657,12 +659,13 @@ export function commitRootWorktreeFilesOntoHeadViaFs(
  * Zero-git SETUP: commit one root-level worktree file onto the current HEAD.
  * Parent tree must be flat (no subtrees).
  */
+type CommitRootWorktreeFileOntoHeadViaFsResultContract = { parent: string; tip: string; blob: string };
 export function commitRootWorktreeFileOntoHeadViaFs(
   repoRoot: string,
   relPath: string,
   message: string,
   opts: CommitRootWorktreeFilesOpts = {},
-): { parent: string; tip: string; blob: string } {
+): CommitRootWorktreeFileOntoHeadViaFsResultContract {
   // Large-blob product paths read commit objects only — skip index by default.
   const sealed = commitRootWorktreeFilesOntoHeadViaFs(repoRoot, [relPath], message, {
     refreshIndex: false,

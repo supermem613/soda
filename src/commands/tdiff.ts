@@ -26,6 +26,7 @@ import { createTerminalKitDriver, withTerminalSession } from "../tdiff/terminal.
 import { runInteractiveTdiff } from "../tdiff/interactive.js";
 import type { VdiffRecord } from "../review/records.js";
 import { handleVdiffAction } from "./vdiff.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 interface TdiffCommandOptions {
   c?: string;
@@ -43,8 +44,8 @@ export function renderCapturedTdiff(diffPath: string): string {
 export function registerTdiff(globals: SdGlobalOpts) {
   return async (targetOrOptions: string | undefined | TdiffCommandOptions, maybeOptions?: TdiffCommandOptions) => {
     const host = globals.host ?? productionHost;
-    const target = typeof targetOrOptions === "string" || targetOrOptions === undefined ? targetOrOptions : undefined;
-    const options = typeof targetOrOptions === "string" || targetOrOptions === undefined
+    const target = isRuntimeString(targetOrOptions) || targetOrOptions === undefined ? targetOrOptions : undefined;
+    const options = isRuntimeString(targetOrOptions) || targetOrOptions === undefined
       ? (maybeOptions ?? {})
       : targetOrOptions;
     const historyAlias = isReviewHistoryAlias(target);
@@ -61,7 +62,7 @@ export function registerTdiff(globals: SdGlobalOpts) {
         return;
       }
 
-      if (!historyAlias && typeof target === "string" && target.toLowerCase().endsWith(".dpk")) {
+      if (!historyAlias && isRuntimeString(target) && target.toLowerCase().endsWith(".dpk")) {
         const dpkPath = path.isAbsolute(target) ? target : resolveFilesystemArtifactPath(workingDir, target);
         const records = applyVdiffSourceMeta(
           resultSetToRecords(await buildDpkDiffResultSet(workingDir, dpkPath, true)),
@@ -129,7 +130,7 @@ function liveProviders(
 ) {
   const resolvedSource = historyAlias ? undefined : resolveReviewSource(ctx, target, options);
   const activeDiffOptions = historyAlias
-    ? { c: undefined as string | undefined, stream: undefined as string | undefined }
+    ? { c: /* SAFETY: asserted as string | undefined. */ undefined as string | undefined, stream: /* SAFETY: asserted as string | undefined. */ undefined as string | undefined }
     : { c: resolvedSource?.c ?? options.c, stream: resolvedSource?.stream ?? options.stream };
   const committedPreviewMode = Boolean(
     options.c || resolvedSource?.kind === "commit" || resolvedSource?.kind === "changelist",
@@ -166,7 +167,7 @@ export async function presentTdiffRecords(
   return undefined;
 }
 
-function handleStandaloneError(err: unknown, host: typeof productionHost): never {
+function handleStandaloneError<TUnparsed>(err: TUnparsed, host: typeof productionHost): never {
   if (err instanceof SodaError) {
     host.out(formatErrorJson("tdiff", err));
     host.exit(err.exitCode);

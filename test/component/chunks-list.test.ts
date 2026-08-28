@@ -20,7 +20,7 @@ interface ChunkRecord {
 async function chunksOf(r: TestRepo, args: string[] = []): Promise<ChunkRecord[]> {
   const out = await r.runSdRaw(["chunks", ...args]);
   assert.equal(out.status, 0, out.stderr);
-  const payload = JSON.parse(out.stdout) as { command: string; data: ChunkRecord[] };
+  const payload = /* SAFETY: asserted as { command: string; data: ChunkRecord[] }. */ JSON.parse(out.stdout) as { command: string; data: ChunkRecord[] };
   assert.equal(payload.command, "chunks");
   return payload.data;
 }

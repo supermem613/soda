@@ -6,6 +6,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { finishCleanup } from "../../src/commands/sidequest.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 describe("finishCleanup", () => {
   it("maps a removed husk to a pruned cleanup with no reason", () => {
@@ -23,7 +24,7 @@ describe("finishCleanup", () => {
   it("maps a lease failure to a finishing cleanup with a non-empty reason", () => {
     const result = finishCleanup("leaseFailed");
     assert.equal(result.cleanup, "finishing");
-    assert.equal(typeof result.reason, "string");
+    assert.equal(runtimeTypeName(result.reason), "string");
     assert.ok((result.reason ?? "").length > 0, "finishing cleanup must carry a machine-readable reason");
   });
 });

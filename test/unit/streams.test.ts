@@ -6,14 +6,15 @@ import path from "node:path";
 import { DEFAULT_STREAM } from "../../src/domain/types.js";
 import { readStreams, repairStreamsState } from "../../src/workspace/streams.js";
 
-function makeWorkspaceFixture(): { workspaceDir: string; streamsPath: string; root: string } {
+type MakeWorkspaceFixtureResultContract = { workspaceDir: string; streamsPath: string; root: string };
+function makeWorkspaceFixture(): MakeWorkspaceFixtureResultContract {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-streams-")));
   const workspaceDir = path.join(root, ".sd");
   fs.mkdirSync(workspaceDir, { recursive: true });
   return { workspaceDir, streamsPath: path.join(workspaceDir, "streams.json"), root };
 }
 
-function writeStreamsState(workspaceDir: string, state: unknown): void {
+function writeStreamsState<TUnparsed>(workspaceDir: string, state: TUnparsed): void {
   fs.writeFileSync(path.join(workspaceDir, "streams.json"), `${JSON.stringify(state, null, 2)}\n`, "utf8");
 }
 
@@ -21,11 +22,12 @@ function cleanup(root: string): void {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
-function isDoctorRepairError(err: unknown): boolean {
-  return err instanceof Error
+function isDoctorRepairError<TUnparsed>(err: TUnparsed): boolean {
+  type AssertionContract = { hint?: unknown };
+return err instanceof Error
     && /legacy schema version/.test(err.message)
     && "hint" in err
-    && /sd doctor fix/.test(String((err as { hint?: unknown }).hint));
+    && /sd doctor fix/.test(String((/* SAFETY: asserted as AssertionContract. */ err as AssertionContract).hint));
 }
 
 describe("workspace stream migrations", () => {

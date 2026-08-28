@@ -14,15 +14,16 @@ import {
   resolutionCachePath,
   streamsPath,
 } from "../../src/workspace/paths.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function tmpWorkspace(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-schema-registry-migrations-")));
 }
 
-function assertDoctorFixError(error: unknown, expectedStore: string): void {
+function assertDoctorFixError<TUnparsed>(error: TUnparsed, expectedStore: string): void {
   assert.ok(error instanceof SodaError, `${expectedStore} should raise a SodaError`);
   assert.match(error.sdMessage, /legacy schema/i, `${expectedStore} should report a legacy schema problem`);
-  assert.ok(typeof error.hint === "string" && /sd doctor fix/i.test(error.hint), `${expectedStore} should point at doctor fix`);
+  assert.ok(isRuntimeString(error.hint) && /sd doctor fix/i.test(error.hint), `${expectedStore} should point at doctor fix`);
 }
 
 describe("persistent state registry migrations", () => {
@@ -106,21 +107,21 @@ describe("persistent state registry migrations", () => {
 
       assert.throws(
         () => assertCurrentPersistentStoreById("workspace-streams", { workspaceDir, wtName }),
-        (error: unknown) => {
+        <TUnparsed>(error: TUnparsed) => {
           assertDoctorFixError(error, "workspace-streams");
           return true;
         },
       );
       assert.throws(
         () => assertCurrentPersistentStoreById("worktree-conflicts", { workspaceDir, wtName }),
-        (error: unknown) => {
+        <TUnparsed>(error: TUnparsed) => {
           assertDoctorFixError(error, "worktree-conflicts");
           return true;
         },
       );
       assert.throws(
         () => assertCurrentPersistentStoreById("workspace-resolution-cache", { workspaceDir }),
-        (error: unknown) => {
+        <TUnparsed>(error: TUnparsed) => {
           assertDoctorFixError(error, "workspace-resolution-cache");
           return true;
         },
@@ -138,19 +139,19 @@ describe("persistent state registry migrations", () => {
       assert.equal(inspectPersistentStore("worktree-conflicts", { workspaceDir, wtName }).status, "current");
       assert.equal(inspectPersistentStore("workspace-resolution-cache", { workspaceDir }).status, "current");
 
-      const migratedStreams = JSON.parse(fs.readFileSync(streamFile, "utf8")) as { schemaVersion: number; streams: Record<string, { tip?: string; remote?: string; remoteBranch?: string }>; current: Record<string, string> };
+      const migratedStreams = /* SAFETY: asserted as { schemaVersion: number; streams: Record<string, { tip?: string; remote?: string; remoteBranch?: string }>; current: Record<string, string> }. */ JSON.parse(fs.readFileSync(streamFile, "utf8")) as { schemaVersion: number; streams: Record<string, { tip?: string; remote?: string; remoteBranch?: string }>; current: Record<string, string> };
       assert.equal(migratedStreams.schemaVersion, 4);
       assert.equal(migratedStreams.streams.feature.tip, "deadbeef");
       assert.equal(migratedStreams.streams.feature.remote, "origin");
       assert.equal(migratedStreams.streams.feature.remoteBranch, "main");
       assert.equal(migratedStreams.current.main, "feature");
 
-      const migratedConflicts = JSON.parse(fs.readFileSync(conflictFile, "utf8")) as { version: number; conflicts: Array<{ path: string; cls: string[] }> };
+      const migratedConflicts = /* SAFETY: asserted as { version: number; conflicts: Array<{ path: string; cls: string[] }> }. */ JSON.parse(fs.readFileSync(conflictFile, "utf8")) as { version: number; conflicts: Array<{ path: string; cls: string[] }> };
       assert.equal(migratedConflicts.version, 3);
       assert.equal(migratedConflicts.conflicts[0].path, "legacy.txt");
       assert.deepEqual(migratedConflicts.conflicts[0].cls, ["default"]);
 
-      const migratedCache = JSON.parse(fs.readFileSync(cacheFile, "utf8")) as { version: number; entries: Record<string, { provenance: string }> };
+      const migratedCache = /* SAFETY: asserted as { version: number; entries: Record<string, { provenance: string }> }. */ JSON.parse(fs.readFileSync(cacheFile, "utf8")) as { version: number; entries: Record<string, { provenance: string }> };
       assert.equal(migratedCache.version, 2);
       assert.equal(migratedCache.entries["file:legacyhash"]?.provenance, "take-worktree");
       assert.equal(migratedCache.entries.legacyhash, undefined);

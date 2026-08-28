@@ -3,6 +3,8 @@ import nodeFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import type { JsonObject } from "../../../src/domain/json.js";
+import { isRuntimeString, runtimeTypeName } from "../../../src/domain/runtime-type.js";
 
 import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
@@ -27,7 +29,7 @@ type HookEnvelope = {
   warning?: string;
   warnings?: Array<unknown>;
   data?: {
-    hooks?: Array<Record<string, unknown>>;
+    hooks?: Array<JsonObject>;
   };
 };
 
@@ -51,12 +53,12 @@ function readMarkerLine(markerPath: string): string {
 }
 
 function parseEnvelope(stdout: string): HookEnvelope {
-  return JSON.parse(stdout) as HookEnvelope;
+  return /* SAFETY: asserted as HookEnvelope. */ JSON.parse(stdout) as HookEnvelope;
 }
 
-function getHookEntry(envelope: HookEnvelope, hookName: string): Record<string, unknown> | undefined {
+function getHookEntry(envelope: HookEnvelope, hookName: string): JsonObject | undefined {
   const hooks = Array.isArray(envelope.data?.hooks) ? envelope.data!.hooks! : [];
-  return hooks.find((entry) => entry.hook === hookName) as Record<string, unknown> | undefined;
+  return /* SAFETY: asserted as JsonObject | undefined. */ hooks.find((entry) => entry.hook === hookName) as JsonObject | undefined;
 }
 
 
@@ -166,8 +168,8 @@ describe("lifecycle hook boundary", () => {
       assert.ok(postMerge, "AssertionError: expected the sd pull envelope data to carry a post-merge lifecycle hook entry with ran true and exitCode 0, but no hooks entry was present");
       assert.equal(postMerge!.ran, true, "AssertionError: expected the post-merge lifecycle hook entry to carry ran true");
       assert.equal(postMerge!.exitCode, 0, "AssertionError: expected the post-merge lifecycle hook entry to carry exitCode 0");
-      assert.equal(typeof postMerge!.durationMs, "number", "AssertionError: expected the post-merge lifecycle hook entry to carry a numeric durationMs");
-      assert.ok(typeof postMerge!.outputPreview === "string" && (postMerge!.outputPreview as string).includes("hook stdout marker"), "AssertionError: expected the post-merge lifecycle hook entry outputPreview to include the hook's printed marker");
+      assert.equal(runtimeTypeName(postMerge!.durationMs), "number", "AssertionError: expected the post-merge lifecycle hook entry to carry a numeric durationMs");
+      assert.ok(isRuntimeString(postMerge!.outputPreview) && (/* SAFETY: asserted as string. */ postMerge!.outputPreview as string).includes("hook stdout marker"), "AssertionError: expected the post-merge lifecycle hook entry outputPreview to include the hook's printed marker");
       assert.equal(countMarkerLines(fixture.markerPath), 1, "AssertionError: expected the post-merge hook marker file to contain exactly one line");
       const markerLine = readMarkerLine(fixture.markerPath);
       const expectedMarkerLine = "1|0";

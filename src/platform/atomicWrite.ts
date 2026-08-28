@@ -44,7 +44,7 @@ export function atomicWriteFileSync(
         fs.renameSync(tempPath, targetPath);
         return;
       } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
+        const code = (/* SAFETY: asserted as NodeJS.ErrnoException. */ error as NodeJS.ErrnoException).code;
         if (!code || !TRANSIENT_RENAME_CODES.has(code) || attempt === maxRenameAttempts) {
           throw error;
         }

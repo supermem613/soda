@@ -1,4 +1,5 @@
 import type { VdiffRecord } from "../review/records.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export type TdiffMutationCommand =
   | "assign"
@@ -24,7 +25,7 @@ export function buildTdiffAction(
   command: TdiffMutationCommand,
   selected: VdiffRecord,
   input: TdiffActionInput,
-): Record<string, unknown> {
+) {
   const file = requiredString(selected.path, "selected file path");
   switch (command) {
     case "assign":
@@ -54,8 +55,8 @@ export function buildTdiffAction(
   }
 }
 
-function requiredString(value: unknown, name: string): string {
-  if (typeof value !== "string" || value.trim() === "") {
+function requiredString<TUnparsed>(value: TUnparsed, name: string): string {
+  if (!isRuntimeString(value) || value.trim() === "") {
     throw new Error(`${name} is required`);
   }
   return value.trim();

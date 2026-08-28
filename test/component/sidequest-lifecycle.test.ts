@@ -14,6 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
 import { testGitBackend } from "../support/testBackend.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function mkRoot(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-sq-root-")));
@@ -28,16 +30,16 @@ function readSidequestRegistryEntry(r: TestRepo, name: string): {
   state: string;
 } {
   const p = path.join(r.home, ".sd", "sidequests.json");
-  const registry = JSON.parse(fs.readFileSync(p, "utf8")) as {
+  const registry = /* SAFETY: asserted as { sidequests: Record<string, { baseSha: string; stream: string; originRef: string; originStream: string; path: string; state: string }>; }. */ JSON.parse(fs.readFileSync(p, "utf8")) as {
     sidequests: Record<string, { baseSha: string; stream: string; originRef: string; originStream: string; path: string; state: string }>;
   };
   return registry.sidequests[name];
 }
 
-function rewriteSidequestRegistryEntry(r: TestRepo, name: string, patch: Record<string, unknown>): void {
+function rewriteSidequestRegistryEntry(r: TestRepo, name: string, patch: JsonObject): void {
   const p = path.join(r.home, ".sd", "sidequests.json");
-  const registry = JSON.parse(fs.readFileSync(p, "utf8")) as {
-    sidequests: Record<string, Record<string, unknown>>;
+  const registry = /* SAFETY: asserted as { sidequests: Record<string, JsonObject>; }. */ JSON.parse(fs.readFileSync(p, "utf8")) as {
+    sidequests: Record<string, JsonObject>;
   };
   registry.sidequests[name] = { ...registry.sidequests[name], ...patch };
   fs.writeFileSync(p, JSON.stringify(registry, null, 2) + "\n");
@@ -101,7 +103,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const start = await r.runSd(["sidequest", "start", "configured", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       assert.equal(fs.readFileSync(path.join(sqPath, "src", "app.ts"), "utf8"), "export const app = 1;\n");
       assert.equal(fs.readFileSync(path.join(sqPath, "docs", "readme.md"), "utf8"), "# docs\n");
@@ -127,7 +129,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.notEqual(start.status, 0, "configured sparse paths with an empty segment should fail");
       assert.match(JSON.parse(start.stdout).error, /sidequest\.sparse|empty|segment/i, "the failure explains the configured sparse path");
 
-      const list = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string }> };
+      const list = /* SAFETY: asserted as { data: Array<{ name?: string }> }. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string }> };
       assert.equal(list.data.filter((d) => d.name === "bad-sparse").length, 0, "bad configured sparse start is not registered");
     } finally {
       await r.runSd(["sidequest", "abandon", "bad-sparse", "-f"]).catch(() => undefined);
@@ -150,7 +152,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const start = await r.runSd(["sidequest", "start", "cli-sparse", "-r", root, "-s", "off", "-z", "docs"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       assert.equal(fs.readFileSync(path.join(sqPath, "docs", "readme.md"), "utf8"), "# docs\n");
       const sparseList = r.runGitIn(sqPath, ["sparse-checkout", "list"]);
@@ -186,7 +188,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const repaired = JSON.parse(fs.readFileSync(p, "utf8")) as { current: Record<string, string> };
+      const repaired = /* SAFETY: asserted as { current: Record<string, string> }. */ JSON.parse(fs.readFileSync(p, "utf8")) as { current: Record<string, string> };
       assert.equal(repaired.current.main, "default", "the origin worktree's current binding is repaired to default");
     } finally {
       r.destroy();
@@ -202,7 +204,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const started = JSON.parse(start.stdout) as {
+      const started = /* SAFETY: asserted as { ok: boolean; data: Array<{ name?: string; path?: string; stream?: string; status?: string }>; }. */ JSON.parse(start.stdout) as {
         ok: boolean;
         data: Array<{ name?: string; path?: string; stream?: string; status?: string }>;
       };
@@ -262,7 +264,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
         0,
         "the sidequest stream ref is deleted",
       );
-      const list = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string }> };
+      const list = /* SAFETY: asserted as { data: Array<{ name?: string }> }. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string }> };
       assert.equal(list.data.filter((d) => d.name === "feat").length, 0, "the sidequest is removed from the registry");
     } finally {
       r.destroy();
@@ -276,7 +278,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "wip", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "wip\n");
 
@@ -306,7 +308,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feat work"])).status, 0, "submit in sidequest");
       const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
@@ -314,7 +316,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const finish = await r.runSdIn(sqPath, ["sidequest", "finish", "feat"]);
       assert.equal(finish.status, 0, `finish from inside failed: ${finish.stderr || finish.stdout}`);
-      const fin = JSON.parse(finish.stdout).data[0] as { status: string; commit: string; parents: string[] };
+      const fin = /* SAFETY: asserted as { status: string; commit: string; parents: string[] }. */ JSON.parse(finish.stdout).data[0] as { status: string; commit: string; parents: string[] };
       assert.equal(fin.status, "finished", "finish from inside lands the merge");
       assert.deepEqual(fin.parents, [originBefore, featTip], "the fold records a 2-parent merge of origin and stream tips");
 
@@ -342,10 +344,10 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start1 = await r.runSd(["sidequest", "start", "feat1", "-o", "alice", "-r", root]);
       assert.equal(start1.status, 0, `start feat1 failed: ${start1.stderr || start1.stdout}`);
-      const sq1 = (JSON.parse(start1.stdout) as { data: Array<{ name?: string; path?: string }> }).data.find((d) => d.name === "feat1")!.path!;
+      const sq1 = (/* SAFETY: asserted as { data: Array<{ name?: string; path?: string }> }. */ JSON.parse(start1.stdout) as { data: Array<{ name?: string; path?: string }> }).data.find((d) => d.name === "feat1")!.path!;
       const start2 = await r.runSd(["sidequest", "start", "feat2", "-o", "alice", "-r", root]);
       assert.equal(start2.status, 0, `start feat2 failed: ${start2.stderr || start2.stdout}`);
-      const sq2 = (JSON.parse(start2.stdout) as { data: Array<{ name?: string; path?: string }> }).data.find((d) => d.name === "feat2")!.path!;
+      const sq2 = (/* SAFETY: asserted as { data: Array<{ name?: string; path?: string }> }. */ JSON.parse(start2.stdout) as { data: Array<{ name?: string; path?: string }> }).data.find((d) => d.name === "feat2")!.path!;
 
       // Distinct files so the two co-based sidequests fold without conflict. Both
       // fork from the same origin tip, so finishing the first advances origin and
@@ -357,7 +359,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const finish = await r.runSd(["sidequest", "finish", "-o", "alice"]);
       assert.equal(finish.status, 0, `batch finish failed: ${finish.stderr || finish.stdout}`);
-      const receipts = (JSON.parse(finish.stdout) as {
+      const receipts = (/* SAFETY: asserted as { data: Array<{ status?: string; name?: string; cleanup?: string; receipt?: { mergeCommit?: string } }>; }. */ JSON.parse(finish.stdout) as {
         data: Array<{ status?: string; name?: string; cleanup?: string; receipt?: { mergeCommit?: string } }>;
       }).data;
       assert.equal(receipts.length, 2, "batch finish returns a per-item receipt for each owned sidequest");
@@ -368,7 +370,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
         assert.equal(rc!.status, "finished", `${name} reports finished`);
         assert.equal(rc!.cleanup, "pruned", `${name} is pruned`);
         assert.ok(
-          rc!.receipt && typeof rc!.receipt.mergeCommit === "string" && rc!.receipt.mergeCommit.length > 0,
+          rc!.receipt && isRuntimeString(rc!.receipt.mergeCommit) && rc!.receipt.mergeCommit.length > 0,
           `${name} carries a merge-commit receipt`,
         );
       }
@@ -397,10 +399,10 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start1 = await r.runSd(["sidequest", "start", "feat1", "-o", "bob", "-r", root]);
       assert.equal(start1.status, 0, `start feat1 failed: ${start1.stderr || start1.stdout}`);
-      const sq1 = (JSON.parse(start1.stdout) as { data: Array<{ name?: string; path?: string }> }).data.find((d) => d.name === "feat1")!.path!;
+      const sq1 = (/* SAFETY: asserted as { data: Array<{ name?: string; path?: string }> }. */ JSON.parse(start1.stdout) as { data: Array<{ name?: string; path?: string }> }).data.find((d) => d.name === "feat1")!.path!;
       const start2 = await r.runSd(["sidequest", "start", "feat2", "-o", "bob", "-r", root]);
       assert.equal(start2.status, 0, `start feat2 failed: ${start2.stderr || start2.stdout}`);
-      const sq2 = (JSON.parse(start2.stdout) as { data: Array<{ name?: string; path?: string }> }).data.find((d) => d.name === "feat2")!.path!;
+      const sq2 = (/* SAFETY: asserted as { data: Array<{ name?: string; path?: string }> }. */ JSON.parse(start2.stdout) as { data: Array<{ name?: string; path?: string }> }).data.find((d) => d.name === "feat2")!.path!;
 
       // Both edit the SAME file: finishing feat1 advances origin, and refreshing
       // feat2 onto that advanced origin conflicts.
@@ -411,7 +413,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const finish = await r.runSd(["sidequest", "finish", "-o", "bob"]);
       assert.equal(finish.status, 0, `batch finish failed: ${finish.stderr || finish.stdout}`);
-      const receipts = (JSON.parse(finish.stdout) as {
+      const receipts = (/* SAFETY: asserted as { data: Array<{ status?: string; name?: string; cleanup?: string; conflicts?: Array<{ path?: string }> }>; }. */ JSON.parse(finish.stdout) as {
         data: Array<{ status?: string; name?: string; cleanup?: string; conflicts?: Array<{ path?: string }> }>;
       }).data;
       const byName = new Map(receipts.map((rc) => [rc.name, rc]));
@@ -444,7 +446,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       assert.ok(sqPath && fs.existsSync(sqPath), "sidequest worktree dir exists on disk");
 
       const list = await r.runSdIn(sqPath, ["stream"]);
@@ -455,7 +457,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const switched = await r.runSdIn(sqPath, ["stream", "create", "other"]);
       assert.notEqual(switched.status, 0, "creating or switching away from the bound stream inside the sidequest is refused");
-      const err = JSON.parse(switched.stdout).error as string;
+      const err = /* SAFETY: asserted as string. */ JSON.parse(switched.stdout).error as string;
       assert.match(err, /sidequest\s+feat/i, "the refusal names the sidequest");
       assert.match(err, /bound stream|switch(?:ing)? away/i, "the refusal mentions the bound stream or switching away");
 
@@ -467,7 +469,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const after = await r.runSdIn(sqPath, ["stream"]);
       assert.equal(after.status, 0, `stream listing after refusal failed: ${after.stderr || after.stdout}`);
-      const current = (JSON.parse(after.stdout) as { data: Array<{ name?: string; current?: boolean }> }).data.find(
+      const current = (/* SAFETY: asserted as { data: Array<{ name?: string; current?: boolean }> }. */ JSON.parse(after.stdout) as { data: Array<{ name?: string; current?: boolean }> }).data.find(
         (d) => d.name === "feat",
       );
       assert.ok(current, "the feat record remains listed");
@@ -499,7 +501,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const start = await r.runSd(["sidequest", "start", "pr-review", "-e", "review", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       const entry = readSidequestRegistryEntry(r, "pr-review");
       assert.equal(entry.stream, "review", "the sidequest reuses the bound review stream");
@@ -512,7 +514,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const sqStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(sqStatus.status, 0, `status inside published sidequest failed: ${sqStatus.stderr || sqStatus.stdout}`);
-      const summary = (JSON.parse(sqStatus.stdout) as { data: { summary: { stream?: string; remoteBranch?: string; pr?: { sourceRef?: string } } } }).data.summary;
+      const summary = (/* SAFETY: asserted as { data: { summary: { stream?: string; remoteBranch?: string; pr?: { sourceRef?: string } } } }. */ JSON.parse(sqStatus.stdout) as { data: { summary: { stream?: string; remoteBranch?: string; pr?: { sourceRef?: string } } } }).data.summary;
       assert.equal(summary.stream, "review", "the sidequest worktree stays on the review stream");
       assert.equal(summary.remoteBranch, "review", "the inherited stream binding is visible inside the sidequest");
       assert.equal(summary.pr?.sourceRef, "refs/heads/review", "the inherited PR anchors remain attached to the stream");
@@ -542,7 +544,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       await r.runSd(["stream", "switch", "default"]);
       const start = await r.runSd(["sidequest", "start", "pr-review", "-e", "review", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       const adoptedTip = advanceRemoteBranch(remote, "review", "REMOTE 1\n");
       const adopt = await r.runSdIn(sqPath, ["sync"]);
@@ -555,7 +557,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const pushed = await r.runSdIn(sqPath, ["sync"]);
       assert.equal(pushed.status, 0, `pushing sd sync failed: ${pushed.stderr || pushed.stdout}`);
       assert.equal(remoteTip(r, "review"), localTip, "sync pushes the local fix after adoption");
-      const streams = JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
+      const streams = /* SAFETY: asserted as { streams: Record<string, { lastPushedTip?: string; pr?: { lastSeenRemoteTip?: string } }>; }. */ JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
         streams: Record<string, { lastPushedTip?: string; pr?: { lastSeenRemoteTip?: string } }>;
       };
       assert.equal(streams.streams.review?.lastPushedTip, localTip, "sync advances lastPushedTip after push");
@@ -574,12 +576,12 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(remoteTip(r, "review"), finalTip, "argumentless push publishes the current sidequest tip to review");
       const directStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(directStatus.status, 0, `status after direct push failed: ${directStatus.stderr || directStatus.stdout}`);
-      const directSummary = (JSON.parse(directStatus.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
+      const directSummary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string } } }. */ JSON.parse(directStatus.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
       assert.equal(directSummary.remoteBranch, "review", "direct push leaves the review binding visible");
 
       const syncAgain = await r.runSdIn(sqPath, ["sync"]);
       assert.equal(syncAgain.status, 0, `follow-up sd sync failed: ${syncAgain.stderr || syncAgain.stdout}`);
-      const afterFollowUp = JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
+      const afterFollowUp = /* SAFETY: asserted as { streams: Record<string, { lastPushedTip?: string; pr?: { lastSeenRemoteTip?: string } }>; }. */ JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
         streams: Record<string, { lastPushedTip?: string; pr?: { lastSeenRemoteTip?: string } }>;
       };
       assert.equal(remoteTip(r, "review"), finalTip, "sync lands the later local fix after re-adopting remote state");
@@ -603,7 +605,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       await r.runSd(["stream", "switch", "default"]);
       const start = await r.runSd(["sidequest", "start", "pr-review", "-e", "review", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "local.txt"), "local fix\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local fix"])).status, 0, "submit local fix");
@@ -613,7 +615,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const sync = await r.runSdIn(sqPath, ["sync"]);
       const head = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
       const streamTip = r.runGit(["rev-parse", "refs/sd/streams/review"]).stdout.trim();
-      const streams = JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
+      const streams = /* SAFETY: asserted as { streams: Record<string, { lastPushedTip?: string; pr?: { sourceRef?: string; lastSeenRemoteTip?: string } }>; }. */ JSON.parse(fs.readFileSync(path.join(r.cwd, ".sd", "streams.json"), "utf8")) as {
         streams: Record<string, { lastPushedTip?: string; pr?: { sourceRef?: string; lastSeenRemoteTip?: string } }>;
       };
       const sidequest = readSidequestRegistryEntry(r, "pr-review");
@@ -662,7 +664,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       await r.runSd(["stream", "switch", "default"]);
       const start = await r.runSd(["sidequest", "start", "pr-review", "-e", "review", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       const remoteAdvanced = advanceRemoteBranch(remote, "review", "REMOTE CONFLICT\n");
       fs.writeFileSync(path.join(sqPath, "app.txt"), "LOCAL CONFLICT\n");
@@ -670,7 +672,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const sync = await r.runSdIn(sqPath, ["sync"]);
       assert.equal(sync.status, 0, `conflicted sd sync should record, not hard-fail: ${sync.stderr || sync.stdout}`);
-      const syncData = JSON.parse(sync.stdout) as {
+      const syncData = /* SAFETY: asserted as { data: Array<{ status?: string; conflicts?: number; path?: string }>; }. */ JSON.parse(sync.stdout) as {
         data: Array<{ status?: string; conflicts?: number; path?: string }>;
       };
       assert.equal(syncData.data[0]?.status, "conflicted", "sync reports conflicted when inbound review changes collide");
@@ -680,7 +682,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
         "sync names the conflicted path",
       );
       assert.equal(remoteTip(r, "review"), remoteAdvanced, "no push occurs while inbound conflicts are unresolved");
-      const conflicts = JSON.parse((await r.runSdIn(sqPath, ["conflicts"])).stdout) as { data: Array<{ path?: string }> };
+      const conflicts = /* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse((await r.runSdIn(sqPath, ["conflicts"])).stdout) as { data: Array<{ path?: string }> };
       assert.equal(conflicts.data[0]?.path, "app.txt", "the sidequest carries the inbound conflict state");
 
       assert.equal((await r.runSdIn(sqPath, ["resolve", "app.txt", "-a", "review"])).status, 0, "resolve keeps the local side");
@@ -704,7 +706,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd([ "sidequest", "start", "pr-review", "-r", root, "-s", "off" ]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "published review\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "published review"])).status, 0, "submit in sidequest");
@@ -712,7 +714,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(pushed.status, 0, `sd push review failed: ${pushed.stderr || pushed.stdout}`);
 
       const removed = await r.runSd(["sidequest", "sync", "pr-review"]);
-      const response = JSON.parse(removed.stdout) as { error?: string; hint?: string };
+      const response = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(removed.stdout) as { error?: string; hint?: string };
       assert.ok(
         removed.status !== 0 &&
           /unknown sidequest sync/i.test(response.error ?? "") &&
@@ -742,7 +744,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const sidequestStatus = await r.runSd(["sidequest", "status", "pr-review"]);
       assert.equal(sidequestStatus.status, 0, `sidequest status failed: ${sidequestStatus.stderr || sidequestStatus.stdout}`);
-      const statusRecord = JSON.parse(sidequestStatus.stdout).data[0] as {
+      const statusRecord = /* SAFETY: asserted as { state?: string; prBacked?: boolean; localTip?: string; remoteTip?: string; drift?: string; outcome?: string; pr?: { sourceRef?: string; targetRef?: string }; }. */ JSON.parse(sidequestStatus.stdout).data[0] as {
         state?: string;
         prBacked?: boolean;
         localTip?: string;
@@ -766,7 +768,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const closed = await r.runSd(["sidequest", "close", "pr-review"]);
       assert.equal(closed.status, 0, `close failed: ${closed.stderr || closed.stdout}`);
-      const closeRecord = JSON.parse(closed.stdout).data[0] as {
+      const closeRecord = /* SAFETY: asserted as { status?: string; outcome?: string; cleanup?: string; receipt?: { outcome?: string; verifiedBy?: string; sourceTip?: string; targetRef?: string; }; }. */ JSON.parse(closed.stdout).data[0] as {
         status?: string;
         outcome?: string;
         cleanup?: string;
@@ -805,7 +807,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "local push\n");
       const submit = await r.runSdIn(sqPath, ["submit", "-d", "local push"]);
@@ -824,7 +826,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const status = await r.runSdIn(sqPath, ["status"]);
       assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
-      const summary = (JSON.parse(status.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
+      const summary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string } } }. */ JSON.parse(status.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
       assert.equal(summary.remoteBranch, "review", "sync preserves the review binding");
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "local follow-up\n");
@@ -833,7 +835,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const localTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
       const remoteBeforePreview = remoteTip(r, "review");
       const preview = await r.runSdIn(sqPath, ["sync", "-n"]);
-      const previewRecord = (JSON.parse(preview.stdout) as {
+      const previewRecord = (/* SAFETY: asserted as { data: Array<{ status?: string; stream?: string; ahead?: number; behind?: number; text?: string }>; }. */ JSON.parse(preview.stdout) as {
         data: Array<{ status?: string; stream?: string; ahead?: number; behind?: number; text?: string }>;
       }).data[0];
       assert.deepEqual(
@@ -876,7 +878,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "initial review\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "initial review"])).status, 0, "submit initial review");
@@ -885,7 +887,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const beforeStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(beforeStatus.status, 0, `status before sync failed: ${beforeStatus.stderr || beforeStatus.stdout}`);
-      const beforeSummary = (JSON.parse(beforeStatus.stdout) as {
+      const beforeSummary = (/* SAFETY: asserted as { data: { summary: { stream?: string; remote?: string; remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } }; }. */ JSON.parse(beforeStatus.stdout) as {
         data: { summary: { stream?: string; remote?: string; remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
       }).data.summary;
       const originalTarget = {
@@ -901,7 +903,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const remoteAdvanced = advanceRemoteBranch(remote, "review", "remote review\n");
       const sync = await r.runSdIn(sqPath, ["sync"]);
       assert.equal(sync.status, 0, `conflicted sync should record, not hard-fail: ${sync.stderr || sync.stdout}`);
-      const syncData = JSON.parse(sync.stdout) as {
+      const syncData = /* SAFETY: asserted as { data: Array<{ status?: string; conflicts?: number; path?: string }>; }. */ JSON.parse(sync.stdout) as {
         data: Array<{ status?: string; conflicts?: number; path?: string }>;
       };
       assert.equal(syncData.data[0]?.status, "conflicted", "sync reports conflicted");
@@ -916,7 +918,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(resolved.status, 0, `resolve failed: ${resolved.stderr || resolved.stdout}`);
       const continued = await r.runSdIn(sqPath, ["continue"]);
       assert.equal(continued.status, 0, `continue failed: ${continued.stderr || continued.stdout}`);
-      const continuedData = JSON.parse(continued.stdout) as { data: Array<Record<string, unknown>> };
+      const continuedData = /* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(continued.stdout) as { data: Array<JsonObject> };
       assert.match(JSON.stringify(continuedData.data[0] ?? {}), /synced|pushed/i, "continue reports synced/pushed");
 
       const mergedTip = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
@@ -940,7 +942,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const afterStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(afterStatus.status, 0, `status after continue failed: ${afterStatus.stderr || afterStatus.stdout}`);
-      const afterSummary = (JSON.parse(afterStatus.stdout) as {
+      const afterSummary = (/* SAFETY: asserted as { data: { summary: { stream?: string; remote?: string; remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string; lastSeenRemoteTip?: string }; }; }; }. */ JSON.parse(afterStatus.stdout) as {
         data: {
           summary: {
             stream?: string;
@@ -976,11 +978,11 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       const sync = await r.runSdIn(sqPath, ["sync"]);
       assert.notEqual(sync.status, 0, "sd sync should be refused from an unbound active sidequest");
-      const refusal = JSON.parse(sync.stdout) as { error?: string; hint?: string };
+      const refusal = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(sync.stdout) as { error?: string; hint?: string };
       assert.match(JSON.stringify(refusal), /sd push <branch>/i, "sync refusal guides binding through sd push <branch>");
     } finally {
       r.destroy();
@@ -995,7 +997,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "local push\n");
       const submit = await r.runSdIn(sqPath, ["submit", "-d", "local push"]);
@@ -1008,7 +1010,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const status = await r.runSdIn(sqPath, ["status"]);
       assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
-      const summary = (JSON.parse(status.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
+      const summary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string } } }. */ JSON.parse(status.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
       assert.equal(summary.remoteBranch, "review", "status exposes the established review binding");
     } finally {
       r.destroy();
@@ -1024,7 +1026,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "published sidequest\n");
       const submit = await r.runSdIn(sqPath, ["submit", "-d", "published sidequest"]);
@@ -1037,7 +1039,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const status = await r.runSd(["sidequest", "status", "feat"]);
       assert.equal(status.status, 0, `sidequest status failed: ${status.stderr || status.stdout}`);
-      const statusRecord = JSON.parse(status.stdout).data[0] as { state?: string };
+      const statusRecord = /* SAFETY: asserted as { state?: string }. */ JSON.parse(status.stdout).data[0] as { state?: string };
       assert.equal(statusRecord.state, "published", "sidequest state becomes published and finish refuses");
 
       const finish = await r.runSd(["sidequest", "finish", "feat"]);
@@ -1057,7 +1059,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "raw uncommitted\n");
 
@@ -1081,11 +1083,11 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       const got = await r.runSd(["sidequest", "path", "feat"]);
       assert.equal(got.status, 0, `path failed: ${got.stderr || got.stdout}`);
-      const rec = (JSON.parse(got.stdout) as { data: Array<{ name?: string; path?: string }> }).data[0];
+      const rec = (/* SAFETY: asserted as { data: Array<{ name?: string; path?: string }> }. */ JSON.parse(got.stdout) as { data: Array<{ name?: string; path?: string }> }).data[0];
       assert.equal(rec.name, "feat", "path names the sidequest");
       assert.equal(rec.path, sqPath, "path returns the sidequest worktree absolute path");
 
@@ -1104,11 +1106,11 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       const status = await r.runSdIn(sqPath, ["status"]);
       assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
-      const summary = (JSON.parse(status.stdout) as {
+      const summary = (/* SAFETY: asserted as { data: { summary: { repoRoot: string; mainRepo: Record<string, string | null> } }; }. */ JSON.parse(status.stdout) as {
         data: { summary: { repoRoot: string; mainRepo: Record<string, string | null> } };
       }).data.summary;
 
@@ -1130,7 +1132,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal((await r.runSd(["sidequest", "start", "feat", "-r", root])).status, 0, "start");
 
       // Before the origin moves, the sidequest is level with its fork point.
-      const list0 = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
+      const list0 = /* SAFETY: asserted as { data: Array<{ name?: string; originAhead?: number }> }. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
       const before = list0.data.find((d) => d.name === "feat")!;
       assert.equal(before.originAhead, 0, "originAhead is 0 before the origin advances");
 
@@ -1138,7 +1140,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       r.externalCommit("other.txt", "x\n", "origin c2");
       r.externalCommit("other.txt", "y\n", "origin c3");
 
-      const list1 = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
+      const list1 = /* SAFETY: asserted as { data: Array<{ name?: string; originAhead?: number }> }. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; originAhead?: number }> };
       const after = list1.data.find((d) => d.name === "feat")!;
       assert.equal(after.originAhead, 2, "originAhead counts the commits the origin gained since the fork point");
     } finally {
@@ -1172,7 +1174,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const mainBefore = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
       const start = await r.runSd(["sidequest", "start", "solo", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "solo work"])).status, 0, "submit in sidequest");
 
@@ -1195,7 +1197,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       fs.writeFileSync(path.join(sqPath, "app.txt"), "v2\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feat work"])).status, 0, "submit in sidequest");
       const featTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
@@ -1211,7 +1213,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       // feat is untouched: not folded into 'other', not pruned.
       assert.equal(r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim(), featTip, "the sidequest stream is intact");
-      const list = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string }> };
+      const list = /* SAFETY: asserted as { data: Array<{ name?: string }> }. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string }> };
       assert.equal(list.data.filter((d) => d.name === "feat").length, 1, "the sidequest is still registered");
     } finally {
       r.destroy();
@@ -1225,7 +1227,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       // The sidequest and the origin change the SAME line, so refresh conflicts.
       fs.writeFileSync(path.join(sqPath, "app.txt"), "sidequest\n");
@@ -1238,14 +1240,14 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const refresh = await r.runSd(["sidequest", "refresh", "feat"]);
       assert.equal(refresh.status, 0, "a conflicted refresh records conflicts, it does not hard-fail");
-      const d = JSON.parse(refresh.stdout).data[0] as { status: string; conflicts?: Array<{ path?: string }> };
+      const d = /* SAFETY: asserted as { status: string; conflicts?: Array<{ path?: string }> }. */ JSON.parse(refresh.stdout).data[0] as { status: string; conflicts?: Array<{ path?: string }> };
       assert.equal(d.status, "conflicted", "status is conflicted");
       // OUTPUT.md s6: nest the conflict list, do not emit a kind-discriminated flat stream.
       assert.ok(Array.isArray(d.conflicts), "conflicts is a nested array");
       assert.ok(d.conflicts!.some((c) => c.path === "app.txt"), "the conflicted path is listed in the array");
 
       // The sidequest survives as active; resolve inside the sidequest, then continue.
-      const listed = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; state?: string }> };
+      const listed = /* SAFETY: asserted as { data: Array<{ name?: string; state?: string }> }. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; state?: string }> };
       const entry = listed.data.find((x) => x.name === "feat");
       assert.ok(entry, "the sidequest is still registered after a conflicted refresh");
       assert.equal(entry!.state, "active", "the sidequest stays active");
@@ -1261,7 +1263,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "side.txt"), "side\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "submit in sidequest");
@@ -1272,7 +1274,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const refresh = await r.runSd(["sidequest", "refresh", "feat"]);
       assert.equal(refresh.status, 0, `refresh failed: ${refresh.stderr || refresh.stdout}`);
-      const refreshed = JSON.parse(refresh.stdout).data[0] as { status?: string; name?: string; stream?: string };
+      const refreshed = /* SAFETY: asserted as { status?: string; name?: string; stream?: string }. */ JSON.parse(refresh.stdout).data[0] as { status?: string; name?: string; stream?: string };
       assert.equal(refreshed.status, "refreshed", "clean refresh reports refreshed");
       assert.equal(refreshed.name, "feat", "refresh names the sidequest");
       assert.equal(refreshed.stream, "feat", "refresh names the stream");
@@ -1298,7 +1300,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "sidequest\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest edit"])).status, 0, "submit in sidequest");
@@ -1310,7 +1312,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const refresh = await r.runSd(["sidequest", "refresh", "feat"]);
       assert.equal(refresh.status, 0, `refresh failed: ${refresh.stderr || refresh.stdout}`);
-      const conflicted = JSON.parse(refresh.stdout).data[0] as { status?: string; conflicts?: Array<{ path?: string }> };
+      const conflicted = /* SAFETY: asserted as { status?: string; conflicts?: Array<{ path?: string }> }. */ JSON.parse(refresh.stdout).data[0] as { status?: string; conflicts?: Array<{ path?: string }> };
       assert.equal(conflicted.status, "conflicted", "conflicting refresh reports conflicted");
       assert.deepEqual(conflicted.conflicts, [{ path: "app.txt" }], "conflicting refresh reports the conflicted path");
 
@@ -1332,12 +1334,12 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       r.externalCommit("origin.txt", "origin\n", "origin advance");
       const refresh = await r.runSdIn(sqPath, ["sidequest", "refresh"]);
       assert.equal(refresh.status, 0, `refresh from inside the sidequest failed: ${refresh.stderr || refresh.stdout}`);
-      const refreshed = JSON.parse(refresh.stdout).data[0] as { status?: string; name?: string };
+      const refreshed = /* SAFETY: asserted as { status?: string; name?: string }. */ JSON.parse(refresh.stdout).data[0] as { status?: string; name?: string };
       assert.equal(refreshed.status, "refreshed", "nameless refresh reports refreshed");
       assert.equal(refreshed.name, "feat", "nameless refresh resolves the current sidequest");
     } finally {
@@ -1352,7 +1354,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const aliceStart = await r.runSd(["sidequest", "start", "feat", "-o", "alice", "-r", root]);
       assert.equal(aliceStart.status, 0, `start with owner failed: ${aliceStart.stderr || aliceStart.stdout}`);
-      const aliceStarted = JSON.parse(aliceStart.stdout) as { data: Array<{ name?: string; owner?: string }> };
+      const aliceStarted = /* SAFETY: asserted as { data: Array<{ name?: string; owner?: string }> }. */ JSON.parse(aliceStart.stdout) as { data: Array<{ name?: string; owner?: string }> };
       const aliceEntry = aliceStarted.data.find((d) => d.name === "feat");
       assert.ok(aliceEntry, "start reports the started sidequest");
       assert.equal(aliceEntry!.owner, "alice", "start records the sidequest owner");
@@ -1360,7 +1362,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const bobStart = await r.runSd(["sidequest", "start", "other", "-o", "bob", "-r", root]);
       assert.equal(bobStart.status, 0, `start for the second owner failed: ${bobStart.stderr || bobStart.stdout}`);
 
-      const list = JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as {
+      const list = /* SAFETY: asserted as { data: Array<{ name?: string; owner?: string; lastActivity?: unknown }>; }. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as {
         data: Array<{ name?: string; owner?: string; lastActivity?: unknown }>;
       };
       const listedFeat = list.data.find((d) => d.name === "feat");
@@ -1369,7 +1371,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.ok("lastActivity" in listedFeat!, "list reports a derived lastActivity");
       assert.ok(listedFeat!.lastActivity !== undefined, "lastActivity is populated");
 
-      const scoped = JSON.parse((await r.runSd(["sidequest", "list", "-o", "alice"])).stdout) as {
+      const scoped = /* SAFETY: asserted as { data: Array<{ name?: string; owner?: string }>; }. */ JSON.parse((await r.runSd(["sidequest", "list", "-o", "alice"])).stdout) as {
         data: Array<{ name?: string; owner?: string }>;
       };
       assert.ok(scoped.data.some((d) => d.name === "feat"), "owner-scoped list includes alice's sidequest");
@@ -1387,7 +1389,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "local push\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local push"])).status, 0, "submit in sidequest");
@@ -1401,7 +1403,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const status = await r.runSdIn(sqPath, ["status"]);
       assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
-      const summary = (JSON.parse(status.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
+      const summary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string } } }. */ JSON.parse(status.stdout) as { data: { summary: { remoteBranch?: string } } }).data.summary;
       assert.equal(summary.remoteBranch, "review", "status preserves the bound review branch");
     } finally {
       r.destroy();
@@ -1417,7 +1419,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd([ "sidequest", "start", "bound-review-observation", "-r", root, "-s", "off" ]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "bound review\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "bound review"])).status, 0, "submit in sidequest");
@@ -1426,7 +1428,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const beforeStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(beforeStatus.status, 0, `status before pull failed: ${beforeStatus.stderr || beforeStatus.stdout}`);
-      const beforeSummary = (JSON.parse(beforeStatus.stdout) as {
+      const beforeSummary = (/* SAFETY: asserted as { data: { summary: { pr?: { sourceRef?: string; targetRef?: string; targetSource?: string; lastSeenRemoteTip?: string; }; }; }; }. */ JSON.parse(beforeStatus.stdout) as {
         data: {
           summary: {
             pr?: {
@@ -1454,7 +1456,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const afterStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(afterStatus.status, 0, `status after pull failed: ${afterStatus.stderr || afterStatus.stdout}`);
-      const afterSummary = (JSON.parse(afterStatus.stdout) as {
+      const afterSummary = (/* SAFETY: asserted as { data: { summary: { pr?: { sourceRef?: string; targetRef?: string; targetSource?: string; lastSeenRemoteTip?: string; }; }; }; }. */ JSON.parse(afterStatus.stdout) as {
         data: {
           summary: {
             pr?: {
@@ -1493,7 +1495,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const start = await r.runSd(["sidequest", "start", "bound-review", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "bound review\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "bound review"])).status, 0, "submit in sidequest");
@@ -1524,7 +1526,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "local-pull", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       const streamRef = "refs/sd/streams/local-pull";
       const beforeStream = r.runGit(["rev-parse", streamRef]).stdout.trim();
       const beforeHead = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
@@ -1534,7 +1536,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       for (const pullArgs of [["pull"], ["pull", "topic"]] as const) {
         const pulled = await r.runSdIn(sqPath, [...pullArgs]);
         assert.notEqual(pulled.status, 0, `${pullArgs.join(" ")} should be rejected for an unbound local sidequest`);
-        const refusal = JSON.parse(pulled.stdout) as { error?: string; hint?: string };
+        const refusal = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(pulled.stdout) as { error?: string; hint?: string };
         assert.match(refusal.error ?? "", /unbound/i, `${pullArgs.join(" ")} error identifies the unbound lifecycle`);
         assert.match(refusal.error ?? "", /local sidequest/i, `${pullArgs.join(" ")} error identifies the local sidequest`);
         assert.match(refusal.hint ?? "", /\bsd push\s+\S+/i, `${pullArgs.join(" ")} hint names an executable push branch`);
@@ -1580,7 +1582,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
         "off",
       ]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       advanceRemoteBranch(remote, "main", "target change\n");
       const pulled = await r.runSdIn(sqPath, ["pull", "main"]);
@@ -1590,7 +1592,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const status = await r.runSdIn(sqPath, ["status"]);
       assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
-      const summary = (JSON.parse(status.stdout) as {
+      const summary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } }; }. */ JSON.parse(status.stdout) as {
         data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
       }).data.summary;
       assert.equal(summary.remoteBranch, "review", "status preserves the review binding");
@@ -1630,12 +1632,12 @@ describe("sd sidequest — native worktree lifecycle", () => {
         "off",
       ]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       const targetTip = advanceRemoteBranch(remote, "main", "target change\n");
       const beforePreview = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
       const preview = await r.runSdIn(sqPath, ["pull", "main", "-n"]);
-      const previewResult = (JSON.parse(preview.stdout) as { data: Array<{ status?: string }> }).data[0];
+      const previewResult = (/* SAFETY: asserted as { data: Array<{ status?: string }> }. */ JSON.parse(preview.stdout) as { data: Array<{ status?: string }> }).data[0];
       assert.deepEqual(
         {
           exit: preview.status,
@@ -1648,13 +1650,13 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const pulled = await r.runSdIn(sqPath, ["pull", "main"]);
       assert.equal(pulled.status, 0, `sd pull main failed: ${pulled.stderr || pulled.stdout}`);
-      const pullResult = (JSON.parse(pulled.stdout) as { data: Array<{ status?: string }> }).data[0];
+      const pullResult = (/* SAFETY: asserted as { data: Array<{ status?: string }> }. */ JSON.parse(pulled.stdout) as { data: Array<{ status?: string }> }).data[0];
       assert.equal(pullResult?.status, "target-contained", "pull result status is target-contained");
       assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), targetTip, "pull fast-forwards to main");
 
       const status = await r.runSdIn(sqPath, ["status"]);
       assert.equal(status.status, 0, `status in sidequest failed: ${status.stderr || status.stdout}`);
-      const summary = (JSON.parse(status.stdout) as {
+      const summary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } }; }. */ JSON.parse(status.stdout) as {
         data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
       }).data.summary;
       assert.equal(summary.remoteBranch, "review", "status preserves the review binding");
@@ -1693,7 +1695,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
         "off",
       ]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "local.txt"), "local\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local add"])).status, 0, "submit local add");
@@ -1703,7 +1705,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const pulled = await r.runSdIn(sqPath, ["pull", "main"]);
       const head = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
       const parents = r.runGitIn(sqPath, ["rev-list", "--parents", "-n", "1", head]).stdout.trim().split(/\s+/).slice(1);
-      const opened = JSON.parse((await r.runSdIn(sqPath, ["opened"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ files?: unknown[] }> }; }. */ JSON.parse((await r.runSdIn(sqPath, ["opened"])).stdout) as {
         data: { changelists: Array<{ files?: unknown[] }> };
       };
       assert.deepEqual(
@@ -1754,7 +1756,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
         "off",
       ]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "local.txt"), "local\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "local add"])).status, 0, "submit local add");
@@ -1763,7 +1765,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const pulled = await r.runSdIn(sqPath, ["pull", "main", "-f"]);
       const head = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
-      const opened = JSON.parse((await r.runSdIn(sqPath, ["opened"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ files?: unknown[] }> }; }. */ JSON.parse((await r.runSdIn(sqPath, ["opened"])).stdout) as {
         data: { changelists: Array<{ files?: unknown[] }> };
       };
       assert.deepEqual(
@@ -1812,19 +1814,19 @@ describe("sd sidequest — native worktree lifecycle", () => {
         "off",
       ]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       advanceRemoteBranch(remote, "main", "main change\n");
       const pulled = await r.runSdIn(sqPath, ["pull", "main"]);
       assert.equal(pulled.status, 0, `conflicting sd pull main failed: ${pulled.stderr || pulled.stdout}`);
-      const conflicts = JSON.parse((await r.runSdIn(sqPath, ["conflicts"])).stdout) as {
+      const conflicts = /* SAFETY: asserted as { data: Array<{ path?: string }>; }. */ JSON.parse((await r.runSdIn(sqPath, ["conflicts"])).stdout) as {
         data: Array<{ path?: string }>;
       };
       assert.ok(conflicts.data.some((conflict) => conflict.path === "app.txt"), "sd conflicts records app.txt");
 
       const beforeResolveStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(beforeResolveStatus.status, 0, `status before resolution failed: ${beforeResolveStatus.stderr || beforeResolveStatus.stdout}`);
-      const beforeResolveSummary = (JSON.parse(beforeResolveStatus.stdout) as {
+      const beforeResolveSummary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } }; }. */ JSON.parse(beforeResolveStatus.stdout) as {
         data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
       }).data.summary;
       assert.equal(beforeResolveSummary.remoteBranch, "review", "status preserves the review binding during conflict resolution");
@@ -1838,7 +1840,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const afterContinueStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(afterContinueStatus.status, 0, `status after continue failed: ${afterContinueStatus.stderr || afterContinueStatus.stdout}`);
-      const afterContinueSummary = (JSON.parse(afterContinueStatus.stdout) as {
+      const afterContinueSummary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } }; }. */ JSON.parse(afterContinueStatus.stdout) as {
         data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
       }).data.summary;
       assert.equal(afterContinueSummary.remoteBranch, "review", "status preserves the review binding after continue");
@@ -1880,18 +1882,18 @@ describe("sd sidequest — native worktree lifecycle", () => {
         "off",
       ]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       const beforeHead = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
 
       const beforeStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(beforeStatus.status, 0, `status in sidequest failed: ${beforeStatus.stderr || beforeStatus.stdout}`);
-      const beforeSummary = (JSON.parse(beforeStatus.stdout) as {
+      const beforeSummary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } }; }. */ JSON.parse(beforeStatus.stdout) as {
         data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
       }).data.summary;
 
       const pulled = await r.runSdIn(sqPath, ["pull", "topic"]);
       assert.notEqual(pulled.status, 0, "sd pull topic should be rejected");
-      const refusal = JSON.parse(pulled.stdout) as { error?: string; hint?: string };
+      const refusal = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(pulled.stdout) as { error?: string; hint?: string };
       assert.ok(
         /topic/i.test(refusal.error ?? "") &&
           /\bsd pull\b(?!\s+(?:review|main)\b)/i.test(refusal.hint ?? "") &&
@@ -1902,7 +1904,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), beforeHead, "rejected pull leaves HEAD unchanged");
       const afterStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(afterStatus.status, 0, `status after rejected pull failed: ${afterStatus.stderr || afterStatus.stdout}`);
-      const afterSummary = (JSON.parse(afterStatus.stdout) as {
+      const afterSummary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } }; }. */ JSON.parse(afterStatus.stdout) as {
         data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
       }).data.summary;
       assert.equal(afterSummary.remoteBranch, beforeSummary.remoteBranch, "rejected pull leaves the remote branch binding unchanged");
@@ -1940,12 +1942,12 @@ describe("sd sidequest — native worktree lifecycle", () => {
         "off",
       ]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       const beforeHead = r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim();
 
       const beforeStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(beforeStatus.status, 0, `status in sidequest failed: ${beforeStatus.stderr || beforeStatus.stdout}`);
-      const beforeSummary = (JSON.parse(beforeStatus.stdout) as {
+      const beforeSummary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } }; }. */ JSON.parse(beforeStatus.stdout) as {
         data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
       }).data.summary;
       assert.equal(beforeSummary.remoteBranch, "review", "status binds the sidequest to review");
@@ -1954,7 +1956,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const pulled = await r.runSdIn(sqPath, ["pull", "main", "-r", "upstream"]);
       assert.notEqual(pulled.status, 0, "sd pull main -r upstream should be rejected");
-      const refusal = JSON.parse(pulled.stdout) as { error?: string; hint?: string };
+      const refusal = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(pulled.stdout) as { error?: string; hint?: string };
       assert.match(refusal.error ?? "", /upstream/i, "error names the requested remote");
       assert.match(refusal.error ?? "", /origin/i, "error names the bound remote");
       assert.match(refusal.hint ?? "", /sd pull main\b.*(?:-r|--remote)\s+origin/i, "hint directs pull through origin");
@@ -1962,7 +1964,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(r.runGitIn(sqPath, ["rev-parse", "HEAD"]).stdout.trim(), beforeHead, "rejected pull leaves HEAD unchanged");
       const afterStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(afterStatus.status, 0, `status after rejected pull failed: ${afterStatus.stderr || afterStatus.stdout}`);
-      const afterSummary = (JSON.parse(afterStatus.stdout) as {
+      const afterSummary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } }; }. */ JSON.parse(afterStatus.stdout) as {
         data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string } } };
       }).data.summary;
       assert.equal(afterSummary.remoteBranch, beforeSummary.remoteBranch, "rejected pull leaves the remote branch binding unchanged");
@@ -1987,7 +1989,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const start = await r.runSd(["sidequest", "start", "fetch-only", "-r", root, "-s", "off"]);
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "app.txt"), "sidequest review\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest review"])).status, 0, "submit in sidequest");
@@ -1998,7 +2000,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const beforeContent = fs.readFileSync(path.join(sqPath, "app.txt"), "utf8");
       const beforeStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(beforeStatus.status, 0, `status before fetch-only failed: ${beforeStatus.stderr || beforeStatus.stdout}`);
-      const beforeSummary = (JSON.parse(beforeStatus.stdout) as {
+      const beforeSummary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string; targetSource?: string; }; }; }; }. */ JSON.parse(beforeStatus.stdout) as {
         data: {
           summary: {
             remoteBranch?: string;
@@ -2042,7 +2044,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const randomFetch = await r.runSdIn(sqPath, ["pull", "random", "-e"]);
       assert.notEqual(randomFetch.status, 0, "random fetch-only should be rejected");
-      const refusal = JSON.parse(randomFetch.stdout) as { error?: string; hint?: string };
+      const refusal = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(randomFetch.stdout) as { error?: string; hint?: string };
       assert.match(refusal.error ?? "", /random|bound|authorized|allowed/i, "random rejection names the unsafe branch");
       assert.match(refusal.hint ?? "", /sd pull|review|topic/i, "random rejection provides safe pull guidance");
       assert.equal(remoteTip(r, "review"), reviewTip, "rejection leaves the remote review tip unchanged");
@@ -2053,7 +2055,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
 
       const afterStatus = await r.runSdIn(sqPath, ["status"]);
       assert.equal(afterStatus.status, 0, `status after fetch-only failed: ${afterStatus.stderr || afterStatus.stdout}`);
-      const afterSummary = (JSON.parse(afterStatus.stdout) as {
+      const afterSummary = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; pr?: { sourceRef?: string; targetRef?: string; targetSource?: string; }; }; }; }. */ JSON.parse(afterStatus.stdout) as {
         data: {
           summary: {
             remoteBranch?: string;

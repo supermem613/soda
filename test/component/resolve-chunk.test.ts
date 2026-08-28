@@ -21,7 +21,7 @@ interface ChunkRecord {
 }
 
 async function chunks(r: TestRepo): Promise<ChunkRecord[]> {
-  return (JSON.parse((await r.runSdRaw(["conflicts", "-c"])).stdout) as { data: ChunkRecord[] }).data;
+  return (/* SAFETY: asserted as { data: ChunkRecord[] }. */ JSON.parse((await r.runSdRaw(["conflicts", "-c"])).stdout) as { data: ChunkRecord[] }).data;
 }
 
 describe("#per-chunk sd resolve -c", () => {

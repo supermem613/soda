@@ -20,7 +20,7 @@ interface CompactEnvelope {
 }
 
 function parseEnvelope(stdout: string): CompactEnvelope {
-  return JSON.parse(stdout) as CompactEnvelope;
+  return /* SAFETY: asserted as CompactEnvelope. */ JSON.parse(stdout) as CompactEnvelope;
 }
 
 function errorText(env: CompactEnvelope, fallback = ""): string {

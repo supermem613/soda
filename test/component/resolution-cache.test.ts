@@ -31,7 +31,7 @@ async function teachCache(r: TestRepo): Promise<void> {
 
   assert.equal((await r.runSdRaw(["merge", "feature-a"])).status, 0, "round 1 merge records the overlap");
   assert.equal(
-    (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data.length,
+    (/* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data.length,
     1,
     "round 1 has one conflict to resolve (the cache is empty)",
   );
@@ -78,7 +78,7 @@ describe("#moat resolution cache (rerere)", () => {
       // THE MOAT: nothing left to resolve, and the worktree already holds the
       // cached resolution bytes with no markers.
       assert.deepEqual(
-        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
+        (/* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
         [],
         "a cached resolution leaves no conflict to resolve",
       );

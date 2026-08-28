@@ -13,7 +13,7 @@ function getLocalHooksPath(repo: TestRepo): string {
 }
 
 function uninitItems(stdout: string): Array<{ kind?: string; path?: string | null; status?: string; reason?: string }> {
-  return (JSON.parse(stdout) as { data: { items: Array<{ kind?: string; path?: string | null; status?: string; reason?: string }> } }).data.items;
+  return (/* SAFETY: asserted as { data: { items: Array<{ kind?: string; path?: string | null; status?: string; reason?: string }> } }. */ JSON.parse(stdout) as { data: { items: Array<{ kind?: string; path?: string | null; status?: string; reason?: string }> } }).data.items;
 }
 
 describe("git interlock uninit CAS restore", () => {

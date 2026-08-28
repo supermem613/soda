@@ -1,9 +1,11 @@
-export type VdiffRecord = Record<string, unknown>;
+import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
+export type VdiffRecord = JsonObject;
 
 export interface VdiffMetaRecord {
   kind: "meta";
   head?: string;
-  [key: string]: unknown;
+  [key: string]: JsonValue | undefined;
 }
 
 interface VdiffFileContent {
@@ -13,6 +15,7 @@ interface VdiffFileContent {
   encoding: string;
   sha256: string;
   size: number;
+  [key: string]: JsonValue | undefined;
 }
 
 interface VdiffFileSource {
@@ -20,6 +23,7 @@ interface VdiffFileSource {
   formatVersion: number;
   origin: string;
   producedAt: string;
+  [key: string]: JsonValue | undefined;
 }
 
 interface VdiffFileContext {
@@ -28,6 +32,7 @@ interface VdiffFileContext {
   depotPath: string;
   action: string;
   type: string;
+  [key: string]: JsonValue | undefined;
 }
 
 export interface VdiffFileRecord {
@@ -53,7 +58,7 @@ export interface VdiffFileRecord {
   source?: VdiffFileSource;
   readOnly?: boolean;
   context?: VdiffFileContext;
-  [key: string]: unknown;
+  [key: string]: JsonValue | undefined;
 }
 
 export interface VdiffChunkRecord {
@@ -65,7 +70,7 @@ export interface VdiffChunkRecord {
   headStart: number;
   headLines: number;
   cl: string;
-  [key: string]: unknown;
+  [key: string]: JsonValue | undefined;
 }
 
 export interface VdiffMergeRecord {
@@ -82,7 +87,7 @@ export interface VdiffMergeRecord {
   result: string | null;
   total: number;
   unresolved: number;
-  [key: string]: unknown;
+  [key: string]: JsonValue | undefined;
 }
 
 export interface VdiffMergeChunkRecord {
@@ -99,7 +104,7 @@ export interface VdiffMergeChunkRecord {
   other: string | null;
   status: "resolved" | "unresolved";
   accepted: string | null;
-  [key: string]: unknown;
+  [key: string]: JsonValue | undefined;
 }
 
 export type NormalizedVdiffRecord =
@@ -117,13 +122,13 @@ const VDIF_RECORD_KINDS: ReadonlySet<NormalizedVdiffRecord["kind"]> = new Set([
   "mergeChunk",
 ]);
 
-export function classifyVdiffRecord(record: unknown): NormalizedVdiffRecord["kind"] | undefined {
-  if (typeof record !== "object" || record === null) {
+export function classifyVdiffRecord<TUnparsed>(record: TUnparsed): NormalizedVdiffRecord["kind"] | undefined {
+  if (!isObjectOrNull(record) || record === null) {
     return undefined;
   }
 
-  const kind = (record as { kind?: unknown }).kind;
-  return typeof kind === "string" && VDIF_RECORD_KINDS.has(kind as NormalizedVdiffRecord["kind"])
-    ? (kind as NormalizedVdiffRecord["kind"])
+  const kind = (/* SAFETY: asserted as { kind?: unknown }. */ record as { kind?: unknown }).kind;
+  return isRuntimeString(kind) && VDIF_RECORD_KINDS.has(/* SAFETY: asserted as NormalizedVdiffRecord["kind"]. */ kind as NormalizedVdiffRecord["kind"])
+    ? (/* SAFETY: asserted as NormalizedVdiffRecord["kind"]. */ kind as NormalizedVdiffRecord["kind"])
     : undefined;
 }

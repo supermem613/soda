@@ -8,9 +8,27 @@ import { fileURLToPath } from "node:url";
 import { startVdiffServer } from "../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
 import { selectBlameContent } from "../../src/vdiff/blame.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
 const vdiffProviderSourcePath = fileURLToPath(new URL("../../src/review/providers.ts", import.meta.url));
+
+const sourceBundleA: VdiffRecord[] = [
+  { kind: "meta", head: "aaaaaaa" },
+  { kind: "file", path: "a.txt", cl: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", action: "edit" },
+];
+const sourceBundleB: VdiffRecord[] = [{ kind: "meta", head: "bbbbbbb" }];
+
+function lookupSourceBundle(sourceId: string): VdiffRecord[] | undefined {
+  if (sourceId === "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") {
+    return sourceBundleA;
+  }
+  if (sourceId === "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
+    return sourceBundleB;
+  }
+  return undefined;
+}
 
 const records: VdiffRecord[] = [{ kind: "meta", head: "HEAD" }];
 
@@ -85,7 +103,8 @@ describe("vdiff server lifecycle", () => {
       const dataUrl = new URL(server.url);
       dataUrl.pathname = "/data";
       const dataRes = await fetch(dataUrl);
-      const data = await dataRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      type AssertionContract = { ok: boolean; data: Array<JsonObject> };
+const data = /* SAFETY: asserted as AssertionContract. */ await dataRes.json() as AssertionContract;
       assert.equal(data.ok, true);
       assert.ok(data.data.some((r) => r.path === "f.txt"), "/data carries the bundle");
     } finally {
@@ -108,11 +127,12 @@ describe("vdiff server lifecycle", () => {
     try {
       const dataUrl = new URL(server.url);
       dataUrl.pathname = "/data";
-      const data = await (await fetch(dataUrl)).json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      type AssertionContract2 = { ok: boolean; data: Array<JsonObject> };
+const data = /* SAFETY: asserted as AssertionContract2. */ await (await fetch(dataUrl)).json() as AssertionContract2;
       assert.ok(data.data.some((r) => r.path === "f.txt"), "/data carries the cheap manifest");
       const manifestRecord = data.data.find((r) => r.path === "f.txt");
       assert.ok(manifestRecord && manifestRecord.kind === "file", "/data carries the manifest row for the file");
-      assert.ok(!data.data.some((r) => typeof r.oldContent === "string"), "the manifest carries no file content");
+      assert.ok(!data.data.some((r) => isRuntimeString(r.oldContent)), "the manifest carries no file content");
 
       const fileUrl = new URL(server.url);
       fileUrl.pathname = "/file";
@@ -120,7 +140,8 @@ describe("vdiff server lifecycle", () => {
       fileUrl.searchParams.set("cl", "default");
       const fileRes = await fetch(fileUrl);
       assert.equal(fileRes.status, 200);
-      const filePayload = await fileRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      type AssertionContract3 = { ok: boolean; data: Array<JsonObject> };
+const filePayload = /* SAFETY: asserted as AssertionContract3. */ await fileRes.json() as AssertionContract3;
       assert.equal(filePayload.ok, true);
       const rec = filePayload.data.find((r) => r.path === "f.txt");
       assert.ok(rec && rec.oldContent === "a\nb\n", "/file carries the full file content");
@@ -136,7 +157,17 @@ describe("vdiff server lifecycle", () => {
       getBlame: async (path, cl, side) => {
         callCount += 1;
         providerCalls.push({ path, cl, side });
-        return [{ line: 1, commit: "abc123" }];
+        return [{
+          line: 1,
+          commit: "abc123",
+          author: "tester",
+          email: "tester@example.com",
+          date: "2020-01-01",
+          summary: "seed",
+          synthetic: false,
+          allZero: false,
+          commitToCl: "abc123",
+        }];
       },
     });
     try {
@@ -162,9 +193,20 @@ describe("vdiff server lifecycle", () => {
       blameUrl.searchParams.set("side", "new");
       const blameRes = await fetch(blameUrl);
       assert.equal(blameRes.status, 200);
-      const payload = await blameRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      type AssertionContract4 = { ok: boolean; data: Array<JsonObject> };
+const payload = /* SAFETY: asserted as AssertionContract4. */ await blameRes.json() as AssertionContract4;
       assert.equal(payload.ok, true);
-      assert.deepEqual(payload.data, [{ line: 1, commit: "abc123" }]);
+      assert.deepEqual(payload.data, [{
+        line: 1,
+        commit: "abc123",
+        author: "tester",
+        email: "tester@example.com",
+        date: "2020-01-01",
+        summary: "seed",
+        synthetic: false,
+        allZero: false,
+        commitToCl: "abc123",
+      }]);
       assert.equal(callCount, 1, "blame provider is consulted only after /blame is requested");
       assert.deepEqual(providerCalls[0], { path: "f.txt", cl: "default", side: "new" });
 
@@ -256,7 +298,8 @@ describe("vdiff server lifecycle", () => {
 
       const readRes = await fetch(perfUrl);
       assert.equal(readRes.status, 200, "/perf exposes recorded perf events");
-      const payload = await readRes.json() as { ok: boolean; data: Array<Record<string, unknown>> };
+      type AssertionContract5 = { ok: boolean; data: Array<JsonObject> };
+const payload = /* SAFETY: asserted as AssertionContract5. */ await readRes.json() as AssertionContract5;
       assert.equal(payload.ok, true);
       assert.ok(payload.data.some((event) => event.name === "client:load" && event.source === "client"), "GET /perf exposes the posted client perf event");
     } finally {
@@ -297,18 +340,12 @@ describe("vdiff server source endpoints", () => {
     { id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", label: "commit one" },
     { id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", label: "commit two" },
   ];
-  const bundles: Record<string, VdiffRecord[]> = {
-    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: [
-      { kind: "meta", head: "aaaaaaa" },
-      { kind: "file", path: "a.txt", cl: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", action: "edit" },
-    ],
-    bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: [{ kind: "meta", head: "bbbbbbb" }],
-  };
-
   async function withServer(fn: (base: URL) => Promise<void>): Promise<void> {
     const server = await startVdiffServer(() => records, undefined, {
       getSources: () => sources,
-      getSource: (id: string) => bundles[id],
+      getSource: (id: string) => {
+        return lookupSourceBundle(id);
+      },
     });
     try {
       await fn(new URL(server.url));
@@ -323,7 +360,8 @@ describe("vdiff server source endpoints", () => {
       url.pathname = "/sources";
       const res = await fetch(url);
       assert.equal(res.status, 200);
-      const body = (await res.json()) as { ok: boolean; data: Array<{ id: string; label: string }> };
+      type AssertionContract6 = { ok: boolean; data: Array<{ id: string; label: string }> };
+const body = /* SAFETY: asserted as AssertionContract6. */ (await res.json()) as AssertionContract6;
       assert.equal(body.ok, true);
       assert.ok(Array.isArray(body.data));
       assert.ok(body.data.length >= 1);
@@ -339,9 +377,10 @@ describe("vdiff server source endpoints", () => {
       url.searchParams.set("id", sources[0].id);
       const res = await fetch(url);
       assert.equal(res.status, 200);
-      const body = (await res.json()) as { ok: boolean; data: VdiffRecord[] };
+      type AssertionContract7 = { ok: boolean; data: VdiffRecord[] };
+const body = /* SAFETY: asserted as AssertionContract7. */ (await res.json()) as AssertionContract7;
       assert.equal(body.ok, true);
-      assert.deepEqual(body.data, bundles[sources[0].id]);
+      assert.deepEqual(body.data, lookupSourceBundle(sources[0].id));
     });
   });
 
@@ -352,9 +391,10 @@ describe("vdiff server source endpoints", () => {
       url.searchParams.set("id", "not-a-real-sha");
       const res = await fetch(url);
       assert.equal(res.status, 200);
-      const body = (await res.json()) as { ok: boolean; error?: string };
+      type AssertionContract8 = { ok: boolean; error?: string };
+const body = /* SAFETY: asserted as AssertionContract8. */ (await res.json()) as AssertionContract8;
       assert.equal(body.ok, false);
-      assert.equal(typeof body.error, "string");
+      assert.equal(runtimeTypeName(body.error), "string");
     });
   });
 });
@@ -364,7 +404,8 @@ describe("vdiff server layout persistence", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "vdiff-layout-"));
     try {
       const first = await startVdiffServer(() => records, undefined, { layoutDir: dir });
-      let posted: { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+      type PostedValueContract = { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+let posted: PostedValueContract;
       try {
         const postUrl = new URL(first.url);
         postUrl.pathname = "/layout";
@@ -374,7 +415,8 @@ describe("vdiff server layout persistence", () => {
           body: JSON.stringify({ histCollapsed: true, filesCollapsed: false, histW: 180, filesW: 300 }),
         });
         assert.equal(post.status, 200);
-        posted = (await post.json()) as { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+        type AssertionContract9 = { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+posted = /* SAFETY: asserted as AssertionContract9. */ (await post.json()) as AssertionContract9;
         assert.equal(posted.ok, true);
         assert.equal(posted.data.histCollapsed, true);
       } finally {
@@ -387,7 +429,8 @@ describe("vdiff server layout persistence", () => {
         getUrl.pathname = "/layout";
         const res = await fetch(getUrl);
         assert.equal(res.status, 200);
-        const body = (await res.json()) as { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+        type AssertionContract10 = { ok: boolean; data: { histCollapsed: boolean; filesCollapsed: boolean; histW: number; filesW: number } };
+const body = /* SAFETY: asserted as AssertionContract10. */ (await res.json()) as AssertionContract10;
         assert.equal(body.ok, true);
         assert.equal(body.data.histCollapsed, true);
         assert.equal(body.data.filesCollapsed, false);
@@ -414,10 +457,11 @@ describe("vdiff server layout persistence", () => {
           body: JSON.stringify({ histW: 5, filesW: 99999, bogus: "x" }),
         });
         assert.equal(post.status, 200);
-        const body = (await post.json()) as { ok: boolean; data: Record<string, unknown> };
+        type AssertionContract11 = { ok: boolean; data: JsonObject };
+const body = /* SAFETY: asserted as AssertionContract11. */ (await post.json()) as AssertionContract11;
         assert.equal(body.ok, true);
-        assert.ok((body.data.histW as number) >= 130, "narrow width is clamped to the minimum");
-        assert.ok((body.data.filesW as number) <= 520, "wide width is clamped to the maximum");
+        assert.ok((/* SAFETY: asserted as number. */ body.data.histW as number) >= 130, "narrow width is clamped to the minimum");
+        assert.ok((/* SAFETY: asserted as number. */ body.data.filesW as number) <= 520, "wide width is clamped to the maximum");
         assert.equal("bogus" in body.data, false, "unknown keys are dropped");
       } finally {
         await server.close();

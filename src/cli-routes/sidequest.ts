@@ -4,6 +4,7 @@ import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, type CommandAction } from "../cli/route-runner.js";
 import { renderSidequestHelp } from "../cli/sidequest-help.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 function parseOwnerFromRemaining(remaining: string[]): string | undefined {
   const literal = remaining.indexOf("-o");
@@ -26,7 +27,7 @@ function parseRootArgs(command: Command | undefined): string[] {
     root = root.parent;
   }
   const rawArgs = "rawArgs" in root ? root.rawArgs : undefined;
-  if (!Array.isArray(rawArgs) || rawArgs.length === 0 || !rawArgs.every((arg) => typeof arg === "string")) {
+  if (!Array.isArray(rawArgs) || rawArgs.length === 0 || !rawArgs.every((arg) => isRuntimeString(arg))) {
     throw new Error("sidequest command invocation did not provide raw arguments");
   }
   return rawArgs;
@@ -55,8 +56,8 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-f", "force abandon or finish despite safety checks", "force"))
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("../commands/sidequest.js");
-      const command = registerSidequest(globals) as CommandAction;
-      return (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean; metadata?: string | string[] } = {}, invokedCommand?: Command) => {
+      const command = /* SAFETY: asserted as CommandAction. */ registerSidequest(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ (async function (this: Command, op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean; metadata?: string | string[] } = {}, invokedCommand?: Command) {
         const rawArgs = parseRootArgs(invokedCommand);
         const owner = parseOwnerFromRemaining(rawArgs);
         const all = Boolean(cmdOpts.all) || parseAllFromRemaining(rawArgs);
@@ -65,7 +66,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
           : Array.isArray(cmdOpts.metadata)
             ? cmdOpts.metadata
             : [cmdOpts.metadata];
-        return command(op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner, all, description: cmdOpts.description, metadata });
+        return command.call(invokedCommand ?? this, op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner, all, description: cmdOpts.description, metadata });
       }) as CommandAction;
     }));
   sidequestCmd.helpInformation = () => renderSidequestHelp();

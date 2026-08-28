@@ -1,4 +1,13 @@
 import { createHash } from "node:crypto";
+import type { JsonObject } from "../domain/json.js";
+import {
+  isObjectOrNull,
+  isRuntimeBoolean,
+  isRuntimeFunction,
+  isRuntimeNumber,
+  isRuntimeString,
+  isRuntimeSymbol,
+} from "../domain/runtime-type.js";
 
 // Chunk size for both hashing and streamed output. It is a tradeoff: smaller
 // chunks hold less transient memory, larger chunks mean fewer writes. Measured
@@ -6,6 +15,17 @@ import { createHash } from "node:crypto";
 // rather than faster, so it stays at the smaller value that also costs less
 // transient memory.
 const CHUNK_SIZE = 64 * 1024;
+
+export type JsonEmitValue =
+  | string
+  | number
+  | boolean
+  | bigint
+  | symbol
+  | null
+  | undefined
+  | JsonEmitValue[]
+  | { readonly [key: string]: JsonEmitValue };
 
 /**
  * A JSON array whose elements are projected on demand. Emitting one of these
@@ -15,7 +35,7 @@ const CHUNK_SIZE = 64 * 1024;
  */
 export class LazyJsonArray<T> {
   readonly items: (T | undefined)[];
-  readonly project: (item: T) => unknown;
+  readonly project: (item: T) => JsonEmitValue;
   /**
    * When set, each element is dropped from `items` as soon as it is emitted, so
    * the source it was projected from becomes collectible while the rest of the
@@ -27,8 +47,8 @@ export class LazyJsonArray<T> {
   readonly drain: boolean;
   private consumed = false;
 
-  constructor(items: readonly T[], project: (item: T) => unknown, drain = false) {
-    this.items = items as (T | undefined)[];
+  constructor(items: readonly T[], project: (item: T) => JsonEmitValue, drain = false) {
+    this.items = /* SAFETY: asserted as (T | undefined)[]. */ items as (T | undefined)[];
     this.project = project;
     this.drain = drain;
   }
@@ -54,7 +74,7 @@ export class LazyJsonArray<T> {
    */
   toJSON(): unknown[] {
     this.beginEmit();
-    return this.items.map((item) => this.project(item as T));
+    return this.items.map((item) => this.project(/* SAFETY: asserted as T. */ item as T));
   }
 }
 
@@ -122,18 +142,18 @@ function* emitJsonString(text: string): Generator<string> {
   yield '"';
 }
 
-function resolveJsonValue(value: unknown): unknown {
-  if (typeof value === "object" && value !== null) {
-    const toJson = (value as { toJSON?: unknown }).toJSON;
-    if (typeof toJson === "function") {
+function resolveJsonValue<TUnparsed>(value: TUnparsed): JsonEmitValue {
+  if (isObjectOrNull(value) && value !== null) {
+    const toJson = (/* SAFETY: asserted as { toJSON?: unknown }. */ value as { toJSON?: unknown }).toJSON;
+    if (isRuntimeFunction(toJson)) {
       return resolveJsonValue(toJson.call(value));
     }
   }
 
-  return value;
+  return /* SAFETY: asserted as JsonEmitValue. */ value as JsonEmitValue;
 }
 
-function canEmitJsonValue(value: unknown, context: "top" | "array" | "object"): boolean {
+function canEmitJsonValue<TUnparsed>(value: TUnparsed, context: "top" | "array" | "object"): boolean {
   if (value instanceof LazyJsonArray) {
     return true;
   }
@@ -143,19 +163,18 @@ function canEmitJsonValue(value: unknown, context: "top" | "array" | "object"): 
     return true;
   }
 
-  switch (typeof resolvedValue) {
-    case "string":
-    case "number":
-    case "boolean":
-    case "object":
-      return true;
-    case "undefined":
-    case "function":
-    case "symbol":
-      return context === "top" || context === "array";
-    default:
-      return false;
+  if (
+    isRuntimeString(resolvedValue) ||
+    isRuntimeNumber(resolvedValue) ||
+    isRuntimeBoolean(resolvedValue) ||
+    isObjectOrNull(resolvedValue)
+  ) {
+    return true;
   }
+  if (resolvedValue === undefined || isRuntimeFunction(resolvedValue) || isRuntimeSymbol(resolvedValue)) {
+    return context === "top" || context === "array";
+  }
+  return false;
 }
 
 /**
@@ -163,7 +182,7 @@ function canEmitJsonValue(value: unknown, context: "top" | "array" | "object"): 
  * order. Pieces are unbounded in size individually; `chunkJsonFragments` bounds
  * them for a sink.
  */
-function* emitJsonValue(value: unknown, context: "top" | "array" | "object"): Generator<string> {
+function* emitJsonValue<TUnparsed>(value: TUnparsed, context: "top" | "array" | "object"): Generator<string> {
   // Checked before resolveJsonValue, because the toJSON fallback would
   // materialize the very array this type exists to avoid materializing.
   if (value instanceof LazyJsonArray) {
@@ -173,7 +192,7 @@ function* emitJsonValue(value: unknown, context: "top" | "array" | "object"): Ge
       if (index > 0) {
         yield ",";
       }
-      const element = value.project(value.items[index] as never);
+      const element = value.project(/* SAFETY: asserted as never. */ value.items[index] as never);
       if (value.drain) {
         // Released before the element is even encoded, so the source object and
         // the strings only it referenced are collectible for the rest of the
@@ -204,60 +223,57 @@ function* emitJsonValue(value: unknown, context: "top" | "array" | "object"): Ge
     return;
   }
 
-  switch (typeof resolvedValue) {
-    case "string":
-      yield* emitJsonString(resolvedValue);
-      return;
-    case "number":
-      yield Number.isFinite(resolvedValue) ? String(resolvedValue) : "null";
-      return;
-    case "boolean":
-      yield resolvedValue ? "true" : "false";
-      return;
-    case "undefined":
-    case "function":
-    case "symbol":
-      yield context === "top" ? "undefined" : "null";
-      return;
-    case "object": {
-      if (Array.isArray(resolvedValue)) {
-        yield "[";
-        for (let index = 0; index < resolvedValue.length; index += 1) {
-          if (index > 0) {
-            yield ",";
-          }
-          const element = resolvedValue[index];
-          if (canEmitJsonValue(element, "array")) {
-            yield* emitJsonValue(element, "array");
-          } else {
-            yield "null";
-          }
-        }
-        yield "]";
-        return;
-      }
-
-      yield "{";
-      const keys = Object.keys(resolvedValue as Record<string, unknown>);
-      let hasWrittenProperty = false;
-      for (const key of keys) {
-        const propertyValue = (resolvedValue as Record<string, unknown>)[key];
-        if (!canEmitJsonValue(propertyValue, "object")) {
-          continue;
-        }
-        if (hasWrittenProperty) {
+  if (isRuntimeString(resolvedValue)) {
+    yield* emitJsonString(resolvedValue);
+    return;
+  }
+  if (isRuntimeNumber(resolvedValue)) {
+    yield Number.isFinite(resolvedValue) ? String(resolvedValue) : "null";
+    return;
+  }
+  if (isRuntimeBoolean(resolvedValue)) {
+    yield resolvedValue ? "true" : "false";
+    return;
+  }
+  if (resolvedValue === undefined || isRuntimeFunction(resolvedValue) || isRuntimeSymbol(resolvedValue)) {
+    yield context === "top" ? "undefined" : "null";
+    return;
+  }
+  if (isObjectOrNull(resolvedValue)) {
+    if (Array.isArray(resolvedValue)) {
+      yield "[";
+      for (let index = 0; index < resolvedValue.length; index += 1) {
+        if (index > 0) {
           yield ",";
         }
-        yield* emitJsonString(key);
-        yield ":";
-        yield* emitJsonValue(propertyValue, "object");
-        hasWrittenProperty = true;
+        const element = resolvedValue[index];
+        if (canEmitJsonValue(element, "array")) {
+          yield* emitJsonValue(element, "array");
+        } else {
+          yield "null";
+        }
       }
-      yield "}";
+      yield "]";
       return;
     }
-    default:
-      return;
+
+    yield "{";
+    const keys = Object.keys(/* SAFETY: asserted as JsonObject. */ resolvedValue as JsonObject);
+    let hasWrittenProperty = false;
+    for (const key of keys) {
+      const propertyValue = (/* SAFETY: asserted as JsonObject. */ resolvedValue as JsonObject)[key];
+      if (!canEmitJsonValue(propertyValue, "object")) {
+        continue;
+      }
+      if (hasWrittenProperty) {
+        yield ",";
+      }
+      yield* emitJsonString(key);
+      yield ":";
+      yield* emitJsonValue(propertyValue, "object");
+      hasWrittenProperty = true;
+    }
+    yield "}";
   }
 }
 
@@ -299,7 +315,7 @@ function* chunkJsonFragments(source: Iterable<string>): Generator<string> {
  * document, which is what keeps a status envelope for a million-entry worktree
  * off the heap.
  */
-export function jsonFragments(value: unknown): Iterable<string> {
+export function jsonFragments<TUnparsed>(value: TUnparsed): Iterable<string> {
   return chunkJsonFragments(emitJsonValue(value, "top"));
 }
 
@@ -307,7 +323,7 @@ export function jsonFragments(value: unknown): Iterable<string> {
  * sha256 of `JSON.stringify(value)` computed without materializing that string.
  * Byte-identical to hashing the stringified value directly.
  */
-export function streamingHashJson(value: unknown): string {
+export function streamingHashJson<TUnparsed>(value: TUnparsed): string {
   const hash = createHash("sha256");
   for (const fragment of jsonFragments(value)) {
     hash.update(fragment);

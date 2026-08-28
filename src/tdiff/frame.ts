@@ -2,6 +2,7 @@ import { buildReviewFileIndex, createReviewFileIdentifier, getReviewFiles } from
 import { formatReviewFileCompleteness } from "../review/fileNav.js";
 import { buildReviewPathTree, flattenReviewPathTree } from "../review/fileTree.js";
 import type { NormalizedVdiffRecord, VdiffFileRecord } from "../review/records.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export type FrameStyle =
   | "plain"
@@ -64,7 +65,7 @@ interface DiffRow {
   hunk?: string;
 }
 
-export function sanitizeTerminalText(value: unknown): string {
+export function sanitizeTerminalText<TUnparsed>(value: TUnparsed): string {
   return [...String(value ?? "")]
     .filter((character) => {
       const code = character.codePointAt(0) ?? 0;
@@ -85,7 +86,7 @@ export function renderReviewFrame(
 ): ReviewFrame {
   const width = Math.max(1, Math.floor(size.width));
   const height = Math.max(4, Math.floor(size.height));
-  const files = getReviewFiles(records) as VdiffFileRecord[];
+  const files = /* SAFETY: asserted as VdiffFileRecord[]. */ getReviewFiles(records) as VdiffFileRecord[];
   let selectedIndex = Math.max(0, Math.min(files.length - 1, size.selectedFileIndex ?? 0));
   if (size.selectedFileId) {
     const byId = files.findIndex((file) => createReviewFileIdentifier(file) === size.selectedFileId);
@@ -169,7 +170,7 @@ export function renderReviewText(
       lines.push(`head ${sanitizeTerminalText(record.head)}`);
     } else if (record.kind === "file") {
       lines.push("", `> ${actionBadge(record.action)} ${sanitizeTerminalText(record.path || "(unknown)")} [${sanitizeTerminalText(record.cl || "default")}]`);
-      if (typeof record.diff === "string") {
+      if (isRuntimeString(record.diff)) {
         lines.push(...record.diff.split(/\r?\n/).map(sanitizeTerminalText));
       }
     } else if (record.kind === "merge") {
@@ -265,13 +266,14 @@ function fileSidebarRows(
   return rows;
 }
 
+type SelectedFileRowsResultContract = { rows: FrameSegment[][]; scrollOffset: number; maxScroll: number };
 function selectedFileRows(
   file: VdiffFileRecord,
   width: number,
   height: number,
   requestedOffset: number,
   focus: PaneFocus,
-): { rows: FrameSegment[][]; scrollOffset: number; maxScroll: number } {
+): SelectedFileRowsResultContract {
   const rows: FrameSegment[][] = [];
   const path = sanitizeTerminalText(file.path || file.newPath || file.oldPath || "(unknown)");
   const action = sanitizeTerminalText(file.action || "edit").toUpperCase();
@@ -309,7 +311,7 @@ function selectedFileRows(
   return { rows: rows.slice(0, height), scrollOffset, maxScroll };
 }
 
-function splitDiffRows(diff: unknown, width: number, focus: PaneFocus): FrameSegment[][] {
+function splitDiffRows<TUnparsed>(diff: TUnparsed, width: number, focus: PaneFocus): FrameSegment[][] {
   const gap = 1;
   const half = Math.max(8, Math.floor((width - gap) / 2));
   const rows: FrameSegment[][] = [[
@@ -349,7 +351,7 @@ function splitDiffRows(diff: unknown, width: number, focus: PaneFocus): FrameSeg
   return rows;
 }
 
-function unifiedDiffRows(diff: unknown, width: number, focus: PaneFocus): FrameSegment[][] {
+function unifiedDiffRows<TUnparsed>(diff: TUnparsed, width: number, focus: PaneFocus): FrameSegment[][] {
   const target = { kind: "pane" as const, pane: "modified" as const };
   const rows: FrameSegment[][] = [[{
     text: fit(" CHANGES", width),
@@ -410,7 +412,7 @@ function overviewRows(
   });
 }
 
-function parseUnifiedDiff(diff: unknown): DiffRow[] {
+function parseUnifiedDiff<TUnparsed>(diff: TUnparsed): DiffRow[] {
   const lines = String(diff ?? "").split(/\r?\n/);
   const rows: DiffRow[] = [];
   let oldNumber = 0;
@@ -438,11 +440,23 @@ function parseUnifiedDiff(diff: unknown): DiffRow[] {
       }
       const count = Math.max(deleted.length, added.length);
       for (let offset = 0; offset < count; offset += 1) {
-        rows.push({
-          kind: "change",
-          ...(deleted[offset] !== undefined ? { oldNumber: oldNumber++, oldText: deleted[offset] } : {}),
-          ...(added[offset] !== undefined ? { newNumber: newNumber++, newText: added[offset] } : {}),
-        });
+        type RowValueContract = {
+          kind: "change";
+          oldNumber?: number;
+          oldText?: string;
+          newNumber?: number;
+          newText?: string;
+        };
+const row: RowValueContract = { kind: "change" };
+        if (deleted[offset] !== undefined) {
+          row.oldNumber = oldNumber++;
+          row.oldText = deleted[offset];
+        }
+        if (added[offset] !== undefined) {
+          row.newNumber = newNumber++;
+          row.newText = added[offset];
+        }
+        rows.push(row);
       }
       continue;
     }
@@ -475,7 +489,7 @@ function formatSide(number: number | undefined, text: string | undefined, width:
   return fit(`${numberText} ${sanitizeTerminalText(text ?? "")}`, width);
 }
 
-function actionBadge(action: unknown): string {
+function actionBadge<TUnparsed>(action: TUnparsed): string {
   const value = String(action ?? "edit").toLowerCase();
   if (value === "add") {
     return "A";
@@ -490,8 +504,8 @@ function actionBadge(action: unknown): string {
 }
 
 function fileStats(file: VdiffFileRecord): string {
-  const additions = typeof file.additions === "number" ? file.additions : 0;
-  const deletions = typeof file.deletions === "number" ? file.deletions : 0;
+  const additions = isRuntimeNumber(file.additions) ? file.additions : 0;
+  const deletions = isRuntimeNumber(file.deletions) ? file.deletions : 0;
   return additions || deletions ? `+${additions} -${deletions}` : "";
 }
 

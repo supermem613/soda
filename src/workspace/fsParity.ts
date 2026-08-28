@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRuntimeNumber } from "../domain/runtime-type.js";
 
 import { mainGitDir } from "../git/head.js";
 import { fs, isRealHostFs } from "../platform/hostFs.js";
@@ -28,26 +29,28 @@ export interface WorkspaceFsParityReport {
   ok: boolean;
 }
 
-function defaultReadAttrib(targetPath: string): { ok: boolean; stdout: string; error?: string } {
+type DefaultReadAttribResultContract = { ok: boolean; stdout: string; error?: string };
+function defaultReadAttrib(targetPath: string): DefaultReadAttribResultContract {
   // Route through the production process seam. Direct process-creation imports
   // fail the no-spawn-bypass guard.
   const result = runWindowsAttrib([targetPath]);
   if (result.error) {
     return { ok: false, stdout: "", error: result.error.message };
   }
-  if (typeof result.status === "number" && result.status !== 0) {
+  if (isRuntimeNumber(result.status) && result.status !== 0) {
     return { ok: false, stdout: "", error: result.stderr.trim() || `attrib exited ${result.status}` };
   }
   return { ok: true, stdout: result.stdout };
 }
 
-function defaultSetHidden(targetPath: string): { ok: boolean; error?: string } {
+type DefaultSetHiddenResultContract = { ok: boolean; error?: string };
+function defaultSetHidden(targetPath: string): DefaultSetHiddenResultContract {
   // +H sets Hidden only; attrib preserves other attribute bits.
   const result = runWindowsAttrib(["+H", targetPath]);
   if (result.error) {
     return { ok: false, error: result.error.message };
   }
-  if (typeof result.status === "number" && result.status !== 0) {
+  if (isRuntimeNumber(result.status) && result.status !== 0) {
     return { ok: false, error: result.stderr.trim() || `attrib +H exited ${result.status}` };
   }
   return { ok: true };
@@ -81,11 +84,12 @@ export function isSdExcludePresent(repoRoot: string): boolean {
   return body.split(/\r?\n/).some((line) => line.trim() === EXCLUDE_LINE);
 }
 
-function describeWorkspace(workspaceDir: string): {
+type DescribeWorkspaceResultContract = {
   workspaceExists: boolean;
   workspaceIsDirectory: boolean;
   workspaceIsSymlink: boolean;
-} {
+};
+function describeWorkspace(workspaceDir: string): DescribeWorkspaceResultContract {
   try {
     const stat = fs.lstatSync(workspaceDir);
     return {
@@ -116,7 +120,7 @@ export function inspectWorkspaceFsParity(
   const platform = deps.platform ?? process.platform;
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const excludePresent = isSdExcludePresent(repoRoot);
-  const shape = describeWorkspace(workspaceDir);
+  const workspaceInfo = describeWorkspace(workspaceDir);
   const issues: string[] = [];
 
   if (!excludePresent) {
@@ -128,9 +132,9 @@ export function inspectWorkspaceFsParity(
   const hiddenRequired =
     platform === "win32"
     && isRealHostFs()
-    && shape.workspaceExists
-    && shape.workspaceIsDirectory
-    && !shape.workspaceIsSymlink;
+    && workspaceInfo.workspaceExists
+    && workspaceInfo.workspaceIsDirectory
+    && !workspaceInfo.workspaceIsSymlink;
 
   let hiddenPresent = !hiddenRequired;
   if (hiddenRequired) {
@@ -145,7 +149,7 @@ export function inspectWorkspaceFsParity(
         issues.push(".sd is missing the Windows Hidden attribute");
       }
     }
-  } else if (platform === "win32" && isRealHostFs() && shape.workspaceIsSymlink) {
+  } else if (platform === "win32" && isRealHostFs() && workspaceInfo.workspaceIsSymlink) {
     issues.push(".sd is a symlink/reparse target; Hidden is not applied");
   }
 
@@ -154,9 +158,9 @@ export function inspectWorkspaceFsParity(
     excludePresent,
     hiddenRequired,
     hiddenPresent,
-    workspaceExists: shape.workspaceExists,
-    workspaceIsDirectory: shape.workspaceIsDirectory,
-    workspaceIsSymlink: shape.workspaceIsSymlink,
+    workspaceExists: workspaceInfo.workspaceExists,
+    workspaceIsDirectory: workspaceInfo.workspaceIsDirectory,
+    workspaceIsSymlink: workspaceInfo.workspaceIsSymlink,
     issues,
     ok: issues.length === 0,
   };
@@ -175,14 +179,14 @@ export function ensureWorkspaceFsParity(
 
   const platform = deps.platform ?? process.platform;
   const workspaceDir = repoWorkspaceDir(repoRoot);
-  const shape = describeWorkspace(workspaceDir);
+  const workspaceInfo = describeWorkspace(workspaceDir);
 
   if (
     platform === "win32"
     && isRealHostFs()
-    && shape.workspaceExists
-    && shape.workspaceIsDirectory
-    && !shape.workspaceIsSymlink
+    && workspaceInfo.workspaceExists
+    && workspaceInfo.workspaceIsDirectory
+    && !workspaceInfo.workspaceIsSymlink
   ) {
     const readAttrib = deps.readAttrib ?? defaultReadAttrib;
     const setHidden = deps.setHidden ?? defaultSetHidden;

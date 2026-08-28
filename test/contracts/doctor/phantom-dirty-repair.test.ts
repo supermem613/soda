@@ -65,7 +65,7 @@ async function runPhantomDoctor(r: RealSdRepo, fix: boolean): Promise<DoctorReco
       }
     }
   }
-  const parsed = JSON.parse(stdout) as { data: DoctorRecord[] };
+  const parsed = /* SAFETY: asserted as { data: DoctorRecord[] }. */ JSON.parse(stdout) as { data: DoctorRecord[] };
   return parsed.data;
 }
 

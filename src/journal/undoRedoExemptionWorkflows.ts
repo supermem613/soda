@@ -19,12 +19,12 @@ export const EXEMPTION_WORKFLOW_COMMANDS = {
 
 export type ExemptionWorkflow = keyof typeof EXEMPTION_WORKFLOW_COMMANDS;
 
-export const EXEMPTION_WORKFLOWS = Object.keys(EXEMPTION_WORKFLOW_COMMANDS) as ExemptionWorkflow[];
+export const EXEMPTION_WORKFLOWS = /* SAFETY: asserted as ExemptionWorkflow[]. */ Object.keys(EXEMPTION_WORKFLOW_COMMANDS) as ExemptionWorkflow[];
 
 export function isExemptionWorkflow(name: string): name is ExemptionWorkflow {
   return Object.prototype.hasOwnProperty.call(EXEMPTION_WORKFLOW_COMMANDS, name);
 }
 
 export function exemptionWorkflowAllowsCommand(workflow: ExemptionWorkflow, command: string): boolean {
-  return (EXEMPTION_WORKFLOW_COMMANDS[workflow] as readonly string[]).includes(command);
+  return (/* SAFETY: asserted as readonly string[]. */ EXEMPTION_WORKFLOW_COMMANDS[workflow] as readonly string[]).includes(command);
 }

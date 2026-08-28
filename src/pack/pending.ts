@@ -103,8 +103,10 @@ export async function buildPendingArchive(
     meta.provenance = {
       ...meta.provenance,
       BlockedOperations: "submit",
-      ...(submitBlock.reason ? { BlockSubmitReason: submitBlock.reason } : {}),
     };
+    if (submitBlock.reason) {
+      meta.provenance.BlockSubmitReason = submitBlock.reason;
+    }
   }
   return { manifestText: encodeManifest(meta, records), entries, records, pending };
 }

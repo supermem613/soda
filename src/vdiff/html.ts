@@ -3,6 +3,8 @@ import { normalizeVdiffRecords } from "../review/normalize.js";
 import { buildReviewPathTree, flattenReviewPathTree } from "../review/fileTree.js";
 import { buildReviewStreamJumpTargetId, createReviewStreamFileIdentifier, getReviewStreamFileAction, getReviewStreamFileAdditions, getReviewStreamFileCl, getReviewStreamFileDeletions, getReviewStreamFileName, getReviewStreamFilePath, getReviewStreamFilePathContext, getReviewStreamFiles } from "./reviewStream.js";
 import type { VdiffRecord } from "../review/records.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeBoolean } from "../domain/runtime-type.js";
 export type { VdiffRecord } from "../review/records.js";
 
 /**
@@ -17,7 +19,7 @@ export interface VdiffSource {
   label: string;
   date?: string;
   user?: string;
-  [key: string]: unknown;
+  [key: string]: JsonValue | undefined;
 }
 
 // The soda mark (a 24-ray sun) reused from extensions/vscode/media/activity-icon.svg
@@ -39,7 +41,7 @@ type SidebarClMeta = {
 };
 
 function sidebarMetaFromBundle(bundle: VdiffRecord[]): SidebarClMeta {
-  const meta = bundle.find((record) => record.kind === "meta") as SidebarClMeta | undefined;
+  const meta = /* SAFETY: asserted as SidebarClMeta | undefined. */ bundle.find((record) => record.kind === "meta") as SidebarClMeta | undefined;
   return meta ?? {};
 }
 
@@ -171,16 +173,16 @@ function renderReviewStreamMarkup(bundle: VdiffRecord[]): string {
 }
 
 export function renderVdiffHtml(bundle: VdiffRecord[], title = "sd vdiff", options?: { perfEnabled?: boolean; historyMode?: boolean; live?: boolean; liveDefault?: boolean } | boolean): string {
-  const perfEnabled = typeof options === "boolean" ? options : options?.perfEnabled === true;
-  const historyMode = typeof options === "object" && options !== null ? options.historyMode === true : false;
-  const live = typeof options === "object" && options !== null ? options.live === true : false;
-  const liveDefault = typeof options === "object" && options !== null ? options.liveDefault === true : false;
+  const perfEnabled = isRuntimeBoolean(options) ? options : options?.perfEnabled === true;
+  const historyMode = isObjectOrNull(options) && options !== null ? options.historyMode === true : false;
+  const live = isObjectOrNull(options) && options !== null ? options.live === true : false;
+  const liveDefault = isObjectOrNull(options) && options !== null ? options.liveDefault === true : false;
   const historyModeLiteral = historyMode ? "true" : "false";
   const liveDefaultLiteral = liveDefault ? "true" : "false";
   const resolvedBundle = normalizeVdiffRecords(bundle);
   const json = escapeJsonForHtml(JSON.stringify(resolvedBundle));
   const perfEnabledLiteral = perfEnabled ? "true" : "false";
-  const sourceMeta = resolvedBundle.find((record) => record.kind === "meta") as Record<string, unknown> | undefined;
+  const sourceMeta = /* SAFETY: asserted as JsonObject | undefined. */ resolvedBundle.find((record) => record.kind === "meta") as JsonObject | undefined;
   const sourceKind = String(sourceMeta?.sourceKind || sourceMeta?.previewKind || "");
   const sourceId = String(sourceMeta?.sourceId || sourceMeta?.previewStream || sourceMeta?.previewCommit || "");
   const workspaceStream = String(sourceMeta?.stream || "");

@@ -11,16 +11,16 @@
  * that is a real reduction, and it lets a consumer address children directly
  * instead of scanning and grouping a mixed array.
  */
-export class StructuredResult {
+export class StructuredResult<T = unknown> {
   readonly command: string;
-  readonly data: unknown;
+  readonly data: T;
 
-  constructor(command: string, data: unknown) {
+  constructor(command: string, data: T) {
     this.command = command;
     this.data = data;
   }
 }
 
-export function structured(command: string, data: unknown): StructuredResult {
+export function structured<T>(command: string, data: T): StructuredResult<T> {
   return new StructuredResult(command, data);
 }

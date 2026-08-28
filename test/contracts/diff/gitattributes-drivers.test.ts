@@ -48,7 +48,7 @@ describe("gitattributes diff drivers through sd diff", () => {
       const out = await r.runSd(["diff"]);
       assert.equal(out.status, 0, `sd diff succeeds: ${out.stderr || out.stdout}`);
 
-      const records = (JSON.parse(out.stdout).data ?? []) as SdDiffRecord[];
+      const records = /* SAFETY: asserted as SdDiffRecord[]. */ (JSON.parse(out.stdout).data ?? []) as SdDiffRecord[];
       const python = records.find((record) => String(record.path).endsWith("thing.py"));
       const lock = records.find((record) => String(record.path).endsWith("deps.lock"));
 

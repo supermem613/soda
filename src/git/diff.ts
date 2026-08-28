@@ -149,7 +149,8 @@ function compactOps(ops: Op[]): Op[] {
  * so this gives, for each unchanged line, the index of the line it appears
  * beside in the rendered diff.
  */
-function pairUnchanged(aChanged: boolean[], bChanged: boolean[]): { aToB: number[]; bToA: number[] } {
+type PairUnchangedResultContract = { aToB: number[]; bToA: number[] };
+function pairUnchanged(aChanged: boolean[], bChanged: boolean[]): PairUnchangedResultContract {
   const aToB = new Array<number>(aChanged.length).fill(-1);
   const bToA = new Array<number>(bChanged.length).fill(-1);
   let i = 0;
@@ -331,7 +332,10 @@ function quoteDiffPath(prefixed: string): string {
   if (!needsQuoting) {
     return prefixed;
   }
-  const simple: Record<number, string> = {
+  function lookupEscape(map: { [code: number]: string }, code: number): string | undefined {
+    return map[code];
+  }
+  const simple = {
     0x07: "\\a",
     0x08: "\\b",
     0x09: "\\t",
@@ -344,7 +348,7 @@ function quoteDiffPath(prefixed: string): string {
   };
   let out = '"';
   for (const byte of bytes) {
-    const escaped = simple[byte];
+    const escaped = lookupEscape(simple, byte);
     if (escaped !== undefined) {
       out += escaped;
     } else if (byte < 0x20 || byte >= 0x7f) {

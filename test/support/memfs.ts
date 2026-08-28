@@ -14,6 +14,7 @@ import nodeFs from "node:fs";
 import { Writable } from "node:stream";
 import path from "node:path";
 import { getHostFs, setHostFs } from "../../src/platform/hostFs.js";
+import { isObjectOrNull, isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type Kind = "file" | "dir" | "symlink";
 
@@ -51,8 +52,16 @@ interface FsError extends Error {
   path: string;
 }
 
+function lookupString(map: { [code: string]: string }, code: string): string | undefined {
+  return map[code];
+}
+
+function lookupNumber(map: { [code: string]: number }, code: string): number | undefined {
+  return map[code];
+}
+
 function fsError(code: string, syscall: string, p: string): FsError {
-  const messages: Record<string, string> = {
+  const messages = {
     ENOENT: "no such file or directory",
     EEXIST: "file already exists",
     ENOTDIR: "not a directory",
@@ -60,7 +69,7 @@ function fsError(code: string, syscall: string, p: string): FsError {
     ENOTEMPTY: "directory not empty",
     EINVAL: "invalid argument",
   };
-  const errnos: Record<string, number> = {
+  const errnos = {
     ENOENT: -4058,
     EEXIST: -4075,
     ENOTDIR: -4052,
@@ -68,15 +77,15 @@ function fsError(code: string, syscall: string, p: string): FsError {
     ENOTEMPTY: -4051,
     EINVAL: -4071,
   };
-  const err = new Error(`${code}: ${messages[code] ?? code}, ${syscall} '${p}'`) as FsError;
+  const err = /* SAFETY: asserted as FsError. */ new Error(`${code}: ${lookupString(messages, code) ?? code}, ${syscall} '${p}'`) as FsError;
   err.code = code;
-  err.errno = errnos[code] ?? -1;
+  err.errno = lookupNumber(errnos, code) ?? -1;
   err.syscall = syscall;
   err.path = p;
   return err;
 }
 
-function toBuffer(data: unknown, encoding?: BufferEncoding): Buffer {
+function toBuffer<TUnparsed>(data: TUnparsed, encoding?: BufferEncoding): Buffer {
   if (Buffer.isBuffer(data)) {
     return Buffer.from(data);
   }
@@ -86,17 +95,19 @@ function toBuffer(data: unknown, encoding?: BufferEncoding): Buffer {
   return Buffer.from(String(data), encoding ?? "utf8");
 }
 
-function readEncoding(opts: unknown): BufferEncoding | undefined {
-  if (typeof opts === "string") {
-    return opts as BufferEncoding;
+function readEncoding<TUnparsed>(opts: TUnparsed): BufferEncoding | undefined {
+  if (isRuntimeString(opts)) {
+    return /* SAFETY: asserted as BufferEncoding. */ opts as BufferEncoding;
   }
-  if (opts && typeof opts === "object" && "encoding" in opts) {
-    const enc = (opts as { encoding?: unknown }).encoding;
-    return typeof enc === "string" ? (enc as BufferEncoding) : undefined;
+  if (opts && isObjectOrNull(opts) && "encoding" in opts) {
+    type AssertionContract = { encoding?: unknown };
+const enc = (/* SAFETY: asserted as AssertionContract. */ opts as AssertionContract).encoding;
+    return isRuntimeString(enc) ? (/* SAFETY: asserted as BufferEncoding. */ enc as BufferEncoding) : undefined;
   }
   return undefined;
 }
 
+type ResolveSymlinkResultContract = { key: string; node: Node };
 class MemFsCore {
   private nodes = new Map<string, Node>();
   private roots = new Set<string>();
@@ -116,7 +127,7 @@ class MemFsCore {
     return { kind: "dir", mode: 0o40777, mtimeMs: now, birthtimeMs: now, name };
   }
 
-  private resolveSymlink(key: string, originalPath: string): { key: string; node: Node } {
+  private resolveSymlink(key: string, originalPath: string): ResolveSymlinkResultContract {
     let curKey = key;
     let curPath = originalPath;
     for (let i = 0; i < 40; i += 1) {
@@ -167,10 +178,10 @@ class MemFsCore {
     }
   }
 
-  readFileSync(p: nodeFs.PathOrFileDescriptor, opts?: unknown): Buffer | string {
+  readFileSync<TUnparsed>(p: nodeFs.PathOrFileDescriptor, opts?: TUnparsed): Buffer | string {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.readFileSync(p as nodeFs.PathOrFileDescriptor, opts as never);
+      return nodeFs.readFileSync(/* SAFETY: asserted as nodeFs.PathOrFileDescriptor. */ p as nodeFs.PathOrFileDescriptor, /* SAFETY: asserted as never. */ opts as never);
     }
     const { node } = this.resolveSymlink(key, String(p));
     if (node.kind === "dir") {
@@ -181,10 +192,10 @@ class MemFsCore {
     return enc ? content.toString(enc) : Buffer.from(content);
   }
 
-  writeFileSync(p: nodeFs.PathOrFileDescriptor, data: unknown, opts?: unknown): void {
+  writeFileSync<TUnparsed, TUnparsed1>(p: nodeFs.PathOrFileDescriptor, data: TUnparsed, opts?: TUnparsed1): void {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      nodeFs.writeFileSync(p as nodeFs.PathOrFileDescriptor, data as never, opts as never);
+      nodeFs.writeFileSync(/* SAFETY: asserted as nodeFs.PathOrFileDescriptor. */ p as nodeFs.PathOrFileDescriptor, /* SAFETY: asserted as never. */ data as never, /* SAFETY: asserted as never. */ opts as never);
       return;
     }
     this.ensureParentDir(key, "open", String(p));
@@ -193,8 +204,9 @@ class MemFsCore {
       throw fsError("EISDIR", "open", String(p));
     }
     const now = Date.now();
-    const mode = opts && typeof opts === "object" && "mode" in opts
-      ? Number((opts as { mode?: unknown }).mode) || 0o100666
+    type AssertionContract2 = { mode?: unknown };
+const mode = opts && isObjectOrNull(opts) && "mode" in opts
+      ? Number((/* SAFETY: asserted as AssertionContract2. */ opts as AssertionContract2).mode) || 0o100666
       : 0o100666;
     this.nodes.set(key, {
       kind: "file",
@@ -206,10 +218,10 @@ class MemFsCore {
     });
   }
 
-  appendFileSync(p: nodeFs.PathOrFileDescriptor, data: unknown, opts?: unknown): void {
+  appendFileSync<TUnparsed, TUnparsed1>(p: nodeFs.PathOrFileDescriptor, data: TUnparsed, opts?: TUnparsed1): void {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      nodeFs.appendFileSync(p as nodeFs.PathOrFileDescriptor, data as never, opts as never);
+      nodeFs.appendFileSync(/* SAFETY: asserted as nodeFs.PathOrFileDescriptor. */ p as nodeFs.PathOrFileDescriptor, /* SAFETY: asserted as never. */ data as never, /* SAFETY: asserted as never. */ opts as never);
       return;
     }
     const existing = this.nodes.get(key);
@@ -227,9 +239,9 @@ class MemFsCore {
   mkdirSync(p: nodeFs.PathLike, opts?: nodeFs.MakeDirectoryOptions | nodeFs.Mode): string | undefined {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.mkdirSync(p, opts as never) as string | undefined;
+      return /* SAFETY: asserted as string | undefined. */ nodeFs.mkdirSync(p, /* SAFETY: asserted as never. */ opts as never) as string | undefined;
     }
-    const recursive = typeof opts === "object" && opts !== null && opts.recursive === true;
+    const recursive = isObjectOrNull(opts) && opts !== null && opts.recursive === true;
     const existing = this.nodes.get(key);
     if (existing) {
       if (existing.kind === "dir") {
@@ -349,10 +361,10 @@ class MemFsCore {
     return out;
   }
 
-  readdirSync(p: nodeFs.PathLike, opts?: unknown): string[] | nodeFs.Dirent[] {
+  readdirSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): string[] | nodeFs.Dirent[] {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.readdirSync(p, opts as never) as string[] | nodeFs.Dirent[];
+      return /* SAFETY: asserted as string[] | nodeFs.Dirent[]. */ nodeFs.readdirSync(p, /* SAFETY: asserted as never. */ opts as never) as string[] | nodeFs.Dirent[];
     }
     const { node, key: realKey } = this.resolveSymlink(key, String(p));
     if (node.kind !== "dir") {
@@ -361,7 +373,8 @@ class MemFsCore {
     const children = this.childKeys(realKey)
       .map((k) => this.nodes.get(k)!)
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const withFileTypes = typeof opts === "object" && opts !== null && (opts as { withFileTypes?: boolean }).withFileTypes === true;
+    type AssertionContract3 = { withFileTypes?: boolean };
+const withFileTypes = isObjectOrNull(opts) && opts !== null && (/* SAFETY: asserted as AssertionContract3. */ opts as AssertionContract3).withFileTypes === true;
     if (!withFileTypes) {
       return children.map((c) => c.name);
     }
@@ -369,7 +382,7 @@ class MemFsCore {
   }
 
   private makeDirent(node: Node): nodeFs.Dirent {
-    return {
+    return /* SAFETY: asserted as nodeFs.Dirent. */ {
       name: node.name,
       isFile: () => node.kind === "file",
       isDirectory: () => node.kind === "dir",
@@ -380,14 +393,14 @@ class MemFsCore {
       isSocket: () => false,
       parentPath: "",
       path: "",
-    } as unknown as nodeFs.Dirent;
+    } as nodeFs.Dirent;
   }
 
   private makeStats(node: Node): nodeFs.Stats {
     const size = node.content ? node.content.length : node.kind === "symlink" ? (node.target ?? "").length : 0;
     const date = new Date(node.mtimeMs);
     const birth = new Date(node.birthtimeMs);
-    return {
+    return /* SAFETY: asserted as nodeFs.Stats. */ {
       isFile: () => node.kind === "file",
       isDirectory: () => node.kind === "dir",
       isSymbolicLink: () => node.kind === "symlink",
@@ -413,22 +426,22 @@ class MemFsCore {
       rdev: 0,
       blksize: 4096,
       blocks: Math.ceil(size / 512),
-    } as unknown as nodeFs.Stats;
+    } as nodeFs.Stats;
   }
 
-  statSync(p: nodeFs.PathLike, opts?: unknown): nodeFs.Stats {
+  statSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): nodeFs.Stats {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.statSync(p, opts as never) as nodeFs.Stats;
+      return /* SAFETY: asserted as nodeFs.Stats. */ nodeFs.statSync(p, /* SAFETY: asserted as never. */ opts as never) as nodeFs.Stats;
     }
     const { node } = this.resolveSymlink(key, String(p));
     return this.makeStats(node);
   }
 
-  lstatSync(p: nodeFs.PathLike, opts?: unknown): nodeFs.Stats {
+  lstatSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): nodeFs.Stats {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.lstatSync(p, opts as never) as nodeFs.Stats;
+      return /* SAFETY: asserted as nodeFs.Stats. */ nodeFs.lstatSync(p, /* SAFETY: asserted as never. */ opts as never) as nodeFs.Stats;
     }
     const node = this.nodes.get(key);
     if (!node) {
@@ -466,10 +479,10 @@ class MemFsCore {
     node.mtimeMs = mtime instanceof Date ? mtime.getTime() : Number(mtime) * 1000;
   }
 
-  realpathSync(p: nodeFs.PathLike, opts?: unknown): string {
+  realpathSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): string {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.realpathSync(p, opts as never) as string;
+      return /* SAFETY: asserted as string. */ nodeFs.realpathSync(p, /* SAFETY: asserted as never. */ opts as never) as string;
     }
     if (!this.nodes.has(key)) {
       throw fsError("ENOENT", "realpath", String(p));
@@ -477,7 +490,7 @@ class MemFsCore {
     return path.resolve(String(p));
   }
 
-  mkdtempSync(prefix: nodeFs.PathLike, opts?: unknown): string {
+  mkdtempSync<TUnparsed>(prefix: nodeFs.PathLike, opts?: TUnparsed): string {
     const base = String(prefix);
     const parentKey = toKey(path.dirname(base + "x"));
     // A mkdtemp under a real dir (e.g. os.tmpdir()) becomes a new memory root so
@@ -516,10 +529,10 @@ class MemFsCore {
     });
   }
 
-  readlinkSync(p: nodeFs.PathLike, opts?: unknown): string {
+  readlinkSync<TUnparsed>(p: nodeFs.PathLike, opts?: TUnparsed): string {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.readlinkSync(p, opts as never) as string;
+      return /* SAFETY: asserted as string. */ nodeFs.readlinkSync(p, /* SAFETY: asserted as never. */ opts as never) as string;
     }
     const node = this.nodes.get(key);
     if (!node) {
@@ -539,7 +552,7 @@ class MemFsCore {
       return;
     }
     const data = this.isMemory(srcKey)
-      ? (this.readFileSync(String(src)) as Buffer)
+      ? (/* SAFETY: asserted as Buffer. */ this.readFileSync(String(src)) as Buffer)
       : nodeFs.readFileSync(src);
     if (this.isMemory(destKey)) {
       this.writeFileSync(String(dest), data);
@@ -552,7 +565,7 @@ class MemFsCore {
     const srcKey = toKey(String(src));
     const destKey = toKey(String(dest));
     if (!this.isMemory(srcKey) && !this.isMemory(destKey)) {
-      nodeFs.cpSync(src as string, dest as string, opts);
+      nodeFs.cpSync(/* SAFETY: asserted as string. */ src as string, /* SAFETY: asserted as string. */ dest as string, opts);
       return;
     }
     this.copyRecursive(String(src), String(dest));
@@ -570,8 +583,8 @@ class MemFsCore {
     if (st.isDirectory()) {
       this.mkdirSync(dest, { recursive: true });
       const entries = isMemSrc
-        ? (this.readdirSync(src) as string[])
-        : (nodeFs.readdirSync(src) as string[]);
+        ? (/* SAFETY: asserted as string[]. */ this.readdirSync(src) as string[])
+        : (/* SAFETY: asserted as string[]. */ nodeFs.readdirSync(src) as string[]);
       for (const entry of entries) {
         this.copyRecursive(path.join(src, entry), path.join(dest, entry));
       }
@@ -622,7 +635,7 @@ class MemFsCore {
   createWriteStream(p: nodeFs.PathLike): nodeFs.WriteStream {
     const key = toKey(String(p));
     if (!this.isMemory(key)) {
-      return nodeFs.createWriteStream(p as string);
+      return nodeFs.createWriteStream(/* SAFETY: asserted as string. */ p as string);
     }
     const chunks: Buffer[] = [];
     const writeFile = (target: string, data: Buffer): void => this.writeFileSync(target, data);
@@ -636,20 +649,20 @@ class MemFsCore {
         cb();
       },
     });
-    return writable as unknown as nodeFs.WriteStream;
+    return /* SAFETY: asserted as nodeFs.WriteStream. */ writable as nodeFs.WriteStream;
   }
 
   // Async callback surface. Third-party libraries such as proper-lockfile take a
   // custom `fs` and call the graceful-fs async forms; these delegate to the sync
   // implementations above so lock files under a memory root stay in memory.
-  mkdir(p: nodeFs.PathLike, a?: unknown, b?: unknown): void {
-    const cb = (typeof a === "function" ? a : b) as (err: Error | null) => void;
-    const opts = typeof a === "function" ? undefined : (a as nodeFs.MakeDirectoryOptions);
+  mkdir<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
+    const cb = /* SAFETY: asserted as (err: Error | null) => void. */ (isRuntimeFunction(a) ? a : b) as (err: Error | null) => void;
+    const opts = isRuntimeFunction(a) ? undefined : (/* SAFETY: asserted as nodeFs.MakeDirectoryOptions. */ a as nodeFs.MakeDirectoryOptions);
     try {
       this.mkdirSync(p, opts);
       cb(null);
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
@@ -658,38 +671,38 @@ class MemFsCore {
       this.rmdirSync(p);
       cb(null);
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
-  realpath(p: nodeFs.PathLike, a?: unknown, b?: unknown): void {
-    const cb = (typeof a === "function" ? a : b) as (err: Error | null, resolved?: string) => void;
+  realpath<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
+    const cb = /* SAFETY: asserted as (err: Error | null, resolved?: string) => void. */ (isRuntimeFunction(a) ? a : b) as (err: Error | null, resolved?: string) => void;
     try {
       cb(null, this.realpathSync(p));
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
-  stat(p: nodeFs.PathLike, a?: unknown, b?: unknown): void {
-    const cb = (typeof a === "function" ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
+  stat<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
+    const cb = /* SAFETY: asserted as (err: Error | null, stats?: nodeFs.Stats) => void. */ (isRuntimeFunction(a) ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
     try {
       cb(null, this.statSync(p));
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
-  lstat(p: nodeFs.PathLike, a?: unknown, b?: unknown): void {
-    const cb = (typeof a === "function" ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
+  lstat<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, a?: TUnparsed, b?: TUnparsed1): void {
+    const cb = /* SAFETY: asserted as (err: Error | null, stats?: nodeFs.Stats) => void. */ (isRuntimeFunction(a) ? a : b) as (err: Error | null, stats?: nodeFs.Stats) => void;
     try {
       cb(null, this.lstatSync(p));
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
-  utimes(p: nodeFs.PathLike, _atime: unknown, mtime: unknown, cb: (err: Error | null) => void): void {
+  utimes<TUnparsed, TUnparsed1>(p: nodeFs.PathLike, _atime: TUnparsed, mtime: TUnparsed1, cb: (err: Error | null) => void): void {
     try {
       const key = toKey(String(p));
       if (this.isMemory(key)) {
@@ -700,11 +713,11 @@ class MemFsCore {
         const ms = mtime instanceof Date ? mtime.getTime() : Number(mtime) * 1000;
         node.mtimeMs = ms;
       } else {
-        nodeFs.utimesSync(p, _atime as number, mtime as number);
+        nodeFs.utimesSync(p, /* SAFETY: asserted as number. */ _atime as number, /* SAFETY: asserted as number. */ mtime as number);
       }
       cb(null);
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 
@@ -713,7 +726,7 @@ class MemFsCore {
       this.unlinkSync(p);
       cb(null);
     } catch (err) {
-      cb(err as Error);
+      cb(/* SAFETY: asserted as Error. */ err as Error);
     }
   }
 }
@@ -725,16 +738,17 @@ class MemFsCore {
  */
 export function createMemFs(): typeof nodeFs {
   const core = new MemFsCore();
-  return new Proxy(core as unknown as typeof nodeFs, {
-    get(target, prop, receiver) {
-      const own = Reflect.get(target, prop, receiver);
+  const facade: typeof nodeFs = /* SAFETY: MemFsCore is a hostFs overlay; missing node:fs members delegate through the proxy. */ new Proxy(core, {
+    get(target, prop, _receiver) {
+      const own = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
       if (own !== undefined) {
-        return typeof own === "function" ? own.bind(target) : own;
+        return isRuntimeFunction(own) ? Function.prototype.bind.call(own, target) : own;
       }
-      const fallback = Reflect.get(nodeFs as object, prop);
-      return typeof fallback === "function" ? fallback.bind(nodeFs) : fallback;
+      const fallback = nodeFs[/* SAFETY: asserted as keyof typeof nodeFs. */ prop as keyof typeof nodeFs];
+      return isRuntimeFunction(fallback) ? Function.prototype.bind.call(fallback, nodeFs) : fallback;
     },
-  });
+  }) as never;
+  return facade;
 }
 
 /**

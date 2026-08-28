@@ -7,6 +7,7 @@ import { buildConflictsResult } from "../../src/commands/conflicts.js";
 import { writeConflictsDirect } from "../../src/workspace/conflicts.js";
 import { ensureRepoLayout } from "../../src/workspace/paths.js";
 import type { CarryConflict } from "../../src/domain/types.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function tmpWorkspace(): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-conf-sides-")));
@@ -38,7 +39,7 @@ describe("sd conflicts — structured sides in JSON", () => {
       writeConflictsDirect(dir, "wt", { version: 2, conflicts: [sampleConflict()] });
 
       const rs = buildConflictsResult(dir, "wt");
-      const data = rs.data as Array<Record<string, unknown>>;
+      const data = /* SAFETY: asserted as Array<JsonObject>. */ rs.data as Array<JsonObject>;
       const rec = data.find((r) => r.path === "conf.txt");
       assert.ok(rec, "a record for the conflicted path is emitted");
 

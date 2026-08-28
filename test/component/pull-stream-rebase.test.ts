@@ -9,6 +9,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import os from "node:os";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function assertGitOk(result: { status: number; stdout: string; stderr: string }, context: string): void {
   assert.equal(result.status, 0, `${context}\n${result.stderr || result.stdout}`);
@@ -197,12 +198,12 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
 
       const sync = await r.runSd(["sync"]);
       assert.notEqual(sync.status, 0, "sd sync on a stream must not succeed silently");
-      const response = JSON.parse(sync.stdout) as { error?: string; hint?: string };
+      const response = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(sync.stdout) as { error?: string; hint?: string };
       // Exact message literals belong to sync-bound-named-stream.test.ts; do not repeat them here.
       assert.deepEqual(
         {
-          hasError: typeof response.error === "string" && response.error.length > 0,
-          hasHint: typeof response.hint === "string" && response.hint.length > 0,
+          hasError: isRuntimeString(response.error) && response.error.length > 0,
+          hasHint: isRuntimeString(response.hint) && response.hint.length > 0,
         },
         { hasError: true, hasHint: true },
       );
@@ -350,7 +351,7 @@ describe("pull / sync stream semantics (Shadow hardening)", () => {
         "uncommitted\n",
         "pending file carried across the rebase",
       );
-      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> }; }. */ JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       assert.ok(

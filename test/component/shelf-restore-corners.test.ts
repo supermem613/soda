@@ -17,21 +17,21 @@ async function idForSource(r: TestRepo, sourceCl: string): Promise<string> {
   const listed = json(await r.runSd(["shelf", "list"]));
   const row = listed.data.find((e) => e.sourceCl === sourceCl);
   assert.ok(row, `no shelf for source ${sourceCl}: ${JSON.stringify(listed.data)}`);
-  return row.id as string;
+  return /* SAFETY: asserted as string. */ row.id as string;
 }
 
 function openedFiles(res: { stdout: string }): JsonRecord[] {
-  const data = json(res).data as unknown as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
+  const data = /* SAFETY: asserted as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> }. */ json(res).data as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
 function openedChangelist(res: { stdout: string }, cl: string): { blockedOperations?: string[]; files?: JsonRecord[] } | undefined {
-  const data = json(res).data as unknown as { changelists?: Array<{ cl: string; blockedOperations?: string[]; files?: JsonRecord[] }> };
+  const data = /* SAFETY: asserted as { changelists?: Array<{ cl: string; blockedOperations?: string[]; files?: JsonRecord[] }> }. */ json(res).data as { changelists?: Array<{ cl: string; blockedOperations?: string[]; files?: JsonRecord[] }> };
   return (data.changelists ?? []).find((record) => record.cl === cl);
 }
 
 function blockedSubmit(res: { stdout: string }): string[] {
-  const data = json(res).data as unknown as { summary?: { blockedSubmit?: string[] } };
+  const data = /* SAFETY: asserted as { summary?: { blockedSubmit?: string[] } }. */ json(res).data as { summary?: { blockedSubmit?: string[] } };
   return data.summary?.blockedSubmit ?? [];
 }
 

@@ -1,3 +1,4 @@
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 /**
  * Opaque sidequest metadata bag. soda stores string pairs and enforces size
  * bounds only. Key meaning belongs to skills/agency, never to soda product code.
@@ -30,15 +31,15 @@ function utf8Bytes(text: string): number {
  * Validate an opaque metadata bag. Missing/null/empty normalizes to undefined
  * (do not persist an empty object). Any violation refuses the whole write.
  */
-export function validateSidequestMetadata(input: unknown): ValidateSidequestMetadataResult {
+export function validateSidequestMetadata<TUnparsed>(input: TUnparsed): ValidateSidequestMetadataResult {
   if (input === undefined || input === null) {
     return { ok: true, metadata: undefined };
   }
-  if (typeof input !== "object" || Array.isArray(input)) {
+  if (!isObjectOrNull(input) || Array.isArray(input)) {
     return { ok: false, reason: "sidequest metadata must be an object of string pairs" };
   }
 
-  const entries = Object.entries(input as Record<string, unknown>);
+  const entries = Object.entries(input);
   if (entries.length === 0) {
     return { ok: true, metadata: undefined };
   }
@@ -52,10 +53,10 @@ export function validateSidequestMetadata(input: unknown): ValidateSidequestMeta
   const metadata: SidequestMetadata = {};
   let total = 0;
   for (const [key, value] of entries) {
-    if (typeof key !== "string" || key.length === 0) {
+    if (!isRuntimeString(key) || key.length === 0) {
       return { ok: false, reason: "sidequest metadata keys must be non-empty strings" };
     }
-    if (typeof value !== "string") {
+    if (!isRuntimeString(value)) {
       return { ok: false, reason: `sidequest metadata value for key ${key} must be a string` };
     }
     const keyBytes = utf8Bytes(key);
@@ -85,7 +86,8 @@ export function validateSidequestMetadata(input: unknown): ValidateSidequestMeta
 }
 
 /** Parse one CLI `key=value` token. First `=` separates key from value. */
-export function parseMetadataAssignment(raw: string): { key: string; value: string } {
+type ParseMetadataAssignmentResultContract = { key: string; value: string };
+export function parseMetadataAssignment(raw: string): ParseMetadataAssignmentResultContract {
   const eq = raw.indexOf("=");
   if (eq <= 0) {
     throw new Error(`invalid metadata pair '${raw}'; expected key=value`);
@@ -109,16 +111,16 @@ export function metadataFromAssignments(rawPairs: string[]): ValidateSidequestMe
 }
 
 /** Read path: missing field is an empty bag. Never throws on absence. */
-export function readSidequestMetadata(entry: { metadata?: SidequestMetadata } | null | undefined): SidequestMetadata {
+export function readSidequestMetadata(entry: { metadata?: SidequestMetadata } | null | undefined) {
   if (!entry || entry.metadata === undefined || entry.metadata === null) {
     return {};
   }
-  if (typeof entry.metadata !== "object" || Array.isArray(entry.metadata)) {
+  if (!isObjectOrNull(entry.metadata) || Array.isArray(entry.metadata)) {
     return {};
   }
   const out: SidequestMetadata = {};
   for (const [key, value] of Object.entries(entry.metadata)) {
-    if (typeof key === "string" && typeof value === "string") {
+    if (isRuntimeString(key) && isRuntimeString(value)) {
       out[key] = value;
     }
   }
@@ -173,7 +175,7 @@ export function applyMetadataMutation(
     }
   }
   if (mutation.set) {
-    next = { ...next, ...mutation.set };
+    Object.assign(next, mutation.set);
   }
   const validated = validateSidequestMetadata(next);
   if (!validated.ok) {

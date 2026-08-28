@@ -18,10 +18,10 @@ describe("sd sidequest recovery", () => {
     try {
       const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, `sidequest start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
       const registryPath = path.join(repo.home, ".sd", "sidequests.json");
-      const sidequestEntry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
+      const sidequestEntry = /* SAFETY: asserted as { sidequests: Record<string, { originWtName: string }>; }. */ JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
         sidequests: Record<string, { originWtName: string }>;
       };
       const originWtName = sidequestEntry.sidequests.feat.originWtName;
@@ -59,7 +59,7 @@ describe("sd sidequest recovery", () => {
 
       const scan = await repo.runSd(["recovery", "scan"]);
       assert.equal(scan.status, 0, `recovery scan failed: ${scan.stderr || scan.stdout}`);
-      const scanData = JSON.parse(scan.stdout).data as {
+      const scanData = /* SAFETY: asserted as { staleCheckouts?: Array<{ kind: string; worktree: string; from: string; to: string; action: string }>; }. */ JSON.parse(scan.stdout).data as {
         staleCheckouts?: Array<{ kind: string; worktree: string; from: string; to: string; action: string }>;
       };
       assert.ok(scanData.staleCheckouts && scanData.staleCheckouts.length > 0, "recovery scan reports a stale checkout marker");
@@ -72,7 +72,7 @@ describe("sd sidequest recovery", () => {
 
       const doctor = await repo.runSd(["doctor"]);
       assert.equal(doctor.status, 1, `doctor should report the stale checkout marker: ${doctor.stderr || doctor.stdout}`);
-      const doctorData = JSON.parse(doctor.stdout).data as Array<{
+      const doctorData = /* SAFETY: asserted as Array<{ recordType?: string; name: string; ok: boolean; issueKind?: string; path?: string; detail: string; action?: string; }>. */ JSON.parse(doctor.stdout).data as Array<{
         recordType?: string;
         name: string;
         ok: boolean;
@@ -88,7 +88,7 @@ describe("sd sidequest recovery", () => {
 
       const recovery = await repo.runSd(["recovery", "fix"]);
       assert.equal(recovery.status, 0, `recovery fix failed: ${recovery.stderr || recovery.stdout}`);
-      const recoveryData = JSON.parse(recovery.stdout).data as {
+      const recoveryData = /* SAFETY: asserted as { op: string; worktree: string; refreshed: boolean; from: string; to: string; }. */ JSON.parse(recovery.stdout).data as {
         op: string;
         worktree: string;
         refreshed: boolean;
@@ -106,7 +106,7 @@ describe("sd sidequest recovery", () => {
 
       const opened = await repo.runSd(["opened"]);
       assert.equal(opened.status, 0, `opened failed after recovery: ${opened.stderr || opened.stdout}`);
-      const openedData = JSON.parse(opened.stdout).data as { changelists: Array<unknown> };
+      const openedData = /* SAFETY: asserted as { changelists: Array<unknown> }. */ JSON.parse(opened.stdout).data as { changelists: Array<unknown> };
       assert.deepEqual(openedData.changelists, [], "recovery leaves no opened files behind");
     } finally {
       repo.destroy();

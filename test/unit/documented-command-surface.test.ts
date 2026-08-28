@@ -163,7 +163,7 @@ describe("documented sd command surface", () => {
     }
 
     const missing = commandSpecs
-      .filter((spec) => spec.path.length === 1 && ((spec as { output?: { documented?: boolean } }).output?.documented ?? true) !== false)
+      .filter((spec) => spec.path.length === 1 && ((/* SAFETY: asserted as { output?: { documented?: boolean } }. */ spec as { output?: { documented?: boolean } }).output?.documented ?? true) !== false)
       .map((spec) => spec.path.join(" "))
       .filter((path) => !documentedCommands.has(path));
 

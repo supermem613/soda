@@ -1,7 +1,8 @@
 import { JOURNAL_CAPTURE_EXEMPT } from "../../src/journal/captureContract.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function normalizeCaptureExempt(value: string | readonly [string, string]): string {
-  return typeof value === "string" ? value : value[0];
+  return isRuntimeString(value) ? value : value[0];
 }
 
 export const CAPTURE_EXEMPT = new Set<string>(

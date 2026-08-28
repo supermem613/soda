@@ -43,11 +43,12 @@ export interface BenchReport {
   sizes: SizeMeasurement[];
 }
 
-function parseArgs(argv: string[]): {
+type ParseArgsResultContract = {
   json: boolean;
   sizes: number[];
   baselineOut: string | null;
-} {
+};
+function parseArgs(argv: string[]): ParseArgsResultContract {
   let json = false;
   let sizes = DEFAULT_SIZES.slice();
   let baselineOut: string | null = null;
@@ -91,7 +92,7 @@ export function makeSyntheticFileBundle(count: number): VdiffRecord[] {
   for (let i = 0; i < count; i += 1) {
     const dir = `pkg${String(i % 40).padStart(2, "0")}/mod${String(i % 25).padStart(2, "0")}`;
     const name = `file-${String(i).padStart(5, "0")}.ts`;
-    records.push({
+    records.push(/* SAFETY: asserted as VdiffRecord. */ {
       kind: "file",
       path: `${dir}/${name}`,
       cl: i % 7 === 0 ? "feature" : "default",

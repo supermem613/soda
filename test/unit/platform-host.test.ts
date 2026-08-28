@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
 import { ExitSignal, makeCaptureHost, productionHost } from "../../src/platform/host.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 test("capture host accumulates IO and exit signaling", () => {
   const homeDir = "/tmp/host-home";
@@ -34,11 +35,11 @@ test("capture host accumulates IO and exit signaling", () => {
 
 test("production host uses os.homedir and exposes function-shaped interface", () => {
   assert.equal(productionHost.homeDir(), os.homedir());
-  assert.equal(typeof productionHost.out, "function");
-  assert.equal(typeof productionHost.err, "function");
-  assert.equal(typeof productionHost.setExitCode, "function");
-  assert.equal(typeof productionHost.exit, "function");
-  assert.equal(typeof productionHost.homeDir, "function");
-  assert.equal(typeof productionHost.exitCode, "function");
-  assert.equal(typeof productionHost.exitCode(), "number");
+  assert.equal(runtimeTypeName(productionHost.out), "function");
+  assert.equal(runtimeTypeName(productionHost.err), "function");
+  assert.equal(runtimeTypeName(productionHost.setExitCode), "function");
+  assert.equal(runtimeTypeName(productionHost.exit), "function");
+  assert.equal(runtimeTypeName(productionHost.homeDir), "function");
+  assert.equal(runtimeTypeName(productionHost.exitCode), "function");
+  assert.equal(runtimeTypeName(productionHost.exitCode()), "number");
 });

@@ -14,7 +14,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-a", "list all changelists")
     .action(lazyAction(async () => {
       const { registerOpened } = await import("../commands/opened.js");
-      return registerOpened(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerOpened(globals) as CommandAction;
     }));
 
   program
@@ -23,7 +23,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-s", "Return only data.summary; omit the per-file, conflicts, caseCollisions, and diagnostics arrays", "summary"))
     .action(lazyAction(async () => {
       const { registerStatus } = await import("../commands/status.js");
-      return registerStatus(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerStatus(globals) as CommandAction;
     }));
 
   program
@@ -36,7 +36,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-p <file>", "diff the contents of a DPK pack (read-only)", "fromDpk"))
     .action(lazyAction(async () => {
       const { registerDiff } = await import("../commands/diff.js");
-      return registerDiff(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerDiff(globals) as CommandAction;
     }));
 
   program
@@ -44,7 +44,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("List the per-chunk ownership of opened text files")
     .action(lazyAction(async () => {
       const { registerChunks } = await import("../commands/chunks.js");
-      return registerChunks(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerChunks(globals) as CommandAction;
     }));
 
   program
@@ -53,7 +53,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-c", "List one record per conflict chunk (the per-chunk view)", "chunks"))
     .action(lazyAction(async () => {
       const { registerConflicts } = await import("../commands/conflicts.js");
-      return registerConflicts(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerConflicts(globals) as CommandAction;
     }));
 
   return program;

@@ -56,7 +56,7 @@ describe("submit's staged-index guard probes the index once with a cheap diff", 
       const perfDir = path.join(repoWorkspaceDir(repo.cwd), "perf");
       const files = fs.readdirSync(perfDir);
       assert.equal(files.length, 1, `expected one perf report, got ${files.join(",")}`);
-      const report = JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
+      const report = /* SAFETY: asserted as PerfReport. */ JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
 
       // Exactly one probe: a per-file implementation would emit fileCount probes,
       // and a status-based guard would emit zero diff probes. Both regressions

@@ -3,23 +3,25 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { buildMergeRecords } from "../../src/vdiff/mergeRecords.js";
 import { classifyVdiffRecord, type NormalizedVdiffRecord } from "../../src/review/records.js";
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = JsonObject;
 
 interface Capture {
   data: JsonRecord[];
 }
 
 function readCapture(filePath: string): Capture {
-  return JSON.parse(readFileSync(filePath, "utf8")) as Capture;
+  return /* SAFETY: asserted as Capture. */ JSON.parse(readFileSync(filePath, "utf8")) as Capture;
 }
 
 function stringField(record: JsonRecord, field: string): string {
   const value = record[field];
-  if (typeof value !== "string") {
+  if (!isRuntimeString(value)) {
     throw new Error(`capture field ${field} must be a string`);
   }
   return value;
@@ -72,7 +74,7 @@ test("vdiff records union > classifies every recorded golden record to the kind 
   );
 
   try {
-    const mergeRecords = buildMergeRecords({
+    const mergeRecords = buildMergeRecords(/* SAFETY: asserted as Parameters<typeof buildMergeRecords>[0]. */ {
       repoRoot,
       workspaceDir,
       wtName,

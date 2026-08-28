@@ -15,7 +15,7 @@ function getLocalConfigValue(repo: TestRepo, key: string): string {
 }
 
 function installWithAdoption(repo: TestRepo) {
-  const install = installGitInterlock as unknown as (
+  const install = /* SAFETY: asserted as ( repoRoot: string, options?: { adoptPriorHooks?: boolean }, ) => { configuredHooksPath: string | null }. */ installGitInterlock as (
     repoRoot: string,
     options?: { adoptPriorHooks?: boolean },
   ) => { configuredHooksPath: string | null };

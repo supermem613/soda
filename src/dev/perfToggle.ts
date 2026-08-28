@@ -15,7 +15,7 @@ export function readPerfToggle(repoRoot: string): boolean {
     if (!fs.existsSync(markerPath)) {
       return false;
     }
-    const parsed = JSON.parse(fs.readFileSync(markerPath, "utf8")) as { enabled?: boolean };
+    const parsed = /* SAFETY: asserted as { enabled?: boolean }. */ JSON.parse(fs.readFileSync(markerPath, "utf8")) as { enabled?: boolean };
     return parsed.enabled === true;
   } catch {
     return false;

@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { fs } from "../../src/platform/hostFs.js";
 import { TestRepo } from "./harness.js";
@@ -20,7 +21,7 @@ interface RepoMeta {
 }
 
 function doctorData(stdout: string): DoctorRecord[] {
-  return (JSON.parse(stdout) as { data: DoctorRecord[] }).data;
+  return (/* SAFETY: asserted as { data: DoctorRecord[] }. */ JSON.parse(stdout) as { data: DoctorRecord[] }).data;
 }
 
 function readMeta(repo: TestRepo): RepoMeta {
@@ -29,13 +30,13 @@ function readMeta(repo: TestRepo): RepoMeta {
   if (!fs.existsSync(metaPath)) {
     return {};
   }
-  return JSON.parse(fs.readFileSync(metaPath, "utf8")) as RepoMeta;
+  return /* SAFETY: asserted as RepoMeta. */ JSON.parse(fs.readFileSync(metaPath, "utf8")) as RepoMeta;
 }
 
 function writeMeta(repo: TestRepo, patch: Partial<RepoMeta>): void {
   fs.mkdirSync(path.join(repo.cwd, ".sd"), { recursive: true });
   const metaPath = path.join(repo.workspaceRepoDir(), "meta.json");
-  const current = fs.existsSync(metaPath) ? (JSON.parse(fs.readFileSync(metaPath, "utf8")) as RepoMeta) : {};
+  const current = fs.existsSync(metaPath) ? (/* SAFETY: asserted as RepoMeta. */ JSON.parse(fs.readFileSync(metaPath, "utf8")) as RepoMeta) : {};
   const next = { ...current, ...patch };
   fs.writeFileSync(metaPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
 }
@@ -88,7 +89,7 @@ describe("sd doctor repo metadata", () => {
 
       const preview = await repo.runSd(["push", "-n"]);
       assert.equal(preview.status, 0, preview.stdout);
-      const previewEnvelope = JSON.parse(preview.stdout) as { data: Array<Record<string, unknown>> };
+      const previewEnvelope = /* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(preview.stdout) as { data: Array<JsonObject> };
       const previewRecord = previewEnvelope.data.find((record) => record.status === "preview" && record.branch === "main");
       assert.ok(previewRecord, preview.stdout);
     } finally {

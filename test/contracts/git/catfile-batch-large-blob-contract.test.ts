@@ -34,7 +34,7 @@ const LEAD_SENTINEL = 0x41;
 const TAIL_SENTINEL = 0x5a;
 
 const largeBlobManifest = validateContractManifest(
-  JSON.parse(
+  /* SAFETY: asserted as ContractManifest. */ JSON.parse(
     fs.readFileSync(
       path.resolve(process.cwd(), "test/contracts/dsl/manifests/m04-basic-c.manifest.json"),
       "utf8",

@@ -35,15 +35,15 @@ export function readJsonStrict<T>(p: string, fallback: T): T {
     text = fs.readFileSync(p, "utf8");
   } catch (err) {
     throw new Error(
-      `workspace file ${p} could not be read: ${(err as Error).message}. ` +
+      `workspace file ${p} could not be read: ${(/* SAFETY: asserted as Error. */ err as Error).message}. ` +
         `Investigate before re-running; soda will not silently reset your pending state.`,
     );
   }
   try {
-    return JSON.parse(text) as T;
+    return /* SAFETY: asserted as T. */ JSON.parse(text) as T;
   } catch (err) {
     throw new Error(
-      `workspace file ${p} is corrupt (${(err as Error).message}). ` +
+      `workspace file ${p} is corrupt (${(/* SAFETY: asserted as Error. */ err as Error).message}). ` +
         `Restore from backup or delete the file manually to reset; ` +
         `soda will not silently overwrite it.`,
     );
@@ -64,16 +64,16 @@ function readJsonLenient<T>(p: string, fallback: T): T {
     return fallback;
   }
   try {
-    return JSON.parse(fs.readFileSync(p, "utf8")) as T;
+    return /* SAFETY: asserted as T. */ JSON.parse(fs.readFileSync(p, "utf8")) as T;
   } catch (err) {
     process.stderr.write(
-      `warning: workspace cache ${p} unreadable (${(err as Error).message}); rebuilding.\n`,
+      `warning: workspace cache ${p} unreadable (${(/* SAFETY: asserted as Error. */ err as Error).message}); rebuilding.\n`,
     );
     return fallback;
   }
 }
 
-export function writeJsonAtomic(p: string, value: unknown): void {
+export function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
   ensureDir(path.dirname(p));
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", "utf8");

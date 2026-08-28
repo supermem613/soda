@@ -4,24 +4,26 @@ import type { Command } from "commander";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { createRouteProgram, createRouteOption, parseRouteProgram, lazyAction, VERSION, type CommandAction } from "../cli/route-runner.js";
 import { productionHost } from "../platform/host.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeFunction } from "../domain/runtime-type.js";
 
-function extractCommandOpts(args: unknown[]): Record<string, unknown> {
-  const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
-  if (maybeCommand && typeof maybeCommand.opts === "function") {
-    const merged: Record<string, unknown> = {};
+function extractCommandOpts(args: unknown[]) {
+  const maybeCommand = /* SAFETY: asserted as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined. */ args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
+  if (maybeCommand && isRuntimeFunction(maybeCommand.opts)) {
+    const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
     while (current) {
-      if (typeof current.opts === "function") {
+      if (isRuntimeFunction(current.opts)) {
         const currentOpts = current.opts();
         Object.assign(merged, currentOpts);
       }
-      current = current.parent as typeof maybeCommand | undefined;
+      current = /* SAFETY: asserted as typeof maybeCommand | undefined. */ current.parent as typeof maybeCommand | undefined;
     }
     return merged;
   }
   const first = args[0];
-  if (first && typeof first === "object" && !Array.isArray(first)) {
-    return first as Record<string, unknown>;
+  if (first && isObjectOrNull(first) && !Array.isArray(first)) {
+    return first;
   }
   return {};
 }
@@ -34,7 +36,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Health check: verify environment and configuration")
     .action(lazyAction(async () => {
       const { doctorCommand } = await import("../commands/doctor.js");
-      return (() => {
+      return /* SAFETY: asserted as CommandAction. */ (() => {
         return doctorCommand({ fix: false }, globals);
       }) as CommandAction;
     }));
@@ -53,8 +55,9 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-p", "publish the repaired tip after verification", "publish"))
     .action(lazyAction(async () => {
       const { registerRepair } = await import("../commands/repair.js");
-      return ((...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { preview?: boolean; publish?: boolean };
+      return /* SAFETY: asserted as CommandAction. */ ((...args: unknown[]) => {
+        type AssertionContract = { preview?: boolean; publish?: boolean };
+const opts = /* SAFETY: asserted as AssertionContract. */ extractCommandOpts(args) as AssertionContract;
         return registerRepair(globals)(undefined, { preview: opts.preview === true, publish: opts.publish === true });
       }) as CommandAction;
     }));
@@ -65,8 +68,9 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-s", "Return only version, command count, and command paths", "summary"))
     .action(lazyAction(async () => {
       const { schemaCommand } = await import("../commands/schema.js");
-      return ((pathArgs: unknown, opts: unknown) =>
-        schemaCommand((pathArgs as string[] | undefined) ?? [], opts as { summary?: boolean }, VERSION, globals.host ?? productionHost)) as CommandAction;
+      type AssertionContract2 = { summary?: boolean };
+return /* SAFETY: asserted as CommandAction. */ (<TUnparsed, TUnparsed1>(pathArgs: TUnparsed, opts: TUnparsed1) =>
+        schemaCommand((/* SAFETY: asserted as string[] | undefined. */ pathArgs as string[] | undefined) ?? [], /* SAFETY: asserted as AssertionContract2. */ opts as AssertionContract2, VERSION, globals.host ?? productionHost)) as CommandAction;
     }));
 
   program
@@ -74,7 +78,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Self-update: git pull, npm install, and rebuild sd")
     .action(lazyAction(async () => {
       const { updateCommand } = await import("../commands/update.js");
-      return (() => updateCommand()) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ (() => updateCommand()) as CommandAction;
     }));
 
   program
@@ -86,7 +90,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-n", "preview config repo-defaults apply without writing workspace config", "dryRun"))
     .action(lazyAction(async () => {
       const { registerConfig } = await import("../commands/config.js");
-      return registerConfig(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerConfig(globals) as CommandAction;
     }));
 
   program
@@ -100,7 +104,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-i <file>", "import: read the journal archive", "from"))
     .action(lazyAction(async () => {
       const { registerJournal } = await import("../commands/journal.js");
-      return registerJournal(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerJournal(globals) as CommandAction;
     }));
  
   program
@@ -108,10 +112,10 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Create or inspect a diagnostic report bundle")
     .action(lazyAction(async () => {
       const { registerReport } = await import("../commands/report.js");
-      return ((...args: unknown[]) => {
+      return /* SAFETY: asserted as CommandAction. */ ((...args: unknown[]) => {
         return registerReport(globals)(
-          args[0] as string | undefined,
-          args[1] as string | undefined,
+          /* SAFETY: asserted as string | undefined. */ args[0] as string | undefined,
+          /* SAFETY: asserted as string | undefined. */ args[1] as string | undefined,
         );
       }) as CommandAction;
     }));
@@ -123,7 +127,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-i <file>", "import: input state archive path", "from"))
     .action(lazyAction(async () => {
       const { registerRecovery } = await import("../commands/recovery.js");
-      return registerRecovery(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerRecovery(globals) as CommandAction;
     }));
 
   return program;

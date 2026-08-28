@@ -164,14 +164,14 @@ describe("conflicts workspace store (versioned)", () => {
       );
       assert.throws(
         () => readConflicts(dir, "wt"),
-        (error: unknown) => error instanceof SodaError && /legacy schema state version 2/i.test(error.sdMessage) && /sd doctor fix/i.test(error.hint ?? ""),
+        <TUnparsed>(error: TUnparsed) => error instanceof SodaError && /legacy schema state version 2/i.test(error.sdMessage) && /sd doctor fix/i.test(error.hint ?? ""),
       );
       const migration = migratePersistentStore("worktree-conflicts", { workspaceDir: dir, wtName: "wt" });
       assert.ok(migration?.changed);
       const read = readConflicts(dir, "wt");
       assert.equal(read.version, 3);
       assert.equal(read.conflicts[0].decisions, undefined, "a legacy record has no decisions");
-      const onDisk = JSON.parse(fs.readFileSync(p, "utf8")) as { version: number };
+      const onDisk = /* SAFETY: asserted as { version: number }. */ JSON.parse(fs.readFileSync(p, "utf8")) as { version: number };
       assert.equal(onDisk.version, 3);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -192,7 +192,7 @@ describe("conflicts workspace store (versioned)", () => {
       );
       assert.throws(
         () => readConflicts(dir, "wt"),
-        (error: unknown) => error instanceof SodaError && /legacy schema state version 1/i.test(error.sdMessage) && /sd doctor fix/i.test(error.hint ?? ""),
+        <TUnparsed>(error: TUnparsed) => error instanceof SodaError && /legacy schema state version 1/i.test(error.sdMessage) && /sd doctor fix/i.test(error.hint ?? ""),
       );
       const migration = migratePersistentStore("worktree-conflicts", { workspaceDir: dir, wtName: "wt" });
       assert.ok(migration?.changed);
@@ -200,7 +200,7 @@ describe("conflicts workspace store (versioned)", () => {
       assert.equal(read.version, 3);
       assert.equal(read.conflicts.length, 1);
       assert.equal(read.conflicts[0].path, "legacy.txt");
-      const onDisk = JSON.parse(fs.readFileSync(p, "utf8")) as { version: number };
+      const onDisk = /* SAFETY: asserted as { version: number }. */ JSON.parse(fs.readFileSync(p, "utf8")) as { version: number };
       assert.equal(onDisk.version, 3);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

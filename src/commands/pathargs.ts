@@ -31,18 +31,20 @@ export interface OpenedRef {
  * Downstream callers dedupe by normalized path, so this does not dedupe across
  * a literal and a wildcard that name the same file.
  */
+type ExpandWildcardArgsResultContract = { expanded: string[]; unmatched: string[] };
 export function expandWildcardArgs(
   args: string[],
   opened: OpenedRef[],
-): { expanded: string[]; unmatched: string[] } {
+): ExpandWildcardArgsResultContract {
   return expandPathArgs(args, opened, process.cwd());
 }
 
+type ExpandPathArgsResultContract = { expanded: string[]; unmatched: string[] };
 export function expandPathArgs(
   args: string[],
   opened: OpenedRef[],
   cwdAbs: string,
-): { expanded: string[]; unmatched: string[] } {
+): ExpandPathArgsResultContract {
   const expanded: string[] = [];
   const unmatched: string[] = [];
   for (const arg of args) {

@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function revParse(r: TestRepo, rev: string): string {
   const out = r.runGit(["rev-parse", rev]);
@@ -23,7 +24,7 @@ interface StatusSummary {
 async function statusSummary(r: TestRepo): Promise<StatusSummary> {
   const out = await r.runSdRaw(["status"]);
   assert.equal(out.status, 0, out.stderr || out.stdout);
-  const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: { summary?: StatusSummary } };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: { summary?: StatusSummary } }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data: { summary?: StatusSummary } };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "status");
   assert.ok(payload.data.summary, "status data.summary present");
@@ -39,10 +40,10 @@ interface DescribeRecord {
 async function describeCommit(r: TestRepo, rev: string): Promise<string> {
   const out = await r.runSdRaw(["describe", rev]);
   assert.equal(out.status, 0, out.stderr || out.stdout);
-  const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: DescribeRecord[] };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: DescribeRecord[] }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data: DescribeRecord[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "describe");
-  const rec = payload.data.find((d) => typeof d.commit === "string");
+  const rec = payload.data.find((d) => isRuntimeString(d.commit));
   assert.ok(rec, `describe ${rev} returned a commit record`);
   return rec!.commit!;
 }

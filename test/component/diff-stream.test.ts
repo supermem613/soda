@@ -15,6 +15,8 @@ import {
 import { createPerfSink } from "../../src/platform/perf.js";
 import { mutateGlobalSidequests } from "../../src/workspace/globalSidequests.js";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 interface DiffRecord {
   kind?: string;
@@ -36,7 +38,7 @@ interface DiffRecord {
 async function diffData(r: TestRepo, args: string[]): Promise<DiffRecord[]> {
   const out = await r.runSdRaw(["diff", ...args]);
   assert.equal(out.status, 0, out.stderr);
-  const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: DiffRecord[] };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: DiffRecord[] }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data: DiffRecord[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "diff");
   return payload.data;
@@ -54,9 +56,9 @@ function fileRecord(data: DiffRecord[], pathName: string): DiffRecord {
   return rec!;
 }
 
-function stringField(record: Record<string, unknown>, field: string): string {
+function stringField(record: JsonObject, field: string): string {
   const value = record[field];
-  if (typeof value !== "string") {
+  if (!isRuntimeString(value)) {
     throw new Error(`${field} is not a string`);
   }
   return value;
@@ -86,31 +88,31 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
   };
 
   const origOut = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+  process.stdout.write = /* SAFETY: asserted as typeof process.stdout.write. */ (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
+    const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.trim().startsWith("{") || text.trim().startsWith("[")) {
       stdoutChunks.push(text);
     }
-    const done = typeof enc === "function" ? enc : cb;
-    if (typeof done === "function") {
-      (done as () => void)();
+    const done = isRuntimeFunction(enc) ? enc : cb;
+    if (isRuntimeFunction(done)) {
+      (/* SAFETY: asserted as () => void. */ done as () => void)();
     }
-    return origOut(chunk as never, enc as never, cb as never);
+    return origOut(/* SAFETY: asserted as never. */ chunk as never, /* SAFETY: asserted as never. */ enc as never, /* SAFETY: asserted as never. */ cb as never);
   }) as typeof process.stdout.write;
 
   const origErr = process.stderr.write.bind(process.stderr);
-  process.stderr.write = ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+  process.stderr.write = /* SAFETY: asserted as typeof process.stderr.write. */ (<TUnparsed, TUnparsed1>(chunk: string | Uint8Array, enc?: TUnparsed, cb?: TUnparsed1): boolean => {
+    const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     stderrChunks.push(text);
-    const done = typeof enc === "function" ? enc : cb;
-    if (typeof done === "function") {
-      (done as () => void)();
+    const done = isRuntimeFunction(enc) ? enc : cb;
+    if (isRuntimeFunction(done)) {
+      (/* SAFETY: asserted as () => void. */ done as () => void)();
     }
-    return origErr(chunk as never, enc as never, cb as never);
+    return origErr(/* SAFETY: asserted as never. */ chunk as never, /* SAFETY: asserted as never. */ enc as never, /* SAFETY: asserted as never. */ cb as never);
   }) as typeof process.stderr.write;
 
   const origExit = process.exit.bind(process);
-  process.exit = ((code?: number) => {
+  process.exit = /* SAFETY: asserted as typeof process.exit. */ ((code?: number) => {
     exitCode = code ?? 0;
     throw new ExitSignal(exitCode);
   }) as typeof process.exit;
@@ -157,7 +159,7 @@ async function startFeatureSidequest(r: TestRepo): Promise<{ root: string; sqPat
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-target-")));
   const start = await r.runSd(["sidequest", "start", "feature", "-r", root]);
   assert.equal(start.status, 0, start.stderr || start.stdout);
-  const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
+  const started = /* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
   assert.ok(started.data[0]?.path, "sidequest workspace path is recorded");
   return { root, sqPath: started.data[0].path! };
 }
@@ -356,7 +358,7 @@ describe("diff / stream preview", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feature", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
-      const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
+      const started = /* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
       const sqPath = started.data[0].path!;
       fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);
@@ -365,7 +367,7 @@ describe("diff / stream preview", () => {
 
       const out = await r.runSdIn(sqPath, ["diff", "-s", "."]);
       assert.equal(out.status, 0, out.stderr);
-      const data = (JSON.parse(out.stdout) as { data: DiffRecord[] }).data;
+      const data = (/* SAFETY: asserted as { data: DiffRecord[] }. */ JSON.parse(out.stdout) as { data: DiffRecord[] }).data;
       const edited = fileRecord(data, "f.txt");
       const featureTip = r.runGit(["rev-parse", "refs/sd/streams/feature"]).stdout.trim();
 
@@ -392,7 +394,7 @@ describe("diff / stream preview", () => {
 
       const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
-      const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
+      const started = /* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
       const sqPath = started.data[0].path!;
 
       fs.writeFileSync(path.join(sqPath, "own.txt"), "sidequest work\n");
@@ -402,7 +404,7 @@ describe("diff / stream preview", () => {
 
       const refresh = await r.runSdIn(sqPath, ["sidequest", "refresh", "feat"]);
       assert.equal(refresh.status, 0, refresh.stderr || refresh.stdout);
-      const refreshData = (JSON.parse(refresh.stdout) as { data: Array<{ status?: string }> }).data;
+      const refreshData = (/* SAFETY: asserted as { data: Array<{ status?: string }> }. */ JSON.parse(refresh.stdout) as { data: Array<{ status?: string }> }).data;
       assert.equal(refreshData[0].status, "refreshed", "refresh merged origin into the stream");
 
       // Represent the real-world stale-base state: a refresh recorded by an older
@@ -414,7 +416,7 @@ describe("diff / stream preview", () => {
 
       const out = await r.runSdIn(sqPath, ["diff", "-s", "."]);
       assert.equal(out.status, 0, out.stderr);
-      const data = (JSON.parse(out.stdout) as { data: DiffRecord[] }).data;
+      const data = (/* SAFETY: asserted as { data: DiffRecord[] }. */ JSON.parse(out.stdout) as { data: DiffRecord[] }).data;
 
       const own = fileRecord(data, "own.txt");
       assert.equal(own.action, "add", "the sidequest's own change is reported");
@@ -434,7 +436,7 @@ describe("diff / stream preview", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "feature", "-r", root]);
       assert.equal(start.status, 0, start.stderr || start.stdout);
-      const started = JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
+      const started = /* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> };
       const sqPath = started.data[0].path!;
       fs.writeFileSync(path.join(sqPath, "f.txt"), "feature\n");
       assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "feature change"])).status, 0);

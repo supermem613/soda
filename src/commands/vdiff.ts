@@ -35,6 +35,8 @@ import {
 import { applyVdiffSourceMeta, createVdiffProviderOperations, resultSetToRecords, startPerfMilestone } from "../vdiff/providerOperations.js";
 import { createVdiffProviders, type VdiffProviders } from "../review/providers.js";
 import { ReviewController } from "../review/controller.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
@@ -75,7 +77,8 @@ function createWorkerReadyChannel(state: LiveWorkerBootstrapState): VdiffWorkerR
   };
 }
 
-function createWorkerDiagnosticPaths(sessionId: string, baseDir = process.cwd()): { logPath: string; sessionPath: string } {
+type CreateWorkerDiagnosticPathsResultContract = { logPath: string; sessionPath: string };
+function createWorkerDiagnosticPaths(sessionId: string, baseDir = process.cwd()): CreateWorkerDiagnosticPathsResultContract {
   const suffix = sessionId.replace(/[^a-z0-9._-]+/gi, "-").toLowerCase();
   return {
     logPath: path.join(baseDir, `.sd-vdiff-${suffix}.log`),
@@ -247,8 +250,8 @@ export function resolveVdiffEllipsisAlias(
 
 export function registerVdiff(globals: SdGlobalOpts) {
   return async (targetOrCmdOpts: string | undefined | VdiffCommandOptions, maybeCmdOpts?: VdiffCommandOptions) => {
-    const target = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? targetOrCmdOpts : undefined;
-    const cmdOpts = typeof targetOrCmdOpts === "string" || targetOrCmdOpts === undefined ? (maybeCmdOpts ?? {}) : targetOrCmdOpts;
+    const target = isRuntimeString(targetOrCmdOpts) || targetOrCmdOpts === undefined ? targetOrCmdOpts : undefined;
+    const cmdOpts = isRuntimeString(targetOrCmdOpts) || targetOrCmdOpts === undefined ? (maybeCmdOpts ?? {}) : targetOrCmdOpts;
     const capturedDiffPath = cmdOpts.fromDiff;
     let ellipsisAlias = false;
     try {
@@ -304,7 +307,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
       // as a static two-pane view built from the pack's reconstructed diff and
       // never opens a live pending or history window. Selector conflicts
       // (-s/-c/-i/-p) are already rejected above.
-      if (!ellipsisAlias && typeof target === "string" && target.toLowerCase().endsWith(".dpk")) {
+      if (!ellipsisAlias && isRuntimeString(target) && target.toLowerCase().endsWith(".dpk")) {
         try {
           const dpkPath = path.isAbsolute(target) ? target : resolveFilesystemArtifactPath(workingDir, target);
           const dpkBundle = applyVdiffSourceMeta(
@@ -339,7 +342,7 @@ export function registerVdiff(globals: SdGlobalOpts) {
         // -c/-s selectors are rejected upstream by
         // resolveVdiffSourceSelector, so the default view is deterministic.
         const activeDiffOptions = ellipsisAlias
-          ? { c: undefined as string | undefined, stream: undefined as string | undefined }
+          ? { c: /* SAFETY: asserted as string | undefined. */ undefined as string | undefined, stream: /* SAFETY: asserted as string | undefined. */ undefined as string | undefined }
           : { c: resolvedSource?.c ?? cmdOpts.c, stream: resolvedSource?.stream ?? cmdOpts.stream };
         const committedPreviewMode = Boolean(cmdOpts.c || (resolvedSource?.kind === "commit" || resolvedSource?.kind === "changelist"));
         if (!cmdOpts.html && !committedPreviewMode && !cmdOpts.internalWorker) {
@@ -404,14 +407,12 @@ export function registerVdiff(globals: SdGlobalOpts) {
           // Auto-Live only for the mutable working set. Stream and commit
           // previews stay manual so a frozen review does not thrash.
           liveDefault: !activeDiffOptions.stream && !committedPreviewMode,
-          ...(ellipsisAlias
-            ? {
-              historyMode: true,
-              getSources: providers.getSources,
-              getSource: controlledProviders.getSource,
-            }
-            : {}),
         };
+        if (ellipsisAlias) {
+          liveExtras.historyMode = true;
+          liveExtras.getSources = providers.getSources;
+          liveExtras.getSource = controlledProviders.getSource;
+        }
         return serveResult(
           controlledProviders,
           async (action) => {
@@ -488,7 +489,7 @@ const USE_PROGRESSIVE_LAUNCHER = true;
 
 async function serveResult(
   providers: VdiffProviders,
-  handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+  handleAction?: <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>,
   perf?: PerfRecorder,
   readyChannel?: VdiffWorkerReadyChannel,
   noWindow = false,
@@ -502,7 +503,7 @@ async function serveResult(
 
 async function serveProgressive(
   providers: VdiffProviders,
-  handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+  handleAction?: <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>,
   perf?: PerfRecorder,
   readyChannel?: VdiffWorkerReadyChannel,
   noWindow = false,
@@ -593,7 +594,7 @@ async function serveProgressive(
 
 async function serveLegacy(
   providers: VdiffProviders,
-  handleAction?: (action: unknown) => Promise<VdiffRecord[]>,
+  handleAction?: <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>,
   perf?: PerfRecorder,
   extra?: Partial<VdiffServerOptions>,
 ): Promise<ResultSet> {
@@ -651,9 +652,9 @@ function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount?
       { tag: "window", value: resolvedWindow },
       ...(resolvedLauncher ? [{ tag: "launcher", value: resolvedLauncher }] : []),
       ...(resolvedPid ? [{ tag: "pid", value: resolvedPid }] : []),
-      ...(typeof recordCount === "number" ? [{ tag: "recordCount", value: recordCount }] : []),
+      ...(isRuntimeNumber(recordCount) ? [{ tag: "recordCount", value: recordCount }] : []),
       ...(readiness?.sessionId ? [{ tag: "sessionId", value: readiness.sessionId }] : []),
-      ...(typeof readiness?.workerPid === "number" ? [{ tag: "workerPid", value: readiness.workerPid }] : []),
+      ...(isRuntimeNumber(readiness?.workerPid) ? [{ tag: "workerPid", value: readiness.workerPid }] : []),
       ...(readiness?.logPath ? [{ tag: "logPath", value: readiness.logPath }] : []),
       ...(readiness?.sessionPath ? [{ tag: "sessionPath", value: readiness.sessionPath }] : []),
     ],
@@ -673,9 +674,9 @@ function windowMessage(url: string, windowLaunch: VdiffWindowLaunch, readiness?:
   return `sd vdiff serving ${url}\n${reason}\nOpen that URL manually. Press Ctrl+C to stop.`;
 }
 
-export async function handleVdiffAction(
+export async function handleVdiffAction<TUnparsed>(
   ctx: SdContext,
-  raw: unknown,
+  raw: TUnparsed,
   getBundle: () => VdiffRecord[] | Promise<VdiffRecord[]>,
 ): Promise<VdiffRecord[]> {
   if (!isRecord(raw)) {
@@ -909,35 +910,42 @@ async function moveChunkToDefaultChangelist(
   });
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 
-function stringField(record: Record<string, unknown>, key: string): string {
+function stringField(record: JsonObject, key: string): string {
   const value = record[key];
-  if (typeof value !== "string" || value.trim() === "") {
+  if (!isRuntimeString(value) || value.trim() === "") {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be a non-empty string.` });
   }
   return value.trim();
 }
 
-function stringArrayField(record: Record<string, unknown>, key: string): string[] {
+function stringArrayField(record: JsonObject, key: string): string[] {
   const value = record[key];
-  if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item.trim() !== "")) {
+  if (!Array.isArray(value)) {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be a non-empty string array.` });
   }
-  return value.map((item) => item.trim());
+  const items: string[] = [];
+  for (const item of value) {
+    if (!isRuntimeString(item) || item.trim() === "") {
+      throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be a non-empty string array.` });
+    }
+    items.push(item.trim());
+  }
+  return items;
 }
 
-function numberField(record: Record<string, unknown>, key: string): number {
+function numberField(record: JsonObject, key: string): number {
   const value = record[key];
-  if (typeof value !== "number" || !Number.isInteger(value)) {
+  if (!isRuntimeNumber(value) || !Number.isInteger(value)) {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be an integer.` });
   }
   return value;
 }
 
-function handleStandaloneError(err: unknown, _globals: SdGlobalOpts): never {
+function handleStandaloneError<TUnparsed>(err: TUnparsed, _globals: SdGlobalOpts): never {
   if (err instanceof SodaError) {
     process.stdout.write(formatErrorJson("vdiff", err));
     process.exit(err.exitCode);

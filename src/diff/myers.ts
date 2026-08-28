@@ -193,7 +193,7 @@ function diffMinimal(a: readonly string[], b: readonly string[]): EditOp[] {
 
   const stack: Item[] = [{ kind: "split", aLo: 0, aHi: a.length, bLo: 0, bHi: b.length }];
   while (stack.length > 0) {
-    const item = stack.pop() as Item;
+    const item = /* SAFETY: asserted as Item. */ stack.pop() as Item;
     if (item.kind === "run") {
       for (let i = 0; i < item.count; i += 1) {
         ops.push(item.op);

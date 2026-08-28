@@ -28,7 +28,7 @@ describe("sd sidequest list — scope metadata", () => {
       // Listed from inside the origin repo: the entry is repo-local.
       const inRepo = await r.runSd(["sidequest", "list"]);
       assert.equal(inRepo.status, 0, `in-repo list failed: ${inRepo.stderr || inRepo.stdout}`);
-      const inRepoData = JSON.parse(inRepo.stdout).data as Array<{ name: string; scope: string }>;
+      const inRepoData = /* SAFETY: asserted as Array<{ name: string; scope: string }>. */ JSON.parse(inRepo.stdout).data as Array<{ name: string; scope: string }>;
       const local = inRepoData.find((d) => d.name === "feat");
       assert.ok(local, "the sidequest is listed from inside its repo");
       assert.equal(local!.scope, "repo-local", "an entry resolved under the current repo identity is repo-local");
@@ -36,7 +36,7 @@ describe("sd sidequest list — scope metadata", () => {
       // Listed from outside any repo: the entry is global.
       const outside = await r.runSdIn(elsewhere, ["sidequest", "list"]);
       assert.equal(outside.status, 0, `outside list failed: ${outside.stderr || outside.stdout}`);
-      const outsideData = JSON.parse(outside.stdout).data as Array<{ name: string; scope: string }>;
+      const outsideData = /* SAFETY: asserted as Array<{ name: string; scope: string }>. */ JSON.parse(outside.stdout).data as Array<{ name: string; scope: string }>;
       const global = outsideData.find((d) => d.name === "feat");
       assert.ok(global, "the sidequest is listed from outside any repo");
       assert.equal(global!.scope, "global", "an entry listed with no repo context is global");

@@ -23,7 +23,7 @@ describe("sidequest registry writes carry canonical repo identity", () => {
       assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
 
       const registryPath = path.join(r.home, ".sd", "sidequests.json");
-      const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
+      const registry = /* SAFETY: asserted as { sidequests: Record<string, { repoRoot: string; repoIdentity?: string }>; }. */ JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
         sidequests: Record<string, { repoRoot: string; repoIdentity?: string }>;
       };
       const entry = registry.sidequests.feat;

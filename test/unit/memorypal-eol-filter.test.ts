@@ -86,11 +86,11 @@ test('the EOL filter model normalises and restores line endings', () => {
 test('text=auto converts text, protects binary via the NUL heuristic, and honours the 8000-byte scan boundary', () => {
   const auto = resolveEolPolicy({ autocrlf: 'true', attributes: { text: 'auto' } });
   assert.equal(auto.convert, 'lf');
-  assert.equal((auto as { smudge?: string }).smudge, 'crlf');
+  assert.equal((/* SAFETY: asserted as { smudge?: string }. */ auto as { smudge?: string }).smudge, 'crlf');
 
   const autoInput = resolveEolPolicy({ autocrlf: 'input', attributes: { text: 'auto' } });
   assert.equal(autoInput.convert, 'lf');
-  assert.equal((autoInput as { smudge?: string }).smudge, 'none');
+  assert.equal((/* SAFETY: asserted as { smudge?: string }. */ autoInput as { smudge?: string }).smudge, 'none');
 
   const textCrlf = Buffer.from([0x78, 0x0d, 0x0a, 0x79, 0x0d, 0x0a]);
   const textLf = Buffer.from([0x78, 0x0a, 0x79, 0x0a]);
@@ -113,7 +113,7 @@ test('an auto policy keeps binary protection after a spread and a JSON round tri
   const auto = resolveEolPolicy({ autocrlf: 'true', attributes: { text: 'auto' } });
   const binary = Buffer.from([0x78, 0x0d, 0x0a, 0x00, 0x79, 0x0d, 0x0a]);
   const spread: EolPolicy = { ...auto };
-  const roundTripped = JSON.parse(JSON.stringify(auto)) as EolPolicy;
+  const roundTripped = /* SAFETY: asserted as EolPolicy. */ JSON.parse(JSON.stringify(auto)) as EolPolicy;
 
   assert.deepEqual(cleanForIndex(binary, spread), binary, 'spread-copied auto policy must still protect binary on clean');
   assert.deepEqual(smudgeForWorktree(binary, spread), binary, 'spread-copied auto policy must still protect binary on smudge');

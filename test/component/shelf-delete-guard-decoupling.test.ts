@@ -13,11 +13,11 @@ async function idForSource(r: TestRepo, sourceCl: string): Promise<string> {
   const listed = json(await r.runSd(["shelf", "list"]));
   const row = listed.data.find((entry) => entry.sourceCl === sourceCl);
   assert.ok(row, `no shelf for source ${sourceCl}: ${JSON.stringify(listed.data)}`);
-  return row.id as string;
+  return /* SAFETY: asserted as string. */ row.id as string;
 }
 
 function shelfIds(res: { stdout: string }): string[] {
-  return json(res).data.map((row) => row.id as string);
+  return json(res).data.map((row) => /* SAFETY: asserted as string. */ row.id as string);
 }
 
 describe("sd shelf decoupling from source changelist", () => {

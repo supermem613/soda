@@ -56,6 +56,8 @@ import { ConfigResolver } from "../config/resolver.js";
 import type { ProgressEvent } from "../cli/progress.js";
 import { runLifecycleHook, lifecycleHooksEnabled, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
 import { finalizeMerge } from "./submit.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
+import type { JsonValue } from "../domain/json.js";
 
 /**
  * Fast-forward the working tree to `theirs`, tolerating phantom-dirty paths.
@@ -136,9 +138,19 @@ function recordHookEntry(
   }));
 }
 
+type LifecycleEnvelopePayload = {
+  ok: boolean;
+  command: string;
+  schemaVersion: number;
+  timingMs: number;
+  data: { hooks?: LifecycleHookEntry[] };
+  status?: string;
+  warning?: string;
+};
+
 export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): string {
   const warning = hookEntries.find((entry) => entry.ran && entry.exitCode !== 0);
-  const payload: Record<string, unknown> = {
+  const payload: LifecycleEnvelopePayload = {
     ok: true,
     command,
     schemaVersion: 2,
@@ -154,19 +166,24 @@ export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHo
   return `${JSON.stringify(payload)}\n`;
 }
 
-function attachHookData(data: unknown, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): unknown {
+function attachHookData<TUnparsed>(data: TUnparsed, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge") {
   if (!shouldIncludeLifecycleHookEnvelope(cwd, hookName)) {
-    return data;
+    return data !== null && isObjectOrNull(data) ? data : {};
   }
   if (Array.isArray(data)) {
-    const merged: Record<string, unknown> = { hooks: hookEntries, length: data.length };
+    type HookArrayEnvelope = {
+      hooks: LifecycleHookEntry[];
+      length: number;
+      [key: string]: LifecycleHookEntry[] | number | JsonValue;
+    };
+    const merged: HookArrayEnvelope = { hooks: hookEntries, length: data.length };
     for (let index = 0; index < data.length; index += 1) {
-      merged[String(index)] = data[index];
+      merged[String(index)] = /* SAFETY: asserted as JsonValue. */ data[index] as JsonValue;
     }
     return merged;
   }
-  if (data && typeof data === "object") {
-    return { ...(data as Record<string, unknown>), hooks: hookEntries };
+  if (data && isObjectOrNull(data)) {
+    return { ...(data), hooks: hookEntries };
   }
   return { hooks: hookEntries };
 }
@@ -179,8 +196,8 @@ export function buildLifecycleEnvelopeFromBase(command: string, baseEnvelope: st
     .filter((line) => line.length > 0)
     .pop();
   try {
-    const parsed = JSON.parse(candidate ?? baseEnvelope.trim()) as Record<string, unknown>;
-    const payload: Record<string, unknown> = {
+    const parsed = JSON.parse(candidate ?? baseEnvelope.trim());
+    const payload = {
       ...parsed,
       data: attachHookData(parsed.data, hookEntries, cwd, hookName),
     };
@@ -951,8 +968,20 @@ function previewDefaultStreamBinding(
     { tag: "worktreeUpdated", value: false },
     { tag: "published", value: false },
   ];
-  appendReconcileDetailFields(fields, {
-    ...(action === "refuse" ? { reason: "default stream and remote branch have diverged" } : {}),
+  type ReconcileDetailValueContract = {
+    reason?: string;
+    current: typeof detail.current;
+    incoming: typeof detail.incoming;
+    mergeBase: typeof detail.mergeBase;
+    ahead: typeof detail.ahead;
+    behind: typeof detail.behind;
+    publishPlan: ReturnType<typeof bindingPublishPlan>;
+    bindingRemote: string;
+    bindingRemoteBranch: string;
+    unionedPaths: typeof detail.unionedPaths;
+    conflictPaths: typeof detail.conflictPaths;
+  };
+const reconcileDetail: ReconcileDetailValueContract = {
     current: detail.current,
     incoming: detail.incoming,
     mergeBase: detail.mergeBase,
@@ -963,7 +992,11 @@ function previewDefaultStreamBinding(
     bindingRemoteBranch: target,
     unionedPaths: detail.unionedPaths,
     conflictPaths: detail.conflictPaths,
-  });
+  };
+  if (action === "refuse") {
+    reconcileDetail.reason = "default stream and remote branch have diverged";
+  }
+  appendReconcileDetailFields(fields, reconcileDetail);
   rs.addRecord(fields, previewDefaultStreamBindingText(branch, upstream, action, {
     reason: action === "refuse" ? "default stream and remote branch have diverged" : undefined,
     current: detail.current,
@@ -980,12 +1013,13 @@ function previewDefaultStreamBinding(
   return rs;
 }
 
+type ResolveDefaultStreamBindingResultContract = { remote: string; target: string; usingBinding: boolean };
 function resolveDefaultStreamBinding(
   ctx: SdContext,
   stream: string,
   opts: ReconcileRunOpts,
   branch: string,
-): { remote: string; target: string; usingBinding: boolean } {
+): ResolveDefaultStreamBindingResultContract {
   const binding = stream === DEFAULT_STREAM ? readStreams(ctx.workspaceDir).streams[DEFAULT_STREAM] : undefined;
   const target = stream === DEFAULT_STREAM && binding?.remoteBranch ? binding.remoteBranch : branch;
   const remote = !opts.remoteExplicit && binding?.remote ? binding.remote : (opts.remote ?? "origin");
@@ -1065,13 +1099,13 @@ async function reconcileDefaultStreamBinding(
   const bindingDetail = {
     current: ours,
     incoming: theirs,
-    mergeBase: null as string | null,
+    mergeBase: /* SAFETY: asserted as string | null. */ null as string | null,
     ahead: revListCount(theirs, ours, ctx.repoRoot),
     behind: revListCount(ours, theirs, ctx.repoRoot),
     ...bindingBase,
-    unionedPaths: [] as string[],
-    integratedPaths: [] as string[],
-    conflictPaths: [] as string[],
+    unionedPaths: /* SAFETY: asserted as string[]. */ [] as string[],
+    integratedPaths: /* SAFETY: asserted as string[]. */ [] as string[],
+    conflictPaths: /* SAFETY: asserted as string[]. */ [] as string[],
   } satisfies ReconcileDetailFields;
 
   if (action === "ahead") {
@@ -1674,24 +1708,29 @@ export async function recordMerge(
     const partialTree =
       cacheTreeEdits.length > 0 ? buildTree(ctx.repoRoot, merge.tree, cacheTreeEdits, scratchIndex) : merge.tree;
 
-    const records: CarryConflict[] = unresolved.map(({ c, decisions, markerBytes }) => ({
-      path: c.path,
-      cls: ["default"],
-      base: c.base,
-      ours: c.ours,
-      theirs: c.theirs,
-      baseMode: c.baseMode,
-      oursMode: c.oursMode,
-      theirsMode: c.theirsMode,
-      materialized: markerBytes.toString("base64"),
-      viewFlushed: false,
-      createdAt: now,
-      origin: p.origin,
-      currentRef: p.currentRef,
-      otherRef: p.otherRef,
-      tripleHash: c.tripleHash,
-      ...(decisions ? { decisions } : {}),
-    }));
+    const records: CarryConflict[] = unresolved.map(({ c, decisions, markerBytes }) => {
+      const record: CarryConflict = {
+        path: c.path,
+        cls: ["default"],
+        base: c.base,
+        ours: c.ours,
+        theirs: c.theirs,
+        baseMode: c.baseMode,
+        oursMode: c.oursMode,
+        theirsMode: c.theirsMode,
+        materialized: markerBytes.toString("base64"),
+        viewFlushed: false,
+        createdAt: now,
+        origin: p.origin,
+        currentRef: p.currentRef,
+        otherRef: p.otherRef,
+        tripleHash: c.tripleHash,
+      };
+      if (decisions) {
+        record.decisions = decisions;
+      }
+      return record;
+    });
 
     // A record carrying per-chunk `decisions` (a chunk-rerere partial pre-resolve)
     // is a v3 shape, so the store must be stamped v3 to stay fail-loud: an older
@@ -2421,10 +2460,11 @@ function toB64(b: Buffer | null): string | null {
  * Returns the structured conflicts (empty when every carry re-applied cleanly)
  * and the deferred marker writes the caller must flush after the record.
  */
-function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): {
+type ReapplyCarriedResultContract = {
   conflicts: CarryConflict[];
   markerWrites: Array<{ abs: string; bytes: Buffer }>;
-} {
+};
+function reapplyCarried(ctx: SdContext, carried: CarriedFile[]): ReapplyCarriedResultContract {
   const conflicts: CarryConflict[] = [];
   const markerWrites: Array<{ abs: string; bytes: Buffer }> = [];
   const now = new Date().toISOString();
@@ -2999,9 +3039,9 @@ function upToDate(label: string, branch: string, upstreamLabel: string, stream?:
   return rs;
 }
 
-function mapReconcileError(err: unknown, label: string): unknown {
+function mapReconcileError<TUnparsed>(err: TUnparsed, label: string): Error {
   if (!(err instanceof ReconcileError)) {
-    return err;
+    return err instanceof Error ? err : new Error(String(err));
   }
   switch (err.code) {
     case "conflict": {

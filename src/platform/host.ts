@@ -1,6 +1,7 @@
 // This seam lets tests drive process-like IO and exit behavior in-process without touching process globals directly.
 
 import os from "node:os";
+import { isRuntimeNumber } from "../domain/runtime-type.js";
 
 export interface PlatformHost {
   out(s: string): void;
@@ -38,7 +39,7 @@ export const productionHost: PlatformHost = {
   },
   exit: (code) => process.exit(code),
   homeDir: () => os.homedir(),
-  exitCode: () => (typeof process.exitCode === "number" ? process.exitCode : 0),
+  exitCode: () => (isRuntimeNumber(process.exitCode) ? process.exitCode : 0),
   outBackpressure: () => {
     if (!process.stdout.writableNeedDrain) {
       return null;
@@ -92,7 +93,8 @@ export function makeCaptureHost(opts: { homeDir: string }): CaptureHost {
  * must rewrite its own envelope after the fact, for example to attach lifecycle
  * hook results that are only known once the command body has finished.
  */
-export function createCapturingHost(base: PlatformHost): { host: PlatformHost; output: () => string } {
+type CreateCapturingHostResultContract = { host: PlatformHost; output: () => string };
+export function createCapturingHost(base: PlatformHost): CreateCapturingHostResultContract {
   let captured = "";
   return {
     host: {

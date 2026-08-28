@@ -9,6 +9,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 interface DiffRecord {
   kind?: string;
@@ -86,7 +87,7 @@ const EXPLICIT_EDIT_FILE_KEYS = [...BASE_FILE_KEYS, "orig", "changed"];
 async function diffData(r: TestRepo, args: string[] = []): Promise<DiffRecord[]> {
   const out = await r.runSdRaw(["diff", ...args]);
   assert.equal(out.status, 0, out.stderr);
-  const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: DiffRecord[] };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: DiffRecord[] }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data: DiffRecord[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "diff");
   return payload.data;
@@ -99,45 +100,45 @@ function fileRecord(data: DiffRecord[], path: string): DiffRecord {
 }
 
 function assertFieldTypes(rec: DiffRecord): void {
-  assert.equal(typeof rec.path, "string", "path is a string");
-  assert.equal(typeof rec.action, "string", "action is a string");
-  assert.equal(typeof rec.oldPath, "string", "oldPath is a string");
-  assert.equal(typeof rec.newPath, "string", "newPath is a string");
+  assert.equal(runtimeTypeName(rec.path), "string", "path is a string");
+  assert.equal(runtimeTypeName(rec.action), "string", "action is a string");
+  assert.equal(runtimeTypeName(rec.oldPath), "string", "oldPath is a string");
+  assert.equal(runtimeTypeName(rec.newPath), "string", "newPath is a string");
   assert.equal(rec.format, "unified", "format is the unified literal");
-  assert.equal(typeof rec.additions, "number", "additions is a number");
-  assert.equal(typeof rec.deletions, "number", "deletions is a number");
-  assert.equal(typeof rec.diff, "string", "diff is a string");
-  assert.equal(typeof rec.type, "string", "type is a string");
-  assert.equal(typeof rec.ocd, "string", "ocd is a string");
-  assert.equal(typeof rec.depotSpec, "string", "depotSpec is a string");
-  assert.equal(typeof rec.mappedSpec, "string", "mappedSpec is a string");
-  assert.ok(rec.baseRev === null || typeof rec.baseRev === "string", "baseRev is nullable string");
-  assert.ok(rec.oldContent === null || typeof rec.oldContent === "string", "oldContent is nullable string");
-  assert.ok(rec.newContent === null || typeof rec.newContent === "string", "newContent is nullable string");
+  assert.equal(runtimeTypeName(rec.additions), "number", "additions is a number");
+  assert.equal(runtimeTypeName(rec.deletions), "number", "deletions is a number");
+  assert.equal(runtimeTypeName(rec.diff), "string", "diff is a string");
+  assert.equal(runtimeTypeName(rec.type), "string", "type is a string");
+  assert.equal(runtimeTypeName(rec.ocd), "string", "ocd is a string");
+  assert.equal(runtimeTypeName(rec.depotSpec), "string", "depotSpec is a string");
+  assert.equal(runtimeTypeName(rec.mappedSpec), "string", "mappedSpec is a string");
+  assert.ok(rec.baseRev === null || isRuntimeString(rec.baseRev), "baseRev is nullable string");
+  assert.ok(rec.oldContent === null || isRuntimeString(rec.oldContent), "oldContent is nullable string");
+  assert.ok(rec.newContent === null || isRuntimeString(rec.newContent), "newContent is nullable string");
   assert.equal(rec.source.kind, "sd-diff", "source kind identifies sd diff");
   assert.equal(rec.source.formatVersion, 1, "source format version is locked");
-  assert.equal(typeof rec.source.origin, "string", "source origin is a string");
-  assert.equal(typeof rec.source.producedAt, "string", "source timestamp is a string");
-  assert.equal(typeof rec.readOnly, "boolean", "readOnly is a boolean");
-  assert.equal(typeof rec.context.recordIndex, "number", "context recordIndex is a number");
-  assert.equal(typeof rec.context.workspacePath, "string", "context workspacePath is a string");
-  assert.equal(typeof rec.context.depotPath, "string", "context depotPath is a string");
-  assert.equal(typeof rec.context.action, "string", "context action is a string");
-  assert.equal(typeof rec.context.type, "string", "context type is a string");
+  assert.equal(runtimeTypeName(rec.source.origin), "string", "source origin is a string");
+  assert.equal(runtimeTypeName(rec.source.producedAt), "string", "source timestamp is a string");
+  assert.equal(runtimeTypeName(rec.readOnly), "boolean", "readOnly is a boolean");
+  assert.equal(runtimeTypeName(rec.context.recordIndex), "number", "context recordIndex is a number");
+  assert.equal(runtimeTypeName(rec.context.workspacePath), "string", "context workspacePath is a string");
+  assert.equal(runtimeTypeName(rec.context.depotPath), "string", "context depotPath is a string");
+  assert.equal(runtimeTypeName(rec.context.action), "string", "context action is a string");
+  assert.equal(runtimeTypeName(rec.context.type), "string", "context type is a string");
 }
 
 function assertContentTypes(content: DiffContent | undefined, label: string): void {
   assert.ok(content, `${label} content exists`);
   assert.ok(content.kind === "inline" || content.kind === "bundleRef", `${label} content kind is known`);
   if (content.kind === "inline") {
-    assert.equal(typeof content.content, "string", `${label} inline content body is a string`);
+    assert.equal(runtimeTypeName(content.content), "string", `${label} inline content body is a string`);
   } else {
     assert.match(String(content.ref), /^content:/, `${label} bundle reference resolves from content storage`);
   }
-  assert.equal(typeof content.path, "string", `${label} content path is a string`);
-  assert.equal(typeof content.encoding, "string", `${label} content encoding is a string`);
-  assert.equal(typeof content.sha256, "string", `${label} content sha is a string`);
-  assert.equal(typeof content.size, "number", `${label} content size is a number`);
+  assert.equal(runtimeTypeName(content.path), "string", `${label} content path is a string`);
+  assert.equal(runtimeTypeName(content.encoding), "string", `${label} content encoding is a string`);
+  assert.equal(runtimeTypeName(content.sha256), "string", `${label} content sha is a string`);
+  assert.equal(runtimeTypeName(content.size), "number", `${label} content size is a number`);
 }
 
 describe("diff contract / grouped file tiles", () => {
@@ -152,7 +153,7 @@ describe("diff contract / grouped file tiles", () => {
       assertContentTypes(rec.orig, "orig");
       assertContentTypes(rec.changed, "changed");
       assert.equal(rec.action, "edit");
-      assert.equal(typeof rec.cl, "string", "grouped diff tags each file with its CL");
+      assert.equal(runtimeTypeName(rec.cl), "string", "grouped diff tags each file with its CL");
       assert.match(rec.diff, /^@@ /, "edit diff is chunk-only unified text");
       assert.ok(rec.additions >= 1 && rec.deletions >= 1, "edit counts both sides");
     } finally {

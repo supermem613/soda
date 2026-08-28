@@ -15,7 +15,7 @@ async function idForSource(r: TestRepo, sourceCl: string): Promise<string> {
   const listed = json(await r.runSd(["shelf", "list"]));
   const row = listed.data.find((e) => e.sourceCl === sourceCl);
   assert.ok(row, `no shelf for source ${sourceCl}: ${JSON.stringify(listed.data)}`);
-  return row.id as string;
+  return /* SAFETY: asserted as string. */ row.id as string;
 }
 
 function durableConflicts(r: TestRepo): string | undefined {

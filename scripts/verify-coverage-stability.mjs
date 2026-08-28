@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isObjectOrNull, isRuntimeString } from "./runtime-type.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const coveragePath = path.join(repoRoot, "test-results", "contract-coverage.json");
@@ -26,7 +27,7 @@ const keysOf = (report) => {
   if (Array.isArray(report.files)) {
     for (const file of report.files) {
       for (const call of file?.gitCalls ?? []) {
-        if (typeof call?.key === "string") {
+        if (isRuntimeString(call?.key)) {
           counts.set(call.key, (counts.get(call.key) ?? 0) + 1);
         }
       }
@@ -36,7 +37,7 @@ const keysOf = (report) => {
 
   const entries = report.keyCounts ?? report.keys ?? report.allKeys ?? report.coverageKeys ?? report.calls;
 
-  if (entries && !Array.isArray(entries) && typeof entries === "object") {
+  if (entries && !Array.isArray(entries) && isObjectOrNull(entries)) {
     for (const [key, count] of Object.entries(entries)) {
       if (Number.isFinite(count)) {
         counts.set(key, count);
@@ -46,11 +47,11 @@ const keysOf = (report) => {
   }
 
   for (const entry of entries ?? []) {
-    const key = typeof entry === "string" ? entry : entry?.key;
-    if (typeof key !== "string") {
+    const key = isRuntimeString(entry) ? entry : entry?.key;
+    if (!isRuntimeString(key)) {
       continue;
     }
-    if (entry && typeof entry === "object" && Number.isFinite(entry.count)) {
+    if (entry && isObjectOrNull(entry) && Number.isFinite(entry.count)) {
       counts.set(key, entry.count);
     } else {
       counts.set(key, (counts.get(key) ?? 0) + 1);

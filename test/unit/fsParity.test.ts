@@ -105,7 +105,7 @@ describe("fsParity", () => {
         fs.symlinkSync(target, linkPath, "dir");
       } catch (error) {
         // Windows without Developer Mode cannot create symlinks; skip cleanly.
-        const code = (error as NodeJS.ErrnoException).code;
+        const code = (/* SAFETY: asserted as NodeJS.ErrnoException. */ error as NodeJS.ErrnoException).code;
         if (code === "EPERM" || code === "ENOTSUP" || code === "EACCES") {
           return;
         }

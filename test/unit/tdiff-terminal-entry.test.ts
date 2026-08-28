@@ -1,19 +1,28 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type terminalKit from "terminal-kit";
+import terminalKit from "terminal-kit";
 import { createTerminalKitDriver } from "../../src/tdiff/terminal.js";
+import { isRuntimeFunction } from "../../src/domain/runtime-type.js";
 
 test("terminal-kit driver leaves fullscreen when input setup fails", () => {
   const events: string[] = [];
-  const terminal = {
-    fullscreen(enabled: boolean) {
-      events.push(`fullscreen ${enabled}`);
+  const terminal = new Proxy(terminalKit.terminal, {
+    get(target, prop) {
+      if (prop === "fullscreen") {
+        return (enabled: boolean) => {
+          events.push(`fullscreen ${enabled}`);
+        };
+      }
+      if (prop === "grabInput") {
+        return () => {
+          events.push("grab");
+          throw new Error("input failed");
+        };
+      }
+      const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
+      return isRuntimeFunction(value) ? Function.prototype.bind.call(value, target) : value;
     },
-    grabInput() {
-      events.push("grab");
-      throw new Error("input failed");
-    },
-  } as unknown as typeof terminalKit.terminal;
+  });
   const driver = createTerminalKitDriver(terminal);
 
   assert.throws(() => driver.enter(), /input failed/);
@@ -22,16 +31,28 @@ test("terminal-kit driver leaves fullscreen when input setup fails", () => {
 
 test("terminal-kit driver applies mouse coordinates only to mouse commands", async () => {
   const listeners = new Map<string, (...args: unknown[]) => void>();
-  const terminal = {
-    width: 120,
-    height: 30,
-    on(name: string, listener: (...args: unknown[]) => void) {
-      listeners.set(name, listener);
+  const terminal = new Proxy(terminalKit.terminal, {
+    get(target, prop) {
+      if (prop === "width") {
+        return 120;
+      }
+      if (prop === "height") {
+        return 30;
+      }
+      if (prop === "on") {
+        return (name: string, listener: (...args: unknown[]) => void) => {
+          listeners.set(name, listener);
+        };
+      }
+      if (prop === "off") {
+        return (name: string) => {
+          listeners.delete(name);
+        };
+      }
+      const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
+      return isRuntimeFunction(value) ? Function.prototype.bind.call(value, target) : value;
     },
-    off(name: string) {
-      listeners.delete(name);
-    },
-  } as unknown as typeof terminalKit.terminal;
+  });
   const driver = createTerminalKitDriver(terminal);
 
   const wheelCommand = driver.nextCommand();

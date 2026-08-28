@@ -10,7 +10,7 @@ function writeDefaultBinding(repo: TestRepo, remote: string, remoteBranch: strin
   const streamsPath = path.join(repo.workspaceRepoDir(), "streams.json");
   const wtName = path.basename(repo.workspaceWorktreeDir());
   const reg = fs.existsSync(streamsPath)
-    ? (JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
+    ? (/* SAFETY: asserted as { schemaVersion?: number; streams?: Record<string, { name?: string; createdAt?: string; remote?: string; remoteBranch?: string }>; current?: Record<string, string>; defaultBranch?: string; }. */ JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
         schemaVersion?: number;
         streams?: Record<string, { name?: string; createdAt?: string; remote?: string; remoteBranch?: string }>;
         current?: Record<string, string>;

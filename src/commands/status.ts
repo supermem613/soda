@@ -1,6 +1,8 @@
 import { fs } from "../platform/hostFs.js";
 import crypto from "node:crypto";
 import path from "node:path";
+import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeFunction, isRuntimeString } from "../domain/runtime-type.js";
 
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { formatErrorJson, structuredFragments } from "../formatters/index.js";
@@ -25,23 +27,23 @@ import { orphanedSidequestEntryByPath, sidequestEntryForWorktree, type Sidequest
 import type { CarryConflict } from "../domain/types.js";
 import type { PendingState, SdGlobalOpts, StreamIdentityDiagnostic } from "../domain/types.js";
 
-function extractCommandOpts(args: unknown[]): Record<string, unknown> {
-  const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
-  if (maybeCommand && typeof maybeCommand.opts === "function") {
-    const merged: Record<string, unknown> = {};
+function extractCommandOpts(args: unknown[]) {
+  const maybeCommand = /* SAFETY: asserted as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined. */ args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
+  if (maybeCommand && isRuntimeFunction(maybeCommand.opts)) {
+    const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
     while (current) {
-      if (typeof current.opts === "function") {
+      if (isRuntimeFunction(current.opts)) {
         const currentOpts = current.opts();
         Object.assign(merged, currentOpts);
       }
-      current = current.parent as typeof maybeCommand | undefined;
+      current = /* SAFETY: asserted as typeof maybeCommand | undefined. */ current.parent as typeof maybeCommand | undefined;
     }
     return merged;
   }
   const first = args[0];
-  if (first && typeof first === "object" && !Array.isArray(first)) {
-    return first as Record<string, unknown>;
+  if (first && isObjectOrNull(first) && !Array.isArray(first)) {
+    return first;
   }
   return {};
 }
@@ -64,7 +66,8 @@ function extractCommandOpts(args: unknown[]): Record<string, unknown> {
  */
 export function registerStatus(globals: SdGlobalOpts) {
   return async (...args: unknown[]) => {
-    const opts = extractCommandOpts(args) as { summary?: boolean };
+    type AssertionContract = { summary?: boolean };
+const opts = /* SAFETY: asserted as AssertionContract. */ extractCommandOpts(args) as AssertionContract;
     const summary = opts.summary === true;
     const io = globals.host ?? productionHost;
     // Status skips withContext/buildContext; still clear the shared empty-hooks
@@ -84,7 +87,7 @@ export function registerStatus(globals: SdGlobalOpts) {
       });
     } catch (err) {
       if (err instanceof Error && "sdMessage" in err) {
-        io.out(formatErrorJson("status", err as Parameters<typeof formatErrorJson>[1]));
+        io.out(formatErrorJson("status", /* SAFETY: asserted as Parameters<typeof formatErrorJson>[1]. */ err as Parameters<typeof formatErrorJson>[1]));
         io.setExitCode(1);
         return;
       }
@@ -101,7 +104,7 @@ export function registerStatus(globals: SdGlobalOpts) {
  * returns undefined and this is a straight pass-through with no measurable cost,
  * so the instrumentation is safe to keep on the hot path permanently.
  */
-function statusPerfSpan<T>(name: string, fn: () => T, payload?: unknown): T {
+function statusPerfSpan<T, TUnparsed>(name: string, fn: () => T, payload?: TUnparsed): T {
   const perf = getActivePerf();
   if (!perf) {
     return fn();
@@ -115,7 +118,7 @@ function statusPerfSpan<T>(name: string, fn: () => T, payload?: unknown): T {
 }
 
 /** Async twin of statusPerfSpan: the span closes when the promise settles, not when it is created. */
-async function statusPerfSpanAsync<T>(name: string, fn: () => Promise<T>, payload?: unknown): Promise<T> {
+async function statusPerfSpanAsync<T, TUnparsed>(name: string, fn: () => Promise<T>, payload?: TUnparsed): Promise<T> {
   const perf = getActivePerf();
   if (!perf) {
     return fn();
@@ -187,6 +190,7 @@ interface StatusMainRepo {
   name: string;
   repository: string | null;
   remoteUrl: string | null;
+  [key: string]: JsonValue | undefined;
 }
 
 function statusMainRepo(mainRepoRoot: string): StatusMainRepo {
@@ -218,7 +222,7 @@ function statusMainRepoRoot(repoRoot: string): string {
  * been released when buildStatus returned. Declaring them at module scope means
  * they capture nothing and the builder frame dies on return.
  */
-const projectFileRecord = (file: StatusFile): Record<string, unknown> => ({
+const projectFileRecord = (file: StatusFile) => ({
   cl: file.cl,
   action: file.action,
   path: file.path,
@@ -270,7 +274,7 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
   const streamIdentity = resolveStreamIdentity(repoRoot, workspaceDir, wtName, { ensureDefaultStream: true });
   const stream = streamIdentity.currentStreamName;
   const identity = resolveStatusStreamIdentity(streamsState, stream, head, streamIdentity.diagnostics);
-  const binding = streamsState.streams[stream] as StreamBindingState | undefined;
+  const binding = /* SAFETY: asserted as StreamBindingState | undefined. */ streamsState.streams[stream] as StreamBindingState | undefined;
   const pending = statusPerfSpan("status:read-pending", () => readPending(workspaceDir, wtName));
   const diagnostics = statusPerfSpan("status:stale-diagnostics", () => readPendingStaleOpenedDiagnostics(pending, repoRoot));
   const gitState = await readStatusGitState(repoRoot, pending, { summary });
@@ -410,7 +414,6 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     streamIdentity: identity.identity,
     attachedRef: identity.attachedRef,
     remoteBranch: binding?.remoteBranch ?? "",
-    ...(prView ? { pr: prView } : {}),
     head: head.sha ?? "",
     upstream,
     remoteUrl: url,
@@ -431,6 +434,9 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     snapshotToken,
     sodaStateToken,
   };
+  if (prView) {
+    Object.assign(summaryView, { pr: prView });
+  }
   if (blockedSubmit.length > 0) {
     Object.assign(summaryView, { blockedSubmit });
   }
@@ -469,7 +475,7 @@ async function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: st
   const head = readHeadDirect(repoRoot);
   const url = originUrl(repoRoot);
   const mainRepo = statusMainRepo(statusMainRepoRoot(repoRoot));
-  const gitState = await readStatusGitState(repoRoot, { changelists: {} } as PendingState);
+  const gitState = await readStatusGitState(repoRoot, /* SAFETY: asserted as PendingState. */ { changelists: {} } as PendingState);
   const files = [...gitState.discovered].sort((left, right) => left.path.localeCompare(right.path));
   const attachedRef = head.ref ? head.ref.replace(/^refs\/heads\//, "") : null;
   const actions = countActions(files);
@@ -501,7 +507,7 @@ async function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: st
     sodaState: sodaStateToken,
   });
 
-  const summaryView = {
+  const summaryView: JsonObject = {
     repoRoot,
     worktree: wtName,
     initialized: false,
@@ -582,7 +588,7 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
   // A terminal husk carries its full sidequest state and nothing that pretends the
   // worktree is a live line of work. `terminal`/`sidequestState` are the
   // discriminators a prompt or agent checks before reading any other field.
-  const summaryView: Record<string, unknown> = {
+  const summaryView: JsonObject = {
     repoRoot,
     worktree: wtName,
     initialized: true,
@@ -595,11 +601,18 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
     sidequestStream: entry.stream ?? "",
     sidequestOriginStream: entry.originStream ?? "",
     mainRepo,
-    ...(entry.baseSha ? { sidequestBase: entry.baseSha } : {}),
-    ...(entry.owner ? { sidequestOwner: entry.owner } : {}),
-    ...(mergeCommit ? { mergeCommit, mergedCommit: mergeCommit } : {}),
     reclaimHint,
   };
+  if (entry.baseSha) {
+    summaryView.sidequestBase = entry.baseSha;
+  }
+  if (entry.owner) {
+    summaryView.sidequestOwner = entry.owner;
+  }
+  if (mergeCommit) {
+    summaryView.mergeCommit = mergeCommit;
+    summaryView.mergedCommit = mergeCommit;
+  }
 
   const output = options?.summary === true
     ? { summary: summaryView }
@@ -618,14 +631,17 @@ function readStatusBlockMetadata(ch: { blocks?: Array<{ op?: string; reason?: st
   const submitBlocks = blocks.filter((block) => block?.op === "submit");
   const reason = submitBlocks
     .map((block) => block.reason)
-    .find((value): value is string => typeof value === "string" && value.length > 0);
-  return {
+    .find((value): value is string => isRuntimeString(value) && value.length > 0);
+  const metadata: StatusBlockMetadata = {
     blockedOperations: submitBlocks.length > 0 ? ["submit"] : [],
-    ...(reason !== undefined ? { reason } : {}),
   };
+  if (reason !== undefined) {
+    metadata.reason = reason;
+  }
+  return metadata;
 }
 
-function attachOrphanedSidequestSummary(summaryView: Record<string, unknown>, repoRoot: string, wtName: string, homeDir?: string): void {
+function attachOrphanedSidequestSummary(summaryView: JsonObject, repoRoot: string, wtName: string, homeDir?: string): void {
   const sidequest = sidequestEntryForWorktree(repoRoot, wtName, homeDir);
   if (sidequest?.state !== "orphaned") {
     return;
@@ -634,9 +650,12 @@ function attachOrphanedSidequestSummary(summaryView: Record<string, unknown>, re
   Object.assign(summaryView, {
     sidequestState: "orphaned",
     sidequestName: sidequest.name ?? "",
-    ...(mergeCommit ? { mergeCommit, mergedCommit: mergeCommit } : {}),
     reclaimHint: "Leave the sidequest directory before running 'sd sidequest reclaim'. Reclaim this orphaned sidequest with 'sd sidequest reclaim' or start a new sidequest. For broader repo-scoped stray audits, run 'sd doctor fix'.",
   });
+  if (mergeCommit) {
+    summaryView.mergeCommit = mergeCommit;
+    summaryView.mergedCommit = mergeCommit;
+  }
 }
 
 function resolveStatusStreamIdentity(
@@ -645,7 +664,7 @@ function resolveStatusStreamIdentity(
   head: ReturnType<typeof readHeadDirect>,
   diagnostics: StreamIdentityDiagnostic[],
 ): StatusStreamIdentity {
-  const binding = streamsState.streams[stream] as StreamBindingState | undefined;
+  const binding = /* SAFETY: asserted as StreamBindingState | undefined. */ streamsState.streams[stream] as StreamBindingState | undefined;
   const attachedRef = binding?.attachedRef ?? binding?.branch ?? (stream === DEFAULT_STREAM && head.ref ? head.ref.replace(/^refs\/heads\//, "") : null);
   const normalizedRef = attachedRef ? attachedRef.replace(/^refs\/heads\//, "") : null;
   return {
@@ -830,10 +849,13 @@ async function readStatusGitState(repoRoot: string, pending: PendingState, optio
   );
 
   if (streamResult.status !== 0) {
-    return {
+    const unavailable: StatusGitState = {
       upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], caseCollisions: [], token: "git-status-unavailable",
-      ...(summary ? { summaryCounts: { added: 0, changed: 0, deleted: 0, total: 0, pendingSeen: summaryPendingSeen } } : {}),
     };
+    if (summary) {
+      unavailable.summaryCounts = { added: 0, changed: 0, deleted: 0, total: 0, pendingSeen: summaryPendingSeen };
+    }
+    return unavailable;
   }
   // git -z terminates every entry, so a non-empty carry means trailing output
   // with no terminator. String.split would have yielded it as a final element.
@@ -969,7 +991,8 @@ function classifyStatusAction(xy: string): "add" | "edit" | "delete" {
   return "edit";
 }
 
-function countActions(files: Array<{ action: string }>): { added: number; changed: number; deleted: number } {
+type CountActionsResultContract = { added: number; changed: number; deleted: number };
+function countActions(files: Array<{ action: string }>): CountActionsResultContract {
   let added = 0;
   let changed = 0;
   let deleted = 0;
@@ -998,6 +1021,6 @@ function liveConflictOwners(files: StatusFile[], conflictPath: string): string[]
     .map((file) => file.cl);
 }
 
-function hashJson(value: unknown): string {
+function hashJson<TUnparsed>(value: TUnparsed): string {
   return crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }

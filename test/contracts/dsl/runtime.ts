@@ -3,6 +3,7 @@ import {
   type ContractManifestContract,
 } from "./manifest.js";
 import { withContractCallProvenance } from "../../support/contractCoverage.js";
+import { isRuntimeFunction } from "../../../src/domain/runtime-type.js";
 
 export type ManifestStepHandler = () => void | Promise<void>;
 export type ManifestStepHandlers = Record<string, ManifestStepHandler>;
@@ -28,7 +29,7 @@ export async function runManifestContract(
   }
 
   for (const step of contract.steps) {
-    if (typeof handlers[step.id] !== "function") {
+    if (!isRuntimeFunction(handlers[step.id])) {
       throw new TypeError(`handler for manifest step ${step.id} must be a function`);
     }
   }

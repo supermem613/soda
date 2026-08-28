@@ -23,7 +23,7 @@ function writeBranchRef(repoRoot: string, ref: string, sha: string): void {
   fs.writeFileSync(file, `${sha}\n`, "utf8");
 }
 
-function writeStreamsState(repoRoot: string, state: unknown): void {
+function writeStreamsState<TUnparsed>(repoRoot: string, state: TUnparsed): void {
   fs.writeFileSync(path.join(repoRoot, ".sd", "streams.json"), `${JSON.stringify(state, null, 2)}\n`, "utf8");
 }
 

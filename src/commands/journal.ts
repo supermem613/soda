@@ -13,6 +13,8 @@ import { assertInitialized } from "../runtime.js";
 import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeBoolean } from "../domain/runtime-type.js";
 
 interface JournalOptions {
   limit?: string;
@@ -41,7 +43,7 @@ type JournalOperation = {
   undoable: boolean;
   undoReason?: string;
   redoable: boolean;
-  detail?: Record<string, unknown>;
+  detail?: JsonObject;
   published?: boolean;
 };
 
@@ -93,7 +95,8 @@ export async function runJournal(globals: SdGlobalOpts, op: string | undefined, 
   }
 }
 
-function listJournalOperations(journalRoot: string, opts: JournalOptions): { count: number; operations: JournalOperation[] } {
+type ListJournalOperationsResultContract = { count: number; operations: JournalOperation[] };
+function listJournalOperations(journalRoot: string, opts: JournalOptions): ListJournalOperationsResultContract {
   const operations = buildOperationsFromRecords(journalRoot);
   const filtered = applyFilters(operations, opts);
   return {
@@ -102,7 +105,8 @@ function listJournalOperations(journalRoot: string, opts: JournalOptions): { cou
   };
 }
 
-function listUndoableOperations(journalRoot: string, opts: JournalOptions): { count: number; operations: JournalOperation[] } {
+type ListUndoableOperationsResultContract = { count: number; operations: JournalOperation[] };
+function listUndoableOperations(journalRoot: string, opts: JournalOptions): ListUndoableOperationsResultContract {
   const operations = buildOperationsFromRecords(journalRoot).filter((operation) => operation.undoable);
   const filtered = applyFilters(operations, opts);
   return {
@@ -111,7 +115,8 @@ function listUndoableOperations(journalRoot: string, opts: JournalOptions): { co
   };
 }
 
-function listRedoableOperations(journalRoot: string, workspaceDir: string, opts: JournalOptions): { count: number; operations: JournalOperation[] } {
+type ListRedoableOperationsResultContract = { count: number; operations: JournalOperation[] };
+function listRedoableOperations(journalRoot: string, workspaceDir: string, opts: JournalOptions): ListRedoableOperationsResultContract {
   const history = readUndoHistory(workspaceDir);
   const operations = buildOperationsFromRecords(journalRoot);
   const byEventId = new Map(operations.map((operation) => [operation.eventId, operation]));
@@ -144,7 +149,8 @@ function listRedoableOperations(journalRoot: string, workspaceDir: string, opts:
   };
 }
 
-function detailJournalOperation(journalRoot: string, eventId: string): { eventId: string; operation: JournalOperation | null } {
+type DetailJournalOperationResultContract = { eventId: string; operation: JournalOperation | null };
+function detailJournalOperation(journalRoot: string, eventId: string): DetailJournalOperationResultContract {
   const operations = buildOperationsFromRecords(journalRoot);
   const operation = operations.find((entry) => entry.eventId === eventId) ?? null;
   return { eventId, operation };
@@ -210,30 +216,31 @@ function toOperation(group: JournalOperationGroup): JournalOperation | null {
     undoReason,
     redoable: false,
     detail,
-    published: typeof detail?.published === "boolean" ? detail.published : undefined,
+    published: isRuntimeBoolean(detail?.published) ? detail.published : undefined,
   };
 }
 
-function parseOutputPreviewDetail(outputPreview: string | undefined): Record<string, unknown> | undefined {
+function parseOutputPreviewDetail(outputPreview: string | undefined): JsonObject | undefined {
   if (!outputPreview) {
     return undefined;
   }
   try {
     const parsed = JSON.parse(outputPreview);
-    if (typeof parsed !== "object" || parsed === null) {
+    if (!isObjectOrNull(parsed) || parsed === null) {
       return undefined;
     }
-    const payload = parsed as { data?: unknown };
+    type AssertionContract = { data?: unknown };
+const payload = /* SAFETY: asserted as AssertionContract. */ parsed as AssertionContract;
     if (Array.isArray(payload.data) && payload.data.length > 0) {
       const item = payload.data[0];
-      if (item && typeof item === "object" && !Array.isArray(item)) {
-        return item as Record<string, unknown>;
+      if (item && isObjectOrNull(item) && !Array.isArray(item)) {
+        return /* SAFETY: asserted as JsonObject. */ item as JsonObject;
       }
     }
-    if (payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)) {
-      return payload.data as Record<string, unknown>;
+    if (payload.data && isObjectOrNull(payload.data) && !Array.isArray(payload.data)) {
+      return /* SAFETY: asserted as JsonObject. */ payload.data as JsonObject;
     }
-    return parsed as Record<string, unknown>;
+    return /* SAFETY: asserted as JsonObject. */ parsed as JsonObject;
   } catch (err) {
     if (!(err instanceof SyntaxError)) {
       throw err;

@@ -4,6 +4,7 @@ import {
   createReviewLiveSession,
   type ReviewLiveSnapshot,
 } from "../../src/review/liveSession.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 test("createReviewLiveSession starts off/idle with generation 0", () => {
   const session = createReviewLiveSession();
@@ -28,7 +29,7 @@ test("enable Live and begin/end refresh succeed to live/idle with bumped generat
   const snap = session.snapshot();
   assert.equal(snap.phase, "live");
   assert.equal(snap.generation, 1);
-  assert.equal(typeof snap.lastSuccessAt, "number");
+  assert.equal(runtimeTypeName(snap.lastSuccessAt), "number");
   assert.equal(snap.error, undefined);
 });
 

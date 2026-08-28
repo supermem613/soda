@@ -14,7 +14,7 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: Js
 }
 
 function openedFiles(res: { stdout: string }): JsonRecord[] {
-  const data = json(res).data as unknown as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
+  const data = /* SAFETY: asserted as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> }. */ json(res).data as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
@@ -22,7 +22,7 @@ async function idForSource(r: TestRepo, sourceCl: string): Promise<string> {
   const listed = json(await r.runSd(["shelf", "list"]));
   const row = listed.data.find((e) => e.sourceCl === sourceCl);
   assert.ok(row, `no shelf for source ${sourceCl}: ${JSON.stringify(listed.data)}`);
-  return row.id as string;
+  return /* SAFETY: asserted as string. */ row.id as string;
 }
 
 describe("shelf / action round-trips", () => {

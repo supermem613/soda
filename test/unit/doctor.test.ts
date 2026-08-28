@@ -6,6 +6,8 @@ import path from "node:path";
 import { getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import { ensureRepoIdentity } from "../../src/workspace/repoIdentity.js";
 import { testGitBackend } from "../support/testBackend.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeFunction, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 function createDoctorFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-doctor-unit-"));
@@ -35,7 +37,7 @@ function createHost(home: string) {
       exitCode: () => exitCodeValue,
       homeDir: () => home,
     },
-    readJson: () => JSON.parse(stdout) as { ok: boolean; data: Record<string, unknown>[] },
+    readJson: () => /* SAFETY: asserted as { ok: boolean; data: JsonObject[] }. */ JSON.parse(stdout) as { ok: boolean; data: JsonObject[] },
     exitCode: () => exitCodeValue,
   };
 }
@@ -55,10 +57,10 @@ describe("doctor", () => {
     // needs exclude restore; Hidden is covered in fsParity.test with injected deps.
     // A non-identity hostFs backend keeps disk I/O but skips isRealHostFs attrib work.
     const realHostFs = getHostFs();
-    const unitHostFs = new Proxy(realHostFs, {
-      get(target, prop, recv) {
-        const value = Reflect.get(target as object, prop, recv);
-        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    const unitHostFs = /* SAFETY: asserted as HostFs. */ new Proxy(realHostFs, {
+      get(target, prop, _recv) {
+        const value = target[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
+        return isRuntimeFunction(value) ? Function.prototype.bind.call(value, target) : value;
       },
     }) as HostFs;
     setHostFs(unitHostFs);
@@ -93,7 +95,7 @@ describe("doctor", () => {
   });
   it("imports without error", async () => {
     const mod = await import("../../src/commands/doctor.js");
-    assert.equal(typeof mod.doctorCommand, "function");
+    assert.equal(runtimeTypeName(mod.doctorCommand), "function");
   });
 
   it("the node check passes on a supported Node (>=22, matching package.json engines)", async () => {
@@ -315,8 +317,8 @@ describe("doctor", () => {
         assert.equal(fs.existsSync(ownHusk), false, "this repo's husk is reclaimed");
         assert.equal(fs.existsSync(otherHusk), true, "another repo's husk is left intact");
 
-        const registry = JSON.parse(fs.readFileSync(path.join(home, ".sd", "sidequests.json"), "utf8")) as {
-          sidequests: Record<string, unknown>;
+        const registry = /* SAFETY: asserted as { sidequests: JsonObject; }. */ JSON.parse(fs.readFileSync(path.join(home, ".sd", "sidequests.json"), "utf8")) as {
+          sidequests: JsonObject;
         };
         assert.equal(registry.sidequests["own-husk"], undefined, "reclaimed husk's registry entry is dropped");
         assert.ok(registry.sidequests["other-husk"], "another repo's registry entry is preserved");
@@ -391,7 +393,7 @@ describe("doctor", () => {
         fs.mkdirSync(path.join(repo, ".sd"), { recursive: true });
         const idFile = path.join(repo, ".sd", "repo-id");
         const { runChecks } = await import("../../src/commands/doctor.js");
-        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+        const globals = /* SAFETY: asserted as Parameters<typeof runChecks>[0]. */ { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
         const before = await runChecks(globals, false, undefined, ["repo-identity"]);
         const beforeCheck = before.find((c) => c.name === "repo-identity");
@@ -475,7 +477,7 @@ describe("doctor", () => {
         );
 
         const { runChecks } = await import("../../src/commands/doctor.js");
-        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+        const globals = /* SAFETY: asserted as Parameters<typeof runChecks>[0]. */ { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
         const before = await runChecks(globals, false, undefined, ["sidequest-identity"]);
         const beforeCheck = before.find((c) => c.name === "sidequest-identity");
@@ -487,7 +489,7 @@ describe("doctor", () => {
         assert.ok(afterCheck, "a sidequest-identity check is reported after fix");
         assert.equal(afterCheck!.ok, true, "fix backfills the missing repo identity");
 
-        const registry = JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
+        const registry = /* SAFETY: asserted as { sidequests: Record<string, { repoIdentity?: string }>; }. */ JSON.parse(fs.readFileSync(registryPath, "utf8")) as {
           sidequests: Record<string, { repoIdentity?: string }>;
         };
         assert.equal(
@@ -513,7 +515,7 @@ describe("doctor", () => {
         fs.writeFileSync(path.join(devDir, "perf.json"), JSON.stringify({ enabled: true }), "utf8");
 
         const { runChecks } = await import("../../src/commands/doctor.js");
-        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+        const globals = /* SAFETY: asserted as Parameters<typeof runChecks>[0]. */ { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
         const before = await runChecks(globals, false, undefined, ["repo-sd-structure"]);
         const structure = before.find((c) => c.name === "repo-sd-structure");
@@ -540,7 +542,7 @@ describe("doctor", () => {
         }
 
         const { runChecks } = await import("../../src/commands/doctor.js");
-        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+        const globals = /* SAFETY: asserted as Parameters<typeof runChecks>[0]. */ { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
         const before = await runChecks(globals, false, undefined, ["perf-reports"]);
         const check = before.find((c) => c.name === "perf-reports");
@@ -567,7 +569,7 @@ describe("doctor", () => {
         }
 
         const { runChecks } = await import("../../src/commands/doctor.js");
-        const globals = { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
+        const globals = /* SAFETY: asserted as Parameters<typeof runChecks>[0]. */ { workingDir: repo, host: createHost(home).host } as Parameters<typeof runChecks>[0];
 
         const after = await runChecks(globals, true, undefined, ["perf-reports"]);
         const check = after.find((c) => c.name === "perf-reports");

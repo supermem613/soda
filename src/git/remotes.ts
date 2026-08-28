@@ -28,7 +28,7 @@ function reachableInMemory(repo: MemGitRepoLike, start: string): string[] {
   const seen = new Set<string>();
   const stack = [start];
   while (stack.length > 0) {
-    const oid = stack.pop() as string;
+    const oid = /* SAFETY: asserted as string. */ stack.pop() as string;
     if (seen.has(oid) || !repo.hasObject(oid)) {
       continue;
     }
@@ -50,7 +50,7 @@ function importReachable(repo: MemGitRepoLike, remoteDir: string, start: string)
   const seen = new Set<string>();
   const stack = [start];
   while (stack.length > 0) {
-    const oid = stack.pop() as string;
+    const oid = /* SAFETY: asserted as string. */ stack.pop() as string;
     if (seen.has(oid)) {
       continue;
     }

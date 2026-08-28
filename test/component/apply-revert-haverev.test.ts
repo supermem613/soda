@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import path from "node:path";
 import { fs } from "../../src/platform/hostFs.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { TestRepo } from "./harness.js";
 import { changeArchivePath } from "../support/archivePath.js";
@@ -27,8 +28,8 @@ describe("sd apply/revert have-rev restore under MemoryPal", () => {
 
       const ap = await r.runSd(["apply", dpk]);
       assert.equal(ap.status, 0, ap.stderr || ap.stdout);
-      const cl = JSON.parse(ap.stdout).data[0].cl as string;
-      assert.ok(typeof cl === "string" && cl.length > 0);
+      const cl = /* SAFETY: asserted as string. */ JSON.parse(ap.stdout).data[0].cl as string;
+      assert.ok(isRuntimeString(cl) && cl.length > 0);
       assert.ok(!r.exists("gone.txt"));
 
       const rv2 = await r.runSd(["revert", "-c", cl, "-a"]);

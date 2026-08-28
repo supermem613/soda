@@ -29,7 +29,7 @@ interface Budgets {
 }
 
 function loadJson<T>(filePath: string): T {
-  return JSON.parse(readFileSync(filePath, "utf8")) as T;
+  return /* SAFETY: asserted as T. */ JSON.parse(readFileSync(filePath, "utf8")) as T;
 }
 
 test("committed baseline covers required large-review sizes", () => {

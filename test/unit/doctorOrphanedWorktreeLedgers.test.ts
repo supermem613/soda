@@ -4,38 +4,40 @@ import os from "node:os";
 import path from "node:path";
 import { fs } from "../../src/platform/hostFs.js";
 import * as doctorAudit from "../../src/doctor/audit.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../../src/domain/runtime-type.js";
 
-function writeJson(filePath: string, value: unknown): void {
+function writeJson<TUnparsed>(filePath: string, value: TUnparsed): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function ledgerName(entry: unknown): string | null {
-  if (typeof entry === "string") {
+function ledgerName<TUnparsed>(entry: TUnparsed): string | null {
+  if (isRuntimeString(entry)) {
     return entry;
   }
-  if (!entry || typeof entry !== "object") {
+  if (!entry || !isObjectOrNull(entry)) {
     return null;
   }
-  const record = entry as Record<string, unknown>;
+  const record = /* SAFETY: asserted as JsonObject. */ entry as JsonObject;
   for (const key of ["name", "worktreeName", "ledgerName", "id"]) {
-    if (typeof record[key] === "string") {
+    if (isRuntimeString(record[key])) {
       return record[key];
     }
   }
-  if (typeof record.path === "string") {
+  if (isRuntimeString(record.path)) {
     return path.basename(record.path);
   }
   return null;
 }
 
-function warningText(entry: unknown): string {
-  if (!entry || typeof entry !== "object") {
+function warningText<TUnparsed>(entry: TUnparsed): string {
+  if (!entry || !isObjectOrNull(entry)) {
     return "";
   }
-  const record = entry as Record<string, unknown>;
+  const record = /* SAFETY: asserted as JsonObject. */ entry as JsonObject;
   for (const key of ["warningReason", "warning", "reason", "detail"]) {
-    if (typeof record[key] === "string") {
+    if (isRuntimeString(record[key])) {
       return record[key];
     }
   }

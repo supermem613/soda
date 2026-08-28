@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { isRuntimeFunction, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { TestRepo } from "./harness.js";
 import { readUndoHistory } from "../../src/journal/undo.js";
@@ -30,7 +31,7 @@ function readJournalRecords(repo: TestRepo): JournalRecord[] {
           .filter(Boolean)
           .flatMap((line): JournalRecord[] => {
             try {
-              const parsed = JSON.parse(line) as JournalRecord;
+              const parsed = /* SAFETY: asserted as JournalRecord. */ JSON.parse(line) as JournalRecord;
               return parsed.type === "begin" || parsed.type === "end" ? [parsed] : [];
             } catch {
               return [];
@@ -44,9 +45,9 @@ function readJournalRecords(repo: TestRepo): JournalRecord[] {
 
 function assertUndoMeta(record: JournalRecord, command: string): void {
   assert.ok(record.undo, `${command} ${record.type} record missing undo metadata`);
-  assert.equal(typeof record.undo?.eligible, "boolean", `${command} ${record.type} record should set undo.eligible`);
+  assert.equal(runtimeTypeName(record.undo?.eligible), "boolean", `${command} ${record.type} record should set undo.eligible`);
   if (record.undo?.eligible === false) {
-    assert.equal(typeof record.undo.reason, "string", `${command} ${record.type} record should explain non-undoable state`);
+    assert.equal(runtimeTypeName(record.undo.reason), "string", `${command} ${record.type} record should explain non-undoable state`);
     assert.ok(record.undo.reason!.length > 0, `${command} ${record.type} record should include a non-empty undo reason`);
   }
 }
@@ -122,27 +123,27 @@ describe("undo runtime guards", () => {
 
       const snapshotRoot = path.join(repo.workspaceRepoDir(), "journal", "undo", "snapshots");
       let cleanupFailed = false;
-      const failingFs = new Proxy(memFs, {
-        get(target, prop, receiver) {
-          const value = Reflect.get(target, prop, receiver);
-          if (typeof value !== "function") {
+      const failingFs = /* SAFETY: asserted as HostFs. */ new Proxy(memFs, {
+        get(target, prop, _receiver) {
+          const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
+          if (!isRuntimeFunction(value)) {
             return value;
           }
           return (...args: unknown[]) => {
             if (
               prop === "rmSync"
-              && typeof args[0] === "string"
+              && isRuntimeString(args[0])
               && path.resolve(args[0]).startsWith(`${path.resolve(snapshotRoot)}${path.sep}`)
               && path.basename(path.resolve(args[0])).startsWith(evictedEventId)
               && fs.existsSync(args[0])
               && !cleanupFailed
             ) {
               cleanupFailed = true;
-              const error = new Error("EACCES: injected undo retention cleanup failure") as NodeJS.ErrnoException;
+              const error = /* SAFETY: asserted as NodeJS.ErrnoException. */ new Error("EACCES: injected undo retention cleanup failure") as NodeJS.ErrnoException;
               error.code = "EACCES";
               throw error;
             }
-            return (value as (...callArgs: unknown[]) => unknown).apply(target, args);
+            return Function.prototype.apply.call(value, target, args);
           };
         },
       }) as HostFs;

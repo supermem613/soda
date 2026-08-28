@@ -21,7 +21,7 @@ describe("sd recovery scan", () => {
 
       const scan = await repo.runSd(["recovery", "scan"]);
       assert.equal(scan.status, 0, scan.stderr || scan.stdout);
-      const data = JSON.parse(scan.stdout).data as {
+      const data = /* SAFETY: asserted as { sidequests: Array<{ name: string; worktreeExists: boolean; streamTip: string | null }>; shelves: Array<{ id: string; sourceCl: string }>; count: number; }. */ JSON.parse(scan.stdout).data as {
         sidequests: Array<{ name: string; worktreeExists: boolean; streamTip: string | null }>;
         shelves: Array<{ id: string; sourceCl: string }>;
         count: number;
@@ -58,7 +58,7 @@ describe("sd recovery scan", () => {
           ref: "refs/heads/main",
         },
       });
-      appendRecord(repo.journalSinkDir(), {
+      appendRecord(repo.journalSinkDir(), /* SAFETY: asserted as JournalEndRecord. */ {
         v: JOURNAL_SCHEMA_VERSION,
         type: "end",
         eventId,
@@ -83,7 +83,7 @@ describe("sd recovery scan", () => {
 
       const scan = await repo.runSd(["recovery", "scan"]);
       assert.equal(scan.status, 0, scan.stderr || scan.stdout);
-      const data = JSON.parse(scan.stdout).data as {
+      const data = /* SAFETY: asserted as { lockCompromises?: Array<{ kind: string; eventId: string; command: string; worktree: string | null; stream?: string; head?: string; errorName: string; errorCode: string; message: string; action: string; }>; count: number; }. */ JSON.parse(scan.stdout).data as {
         lockCompromises?: Array<{
           kind: string;
           eventId: string;

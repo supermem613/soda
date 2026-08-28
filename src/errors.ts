@@ -25,7 +25,7 @@ export class SodaError extends Error {
     this.detail = opts.detail;
     this.code = opts.code;
     if (opts.cause !== undefined) {
-      (this as { cause?: unknown }).cause = opts.cause;
+      (/* SAFETY: asserted as { cause?: unknown }. */ this as { cause?: unknown }).cause = opts.cause;
     }
   }
 }

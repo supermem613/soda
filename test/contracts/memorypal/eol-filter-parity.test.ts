@@ -128,7 +128,7 @@ function parseAttrZ(stdout: Buffer, wanted: readonly Payload[]): Map<string, Att
     }
     const attrs = out.get(file);
     if (attrs) {
-      attrs[name as keyof Attrs] = value;
+      attrs[/* SAFETY: asserted as keyof Attrs. */ name as keyof Attrs] = value;
     }
   }
   return out;
@@ -200,7 +200,8 @@ function readRealTriple(): Map<string, Triple> {
   }
 }
 
-function readRealTripleWithSpawnCount(): { real: Map<string, Triple>; spawnCount: number } {
+type ReadRealTripleWithSpawnCountResultContract = { real: Map<string, Triple>; spawnCount: number };
+function readRealTripleWithSpawnCount(): ReadRealTripleWithSpawnCountResultContract {
   const originalGitIn = RealSdRepo.prototype.gitIn;
   observedRealGitSpawnCount = 0;
   RealSdRepo.prototype.gitIn = function countedGitIn(
@@ -219,7 +220,8 @@ function readRealTripleWithSpawnCount(): { real: Map<string, Triple>; spawnCount
   }
 }
 
-function seedMemoryRepo(): { backend: MemGitBackend; cwd: string } {
+type SeedMemoryRepoResultContract = { backend: MemGitBackend; cwd: string };
+function seedMemoryRepo(): SeedMemoryRepoResultContract {
   const cwd = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-mem-eol-")));
   const backend = new MemGitBackend();
   mustBackendOk("memgit init", backend.run(["init", "-q"], { cwd }));

@@ -18,19 +18,24 @@ import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
-function gitIn(repo: TestRepo, cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
+type GitInResultContract = { status: number; stdout: string; stderr: string };
+function gitIn(repo: TestRepo, cwd: string, args: string[]): GitInResultContract {
   const prevCwd = repo.cwd;
   const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
   const prevSystem = process.env.GIT_CONFIG_SYSTEM;
-  (repo as { cwd: string }).cwd = cwd;
+  type AssertionContract = { cwd: string };
+(/* SAFETY: asserted as AssertionContract. */ repo as AssertionContract).cwd = cwd;
   process.env.GIT_CONFIG_GLOBAL = path.join(cwd, ".gitconfig-none");
   process.env.GIT_CONFIG_SYSTEM = process.platform === "win32" ? "NUL" : "/dev/null";
   try {
     const r = repo.runGit(args);
     return { status: r.status, stdout: r.stdout, stderr: r.stderr };
   } finally {
-    (repo as { cwd: string }).cwd = prevCwd;
+    type AssertionContract2 = { cwd: string };
+(/* SAFETY: asserted as AssertionContract2. */ repo as AssertionContract2).cwd = prevCwd;
     if (prevGlobal === undefined) {
       delete process.env.GIT_CONFIG_GLOBAL;
     } else {
@@ -136,22 +141,24 @@ async function makeBoundDefaultStreamDivergence(
 /** Read the bound remote branch of a stream from the workspace registry. */
 function boundBranch(r: TestRepo, stream: string): string | undefined {
   const streamsPath = path.join(r.workspaceRepoDir(), "streams.json");
-  const reg = JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
+  type AssertionContract3 = {
     streams: Record<string, { remoteBranch?: string }>;
   };
+const reg = /* SAFETY: asserted as AssertionContract3. */ JSON.parse(fs.readFileSync(streamsPath, "utf8")) as AssertionContract3;
   return reg.streams[stream]?.remoteBranch;
 }
 
 function writeStreamBinding(r: TestRepo, stream: string, remote: string, remoteBranch: string): void {
   const streamsPath = path.join(r.workspaceRepoDir(), "streams.json");
   const wtName = path.basename(r.workspaceWorktreeDir());
-  const reg = fs.existsSync(streamsPath)
-    ? (JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
+  type AssertionContract4 = {
         schemaVersion?: number;
         streams?: Record<string, { name?: string; createdAt?: string; remote?: string; remoteBranch?: string }>;
         current?: Record<string, string>;
         defaultBranch?: string;
-      })
+      };
+const reg = fs.existsSync(streamsPath)
+    ? (/* SAFETY: asserted as AssertionContract4. */ JSON.parse(fs.readFileSync(streamsPath, "utf8")) as AssertionContract4)
     : { schemaVersion: 4, streams: {}, current: {}, defaultBranch: "main" };
   reg.schemaVersion = 4;
   reg.streams ??= {};
@@ -183,7 +190,8 @@ describe("stream<->remote-branch true divergence", () => {
       assert.match(pullJson, /conf\.txt/, "the conflicted path is named");
 
       // Exactly one carried conflict, on conf.txt.
-      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
+      type AssertionContract5 = { data: Array<{ path?: string }> };
+const conflicts = /* SAFETY: asserted as AssertionContract5. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as AssertionContract5;
       assert.equal(
         conflicts.data.filter((c) => c.path === "conf.txt").length,
         1,
@@ -220,8 +228,9 @@ describe("stream<->remote-branch true divergence", () => {
         "REMOTE\n",
         "accept origin/shared writes that side's exact bytes, markers gone",
       );
-      assert.deepEqual(
-        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
+      type AssertionContract6 = { data: unknown[] };
+assert.deepEqual(
+        (/* SAFETY: asserted as AssertionContract6. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as AssertionContract6).data,
         [],
         "the conflict record is cleared after resolve-by-ref",
       );
@@ -280,7 +289,8 @@ describe("stream<->remote-branch true divergence", () => {
       // Reproduce the crash signature: the record exists with viewFlushed:false
       // and the worktree sits at the incoming side (markers never flushed).
       const cj = path.join(r.workspaceWorktreeDir(), "conflicts.json");
-      const state = JSON.parse(fs.readFileSync(cj, "utf8")) as { version: number; conflicts: ConflictRecord[] };
+      type AssertionContract7 = { version: number; conflicts: ConflictRecord[] };
+const state = /* SAFETY: asserted as AssertionContract7. */ JSON.parse(fs.readFileSync(cj, "utf8")) as AssertionContract7;
       const rec = state.conflicts.find((c) => c.path === "conf.txt");
       assert.ok(rec, "the divergence recorded a durable conflict record");
       assert.ok(rec!.theirs != null, "the incoming (theirs) side is stored");
@@ -300,8 +310,9 @@ describe("stream<->remote-branch true divergence", () => {
       assert.equal((healed.match(/<{7}/g) ?? []).length, 1, "heal re-materializes single-level markers, never nested");
       assert.match(healed, /STREAM/, "the stream side is restored by the heal");
       assert.match(healed, /REMOTE/, "the remote-branch side is restored by the heal");
-      assert.notEqual(
-        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data.length,
+      type AssertionContract8 = { data: unknown[] };
+assert.notEqual(
+        (/* SAFETY: asserted as AssertionContract8. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as AssertionContract8).data.length,
         0,
         "the conflict record survives the crash and heal",
       );
@@ -450,8 +461,9 @@ describe("stream<->remote-branch true divergence", () => {
       assert.match(JSON.parse(blocked.stdout).error, /opened files/i, "the refusal names the opened-files guard");
 
       // No merge was started: nothing carried, the worktree edit is intact.
-      assert.deepEqual(
-        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
+      type AssertionContract9 = { data: unknown[] };
+assert.deepEqual(
+        (/* SAFETY: asserted as AssertionContract9. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as AssertionContract9).data,
         [],
         "the refused pull records no conflict",
       );
@@ -462,8 +474,9 @@ describe("stream<->remote-branch true divergence", () => {
       const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, `the divergent pull records once the worktree is clean: ${pull.stderr || pull.stdout}`);
       assert.match(JSON.stringify(JSON.parse(pull.stdout)), /conflicted/, "the divergence is now recorded as a merge");
-      assert.equal(
-        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> }).data.filter((c) => c.path === "conf.txt").length,
+      type AssertionContract10 = { data: Array<{ path?: string }> };
+assert.equal(
+        (/* SAFETY: asserted as AssertionContract10. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as AssertionContract10).data.filter((c) => c.path === "conf.txt").length,
         1,
         "exactly one conflict is carried after the clean pull",
       );
@@ -483,10 +496,11 @@ describe("stream<->remote-branch true divergence", () => {
 
       const preview = await r.runSdRaw(["pull", "-n"]);
       assert.equal(preview.status, 0, `preview pull must report the bound-stream divergence: ${preview.stderr || preview.stdout}`);
-      const previewRecord = (JSON.parse(preview.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      type AssertionContract11 = { data: Array<JsonObject> };
+const previewRecord = (/* SAFETY: asserted as AssertionContract11. */ JSON.parse(preview.stdout) as AssertionContract11).data[0]!;
       assert.equal(previewRecord.current, currentTip, "preview reports the current local tip");
       assert.equal(previewRecord.incoming, remoteTip, "preview reports the incoming remote tip");
-      assert.equal(typeof previewRecord.mergeBase, "string", "preview reports the merge base");
+      assert.equal(runtimeTypeName(previewRecord.mergeBase), "string", "preview reports the merge base");
       assert.notEqual(previewRecord.mergeBase, "", "preview merge base is populated after fetch");
       assert.equal(previewRecord.ahead, 1, "preview reports the local side as one ahead");
       assert.equal(previewRecord.behind, 1, "preview reports the incoming side as one behind");
@@ -497,11 +511,13 @@ describe("stream<->remote-branch true divergence", () => {
 
       const pull = await r.runSdRaw(["pull"]);
       assert.equal(pull.status, 0, `the bound default-stream pull must record the pending merge: ${pull.stderr || pull.stdout}`);
-      const pullRecord = (JSON.parse(pull.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      type AssertionContract12 = { data: Array<JsonObject> };
+const pullRecord = (/* SAFETY: asserted as AssertionContract12. */ JSON.parse(pull.stdout) as AssertionContract12).data[0]!;
       assert.match(JSON.stringify(pullRecord), /conflict|merge|shared/i, "pull surfaces the pending merge state");
       assert.equal(pullRecord.bindingRemoteBranch, "shared", "pull surfaces the bound remote branch in the merge state");
 
-      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
+      type AssertionContract13 = { data: Array<{ path?: string }> };
+const conflicts = /* SAFETY: asserted as AssertionContract13. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as AssertionContract13;
       assert.equal(conflicts.data.filter((c) => c.path === "conf.txt").length, 1, "exactly one conflict is recorded");
 
       const markered = fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8");
@@ -515,8 +531,9 @@ describe("stream<->remote-branch true divergence", () => {
         `resolve by ref must accept the incoming side and clear the conflict: ${resolved.stderr || resolved.stdout}`,
       );
       assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "REMOTE\n", "accepting origin/shared writes the incoming bytes");
-      assert.deepEqual(
-        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
+      type AssertionContract14 = { data: unknown[] };
+assert.deepEqual(
+        (/* SAFETY: asserted as AssertionContract14. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as AssertionContract14).data,
         [],
         "the conflict is cleared after resolve-by-ref",
       );

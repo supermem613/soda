@@ -67,7 +67,7 @@ describe("sd diff honours .gitattributes materialization under MemoryPal", () =>
       const out = await r.runSd(["diff"]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
       const calls = testGitBackend.drainCalls();
-      const payload = JSON.parse(out.stdout) as { data: DiffRecord[] };
+      const payload = /* SAFETY: asserted as { data: DiffRecord[] }. */ JSON.parse(out.stdout) as { data: DiffRecord[] };
 
       const python = fileRecord(payload.data, "src/thing.py");
       const lock = fileRecord(payload.data, "deps.lock");
@@ -125,7 +125,7 @@ describe("sd diff honours .gitattributes materialization under MemoryPal", () =>
       const out = await r.runSd(["diff", "-i", from, "-t", to]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
       const calls = testGitBackend.drainCalls();
-      const payload = JSON.parse(out.stdout) as { data: DiffRecord[] };
+      const payload = /* SAFETY: asserted as { data: DiffRecord[] }. */ JSON.parse(out.stdout) as { data: DiffRecord[] };
       const python = fileRecord(payload.data, "src/thing.py");
       const lock = fileRecord(payload.data, "deps.lock");
       assert.equal(python.readOnly, true, "the python range record remains read-only");

@@ -394,7 +394,7 @@ function serializeEntries(entries: IndexEntry[], version: number, oidLen: number
   return Buffer.concat(chunks);
 }
 
-function statForIndex(absPath: string): {
+type StatForIndexResultContract = {
   ctimeSec: number;
   ctimeNsec: number;
   mtimeSec: number;
@@ -404,7 +404,8 @@ function statForIndex(absPath: string): {
   uid: number;
   gid: number;
   size: number;
-} {
+};
+function statForIndex(absPath: string): StatForIndexResultContract {
   try {
     const st = fs.statSync(absPath);
     const ctimeMs = st.ctimeMs;

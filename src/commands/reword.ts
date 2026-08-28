@@ -10,6 +10,7 @@ import { SodaError } from "../errors.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { updateRefCas } from "../git/refs.js";
 import type { SdContext } from "../context.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 
 interface RewordCommandOpts {
   change?: string;
@@ -18,8 +19,9 @@ interface RewordCommandOpts {
   d?: string;
 }
 
-function normalizeRewordArgs(arg1: unknown, arg2: unknown): { commitish?: string; cmdOpts: RewordCommandOpts } {
-  if (typeof arg1 === "string") {
+type NormalizeRewordArgsResultContract = { commitish?: string; cmdOpts: RewordCommandOpts };
+function normalizeRewordArgs<TUnparsed, TUnparsed1>(arg1: TUnparsed, arg2: TUnparsed1): NormalizeRewordArgsResultContract {
+  if (isRuntimeString(arg1)) {
     return { commitish: arg1, cmdOpts: isRewordCommandOpts(arg2) ? arg2 : {} };
   }
   if (isRewordCommandOpts(arg1)) {
@@ -31,8 +33,8 @@ function normalizeRewordArgs(arg1: unknown, arg2: unknown): { commitish?: string
   return { cmdOpts: {} };
 }
 
-function isRewordCommandOpts(value: unknown): value is RewordCommandOpts {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value) && (
+function isRewordCommandOpts<TUnparsed>(value: TUnparsed): value is TUnparsed & RewordCommandOpts {
+  return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value) && (
     Object.prototype.hasOwnProperty.call(value, "change") ||
     Object.prototype.hasOwnProperty.call(value, "c") ||
     Object.prototype.hasOwnProperty.call(value, "description") ||
@@ -41,7 +43,7 @@ function isRewordCommandOpts(value: unknown): value is RewordCommandOpts {
 }
 
 export function registerReword(globals: SdGlobalOpts) {
-  return async (arg1: unknown, arg2: unknown) => {
+  return async <TUnparsed, TUnparsed1>(arg1: TUnparsed, arg2: TUnparsed1) => {
     const { commitish, cmdOpts } = normalizeRewordArgs(arg1, arg2);
     return runMutatingCommand("reword", globals, "rewriting", async (ctx) => {
       const description = cmdOpts.description ?? cmdOpts.d;

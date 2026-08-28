@@ -20,7 +20,7 @@ import { RealSdRepo } from "../../support/realSdRepo.js";
  * global sidequest registry under that home. runSd already pins the same env.
  */
 function withRepoHomeEnv(repo: RealSdRepo, fn: () => void | Promise<void>): Promise<void> {
-  const pin: Record<string, string> = {
+  const pin = {
     HOME: repo.home,
     USERPROFILE: repo.home,
     LOCALAPPDATA: path.join(repo.home, "AppData", "Local"),

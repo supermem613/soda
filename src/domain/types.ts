@@ -1,12 +1,16 @@
+import type { JsonObject, JsonValue } from "./json.js";
+
 export type OpenAction = "edit" | "add" | "delete" | "branch" | "integrate";
 
 export type SdDiffAction = OpenAction;
 export type SdDiffType = "text" | "binary" | string;
 
 export interface SdDiffContentReference {
-  kind: "inline" | "path" | "opaque";
+  [key: string]: JsonValue | undefined;
+  kind: "inline" | "path" | "opaque" | "bundleRef";
   content?: string | null;
   path?: string;
+  ref?: string;
   encoding?: "utf8" | "base64";
   sha256?: string;
   size?: number;
@@ -17,14 +21,14 @@ export interface SdDiffSourceMetadata {
   formatVersion?: number;
   origin?: string;
   producedAt?: string;
-  [key: string]: unknown;
+  [key: string]: JsonValue | undefined;
 }
 
 export interface SdDiffContext {
   recordIndex?: number;
   seqNo?: string;
   manifestVersion?: number;
-  [key: string]: unknown;
+  [key: string]: JsonValue | undefined;
 }
 
 export interface SdDiffChunkOwnershipMetadata {
@@ -57,7 +61,7 @@ export interface SdDiffChangeBundleRecord {
   context?: SdDiffContext;
   chunkOwnership?: SdDiffChunkOwnershipMetadata | null;
   contentRefs?: Record<string, SdDiffContentReference>;
-  passthrough?: Record<string, unknown>;
+  passthrough?: JsonObject;
 }
 
 export interface OpenedFile {
