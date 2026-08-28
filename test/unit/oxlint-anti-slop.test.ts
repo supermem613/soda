@@ -26,10 +26,11 @@ const GENERIC_RULES = [
 ] as const;
 
 function runOxlint(args: string[]) {
-  return spawnSync("npm", ["exec", "--", "oxlint", ...args], {
+  // npm exec + shell on Windows paid ~1.5s extra per spawn vs node oxlint/bin.
+  const oxlintBin = path.join(LIVE_ROOT, "node_modules", "oxlint", "bin", "oxlint");
+  return spawnSync(process.execPath, [oxlintBin, ...args], {
     cwd: LIVE_ROOT,
     encoding: "utf8",
-    shell: process.platform === "win32",
     maxBuffer: 32 * 1024 * 1024,
   });
 }
