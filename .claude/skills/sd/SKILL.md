@@ -110,6 +110,8 @@ Navigate the live UI (no hang):
    The browser polls `/live` for `pendingNavigate`, applies, and acks. Do not wait
    for UI apply in the agent turn.
 
+When the user says **drain**, invoke skill `sd-review-drain` (`.claude/skills/sd-review-drain` and `.github/skills/sd-review-drain`). That skill is the short trigger. Do not require a long pasted prompt.
+
 Thread drain (pull loop):
 
 1. At review-turn start and checkpoints, run `sd review inbox -t waiting` (or `claim`).

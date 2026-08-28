@@ -35,7 +35,9 @@ The renderer-neutral seam has these modules:
 - `src/review/taskJournal.ts` owns the append-only review **thread** journal used
   by `sd review inbox|note|claim|release|reply|resolve|abandon`. `sd review mcp`
   is a stdio MCP adapter over those verbs; its stdout is MCP JSON-RPC, not the
-  soda envelope. Each thread has
+  soda envelope. Agents drain that inbox through skill `sd-review-drain`
+  (`.claude/skills/sd-review-drain` and `.github/skills/sd-review-drain`).
+  Copilot CLI has no `/sd drain` slash. Type `drain` so the skill loads. Each thread has
   conversation status `active|resolved|abandoned`, an ordered `messages[]`
   transcript (human and agent turns), and optional claim ownership. Queue labels
   `waiting|claimed|idle` are derived. Human `note` creates or appends; notes on
