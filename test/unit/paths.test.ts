@@ -63,7 +63,7 @@ describe("paths", () => {
   it("findRepoRoot throws SodaError when not in a repo", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "soda-paths-not-"));
     try {
-      assert.throws(() => findRepoRoot(tmp));
+      assert.throws(() => findRepoRoot(tmp), /not in a git repository/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
