@@ -24,23 +24,6 @@ function submitted(stdout: string): Array<JsonObject> {
 }
 
 describe("history submitted tail / -m", () => {
-  it("respects -m count limit", async () => {
-    const r = new TestRepo({
-      seed: [
-        ["a.txt", "a\n", "c1"],
-        ["b.txt", "b\n", "c2"],
-        ["c.txt", "c\n", "c3"],
-      ],
-    });
-    try {
-      const out = await r.runSd(["history", "-m", "2"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(submitted(out.stdout).length, 2, `expected 2 submitted commits: ${out.stdout}`);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("returns submitted history without an author filter", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {

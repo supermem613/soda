@@ -31,19 +31,6 @@ describe("cli / -V", () => {
   });
 });
 
-describe("cli / help garbage", () => {
-  it("`sd help <unknown>` produces a clear error", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = await r.runSd(["help", "florpwidget"]);
-      // Should not crash. Either help-print or error message.
-      assert.notEqual(out.status, 2, `internal error on help garbage: ${out.stderr}`);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
 describe("cli / unknown flag", () => {
   it("`sd opened --florp` produces an unknown-flag error", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });

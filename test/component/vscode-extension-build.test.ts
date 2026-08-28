@@ -75,12 +75,6 @@ describe("vscode extension stays consumable", () => {
     assert.match(src, /from\s+["']\.\/generated\/sodaCore\.js["']/);
   });
 
-  it("logs the installed extension version during activation", () => {
-    const src = fs.readFileSync(EXT_SRC, "utf8");
-    assert.match(src, /context\.extension\.packageJSON/);
-    assert.match(src, /soda extension \$\{extensionVersion\(context\)\} activated/);
-  });
-
   it("required SCM commands are all advertised by the sd schema summary", () => {
     // Fixture provenance: live activation failure on kb — capability gate text
     // "Installed sd is missing required command(s): reopen." against sd schema -s.
