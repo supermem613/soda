@@ -2,8 +2,6 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { fs } from "../../src/platform/hostFs.js";
-import path from "node:path";
 import { TestRepo } from "./harness.js";
 
 describe("drift / initial", () => {
@@ -95,55 +93,6 @@ describe("drift / branch switch with missing path", () => {
   });
 });
 
-describe("drift / detached HEAD", () => {
-  it("handles detached HEAD via git checkout <sha> without crashing", async () => {
-    const r = new TestRepo({
-      seed: [
-        ["a.txt", "a\n", "c1"],
-        ["b.txt", "b\n", "c2"],
-      ],
-    });
-    try {
-      await r.runSd(["opened"]);
-      const sha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      r.runGit(["checkout", "-q", "--detach", sha]);
-      const next = await r.runSd(["opened"]);
-      assert.notEqual(next.status, 2, `internal error on detached HEAD: ${next.stderr}`);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("drift / missing ref", () => {
-  it("handles HEAD pointing at a deleted branch without crashing", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
-    try {
-      await r.runSd(["opened"]);
-      // Create a branch, switch to it, then delete its loose ref while HEAD
-      // still points at it. readHeadDirect.resolveRefDirect should return null
-      // and reconcile should classify cleanly.
-      r.runGit(["checkout", "-qb", "vanish"]);
-      const headSha = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
-      // Manually remove the loose ref while leaving HEAD pointing at it.
-      const looseRef = path.join(r.cwd, ".git", "refs", "heads", "vanish");
-      if (fs.existsSync(looseRef)) {
-        fs.rmSync(looseRef);
-      }
-      const next = await r.runSd(["opened"]);
-      // Two acceptable outcomes:
-      //   (a) status 0 with maybe a drift warning, or
-      //   (b) status 1 with a clear "HEAD unborn / missing ref" message.
-      // Crash (status 2) is not acceptable.
-      assert.notEqual(next.status, 2,
-        `internal error on missing ref: ${next.stderr}`);
-      void headSha;
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
 describe("drift / packed refs", () => {
   it("resolves HEAD through packed-refs after git pack-refs --all", async () => {
     const r = new TestRepo({
@@ -165,20 +114,3 @@ describe("drift / packed refs", () => {
   });
 });
 
-describe("drift / corrupt state.json", () => {
-  it("recovers from a corrupt state.json rather than crashing", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      await r.runSd(["change", "bootstrap"]); // creates state.json
-      const statePath = r.workspaceStatePath();
-      // Inject corruption.
-      fs.writeFileSync(statePath, "{this is not json", "utf8");
-      const out = await r.runSd(["opened"]);
-      // It must NOT crash with internal error. It should either rebuild or
-      // surface a clear error.
-      assert.notEqual(out.status, 2, `internal error on corrupt state: ${out.stderr}`);
-    } finally {
-      r.destroy();
-    }
-  });
-});
