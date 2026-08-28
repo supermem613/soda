@@ -7,6 +7,9 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import os from "node:os";
+import path from "node:path";
+import { fs } from "../../src/platform/hostFs.js";
 import { buildSchema } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
@@ -166,6 +169,33 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
       assert.ok(Array.isArray(data[0].paths), "pack paths must be an explicit array");
     } finally {
       r.destroy();
+    }
+  });
+
+  it("apply emits [{ cl, fileCount, paths }] matching its declared schema", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-schema-shape-"));
+    const dpkPath = path.join(tempDir, "p.dpk");
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      const declared = declaredSchema("apply");
+      assert.match(declared, /^\[/, `apply schema should be an array: ${declared}`);
+      await r.open("edit", ["a.txt"]);
+      const packed = await r.runSd(["pack", "default", "-o", dpkPath]);
+      assert.equal(packed.status, 0, packed.stderr || packed.stdout);
+      await r.runSd(["revert", "-a"]);
+      const data = /* SAFETY: asserted as Array<JsonObject>. */ dataOf(await r.runSd(["apply", dpkPath]), "apply") as Array<JsonObject>;
+      assert.ok(Array.isArray(data) && data.length === 1, "apply data must be a one-record array");
+      for (const k of ["cl", "fileCount", "paths"]) {
+        assert.ok(k in data[0], `apply record missing ${k}`);
+        assert.match(declared, new RegExp(`\\b${k}\\b`), `apply schema must mention ${k}`);
+      }
+      assert.ok(Array.isArray(data[0].paths), "apply paths must be an explicit array");
+    } finally {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } finally {
+        r.destroy();
+      }
     }
   });
 
