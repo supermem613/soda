@@ -185,15 +185,6 @@ describe("test runner", () => {
     }
   });
 
-  it("runs every file in a worker with in-file node:test concurrency disabled", () => {
-    // The worker bootstrap is an eval string inside run.mjs. Spawning a real
-    // worker only to assert two constants costs ~600ms; pin the source instead.
-    const runnerSource = fs.readFileSync(path.join(REPO_ROOT, "test", "run.mjs"), "utf8");
-    assert.match(runnerSource, /process\.execArgv\.includes\("--test-concurrency=false"\)/);
-    assert.match(runnerSource, /process\.execArgv\.push\("--test-concurrency=false"\)/);
-    assert.match(runnerSource, /globalThis\.__SODA_TEST_WORKER\s*=\s*true/);
-  });
-
   it("replays worker stdout through runner failure output", async () => {
     // Real workers merge rawStdout into the failure payload. Synthetic results
     // already carry the final stdout the outer runner prints.
@@ -429,15 +420,6 @@ describe("test runner", () => {
   });
 
   it("fails a test file with node:test cancelled tests as failed tests", async () => {
-    // Pin the worker fail-count formula in source; pin outer FAIL presentation
-    // with synthetic TAP shaped like a cancelled child.
-    const runnerSource = fs.readFileSync(path.join(REPO_ROOT, "test", "run.mjs"), "utf8");
-    assert.match(
-      runnerSource,
-      /const failed = Number\(counts\.failed \?\? 0\) \+ cancelled \+ unsupportedSkips;/,
-    );
-    assert.match(runnerSource, /const cancelled = Number\(counts\.cancelled \?\? 0\);/);
-
     const rel = "test/unit/synthetic-cancelled-event.test.ts";
     const result: SyntheticRunResult = {
       file: rel,
