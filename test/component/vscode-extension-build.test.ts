@@ -152,4 +152,23 @@ describe("vscode extension stays consumable", () => {
       "chunk lookup may path-scope sd diff to one file only",
     );
   });
+
+  it("stops soda work once a folder is not a soda repository", () => {
+    const src = fs.readFileSync(EXT_SRC, "utf8");
+    assert.match(
+      src,
+      /if \(!findRepositoryRoot\(folder\.uri\.fsPath\)\)/,
+      "activate must skip folders with no git root before spawning sd",
+    );
+    assert.match(
+      src,
+      /this\.inactive = true/,
+      "refresh must latch ineligible workspaces and skip later sd work",
+    );
+    assert.match(
+      src,
+      /if \(this\.stopIfIneligible\(message\)\) \{[\s\S]*?return;\s*\}[\s\S]*showErrorMessage\(`soda refresh failed/,
+      "ineligible sd errors must not raise soda refresh failed toasts",
+    );
+  });
 });
