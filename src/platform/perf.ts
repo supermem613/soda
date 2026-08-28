@@ -5,7 +5,7 @@ import type { JsonValue } from "../domain/json.js";
 import { isObjectOrNull } from "../domain/runtime-type.js";
 
 export interface PerfPayloadValue {
-  [key: string]: JsonValue;
+  [key: string]: JsonValue | undefined;
 }
 
 export interface PerfPhase {
@@ -139,27 +139,27 @@ class PerfRecorderImpl implements PerfRecorder {
 
 function normalizePayload<TUnparsed>(payload: TUnparsed): PerfPayload {
   if (isPlainObject(payload)) {
-    return { ...payload };
+    return /* SAFETY: asserted as PerfPayload. */ { ...payload } as PerfPayload;
   }
   if (Array.isArray(payload)) {
-    return [...payload];
+    return /* SAFETY: asserted as PerfPayload. */ [...payload] as PerfPayload;
   }
-  return payload;
+  return /* SAFETY: asserted as PerfPayload. */ payload as PerfPayload;
 }
 
 function clonePayload<TUnparsed>(payload: TUnparsed): PerfPayload {
   if (isPlainObject(payload)) {
-    return { ...payload };
+    return /* SAFETY: asserted as PerfPayload. */ { ...payload } as PerfPayload;
   }
   if (Array.isArray(payload)) {
-    return [...payload];
+    return /* SAFETY: asserted as PerfPayload. */ [...payload] as PerfPayload;
   }
-  return payload;
+  return /* SAFETY: asserted as PerfPayload. */ payload as PerfPayload;
 }
 
 function mergePayload<TUnparsed, TUnparsed1>(existing: TUnparsed, incoming: TUnparsed1): PerfPayload {
   if (incoming === undefined) {
-    return existing;
+    return /* SAFETY: asserted as PerfPayload. */ existing as PerfPayload;
   }
   if (existing === undefined) {
     return normalizePayload(incoming);
@@ -174,6 +174,6 @@ function mergePayload<TUnparsed, TUnparsed1>(existing: TUnparsed, incoming: TUnp
   return normalizePayload(incoming);
 }
 
-function isPlainObject<TUnparsed>(value: TUnparsed): value is PerfPayloadValue {
+function isPlainObject<TUnparsed>(value: TUnparsed): value is TUnparsed & PerfPayloadValue {
   return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }

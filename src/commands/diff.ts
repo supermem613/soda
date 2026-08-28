@@ -558,7 +558,7 @@ function repoRelPath(ctx: SdContext, target: { abs: string }): string {
 }
 
 function renderedClDiffToRecord(rendered: RenderedClDiff, includeKind: boolean) {
-  const record = {
+  const record: JsonObject = {
     path: depotToRepoRel(rendered.depotPath),
     action: rendered.action,
     oldPath: depotToRepoRel(rendered.oldPath),

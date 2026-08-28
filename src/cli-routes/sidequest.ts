@@ -57,7 +57,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerSidequest } = await import("../commands/sidequest.js");
       const command = /* SAFETY: asserted as CommandAction. */ registerSidequest(globals) as CommandAction;
-      return /* SAFETY: asserted as CommandAction. */ (async (op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean; metadata?: string | string[] } = {}, invokedCommand?: Command) => {
+      return /* SAFETY: asserted as CommandAction. */ (async function (this: Command, op: string | undefined, name: string | undefined, cmdOpts: { owner?: string; sparse?: string[]; description?: string; all?: boolean; metadata?: string | string[] } = {}, invokedCommand?: Command) {
         const rawArgs = parseRootArgs(invokedCommand);
         const owner = parseOwnerFromRemaining(rawArgs);
         const all = Boolean(cmdOpts.all) || parseAllFromRemaining(rawArgs);
@@ -66,7 +66,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
           : Array.isArray(cmdOpts.metadata)
             ? cmdOpts.metadata
             : [cmdOpts.metadata];
-        return command(op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner, all, description: cmdOpts.description, metadata });
+        return command.call(invokedCommand ?? this, op, name, { ...cmdOpts, owner: cmdOpts.owner ?? owner, all, description: cmdOpts.description, metadata });
       }) as CommandAction;
     }));
   sidequestCmd.helpInformation = () => renderSidequestHelp();

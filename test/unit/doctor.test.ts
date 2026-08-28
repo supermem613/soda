@@ -60,7 +60,7 @@ describe("doctor", () => {
     const unitHostFs = /* SAFETY: asserted as HostFs. */ new Proxy(realHostFs, {
       get(target, prop, _recv) {
         const value = target[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
-        return isRuntimeFunction(value) ? value.bind(target) : value;
+        return isRuntimeFunction(value) ? Function.prototype.bind.call(value, target) : value;
       },
     }) as HostFs;
     setHostFs(unitHostFs);

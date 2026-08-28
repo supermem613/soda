@@ -1053,7 +1053,7 @@ describe("vdiff history pane (source browser)", () => {
   });
 });
 
-function isActionRecord<TUnparsed>(value: TUnparsed): value is { action?: unknown; cl?: unknown; files?: unknown } {
+function isActionRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 

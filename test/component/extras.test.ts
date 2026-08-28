@@ -5,12 +5,12 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
-import { isRuntimeString } from "../../src/domain/runtime-type.js";
+import { isObjectOrNull, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type JsonRecord = JsonObject;
 
-function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[] } {
-  return /* SAFETY: asserted as { ok: boolean; command: string; data?: JsonRecord[] }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
+function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonObject | JsonObject[] } {
+  return /* SAFETY: asserted as { ok: boolean; command: string; data?: JsonObject | JsonObject[] }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonObject | JsonObject[] };
 }
 
 function successData(stdout: string, command: string): JsonRecord[] {
@@ -111,8 +111,16 @@ describe("opened / pending CL view", () => {
       const json = parseJson(out.stdout);
       assert.equal(json.ok, true);
       assert.equal(json.command, "opened");
-      const data = /* SAFETY: asserted as { changelists: Array<{ cl: string }> }. */ json.data as { changelists: Array<{ cl: string }> };
-      assert.ok(data.changelists.some((record) => record.cl === "default"));
+      assert.ok(json.data !== undefined && !Array.isArray(json.data));
+      const changelistsValue = json.data.changelists;
+      assert.ok(Array.isArray(changelistsValue));
+      const changelists: Array<{ cl: string }> = [];
+      for (const entry of changelistsValue) {
+        assert.ok(isObjectOrNull(entry) && entry !== null && !Array.isArray(entry));
+        assert.ok(isRuntimeString(entry.cl));
+        changelists.push({ cl: entry.cl });
+      }
+      assert.ok(changelists.some((record) => record.cl === "default"));
     } finally {
       r.destroy();
     }

@@ -30,7 +30,7 @@ export { isProtectedCleanPath } from "../util/pruneEmptyDirs.js";
  * untracked (`??`) entries, and `--ignored` adds ignored (`!!`) entries for
  * `-x`. The PAL is the sole git boundary.
  */
-type CleanCommandOpts = { n?: boolean; x?: boolean; [key: string]: JsonValue };
+type CleanCommandOpts = { n?: boolean; x?: boolean; [key: string]: JsonValue | undefined };
 
 const RECOVERY_MANIFEST_ENTRY = "_CLEAN_RECOVERY.json";
 

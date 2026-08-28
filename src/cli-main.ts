@@ -42,9 +42,9 @@ function extractCommandOpts(args: unknown[]) {
 }
 
 function lazyAction(load: () => Promise<CommandAction>): CommanderAction {
-  return async (...args: unknown[]) => {
+  return async function (this: Command, ...args: unknown[]) {
     const action = await load();
-    await action(...args);
+    await action.apply(this, args);
   };
 }
 

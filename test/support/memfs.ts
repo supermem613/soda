@@ -52,6 +52,14 @@ interface FsError extends Error {
   path: string;
 }
 
+function lookupString(map: { [code: string]: string }, code: string): string | undefined {
+  return map[code];
+}
+
+function lookupNumber(map: { [code: string]: number }, code: string): number | undefined {
+  return map[code];
+}
+
 function fsError(code: string, syscall: string, p: string): FsError {
   const messages = {
     ENOENT: "no such file or directory",
@@ -69,9 +77,9 @@ function fsError(code: string, syscall: string, p: string): FsError {
     ENOTEMPTY: -4051,
     EINVAL: -4071,
   };
-  const err = /* SAFETY: asserted as FsError. */ new Error(`${code}: ${messages[code] ?? code}, ${syscall} '${p}'`) as FsError;
+  const err = /* SAFETY: asserted as FsError. */ new Error(`${code}: ${lookupString(messages, code) ?? code}, ${syscall} '${p}'`) as FsError;
   err.code = code;
-  err.errno = errnos[code] ?? -1;
+  err.errno = lookupNumber(errnos, code) ?? -1;
   err.syscall = syscall;
   err.path = p;
   return err;
@@ -730,16 +738,17 @@ const withFileTypes = isObjectOrNull(opts) && opts !== null && (/* SAFETY: asser
  */
 export function createMemFs(): typeof nodeFs {
   const core = new MemFsCore();
-  return new Proxy(/* SAFETY: asserted as typeof nodeFs. */ core as typeof nodeFs, {
+  const facade: typeof nodeFs = /* SAFETY: MemFsCore is a hostFs overlay; missing node:fs members delegate through the proxy. */ new Proxy(core, {
     get(target, prop, _receiver) {
       const own = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
       if (own !== undefined) {
-        return isRuntimeFunction(own) ? own.bind(target) : own;
+        return isRuntimeFunction(own) ? Function.prototype.bind.call(own, target) : own;
       }
       const fallback = nodeFs[/* SAFETY: asserted as keyof typeof nodeFs. */ prop as keyof typeof nodeFs];
-      return isRuntimeFunction(fallback) ? fallback.bind(nodeFs) : fallback;
+      return isRuntimeFunction(fallback) ? Function.prototype.bind.call(fallback, nodeFs) : fallback;
     },
-  });
+  }) as never;
+  return facade;
 }
 
 /**

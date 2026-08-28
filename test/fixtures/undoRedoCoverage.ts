@@ -18,6 +18,10 @@ export interface UndoRedoCoverageGroup {
   commands: UndoRedoCoverageSpec[];
 }
 
+export function undoRedoCoverageSpecs(): UndoRedoCoverageSpec[] {
+  return Object.values(UNDO_REDO_COVERAGE).flatMap((group) => [...group.commands]);
+}
+
 export const UNDO_REDO_COVERAGE = {
   "cycle-covered": {
     commands: [
@@ -88,4 +92,4 @@ export const UNDO_REDO_COVERAGE = {
       { command: "help" },
     ],
   },
-};
+} as const;

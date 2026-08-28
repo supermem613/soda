@@ -98,7 +98,8 @@ export class ConfigResolver {
       return bootstrapped;
     }
 
-    const def = CONFIG_DEFAULTS[key];
+    const defaults: Partial<{ [K in ConfigKey]: string }> = CONFIG_DEFAULTS;
+    const def = defaults[key];
     if (def !== undefined) {
       return { key, value: def, sourceType: "default", sourcePath: "", scope: "default" };
     }

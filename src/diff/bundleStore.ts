@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { SdDiffContentReference } from "../domain/types.js";
-import type { JsonObject } from "../domain/json.js";
-import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface DiffBundleStoreEntry {
   kind: "inline" | "opaque";
@@ -101,7 +101,40 @@ export function resolveContentReferences<T>(value: T, bundleStore?: DiffBundleSt
   return /* SAFETY: asserted as T. */ resolveContentReferencesImpl(value, bundleStore) as T;
 }
 
-function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?: DiffBundleStore): object | string | number | boolean | bigint | symbol | null | undefined {
+function readDiffBundleStore(value: JsonValue | undefined): DiffBundleStore | undefined {
+  if (!value || Array.isArray(value) || !isObjectOrNull(value)) {
+    return undefined;
+  }
+  const rawEntries = value.entries;
+  if (!rawEntries || Array.isArray(rawEntries) || !isObjectOrNull(rawEntries)) {
+    return undefined;
+  }
+  const entries: Record<string, DiffBundleStoreEntry> = {};
+  for (const [key, rawEntry] of Object.entries(rawEntries)) {
+    if (!rawEntry || Array.isArray(rawEntry) || !isObjectOrNull(rawEntry)) {
+      continue;
+    }
+    const kind = rawEntry.kind;
+    const encoding = rawEntry.encoding;
+    if ((kind !== "inline" && kind !== "opaque") || (encoding !== "utf8" && encoding !== "base64")) {
+      continue;
+    }
+    if (!isRuntimeString(rawEntry.content) || !isRuntimeString(rawEntry.path) || !isRuntimeString(rawEntry.sha256) || !isRuntimeNumber(rawEntry.size)) {
+      continue;
+    }
+    entries[key] = {
+      kind,
+      content: rawEntry.content,
+      path: rawEntry.path,
+      encoding,
+      sha256: rawEntry.sha256,
+      size: rawEntry.size,
+    };
+  }
+  return { entries };
+}
+
+function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?: DiffBundleStore): JsonValue {
   if (Array.isArray(value)) {
     return value.map((item) => resolveContentReferencesImpl(item, bundleStore));
   }
@@ -121,9 +154,7 @@ function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?:
     }
 
     const next: JsonObject = {};
-    const nestedStore = (record.bundleStore && isObjectOrNull(record.bundleStore))
-      ? (/* SAFETY: asserted as DiffBundleStore. */ record.bundleStore as DiffBundleStore)
-      : bundleStore;
+    const nestedStore = readDiffBundleStore(record.bundleStore) ?? bundleStore;
     for (const [key, child] of Object.entries(record)) {
       if (key === "bundleStore") {
         continue;
@@ -132,7 +163,7 @@ function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?:
     }
     return next;
   }
-  return value;
+  return /* SAFETY: asserted as JsonValue. */ value as JsonValue;
 }
 
 function shouldInlineContent(bytes: Buffer): boolean {

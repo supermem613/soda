@@ -128,7 +128,7 @@ describe("vdiff worker seam", () => {
     // collapsible files pane; the history providers are spread in only for the
     // ... alias. Path targets and plain vdiff never get historyMode.
     assert.match(source, /const liveExtras: Partial<VdiffServerOptions> = \{\s*layoutDir: path\.join\(ctx\.workspaceDir, "vdiff"\),/);
-    assert.match(source, /\.\.\.\(ellipsisAlias\s*\?\s*\{\s*historyMode: true,/);
+    assert.match(source, /if \(ellipsisAlias\) \{\s*liveExtras\.historyMode = true;/);
   });
 
   it("carries the ... history choice across the detached worker boundary", () => {

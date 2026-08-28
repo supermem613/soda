@@ -254,6 +254,9 @@ export function terminalCommand(name: string): TdiffTerminalCommand | undefined 
     s: "submitCl",
     o: "resolveTakeRef",
     x: "resolveTakeChunk",
-  };
-  return commands[name];
+  } as const;
+  if (!Object.hasOwn(commands, name)) {
+    return undefined;
+  }
+  return commands[/* SAFETY: asserted as keyof typeof commands. */ name as keyof typeof commands];
 }

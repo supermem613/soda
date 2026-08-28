@@ -229,7 +229,7 @@ function toFieldMap<TUnparsed>(record: TUnparsed): JsonObject {
 
 function normalizeAction<TUnparsed>(action: TUnparsed): PackRecord["action"] | null {
   if (action === "add" || action === "edit" || action === "delete") {
-    return action;
+    return /* SAFETY: asserted as PackRecord["action"]. */ action as PackRecord["action"];
   }
   return null;
 }

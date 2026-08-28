@@ -216,8 +216,9 @@ function applyChunkResolution(
   }
 
   const positional = identityToPositional(rec, ref);
-  const newDecisions = { ...(rec.decisions ?? {}), [chunkId]: { kind: "take-ref", ref: positional } };
-  const decisionMap = new Map<string, ChunkDecision>(Object.entries(newDecisions));
+  const decisionMap = new Map<string, ChunkDecision>(Object.entries(rec.decisions ?? {}));
+  decisionMap.set(chunkId, { kind: "take-ref", ref: positional });
+  const newDecisions = Object.fromEntries(decisionMap);
   const labels = { ours: rec.currentRef?.ref, theirs: rec.otherRef?.ref };
   const mode = rec.oursMode ?? rec.theirsMode ?? null;
   const projection = chunkProjection(chunks, decisionMap, markerSize, labels);

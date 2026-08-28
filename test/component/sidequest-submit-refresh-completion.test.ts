@@ -26,7 +26,7 @@ function describeOutput(output: string, repo: TestRepo): string {
   return normalize(output, { cwd: repo.cwd, home: repo.home });
 }
 
-function collectEqualFailure<TUnparsed, TUnparsed1>(actual: TUnparsed, expected: TUnparsed1, message: string, errors: string[]): void {
+function collectEqualFailure<T>(actual: T, expected: T, message: string, errors: string[]): void {
   if (actual !== expected) {
     errors.push(`${message}\n+ actual - expected\n+ '${String(actual)}'\n- '${String(expected)}'`);
   }

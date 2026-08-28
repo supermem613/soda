@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { commandSpecs } from "../../src/registry.js";
 import { exemptionWorkflowAllowsCommand, isExemptionWorkflow } from "../../src/journal/undoRedoExemptionWorkflows.js";
 import { READ_ONLY_COMMANDS } from "../../src/journal/readOnlyCommands.js";
-import { UNDO_REDO_COVERAGE, type UndoRedoCoverageCategory } from "../fixtures/undoRedoCoverage.js";
+import { UNDO_REDO_COVERAGE, undoRedoCoverageSpecs, type UndoRedoCoverageCategory } from "../fixtures/undoRedoCoverage.js";
 
 const registryCommands = commandSpecs.filter((command) => command.path.length === 1).map((command) => command.path[0]);
 const validCategories: UndoRedoCoverageCategory[] = ["cycle-covered", "read-preserves-redo", "explicit-exception", "exempt"];
@@ -22,9 +22,13 @@ function escapeRegExp(value: string): string {
 }
 
 function flattenManifest(): Array<{ category: UndoRedoCoverageCategory; command: string }> {
-  return (/* SAFETY: asserted as Array<[UndoRedoCoverageCategory, { commands: Array<{ command: string; reason?: string; test?: { file: string; name: string } }> }]>. */ Object.entries(UNDO_REDO_COVERAGE) as Array<[UndoRedoCoverageCategory, { commands: Array<{ command: string; reason?: string; test?: { file: string; name: string } }> }]>).flatMap(([category, group]) =>
-    group.commands.map((entry) => ({ category, command: entry.command })),
-  );
+  const rows: Array<{ category: UndoRedoCoverageCategory; command: string }> = [];
+  for (const category of validCategories) {
+    for (const entry of UNDO_REDO_COVERAGE[category].commands) {
+      rows.push({ category, command: entry.command });
+    }
+  }
+  return rows;
 }
 
 function readReferencedTestFile(filePath: string): string {
@@ -62,9 +66,7 @@ describe("undo/redo coverage manifest", () => {
 
     for (const entry of manifestEntries) {
       assert.ok(validCategories.includes(entry.category), `Unsupported category '${entry.category}'`);
-      const manifestEntry = Object.values(UNDO_REDO_COVERAGE)
-        .flatMap((group) => group.commands)
-        .find((candidate) => candidate.command === entry.command);
+      const manifestEntry = undoRedoCoverageSpecs().find((candidate) => candidate.command === entry.command);
       assert.ok(manifestEntry, `No manifest entry found for '${entry.command}'`);
 
       if (entry.category === "explicit-exception") {
@@ -88,9 +90,7 @@ describe("undo/redo coverage manifest", () => {
     const missingCoverage: string[] = [];
 
     for (const entry of manifestEntries) {
-      const manifestEntry = Object.values(UNDO_REDO_COVERAGE)
-        .flatMap((group) => group.commands)
-        .find((candidate) => candidate.command === entry.command);
+      const manifestEntry = undoRedoCoverageSpecs().find((candidate) => candidate.command === entry.command);
       assert.ok(manifestEntry, `No manifest entry found for '${entry.command}'`);
       assert.ok(manifestEntry.test, `Coverage entry for '${entry.command}' is missing a test reference`);
 
@@ -113,9 +113,7 @@ describe("undo/redo coverage manifest", () => {
     const violations: string[] = [];
 
     for (const entry of explicitExceptionEntries) {
-      const manifestEntry = Object.values(UNDO_REDO_COVERAGE)
-        .flatMap((group) => group.commands)
-        .find((candidate) => candidate.command === entry.command);
+      const manifestEntry = undoRedoCoverageSpecs().find((candidate) => candidate.command === entry.command);
       assert.ok(manifestEntry, `No manifest entry found for '${entry.command}'`);
 
       const workflow = manifestEntry.workflow;
@@ -136,7 +134,7 @@ describe("undo/redo coverage manifest", () => {
   });
 
   it("classifies every undo-capture-exempt read-only command as read-preserves-redo", () => {
-    const readPreservesRedo = new Set(UNDO_REDO_COVERAGE["read-preserves-redo"].commands.map((entry) => entry.command));
+    const readPreservesRedo = new Set<string>(UNDO_REDO_COVERAGE["read-preserves-redo"].commands.map((entry) => entry.command));
     const misclassified = sorted(READ_ONLY_COMMANDS.filter((command) => !readPreservesRedo.has(command)));
 
     assert.deepEqual(

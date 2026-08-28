@@ -111,6 +111,14 @@ const SUPPORTED_TYPES: ReadonlySet<PackType> = new Set([
 const OCD_ABSENT = new Set(["_", "-", "~"]);
 const OCD_PRESENT_AT = { 0: "o", 1: "c", 2: "d" };
 
+function lookupPresentAt(map: { [index: number]: string }, index: number): string | undefined {
+  return map[index];
+}
+
+function ocdPresentAt(index: number): string | undefined {
+  return lookupPresentAt(OCD_PRESENT_AT, index);
+}
+
 export function encodeManifest(meta: PackMeta, records: PackRecord[]): string {
   if (meta.versionRead !== SODA_WRITE_VERSION) {
     throw new SodaError({
@@ -156,7 +164,7 @@ export function decodeManifest(text: string): DecodedManifest {
   let user = "";
   let client = "";
   let datime = 0;
-  const provenance = {};
+  const provenance: Record<string, string> = {};
   const descParts: string[] = [];
   let descSeen = false;
 
@@ -361,7 +369,7 @@ function validateOcdString(ocd: string, where: string): void {
   }
   for (let i = 0; i < 3; i++) {
     const c = ocd.charAt(i);
-    const expectedPresent = OCD_PRESENT_AT[i];
+    const expectedPresent = ocdPresentAt(i);
     if (c !== expectedPresent && !OCD_ABSENT.has(c)) {
       throw new SodaError({
         sdMessage: `soda: ${where} OCD char "${c}" at pos ${i} is not "${expectedPresent}" or absent marker.`,

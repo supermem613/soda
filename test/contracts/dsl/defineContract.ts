@@ -11,11 +11,11 @@ import {
 import type { JsonObject } from "../../../src/domain/json.js";
 import { isObjectOrNull, isRuntimeString } from "../../../src/domain/runtime-type.js";
 
-function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 
-function isCallCategory<TUnparsed>(value: TUnparsed): value is CallCategory {
+function isCallCategory<TUnparsed>(value: TUnparsed): value is TUnparsed & CallCategory {
   if (!isRuntimeString(value)) {
     return false;
   }
@@ -27,7 +27,7 @@ function isCallCategory<TUnparsed>(value: TUnparsed): value is CallCategory {
   return false;
 }
 
-function isParameterRole<TUnparsed>(value: TUnparsed): value is ParameterRole {
+function isParameterRole<TUnparsed>(value: TUnparsed): value is TUnparsed & ParameterRole {
   if (!isRuntimeString(value)) {
     return false;
   }
@@ -39,13 +39,13 @@ function isParameterRole<TUnparsed>(value: TUnparsed): value is ParameterRole {
   return false;
 }
 
-function requireIdentifier<TUnparsed>(value: TUnparsed, description: string): asserts value is string {
+function requireIdentifier<TUnparsed>(value: TUnparsed, description: string): asserts value is TUnparsed & string {
   if (!isRuntimeString(value) || value.length === 0) {
     throw new TypeError(`${description} must be a non-empty string`);
   }
 }
 
-function validateParameter<TUnparsed>(value: TUnparsed): asserts value is ContractParameter {
+function validateParameter<TUnparsed>(value: TUnparsed): asserts value is TUnparsed & ContractParameter {
   if (!isRecord(value)) {
     throw new TypeError("contract parameters must be objects");
   }
@@ -58,7 +58,7 @@ function validateParameter<TUnparsed>(value: TUnparsed): asserts value is Contra
   }
 }
 
-function validateStep<TUnparsed>(value: TUnparsed): asserts value is ContractStep {
+function validateStep<TUnparsed>(value: TUnparsed): asserts value is TUnparsed & ContractStep {
   if (!isRecord(value)) {
     throw new TypeError("contract steps must be objects");
   }
@@ -88,7 +88,7 @@ function validateStep<TUnparsed>(value: TUnparsed): asserts value is ContractSte
   }
 }
 
-function validateObligation<TUnparsed>(value: TUnparsed): asserts value is ContractObligation {
+function validateObligation<TUnparsed>(value: TUnparsed): asserts value is TUnparsed & ContractObligation {
   if (!isRecord(value)) {
     throw new TypeError("contract obligations must be objects");
   }

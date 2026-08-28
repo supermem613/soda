@@ -15,7 +15,7 @@ import { tryWithUndoWriterLease, withUndoWriterLease, withUndoWriterLeaseAsync }
 import { ConfigResolver } from "../config/resolver.js";
 import { undoRetentionFromConfig, type UndoRetention } from "../config/undoRetention.js";
 import type { UndoWorktreeRecorder } from "../domain/types.js";
-import type { JsonObject } from "../domain/json.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
 import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 
 const INDEX_VERSION = 1 as const;
@@ -337,11 +337,11 @@ export function finishUndoCapture(
         eventId: string;
         command: string;
         argv: string[];
-        worktree: string;
-        status: string;
+        worktree: string | null;
+        status: UndoOperation["status"];
         recordedAt: string;
-        before: unknown;
-        after: unknown;
+        before: UndoSnapshotRef;
+        after: UndoSnapshotRef;
         worktreeExtra?: string[];
       };
 const historyEntry: HistoryEntryValueContract = {
@@ -359,7 +359,7 @@ const historyEntry: HistoryEntryValueContract = {
       }
       cleanupReason = enterUndoHistory(ctx, history, historyEntry, retention);
     });
-    type ResultValueContract = { eligible: true; snapshot: unknown; reason?: string };
+    type ResultValueContract = { eligible: true; snapshot: UndoSnapshotRef; reason?: string };
 const result: ResultValueContract = { eligible: true, snapshot: after };
     if (cleanupReason) {
       result.reason = cleanupReason;
@@ -1014,12 +1014,12 @@ function snapshotStateInfo(ctx: SnapshotContext): string {
   });
 }
 
-function normalizeStateValue<TUnparsed>(value: TUnparsed): object | string | number | boolean | bigint | symbol | null | undefined {
+function normalizeStateValue<TUnparsed>(value: TUnparsed): JsonValue {
   if (Array.isArray(value)) {
     return value.map((entry) => normalizeStateValue(entry));
   }
   if (!value || !isObjectOrNull(value)) {
-    return value;
+    return /* SAFETY: asserted as JsonValue. */ value as JsonValue;
   }
   const out: JsonObject = {};
   for (const [key, entry] of Object.entries(/* SAFETY: asserted as JsonObject. */ value as JsonObject)) {

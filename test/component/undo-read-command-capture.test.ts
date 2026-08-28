@@ -136,7 +136,7 @@ describe("undo capture on read-only commands", () => {
           };
         }
         const value = real[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
-        return isRuntimeFunction(value) ? value.bind(real) : value;
+        return isRuntimeFunction(value) ? Function.prototype.bind.call(value, real) : value;
       },
     }) as HostFs;
 
@@ -176,7 +176,7 @@ describe("undo capture on read-only commands", () => {
           };
         }
         const value = real[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
-        return isRuntimeFunction(value) ? value.bind(real) : value;
+        return isRuntimeFunction(value) ? Function.prototype.bind.call(value, real) : value;
       },
     }) as HostFs;
 

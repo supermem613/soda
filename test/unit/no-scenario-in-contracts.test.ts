@@ -73,12 +73,18 @@ function countRunSd(file: string): number {
   return (readFileSync(file, "utf8").match(RUNSD_CALL) ?? []).length;
 }
 
+function waiverFrom(map: { [rel: string]: Waiver }, rel: string): Waiver | undefined {
+  return map[rel];
+}
+
 function waiverFor(rel: string): { bucket: string; waiver: Waiver } | null {
-  if (rel in INTENTIONAL_BOUNDARY) {
-    return { bucket: "INTENTIONAL_BOUNDARY", waiver: INTENTIONAL_BOUNDARY[rel] };
+  const boundary = waiverFrom(INTENTIONAL_BOUNDARY, rel);
+  if (boundary) {
+    return { bucket: "INTENTIONAL_BOUNDARY", waiver: boundary };
   }
-  if (rel in KNOWN_DEFERRED) {
-    return { bucket: "KNOWN_DEFERRED", waiver: KNOWN_DEFERRED[rel] };
+  const deferred = waiverFrom(KNOWN_DEFERRED, rel);
+  if (deferred) {
+    return { bucket: "KNOWN_DEFERRED", waiver: deferred };
   }
   return null;
 }

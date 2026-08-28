@@ -19,8 +19,8 @@ import { readHeadDirect } from "../git/head.js";
 import { currentStream, readStreams } from "../workspace/streams.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { resolvePendingClOperand } from "../workspace/resolveOperand.js";
-import type { JsonValue } from "../domain/json.js";
-import { isRuntimeString } from "../domain/runtime-type.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 
 /**
  * sd pack [change] [-o file.dpk] — serialize a changelist into a .dpk
@@ -38,7 +38,7 @@ import { isRuntimeString } from "../domain/runtime-type.js";
  *
  * Output file path: defaults to <cl>.dpk in the current directory.
  */
-type PackCommandOpts = { o?: string; fromDiff?: string; inspect?: string; verify?: string; [key: string]: JsonValue };
+type PackCommandOpts = { o?: string; fromDiff?: string; inspect?: string; verify?: string; [key: string]: JsonValue | undefined };
 
 export function registerPack(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: PackCommandOpts) => {
@@ -220,7 +220,9 @@ function formatVerifySummary(dpkPath: string, decoded: { meta: unknown; records:
 }
 
 function describePackageIdentity<TUnparsed>(meta: TUnparsed): string {
-  const source = (meta ?? {});
+  const source: JsonObject = Boolean(meta) && isObjectOrNull(meta) && !Array.isArray(meta)
+    ? /* SAFETY: asserted as JsonObject. */ meta as JsonObject
+    : {};
   for (const candidate of ["package", "packageName", "packageId", "identity", "name", "id"]) {
     const value = source[candidate];
     if (isRuntimeString(value) && value.trim().length > 0) {

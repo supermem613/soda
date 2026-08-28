@@ -11,6 +11,10 @@ import {
 } from "../../../src/config/schema.js";
 import { journalLimitsFromConfig } from "../../../src/config/journalLimits.js";
 
+function lookupString(map: { [key: string]: string }, key: string): string | undefined {
+  return map[key];
+}
+
 describe("journal config schema", () => {
   const keys = [
     "journal.ringMaxBytes",
@@ -70,7 +74,7 @@ describe("journalLimitsFromConfig", () => {
       "journal.outputPreviewCapBytes": "789",
     };
 
-    assert.deepEqual(journalLimitsFromConfig((key) => values[key]), {
+    assert.deepEqual(journalLimitsFromConfig((key) => lookupString(values, key)), {
       RING_MAX_BYTES: 123,
       SEGMENT_MAX_BYTES: 456,
       OUTPUT_PREVIEW_CAP_BYTES: 789,

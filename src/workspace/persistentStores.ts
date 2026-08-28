@@ -246,7 +246,7 @@ function readJson(filePath: string) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value);
 }
 
@@ -318,7 +318,7 @@ function migrateConflicts(ctx: PersistentStoreContext): PersistentStoreMigration
 }
 
 function namespaceResolutionEntries(entries: JsonObject) {
-  const next = {};
+  const next: JsonObject = {};
   for (const [key, value] of Object.entries(entries)) {
     const normalizedKey = key.startsWith("file:") || key.startsWith("chunk:") ? key : `file:${key}`;
     next[normalizedKey] = value;

@@ -65,7 +65,7 @@ export interface VdiffSource {
   label: string;
   date?: string;
   user?: string;
-  [key: string]: JsonValue;
+  [key: string]: JsonValue | undefined;
 }
 
 export function createVdiffProviders(options: VdiffProviderOptions): VdiffProviders {

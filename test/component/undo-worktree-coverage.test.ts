@@ -193,7 +193,7 @@ describe("undo coverage of raw worktree changes", () => {
               error.code = "EACCES";
               throw error;
             }
-            return value.apply(target, args);
+            return Function.prototype.apply.call(value, target, args);
           };
         },
       }) as HostFs;

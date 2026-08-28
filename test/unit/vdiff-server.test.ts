@@ -14,6 +14,22 @@ import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.
 const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
 const vdiffProviderSourcePath = fileURLToPath(new URL("../../src/review/providers.ts", import.meta.url));
 
+const sourceBundleA: VdiffRecord[] = [
+  { kind: "meta", head: "aaaaaaa" },
+  { kind: "file", path: "a.txt", cl: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", action: "edit" },
+];
+const sourceBundleB: VdiffRecord[] = [{ kind: "meta", head: "bbbbbbb" }];
+
+function lookupSourceBundle(sourceId: string): VdiffRecord[] | undefined {
+  if (sourceId === "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") {
+    return sourceBundleA;
+  }
+  if (sourceId === "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
+    return sourceBundleB;
+  }
+  return undefined;
+}
+
 const records: VdiffRecord[] = [{ kind: "meta", head: "HEAD" }];
 
 async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<boolean> {
@@ -141,7 +157,17 @@ const filePayload = /* SAFETY: asserted as AssertionContract3. */ await fileRes.
       getBlame: async (path, cl, side) => {
         callCount += 1;
         providerCalls.push({ path, cl, side });
-        return [{ line: 1, commit: "abc123" }];
+        return [{
+          line: 1,
+          commit: "abc123",
+          author: "tester",
+          email: "tester@example.com",
+          date: "2020-01-01",
+          summary: "seed",
+          synthetic: false,
+          allZero: false,
+          commitToCl: "abc123",
+        }];
       },
     });
     try {
@@ -170,7 +196,17 @@ const filePayload = /* SAFETY: asserted as AssertionContract3. */ await fileRes.
       type AssertionContract4 = { ok: boolean; data: Array<JsonObject> };
 const payload = /* SAFETY: asserted as AssertionContract4. */ await blameRes.json() as AssertionContract4;
       assert.equal(payload.ok, true);
-      assert.deepEqual(payload.data, [{ line: 1, commit: "abc123" }]);
+      assert.deepEqual(payload.data, [{
+        line: 1,
+        commit: "abc123",
+        author: "tester",
+        email: "tester@example.com",
+        date: "2020-01-01",
+        summary: "seed",
+        synthetic: false,
+        allZero: false,
+        commitToCl: "abc123",
+      }]);
       assert.equal(callCount, 1, "blame provider is consulted only after /blame is requested");
       assert.deepEqual(providerCalls[0], { path: "f.txt", cl: "default", side: "new" });
 
@@ -304,18 +340,12 @@ describe("vdiff server source endpoints", () => {
     { id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", label: "commit one" },
     { id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", label: "commit two" },
   ];
-  const bundles = {
-    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: [
-      { kind: "meta", head: "aaaaaaa" },
-      { kind: "file", path: "a.txt", cl: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", action: "edit" },
-    ],
-    bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: [{ kind: "meta", head: "bbbbbbb" }],
-  };
-
   async function withServer(fn: (base: URL) => Promise<void>): Promise<void> {
     const server = await startVdiffServer(() => records, undefined, {
       getSources: () => sources,
-      getSource: (id: string) => bundles[id],
+      getSource: (id: string) => {
+        return lookupSourceBundle(id);
+      },
     });
     try {
       await fn(new URL(server.url));
@@ -350,7 +380,7 @@ const body = /* SAFETY: asserted as AssertionContract6. */ (await res.json()) as
       type AssertionContract7 = { ok: boolean; data: VdiffRecord[] };
 const body = /* SAFETY: asserted as AssertionContract7. */ (await res.json()) as AssertionContract7;
       assert.equal(body.ok, true);
-      assert.deepEqual(body.data, bundles[sources[0].id]);
+      assert.deepEqual(body.data, lookupSourceBundle(sources[0].id));
     });
   });
 

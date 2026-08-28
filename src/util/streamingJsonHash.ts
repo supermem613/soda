@@ -150,7 +150,7 @@ function resolveJsonValue<TUnparsed>(value: TUnparsed): JsonEmitValue {
     }
   }
 
-  return value;
+  return /* SAFETY: asserted as JsonEmitValue. */ value as JsonEmitValue;
 }
 
 function canEmitJsonValue<TUnparsed>(value: TUnparsed, context: "top" | "array" | "object"): boolean {

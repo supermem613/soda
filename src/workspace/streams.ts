@@ -5,7 +5,7 @@ import { withLock } from "./locks.js";
 import { ensureDir, streamsPath } from "./paths.js";
 import { SodaError } from "../errors.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
-import type { Stream, StreamPrMetadata, StreamsState } from "../domain/types.js";
+import type { Stream, StreamPrMetadata, StreamTipHistoryEntry, StreamsState } from "../domain/types.js";
 import type { JsonObject } from "../domain/json.js";
 import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
@@ -105,7 +105,7 @@ function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
   fs.renameSync(tmp, p);
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value);
 }
 
@@ -117,9 +117,35 @@ function asString<TUnparsed>(value: TUnparsed): string | null {
   return isRuntimeString(value) ? value : null;
 }
 
+function normalizeTipHistory<TUnparsed>(value: TUnparsed): StreamTipHistoryEntry[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const entries: StreamTipHistoryEntry[] = [];
+  for (const item of value) {
+    const record = asRecord(item);
+    if (!record) {
+      continue;
+    }
+    const at = asString(record.at);
+    const op = asString(record.op);
+    const newTip = asString(record.newTip);
+    if (!at || !op || !newTip) {
+      continue;
+    }
+    const entry: StreamTipHistoryEntry = { at, op, newTip };
+    const oldTip = asString(record.oldTip);
+    if (oldTip !== null) {
+      entry.oldTip = oldTip;
+    }
+    entries.push(entry);
+  }
+  return entries;
+}
+
 function normalizeTargetSource<TUnparsed>(value: TUnparsed): StreamPrMetadata["targetSource"] {
   if (value === "explicit" || value === "repo-default" || value === "provider") {
-    return value;
+    return /* SAFETY: asserted as StreamPrMetadata["targetSource"]. */ value as StreamPrMetadata["targetSource"];
   }
   return undefined;
 }
@@ -155,7 +181,7 @@ function bindingStreamName<TUnparsed>(value: TUnparsed): string | null {
 }
 
 function normalizeStringRecord<TUnparsed>(value: TUnparsed) {
-  const result = {};
+  const result: Record<string, string> = {};
   const record = asRecord(value);
   if (!record) {
     return result;
@@ -195,13 +221,14 @@ function normalizePrMetadata<TUnparsed>(value: TUnparsed): StreamPrMetadata | un
 }
 
 function normalizeStream<TUnparsed>(name: string, value: TUnparsed): Stream {
-  const record = asRecord(value) ?? {};
+  const empty: JsonObject = {};
+  const record = asRecord(value) ?? empty;
   const pr = normalizePrMetadata(record.pr);
   const stream: Stream = {
     name,
     createdAt: asString(record.createdAt) ?? new Date(0).toISOString(),
     tip: asString(record.tip) ?? undefined,
-    tipHistory: Array.isArray(record.tipHistory) ? (/* SAFETY: asserted as Stream["tipHistory"]. */ record.tipHistory as Stream["tipHistory"]) : undefined,
+    tipHistory: normalizeTipHistory(record.tipHistory),
     remote: asString(record.remote) ?? undefined,
     remoteBranch: asString(record.remoteBranch) ?? undefined,
     lastPushedTip: asString(record.lastPushedTip) ?? undefined,

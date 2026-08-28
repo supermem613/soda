@@ -5,7 +5,6 @@ import { TestRepo } from "./harness.js";
 import { getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import { shelfPath } from "../../src/workspace/shelves.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
-import type { JsonObject } from "../../src/domain/json.js";
 import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type JsonScalar = string | number | boolean;
@@ -40,11 +39,11 @@ async function withFaultyFs<T>(overrides: Partial<HostFs>, fn: () => Promise<T>)
   const real = getHostFs();
   const wrapper = /* SAFETY: asserted as HostFs. */ new Proxy(real, {
     get(target, prop, _recv) {
-      if (prop in overrides) {
-        return (/* SAFETY: asserted as JsonObject. */ overrides as JsonObject)[prop];
+      if (isRuntimeString(prop) && prop in overrides) {
+        return overrides[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
       }
       const v = target[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
-      return isRuntimeFunction(v) ? v.bind(target) : v;
+      return isRuntimeFunction(v) ? Function.prototype.bind.call(v, target) : v;
     },
   }) as HostFs;
   setHostFs(wrapper);

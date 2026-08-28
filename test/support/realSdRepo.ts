@@ -130,10 +130,23 @@ export class RealSdRepo {
       return;
     }
     const rootName = rootNameForGitConfig(opts.gitConfig);
-    const backend = /* SAFETY: asserted as GitBackend. */ {
-      run: (args: string[], { cwd }: { cwd?: string }) =>
-        this.gitIn(cwd ?? this.cwd, [...args]),
-    } as GitBackend;
+    const backend: GitBackend = {
+      run: (args, opts) => {
+        const result = this.gitIn(opts.cwd, [...args]);
+        return {
+          status: result.status,
+          stdout: Buffer.from(result.stdout),
+          stderr: result.stderr,
+        };
+      },
+      readHead: (repoRoot) => {
+        const head = this.gitIn(repoRoot, ["rev-parse", "HEAD"]);
+        return {
+          sha: head.status === 0 ? head.stdout.trim() : null,
+          ref: null,
+        };
+      },
+    };
     buildFixture(rootName, { repoRoot: this.cwd, backend });
   }
 

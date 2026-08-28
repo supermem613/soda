@@ -910,7 +910,7 @@ async function moveChunkToDefaultChangelist(
   });
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 
@@ -924,10 +924,17 @@ function stringField(record: JsonObject, key: string): string {
 
 function stringArrayField(record: JsonObject, key: string): string[] {
   const value = record[key];
-  if (!Array.isArray(value) || !value.every((item) => isRuntimeString(item) && item.trim() !== "")) {
+  if (!Array.isArray(value)) {
     throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be a non-empty string array.` });
   }
-  return value.map((item) => item.trim());
+  const items: string[] = [];
+  for (const item of value) {
+    if (!isRuntimeString(item) || item.trim() === "") {
+      throw new SodaError({ sdMessage: `soda: vdiff action field ${key} must be a non-empty string array.` });
+    }
+    items.push(item.trim());
+  }
+  return items;
 }
 
 function numberField(record: JsonObject, key: string): number {

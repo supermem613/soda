@@ -90,6 +90,6 @@ async function runDelayedCommandWithSpan(
   }
 }
 
-function isPayloadRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
+function isPayloadRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }

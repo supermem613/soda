@@ -6,7 +6,7 @@ import type {
   ManifestOracleContext,
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
-import type { JsonObject } from "../../src/domain/json.js";
+import * as basicCards from "../contracts/git/basic-contract-cards.js";
 import { isObjectOrNull, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 describe("basic-phantom manifest execution wiring", () => {
@@ -26,7 +26,7 @@ describe("basic-phantom manifest execution wiring", () => {
     assert.ok(contract, "m03-basic-b.manifest.json must contain the basic-phantom contract");
     const expectedStepIds = contract.steps.map((step) => step.id);
 
-    const cards = /* SAFETY: asserted as JsonObject. */ (await import("../contracts/git/basic-contract-cards.js")) as JsonObject;
+    const cards = basicCards;
 
     const handlersMessage =
       "basic-contract-cards.js must export phantomStatusHandlers as a GitManifestHandlersFactory";

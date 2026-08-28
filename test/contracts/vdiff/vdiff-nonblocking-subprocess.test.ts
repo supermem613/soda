@@ -107,7 +107,7 @@ const parsed = /* SAFETY: asserted as AssertionContract3. */ JSON.parse(stdout) 
   const record = parsed.data?.[0];
   assert.ok(record, `expected a vdiff record in ${stdout}`);
 
-  const out = {};
+  const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(record)) {
     out[key] = String(value);
   }

@@ -17,9 +17,9 @@ export type CommandAction = CommanderAction;
 // and do only local work. lazyAction defers a command module import until that
 // command is actually invoked.
 export function lazyAction(load: () => Promise<CommandAction>): CommanderAction {
-  return async (...args: unknown[]) => {
+  return async function (this: Command, ...args: unknown[]) {
     const action = await load();
-    await action(...args);
+    await action.apply(this, args);
   };
 }
 

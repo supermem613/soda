@@ -332,6 +332,9 @@ function quoteDiffPath(prefixed: string): string {
   if (!needsQuoting) {
     return prefixed;
   }
+  function lookupEscape(map: { [code: number]: string }, code: number): string | undefined {
+    return map[code];
+  }
   const simple = {
     0x07: "\\a",
     0x08: "\\b",
@@ -345,7 +348,7 @@ function quoteDiffPath(prefixed: string): string {
   };
   let out = '"';
   for (const byte of bytes) {
-    const escaped = simple[byte];
+    const escaped = lookupEscape(simple, byte);
     if (escaped !== undefined) {
       out += escaped;
     } else if (byte < 0x20 || byte >= 0x7f) {

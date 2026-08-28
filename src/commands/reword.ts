@@ -33,7 +33,7 @@ function normalizeRewordArgs<TUnparsed, TUnparsed1>(arg1: TUnparsed, arg2: TUnpa
   return { cmdOpts: {} };
 }
 
-function isRewordCommandOpts<TUnparsed>(value: TUnparsed): value is RewordCommandOpts {
+function isRewordCommandOpts<TUnparsed>(value: TUnparsed): value is TUnparsed & RewordCommandOpts {
   return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value) && (
     Object.prototype.hasOwnProperty.call(value, "change") ||
     Object.prototype.hasOwnProperty.call(value, "c") ||

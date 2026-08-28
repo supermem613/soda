@@ -46,11 +46,11 @@ export interface ContractManifest {
   contracts: ContractManifestContract[];
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 
-function isCallCategory<TUnparsed>(value: TUnparsed): value is CallCategory {
+function isCallCategory<TUnparsed>(value: TUnparsed): value is TUnparsed & CallCategory {
   if (!isRuntimeString(value)) {
     return false;
   }
@@ -62,7 +62,7 @@ function isCallCategory<TUnparsed>(value: TUnparsed): value is CallCategory {
   return false;
 }
 
-function isParameterRole<TUnparsed>(value: TUnparsed): value is ParameterRole {
+function isParameterRole<TUnparsed>(value: TUnparsed): value is TUnparsed & ParameterRole {
   if (!isRuntimeString(value)) {
     return false;
   }
@@ -74,7 +74,7 @@ function isParameterRole<TUnparsed>(value: TUnparsed): value is ParameterRole {
   return false;
 }
 
-function requireIdentifier<TUnparsed>(value: TUnparsed, description: string): asserts value is string {
+function requireIdentifier<TUnparsed>(value: TUnparsed, description: string): asserts value is TUnparsed & string {
   if (!isRuntimeString(value) || value.length === 0) {
     throw new TypeError(`${description} must be a non-empty string`);
   }
@@ -83,7 +83,7 @@ function requireIdentifier<TUnparsed>(value: TUnparsed, description: string): as
 function validateContractSource<TUnparsed>(
   value: TUnparsed,
   contractId: string,
-): asserts value is ContractManifestContractSource {
+): asserts value is TUnparsed & ContractManifestContractSource {
   if (!isRecord(value)) {
     throw new TypeError(`source for manifest contract ${contractId} must be an object`);
   }
@@ -94,7 +94,7 @@ function validateContractSource<TUnparsed>(
 function validateStepSource<TUnparsed>(
   value: TUnparsed,
   stepId: string,
-): asserts value is ContractManifestStepSource {
+): asserts value is TUnparsed & ContractManifestStepSource {
   if (!isRecord(value)) {
     throw new TypeError(`source for manifest step ${stepId} must be an object`);
   }
@@ -107,7 +107,7 @@ function validateStepSource<TUnparsed>(
   }
 }
 
-function validateParameter<TUnparsed>(value: TUnparsed): asserts value is ContractManifestParameter {
+function validateParameter<TUnparsed>(value: TUnparsed): asserts value is TUnparsed & ContractManifestParameter {
   if (!isRecord(value)) {
     throw new TypeError("manifest parameters must be objects");
   }
@@ -120,7 +120,7 @@ function validateParameter<TUnparsed>(value: TUnparsed): asserts value is Contra
   }
 }
 
-function validateStep<TUnparsed>(value: TUnparsed): asserts value is ContractManifestStep {
+function validateStep<TUnparsed>(value: TUnparsed): asserts value is TUnparsed & ContractManifestStep {
   if (!isRecord(value)) {
     throw new TypeError("manifest steps must be objects");
   }
@@ -164,7 +164,7 @@ function validateStep<TUnparsed>(value: TUnparsed): asserts value is ContractMan
   }
 }
 
-function validateContract<TUnparsed>(value: TUnparsed): asserts value is ContractManifestContract {
+function validateContract<TUnparsed>(value: TUnparsed): asserts value is TUnparsed & ContractManifestContract {
   if (!isRecord(value)) {
     throw new TypeError("manifest contracts must be objects");
   }
@@ -173,18 +173,20 @@ function validateContract<TUnparsed>(value: TUnparsed): asserts value is Contrac
   if (!Array.isArray(value.steps)) {
     throw new TypeError(`steps for manifest contract ${value.id} must be an array`);
   }
-  for (const step of value.steps) {
-    validateStep(step);
+  const steps: ContractManifestStep[] = [];
+  for (const rawStep of value.steps) {
+    validateStep(rawStep);
+    steps.push(rawStep);
   }
 
   const stepIds = new Set<string>();
-  for (const step of value.steps) {
+  for (const step of steps) {
     if (stepIds.has(step.id)) {
       throw new Error(`duplicate step id: ${step.id}`);
     }
     stepIds.add(step.id);
   }
-  for (const step of value.steps) {
+  for (const step of steps) {
     for (const dependency of step.dependsOn) {
       if (!stepIds.has(dependency)) {
         throw new Error(

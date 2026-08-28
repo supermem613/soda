@@ -6,7 +6,8 @@ import type {
   ManifestOracleContext,
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
-import type { JsonObject } from "../../src/domain/json.js";
+import type { JsonObject, JsonValue } from "../../src/domain/json.js";
+import * as interlockCards from "../contracts/git/interlock-contract-cards.js";
 import { isObjectOrNull, isRuntimeNumber, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type ManifestStep = {
@@ -28,11 +29,11 @@ type SpawnCountBaseline = {
   };
 };
 
-function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return isObjectOrNull(value) && value !== null;
 }
 
-function isManifestRecord<TUnparsed>(value: TUnparsed): value is ManifestRecord {
+function isManifestRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & ManifestRecord {
   if (!isRecord(value) || !Array.isArray(value.contracts)) {
     return false;
   }
@@ -45,12 +46,12 @@ function isManifestRecord<TUnparsed>(value: TUnparsed): value is ManifestRecord 
       return false;
     }
     return candidate.steps.every(
-      (step) => isRecord(step) && isRuntimeString(step.id),
+      (step: JsonValue) => isRecord(step) && isRuntimeString(step.id),
     );
   });
 }
 
-function isSpawnCountBaseline<TUnparsed>(value: TUnparsed): value is SpawnCountBaseline {
+function isSpawnCountBaseline<TUnparsed>(value: TUnparsed): value is TUnparsed & SpawnCountBaseline {
   if (!isRecord(value) || !isRecord(value.spawnCounts)) {
     return false;
   }
@@ -85,14 +86,7 @@ describe("pre-commit manifest execution wiring", () => {
     );
     const expectedStepIds = contract.steps.map((step) => step.id);
 
-    const cardsValue: unknown = await import(
-      "../contracts/git/interlock-contract-cards.js"
-    );
-    assert.ok(
-      isRecord(cardsValue),
-      "interlock-contract-cards.js must export a module namespace",
-    );
-    const cards: JsonObject = cardsValue;
+    const cards = interlockCards;
 
     const contractValue = cards.preCommitHookContract;
     assert.ok(

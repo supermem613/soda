@@ -7,7 +7,7 @@ import { renderVdiffHtml } from "../../src/vdiff/html.js";
 import { normalizeVdiffRecords } from "../../src/review/normalize.js";
 import type { VdiffRecord } from "../../src/review/records.js";
 import type { JsonObject } from "../../src/domain/json.js";
-import { isObjectOrNull, isRuntimeNumber, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
+import { isObjectOrNull, isRuntimeBoolean, isRuntimeNumber, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const captureUrl = new URL("../fixtures/shared-core/diff-one.capture.json", import.meta.url);
 const goldenUrl = new URL("../fixtures/shared-core/vdiff-html-render.golden.html", import.meta.url);
@@ -78,7 +78,17 @@ function contentValue<TUnparsed>(value: TUnparsed): object | string | number | b
   if (!value || !isObjectOrNull(value) || !("content" in value)) {
     return undefined;
   }
-  return value.content;
+  const content = value.content;
+  if (content === null || content === undefined) {
+    return content;
+  }
+  if (isRuntimeString(content) || isRuntimeNumber(content) || isRuntimeBoolean(content)) {
+    return content;
+  }
+  if (isObjectOrNull(content)) {
+    return content;
+  }
+  return undefined;
 }
 
 test(

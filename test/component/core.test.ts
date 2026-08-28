@@ -10,12 +10,12 @@ import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
-import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
+import { isObjectOrNull, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type JsonRecord = JsonObject;
 
-function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[]; error?: string } {
-  return /* SAFETY: asserted as { ok: boolean; command: string; data?: JsonRecord[]; error?: string }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[]; error?: string };
+function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonObject | JsonObject[]; error?: string } {
+  return /* SAFETY: asserted as { ok: boolean; command: string; data?: JsonObject | JsonObject[]; error?: string }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonObject | JsonObject[]; error?: string };
 }
 
 function successData(stdout: string, command: string): JsonRecord[] {
@@ -35,9 +35,41 @@ function openedData(stdout: string): OpenedData {
   const json = parseJson(stdout);
   assert.equal(json.ok, true);
   assert.equal(json.command, "opened");
-  const data = /* SAFETY: asserted as OpenedData. */ json.data as OpenedData;
-  assert.ok(Array.isArray(data.changelists));
-  return data;
+  assert.ok(json.data !== undefined && !Array.isArray(json.data));
+  const changelistsValue = json.data.changelists;
+  const conflictsValue = json.data.conflicts;
+  assert.ok(Array.isArray(changelistsValue));
+  assert.ok(conflictsValue === undefined || Array.isArray(conflictsValue));
+  const changelists: OpenedData["changelists"] = [];
+  for (const entry of changelistsValue) {
+    assert.ok(isObjectOrNull(entry) && entry !== null && !Array.isArray(entry));
+    assert.ok(isRuntimeString(entry.cl));
+    const filesValue = entry.files;
+    assert.ok(Array.isArray(filesValue));
+    const files: JsonRecord[] = [];
+    for (const file of filesValue) {
+      assert.ok(isObjectOrNull(file) && file !== null && !Array.isArray(file));
+      files.push(file);
+    }
+    changelists.push({
+      cl: entry.cl,
+      description: isRuntimeString(entry.description) ? entry.description : undefined,
+      files,
+    });
+  }
+  const conflicts: OpenedData["conflicts"] = [];
+  for (const entry of conflictsValue ?? []) {
+    assert.ok(isObjectOrNull(entry) && entry !== null && !Array.isArray(entry));
+    assert.ok(isRuntimeString(entry.path));
+    assert.ok(Array.isArray(entry.cls));
+    const cls: string[] = [];
+    for (const cl of entry.cls) {
+      assert.ok(isRuntimeString(cl));
+      cls.push(cl);
+    }
+    conflicts.push({ path: entry.path, cls });
+  }
+  return { changelists, conflicts };
 }
 
 function openedFiles(stdout: string): Array<JsonRecord & { cl: string }> {

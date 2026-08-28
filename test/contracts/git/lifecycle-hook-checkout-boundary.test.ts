@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { JsonObject } from "../../../src/domain/json.js";
-import { isRuntimeFunction, isRuntimeString, runtimeTypeName } from "../../../src/domain/runtime-type.js";
+import { isRuntimeString, runtimeTypeName } from "../../../src/domain/runtime-type.js";
 
 import { buildGitInterlockProvenanceRecord, readInterlockMeta, writeInterlockMeta } from "../../../src/git/interlockMeta.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
@@ -165,9 +165,12 @@ async function createHookBoundaryFixture(options: { hookBody?: string | ((marker
     assert.ok(interlockMeta, "setup: interlock metadata must be available before hook capture");
     const ownHooksDir = interlockMeta.resolvedHooksPath;
     const markerPath = path.join(scratchRoot, "hook-marker.log");
-    const hookBody = isRuntimeFunction(options.hookBody)
-      ? options.hookBody(markerPath)
-      : (options.hookBody ?? buildHookBody(markerPath));
+    const bodyOption = options.hookBody;
+    const hookBody = bodyOption === undefined
+      ? buildHookBody(markerPath)
+      : isRuntimeString(bodyOption)
+        ? bodyOption
+        : bodyOption(markerPath);
     writeHook(ownHooksDir, "post-checkout", hookBody);
 
     return { repo, scratchRoot, markerPath, ownHooksDir };

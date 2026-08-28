@@ -1498,9 +1498,13 @@ async function closePublishedSidequest(
   entry: SidequestEntry,
   review: PublishedSidequestReviewState,
 ): Promise<StructuredResult> {
+  const leaseTip = review.localTip;
+  if (!leaseTip) {
+    throw new SodaError({ sdMessage: `soda: sidequest stream ${entry.stream} has no commits to close.` });
+  }
   type PruneOptsValueContract = { leaseTip: string; mergedCommit: null; worktree?: "hollow" };
 const pruneOpts: PruneOptsValueContract = {
-    leaseTip: review.localTip,
+    leaseTip,
     mergedCommit: null,
   };
   if (ctx.wtName === entry.wtName) {
@@ -1757,24 +1761,22 @@ async function finishEntry(ctx: SdContext, entry: SidequestEntry, dryRun: boolea
             stream: entry.stream,
           },
           finishCheck: (() => {
-            type CheckValueContract = {
-              status: number;
-              command: string;
-              cwd: string;
-              exitCode: number | null;
-              timedOut: boolean;
-              durationMs: number;
-              stdout?: string;
-              stderr?: string;
-            };
-const check: CheckValueContract = {
+            const check: JsonObject = {
               status: finishCheck.status,
-              command: finishCheck.command,
               cwd: entry.path,
-              exitCode: finishCheck.exitCode,
-              timedOut: finishCheck.timedOut,
-              durationMs: finishCheck.durationMs,
             };
+            if (finishCheck.command !== undefined) {
+              check.command = finishCheck.command;
+            }
+            if (finishCheck.exitCode !== undefined) {
+              check.exitCode = finishCheck.exitCode;
+            }
+            if (finishCheck.timedOut !== undefined) {
+              check.timedOut = finishCheck.timedOut;
+            }
+            if (finishCheck.durationMs !== undefined) {
+              check.durationMs = finishCheck.durationMs;
+            }
             if (finishCheck.stdout) {
               check.stdout = finishCheck.stdout;
             }

@@ -6,4 +6,5 @@ export type JsonValue =
   | JsonValue[]
   | JsonObject;
 
-export type JsonObject = { [key: string]: JsonValue };
+// Optional JSON-like keys are T | undefined. JsonValue itself stays defined.
+export type JsonObject = { [key: string]: JsonValue | undefined };

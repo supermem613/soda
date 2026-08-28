@@ -21,6 +21,10 @@ import { isRuntimeString } from "../../../src/domain/runtime-type.js";
 
 const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+function lookupPrettyToken(map: { [token: string]: string }, token: string): string | undefined {
+  return map[token];
+}
+
 export interface BackendResult {
   status: number;
   stdout: Buffer;
@@ -110,7 +114,9 @@ function lcsMatch(a: string[], b: string[]): number[] {
   return result;
 }
 
-type IndexForResultContract = { entries: Map<string, IndexEntry>; scratch: boolean };
+type IndexForResultContract =
+  | { entries: Map<string, IndexEntry>; scratch: true }
+  | { entries: null; scratch: false };
 type ReadHeadResultContract = { sha: string | null; ref: string | null };
 export class MemGitBackend {
   private readonly repos = new Map<string, MemGitRepo>();
@@ -689,7 +695,7 @@ export class MemGitBackend {
       }
       return { entries: m, scratch: true };
     }
-    return { entries: /* SAFETY: asserted as Map<string, IndexEntry>. */ null as Map<string, IndexEntry>, scratch: false };
+    return { entries: null, scratch: false };
   }
 
   // --- subcommands --------------------------------------------------------
@@ -2724,7 +2730,7 @@ export class MemGitBackend {
     };
     return fmt.replace(
       /%(x09|an|ae|ad|ai|cn|ce|cd|ci|H|h|s|B|P|p|n)/g,
-      (_, k: string) => (k === "x09" ? "\t" : map[k] ?? ""),
+      (_, k: string) => (k === "x09" ? "\t" : lookupPrettyToken(map, k) ?? ""),
     );
   }
 

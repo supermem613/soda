@@ -226,7 +226,9 @@ export async function startVdiffServer(
         }
         try {
           const body = await readJson(req);
-          const incoming = body && isObjectOrNull(body) && !Array.isArray(body) ? (body) : undefined;
+          const incoming: JsonObject | undefined = body && isObjectOrNull(body) && !Array.isArray(body)
+            ? (/* SAFETY: asserted as JsonObject. */ body as JsonObject)
+            : undefined;
           const events = Array.isArray(incoming?.events) ? incoming.events : [];
           for (const entry of events) {
             if (isRuntimeString(entry)) {
@@ -234,7 +236,7 @@ export async function startVdiffServer(
               continue;
             }
             if (entry && isObjectOrNull(entry) && !Array.isArray(entry)) {
-              const event = entry;
+              const event = /* SAFETY: asserted as JsonObject. */ entry as JsonObject;
               const name = isRuntimeString(event.name) ? event.name : undefined;
               if (!name) {
                 continue;
@@ -392,7 +394,9 @@ export async function startVdiffServer(
         }
         if (req.method === "POST") {
           const body = await readJson(req);
-          const partial = body && isObjectOrNull(body) && !Array.isArray(body) ? (body) : {};
+          const partial: JsonObject = body && isObjectOrNull(body) && !Array.isArray(body)
+            ? (/* SAFETY: asserted as JsonObject. */ body as JsonObject)
+            : {};
           writeJson(res, 200, { ok: true, data: writeVdiffLayout(options.layoutDir, partial) });
           return;
         }
@@ -570,7 +574,7 @@ type ExposePerfEventSourceResultContract = { name: string; payload?: unknown; so
 function exposePerfEventSource(event: { name: string; payload?: unknown }): ExposePerfEventSourceResultContract {
   const payload = event.payload;
   if (payload && isObjectOrNull(payload) && !Array.isArray(payload)) {
-    const source = (payload).source;
+    const source = (/* SAFETY: asserted as JsonObject. */ payload as JsonObject).source;
     if (isRuntimeString(source)) {
       return { ...event, source };
     }

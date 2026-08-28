@@ -278,9 +278,9 @@ export class TestRepoSnapshot {
     copyDirectoryContents(this.snapshotHomeDir, home);
 
     const repo = /* SAFETY: asserted as TestRepo. */ Object.create(TestRepo.prototype) as TestRepo;
-    (/* SAFETY: asserted as { cwd: string; home: string; clSeq: number }. */ repo as { cwd: string; home: string; clSeq: number }).cwd = cwd;
-    (/* SAFETY: asserted as { cwd: string; home: string; clSeq: number }. */ repo as { cwd: string; home: string; clSeq: number }).home = home;
-    (/* SAFETY: asserted as { cwd: string; home: string; clSeq: number }. */ repo as { cwd: string; home: string; clSeq: number }).clSeq = 0;
+    Object.defineProperty(repo, "cwd", { value: cwd, writable: false, configurable: true, enumerable: true });
+    Object.defineProperty(repo, "home", { value: home, writable: false, configurable: true, enumerable: true });
+    Object.defineProperty(repo, "clSeq", { value: 0, writable: true, configurable: true });
 
     testGitBackend.cloneRepoState(this.snapshotCwdDir, cwd);
     return repo;

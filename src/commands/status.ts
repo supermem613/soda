@@ -1,7 +1,7 @@
 import { fs } from "../platform/hostFs.js";
 import crypto from "node:crypto";
 import path from "node:path";
-import type { JsonObject } from "../domain/json.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
 import { isObjectOrNull, isRuntimeFunction, isRuntimeString } from "../domain/runtime-type.js";
 
 import { StructuredResult } from "../domain/StructuredResult.js";
@@ -190,6 +190,7 @@ interface StatusMainRepo {
   name: string;
   repository: string | null;
   remoteUrl: string | null;
+  [key: string]: JsonValue | undefined;
 }
 
 function statusMainRepo(mainRepoRoot: string): StatusMainRepo {
@@ -506,7 +507,7 @@ async function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: st
     sodaState: sodaStateToken,
   });
 
-  const summaryView = {
+  const summaryView: JsonObject = {
     repoRoot,
     worktree: wtName,
     initialized: false,
@@ -587,7 +588,7 @@ function buildOrphanedSidequestStatus(repoRoot: string, wtName: string, entry: S
   // A terminal husk carries its full sidequest state and nothing that pretends the
   // worktree is a live line of work. `terminal`/`sidequestState` are the
   // discriminators a prompt or agent checks before reading any other field.
-  const summaryView = {
+  const summaryView: JsonObject = {
     repoRoot,
     worktree: wtName,
     initialized: true,
@@ -848,7 +849,7 @@ async function readStatusGitState(repoRoot: string, pending: PendingState, optio
   );
 
   if (streamResult.status !== 0) {
-    const unavailable = {
+    const unavailable: StatusGitState = {
       upstream: "", ahead: 0, behind: 0, changedPaths: null, discovered: [], caseCollisions: [], token: "git-status-unavailable",
     };
     if (summary) {

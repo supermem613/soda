@@ -83,7 +83,7 @@ function fromDurableMeta(meta: DurableGitInterlockMeta): GitInterlockProvenanceR
   };
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 

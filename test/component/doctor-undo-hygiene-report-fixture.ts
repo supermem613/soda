@@ -46,7 +46,7 @@ export function seedUndoHygieneFixture(repo: TestRepo): UndoHygieneFixture {
 }
 
 export function readUndoHygieneBytes(fixture: UndoHygieneFixture) {
-  const files = {};
+  const files: Record<string, string> = {};
   const stack = [fixture.snapshotRoot];
   while (stack.length > 0) {
     const current = stack.pop()!;

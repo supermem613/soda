@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { ChildCliHarness } from "./childCli.js";
-import type { JsonObject } from "../../src/domain/json.js";
-import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../../src/domain/runtime-type.js";
+import type { JsonObject, JsonValue } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeBoolean, isRuntimeNumber, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 const BASELINE_PATH = path.resolve("test/fixtures/status-streaming-equivalence/baseline.json");
 
@@ -96,18 +96,28 @@ describe("status streaming equivalence", { timeout: 900_000 }, () => {
   });
 });
 
-function normalizeStatusPayload<TUnparsed>(payload: TUnparsed, worktreeRoot: string, home: string): { data: JsonObject } {
+type StatusNormalized = { data: JsonObject };
+
+function normalizeStatusPayload<TUnparsed>(payload: TUnparsed, worktreeRoot: string, home: string): StatusNormalized {
   const baseName = path.basename(worktreeRoot);
-  return /* SAFETY: asserted as { data: JsonObject }. */ normalizeValue(payload, worktreeRoot, home, baseName) as { data: JsonObject };
+  const normalized = normalizeValue(payload, worktreeRoot, home, baseName);
+  assert.ok(isObjectOrNull(normalized) && normalized !== null && !Array.isArray(normalized));
+  const data = normalized.data;
+  assert.ok(isObjectOrNull(data) && data !== null && !Array.isArray(data));
+  return { data };
 }
 
-function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home: string, baseName: string): object | string | number | boolean | bigint | symbol | null | undefined {
+function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home: string, baseName: string): JsonValue {
   if (Array.isArray(value)) {
-    return value.map((entry) => normalizeValue(entry, worktreeRoot, home, baseName));
+    const result: JsonValue[] = [];
+    for (const entry of value) {
+      result.push(normalizeValue(entry, worktreeRoot, home, baseName));
+    }
+    return result;
   }
   if (value && isObjectOrNull(value)) {
     const result: JsonObject = {};
-    for (const [key, inner] of Object.entries(/* SAFETY: asserted as JsonObject. */ value as JsonObject)) {
+    for (const [key, inner] of Object.entries(value)) {
       if (key === "timingMs" && isRuntimeNumber(inner)) {
         result[key] = 0;
       } else if ((key === "snapshotToken" || key === "sodaStateToken") && isRuntimeString(inner)) {
@@ -128,7 +138,18 @@ function normalizeValue<TUnparsed>(value: TUnparsed, worktreeRoot: string, home:
   if (isRuntimeString(value)) {
     return normalizeString(value, worktreeRoot, home, baseName);
   }
-  return value;
+  if (value === null) {
+    return null;
+  }
+  if (isRuntimeNumber(value)) {
+    const n: number = value;
+    return n;
+  }
+  if (isRuntimeBoolean(value)) {
+    const b: boolean = value;
+    return b;
+  }
+  return null;
 }
 
 function normalizeString(value: string, worktreeRoot: string, home: string, baseName: string): string {

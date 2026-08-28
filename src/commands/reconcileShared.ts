@@ -57,6 +57,7 @@ import type { ProgressEvent } from "../cli/progress.js";
 import { runLifecycleHook, lifecycleHooksEnabled, type LifecycleHookEntry } from "../git/lifecycleHooks.js";
 import { finalizeMerge } from "./submit.js";
 import { isObjectOrNull } from "../domain/runtime-type.js";
+import type { JsonValue } from "../domain/json.js";
 
 /**
  * Fast-forward the working tree to `theirs`, tolerating phantom-dirty paths.
@@ -137,9 +138,19 @@ function recordHookEntry(
   }));
 }
 
+type LifecycleEnvelopePayload = {
+  ok: boolean;
+  command: string;
+  schemaVersion: number;
+  timingMs: number;
+  data: { hooks?: LifecycleHookEntry[] };
+  status?: string;
+  warning?: string;
+};
+
 export function buildLifecycleEnvelope(command: string, hookEntries: LifecycleHookEntry[], cwd?: string, hookName = "post-merge"): string {
   const warning = hookEntries.find((entry) => entry.ran && entry.exitCode !== 0);
-  const payload = {
+  const payload: LifecycleEnvelopePayload = {
     ok: true,
     command,
     schemaVersion: 2,
@@ -160,9 +171,14 @@ function attachHookData<TUnparsed>(data: TUnparsed, hookEntries: LifecycleHookEn
     return data !== null && isObjectOrNull(data) ? data : {};
   }
   if (Array.isArray(data)) {
-    const merged = { hooks: hookEntries, length: data.length };
+    type HookArrayEnvelope = {
+      hooks: LifecycleHookEntry[];
+      length: number;
+      [key: string]: LifecycleHookEntry[] | number | JsonValue;
+    };
+    const merged: HookArrayEnvelope = { hooks: hookEntries, length: data.length };
     for (let index = 0; index < data.length; index += 1) {
-      merged[String(index)] = data[index];
+      merged[String(index)] = /* SAFETY: asserted as JsonValue. */ data[index] as JsonValue;
     }
     return merged;
   }

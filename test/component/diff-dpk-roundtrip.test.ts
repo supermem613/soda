@@ -57,7 +57,7 @@ async function buildCanonicalBundleFromDpk(repoRoot: string, dpkPath: string): P
     const stem = facetStem(record.seqno, record.depotSpec, record.baseRev);
     const names = facetNames(stem);
     const pathValue = record.depotSpec.replace(/^\/\/depot\//, "");
-    const bundleRecord = {
+    const bundleRecord: JsonObject = {
       kind: "file",
       path: pathValue,
       action: record.action,

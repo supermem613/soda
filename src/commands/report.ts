@@ -11,7 +11,7 @@ import type { JournalBeginRecord, JournalEndRecord } from "../journal/types.js";
 import { readArchive, writeArchive, type DpkEntry } from "../pack/zip.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
-import type { JsonObject } from "../domain/json.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
 import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 interface BundledJournalEntry {
@@ -24,6 +24,7 @@ const REPORT_JOURNAL_ENTRY_LIMIT = 12;
 const REPORT_JOURNAL_RECORD_LIMIT = 500;
 
 interface ReportLastErrorManifest {
+  [key: string]: JsonValue | undefined;
   eventId: string;
   command?: string;
   argv?: string[];
@@ -209,7 +210,7 @@ return new StructuredResult("report", {
       const journalEntries = collectJournalEntries(journalRoot);
       const shouldCaptureLastError = hasErrorJournalRecord(journalRoot);
       const lastError = shouldCaptureLastError ? deriveLastErrorFromJournal(journalRoot) : undefined;
-      const manifest = {
+      const manifest: JsonObject = {
         kind: "soda-report",
         version: 1,
         command: "report",

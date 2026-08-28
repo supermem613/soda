@@ -228,7 +228,7 @@ const GIT_EQUIVALENCE_BY_PATH = {
     { git: "git branch -d <b>", intent: "Delete a named line of development.", coverage: "full", sd: "sd stream delete <name>" },
     { git: "unpushed tip-tree collapse", intent: "Collapse unpushed commits onto a verified base while keeping the tip tree and writing a recovery ref.", coverage: "native", sd: "sd stream compact" },
   ],
-};
+} as const;
 
 function normalizeAliases(spec: RawCommandSpec): string[] {
   return Array.isArray(spec.aliases) && spec.aliases.every((alias) => isRuntimeString(alias)) ? spec.aliases : [];
@@ -236,11 +236,22 @@ function normalizeAliases(spec: RawCommandSpec): string[] {
 
 function normalizePositionals(spec: RawCommandSpec): HelpPositionalSpec[] {
   const rawPositionals = Array.isArray(spec.input.positionals) ? spec.input.positionals : [];
-  const requiredness = POSITIONAL_REQUIRED_BY_PATH[spec.path.join(" ")] ?? [];
+  const requiredness = lookupBooleanList(POSITIONAL_REQUIRED_BY_PATH, spec.path.join(" ")) ?? [];
   return rawPositionals.map((position, index) => ({
     name: isRuntimeString(position) ? position : position.name,
     required: requiredness[index] ?? false,
   }));
+}
+
+function lookupBooleanList(map: { [commandPath: string]: boolean[] }, commandPath: string): boolean[] | undefined {
+  return map[commandPath];
+}
+
+function gitEquivalenceByPath(commandPath: string): GitEquivalenceEntry[] | undefined {
+  if (!Object.hasOwn(GIT_EQUIVALENCE_BY_PATH, commandPath)) {
+    return undefined;
+  }
+  return [...GIT_EQUIVALENCE_BY_PATH[/* SAFETY: asserted as keyof typeof GIT_EQUIVALENCE_BY_PATH. */ commandPath as keyof typeof GIT_EQUIVALENCE_BY_PATH]];
 }
 
 function completeCommandSpecMetadata(spec: RawCommandSpec): CommandSpec {
@@ -264,7 +275,7 @@ function completeCommandSpecMetadata(spec: RawCommandSpec): CommandSpec {
       : ["Use `sd help` for command-specific guidance."],
     seeAlso: normalizeSeeAlso(spec),
     exitCodes: normalizeExitCodes(spec),
-    gitEquivalence: spec.gitEquivalence ?? GIT_EQUIVALENCE_BY_PATH[spec.path.join(" ")],
+    gitEquivalence: spec.gitEquivalence ?? gitEquivalenceByPath(spec.path.join(" ")),
   };
 }
 

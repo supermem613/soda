@@ -72,7 +72,7 @@ function addChunkRecords(records: Array<JsonObject>, c: CarryConflict, owners: s
       continue;
     }
     const decision = c.decisions?.[chunk.id];
-    const rec = {
+    const rec: JsonObject = {
       path: c.path,
       cls: owners,
       chunk: chunk.id,

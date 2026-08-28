@@ -2,7 +2,7 @@ import type { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { SodaError } from "../errors.js";
 import { jsonFragments } from "../util/streamingJsonHash.js";
-import type { JsonObject } from "../domain/json.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
 
 export interface SuccessEnvelopeMeta {
   undoCaptureGap?: {
@@ -37,15 +37,15 @@ function elapsedMs(): number {
  * normalizer.
  */
 function buildSuccessEnvelopePayload<TUnparsed>(command: string, data: TUnparsed, meta?: SuccessEnvelopeMeta) {
-  const payload = {
+  const payload: JsonObject = {
     ok: true,
     command,
     schemaVersion: SCHEMA_VERSION,
     timingMs: elapsedMs(),
-    data,
+    data: /* SAFETY: asserted as JsonValue. */ data as JsonValue,
   };
   if (meta !== undefined) {
-    payload.meta = meta;
+    payload.meta = /* SAFETY: asserted as JsonValue. */ meta as JsonValue;
   }
   return payload;
 }
@@ -83,7 +83,7 @@ export function formatResult(rs: ResultSet, meta?: SuccessEnvelopeMeta): string 
 
 function resultSetData(rs: ResultSet) {
   return rs.records.map((rec) => {
-    const obj = {};
+    const obj: JsonObject = {};
     for (const f of rec.fields) {
       // Repeated tags within a record (e.g. several depotFile entries) must not
       // overwrite each other. Last-write-wins silently drops data an agent
@@ -92,9 +92,9 @@ function resultSetData(rs: ResultSet) {
       if (Object.prototype.hasOwnProperty.call(obj, f.tag)) {
         const existing = obj[f.tag];
         if (Array.isArray(existing)) {
-          existing.push(f.value);
+          existing.push(f.value ?? null);
         } else {
-          obj[f.tag] = [existing, f.value];
+          obj[f.tag] = [existing ?? null, f.value ?? null];
         }
       } else {
         obj[f.tag] = f.value;
@@ -147,16 +147,7 @@ function addStructuredErrorDetails(
 }
 
 export function formatErrorJson(command: string, error: SodaError, details?: StructuredErrorEnvelopeDetails): string {
-  type EnvelopeValueContract = {
-    ok: false;
-    command: string;
-    schemaVersion: number;
-    timingMs: number;
-    error: string;
-    hint?: string;
-    detail?: unknown;
-  };
-const envelope: EnvelopeValueContract = {
+  const envelope: JsonObject = {
     ok: false,
     command,
     schemaVersion: SCHEMA_VERSION,
@@ -165,7 +156,7 @@ const envelope: EnvelopeValueContract = {
     hint: error.hint,
   };
   if (error.detail !== undefined) {
-    envelope.detail = error.detail;
+    envelope.detail = /* SAFETY: asserted as JsonValue. */ error.detail as JsonValue;
   }
   const payload = addStructuredErrorDetails(envelope, details);
   return JSON.stringify(payload) + "\n";

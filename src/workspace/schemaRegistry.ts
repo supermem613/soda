@@ -77,7 +77,7 @@ function numericVersion<TUnparsed>(raw: TUnparsed): number | null {
   return isRuntimeNumber(raw) && Number.isFinite(raw) ? raw : null;
 }
 
-function isRecord<TUnparsed>(value: TUnparsed): value is JsonObject {
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
   return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value);
 }
 

@@ -143,7 +143,7 @@ describe("undo runtime guards", () => {
               error.code = "EACCES";
               throw error;
             }
-            return value.apply(target, args);
+            return Function.prototype.apply.call(value, target, args);
           };
         },
       }) as HostFs;

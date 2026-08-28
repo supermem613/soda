@@ -19,7 +19,7 @@ export interface VdiffSource {
   label: string;
   date?: string;
   user?: string;
-  [key: string]: JsonValue;
+  [key: string]: JsonValue | undefined;
 }
 
 // The soda mark (a 24-ray sun) reused from extensions/vscode/media/activity-icon.svg
