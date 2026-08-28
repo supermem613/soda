@@ -9,6 +9,8 @@ import { ensureRepoLayout } from "../../src/workspace/paths.js";
 import { parseDiff3Markers } from "../../src/chunks/materialize3.js";
 import { threeWayMergeBlob } from "../../src/merge/threeWayMerge.js";
 import type { CarryConflict } from "../../src/domain/types.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const repoRoot = process.cwd();
 
@@ -34,8 +36,8 @@ function twoConflictRecord(decisions?: CarryConflict["decisions"]): CarryConflic
   };
 }
 
-function recordsFor(rs: ReturnType<typeof buildConflictsResult>): Array<Record<string, unknown>> {
-  return rs.data as Array<Record<string, unknown>>;
+function recordsFor(rs: ReturnType<typeof buildConflictsResult>): Array<JsonObject> {
+  return /* SAFETY: asserted as Array<JsonObject>. */ rs.data as Array<JsonObject>;
 }
 
 describe("sd conflicts -cs (per-conflict-region view)", () => {
@@ -64,15 +66,15 @@ describe("sd conflicts -cs (per-conflict-region view)", () => {
       // Region ids match conflictId over the parsed region sides.
       const r = threeWayMergeBlob(repoRoot, Buffer.from(OURS), Buffer.from(BASE), Buffer.from(THEIRS), { diff3: true });
       const regions = parseDiff3Markers(r.bytes, r.markerSize).filter((x) => x.kind === "conflict");
-      const ids = regions.map((x) => (x as { id: string }).id);
+      const ids = regions.map((x) => (/* SAFETY: asserted as { id: string }. */ x as { id: string }).id);
 
       assert.deepEqual(recs.map((x) => x.chunk).sort(), [...ids].sort(), "each record names a real region id");
       const first = recs.find((x) => x.chunk === ids[0])!;
       assert.equal(first.path, "conf.txt");
       assert.equal(first.currentRef, "feature-b");
       assert.equal(first.otherRef, "origin/main");
-      assert.equal(Buffer.from(first.ours as string, "base64").toString(), "AAA\n", "the chunk's ours side");
-      assert.equal(Buffer.from(first.theirs as string, "base64").toString(), "BBB\n", "the chunk's theirs side");
+      assert.equal(Buffer.from(/* SAFETY: asserted as string. */ first.ours as string, "base64").toString(), "AAA\n", "the chunk's ours side");
+      assert.equal(Buffer.from(/* SAFETY: asserted as string. */ first.theirs as string, "base64").toString(), "BBB\n", "the chunk's theirs side");
       assert.equal(first.status, "unresolved", "an undecided chunk is unresolved");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -86,11 +88,11 @@ describe("sd conflicts -cs (per-conflict-region view)", () => {
       writeConflictsDirect(dir, "wt", { version: 3, conflicts: [twoConflictRecord()] });
       const recs = recordsFor(buildConflictsResult(dir, "wt", { repoRoot, chunks: true }));
       const first = recs[0];
-      assert.equal(typeof first.base, "string", "chunk records expose base data");
-      assert.equal(typeof first.current, "string", "chunk records expose current data");
-      assert.equal(typeof first.incoming, "string", "chunk records expose incoming data");
+      assert.equal(runtimeTypeName(first.base), "string", "chunk records expose base data");
+      assert.equal(runtimeTypeName(first.current), "string", "chunk records expose current data");
+      assert.equal(runtimeTypeName(first.incoming), "string", "chunk records expose incoming data");
       assert.ok(Array.isArray(first.advice), "chunk records expose advice");
-      const adviceText = (first.advice as string[]).join(" ");
+      const adviceText = (/* SAFETY: asserted as string[]. */ first.advice as string[]).join(" ");
       assert.match(adviceText, /current|incoming|base/i, "advice mentions the unified roles");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -102,7 +104,7 @@ describe("sd conflicts -cs (per-conflict-region view)", () => {
     try {
       ensureRepoLayout(dir, "wt");
       const r = threeWayMergeBlob(repoRoot, Buffer.from(OURS), Buffer.from(BASE), Buffer.from(THEIRS), { diff3: true });
-      const firstId = parseDiff3Markers(r.bytes, r.markerSize).find((x) => x.kind === "conflict")! as { id: string };
+      const firstId = /* SAFETY: asserted as { id: string }. */ parseDiff3Markers(r.bytes, r.markerSize).find((x) => x.kind === "conflict")! as { id: string };
       writeConflictsDirect(dir, "wt", {
         version: 3,
         conflicts: [twoConflictRecord({ [firstId.id]: { kind: "take-ref", ref: "ours" } })],

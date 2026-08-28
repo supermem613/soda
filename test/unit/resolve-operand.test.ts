@@ -52,7 +52,7 @@ describe("resolvePendingClOperand", () => {
   it("refuses when default is empty and multiple non-empty CLs exist", () => {
     assert.throws(
       () => resolvePendingClOperand(undefined, pendingWith({ default: 0, a: 1, b: 1 }), { commandHint: "sd shelf save" }),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError);
         assert.match(err.sdMessage, /ambiguous pending changelist/i);
         assert.match(err.sdMessage, /\ba\b/);
@@ -67,7 +67,7 @@ describe("resolvePendingClOperand", () => {
   it("refuses when no non-empty pending CL exists", () => {
     assert.throws(
       () => resolvePendingClOperand(undefined, pendingWith({ default: 0 })),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError);
         assert.match(err.sdMessage, /no opened files|no non-empty pending changelist/i);
         return true;
@@ -90,7 +90,7 @@ describe("resolveShelfOperand", () => {
   it("refuses when multiple shelves exist and the id is omitted", () => {
     assert.throws(
       () => resolveShelfOperand(undefined, [{ id: "s-aaaaaaaaaa" }, { id: "s-bbbbbbbbbb" }]),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError);
         assert.match(err.sdMessage, /ambiguous shelf/i);
         assert.match(err.sdMessage, /s-aaaaaaaaaa/);
@@ -105,7 +105,7 @@ describe("resolveShelfOperand", () => {
   it("refuses when no shelves exist and the id is omitted", () => {
     assert.throws(
       () => resolveShelfOperand(undefined, []),
-      (err: unknown) => {
+      <TUnparsed>(err: TUnparsed) => {
         assert.ok(err instanceof SodaError);
         assert.match(err.sdMessage, /no shelf/i);
         return true;

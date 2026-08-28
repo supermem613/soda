@@ -26,7 +26,7 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 // entry records how many occurrences of that line are accounted for.
 type SiteCounts = Record<string, Record<string, number>>;
 
-const INTENTIONAL_BLOB: SiteCounts = {
+const INTENTIONAL_BLOB = {
   // Both read HEAD raw and then immediately convert with
   // worktreeFormAsync(repoRoot, rel, { bytes }) before comparing, which is the
   // documented way to compare against the checkout form just written. They use
@@ -79,7 +79,7 @@ const RAW_HEAD_DECL = /\bfunction\s+readHeadBlob(?:Buf|Async)?\b/;
 // copy-paste.
 const INLINE_HEAD_BLOB = /["'`]HEAD:/;
 
-const INTENTIONAL_INLINE: SiteCounts = {
+const INTENTIONAL_INLINE = {
   // The shared reader itself, and its uncapped async twin for blobs past the
   // synchronous git buffer cap.
   "src/chunks/reconstruct.ts": {
@@ -116,8 +116,12 @@ function relPath(file: string): string {
   return path.relative(repoRoot, file).split(path.sep).join("/");
 }
 
+function siteCount(map: SiteCounts, file: string, text: string): number {
+  return map[file]?.[text] ?? 0;
+}
+
 function allowedCount(file: string, text: string): number {
-  return (INTENTIONAL_BLOB[file]?.[text] ?? 0) + (KNOWN_DEFERRED[file]?.[text] ?? 0);
+  return siteCount(INTENTIONAL_BLOB, file, text) + siteCount(KNOWN_DEFERRED, file, text);
 }
 
 describe("mixed byte-form guard", () => {
@@ -194,7 +198,7 @@ describe("mixed byte-form guard", () => {
           continue;
         }
         assert.ok(
-          (INTENTIONAL_INLINE[rel]?.[text] ?? 0) > 0,
+          siteCount(INTENTIONAL_INLINE, rel, text) > 0,
           `inline HEAD blob read in ${rel}: ${text}\n` +
             "Route it through readHeadWorktreeForm, or through readHeadBlob if stored blob form is genuinely wanted.",
         );

@@ -91,7 +91,7 @@ export async function writeArchive(path: string, entries: DpkEntry[]): Promise<v
         try {
           data = fs.readFileSync(e.sourcePath);
         } catch (err) {
-          reject(new SodaError({ sdMessage: `soda: cannot pack a streamed file into ${path}: ${(err as Error).message}` }));
+          reject(new SodaError({ sdMessage: `soda: cannot pack a streamed file into ${path}: ${(/* SAFETY: asserted as Error. */ err as Error).message}` }));
           return;
         }
         zip.addBuffer(data, e.name, { compress: true });

@@ -16,7 +16,7 @@ import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { readPending } from "../../src/workspace/pending.js";
 
 async function openedFile(r: TestRepo, name: string): Promise<{ path?: string; cl?: string; action?: string } | undefined> {
-  const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
+  const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string; action?: string }> }> }; }. */ JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
     data: { changelists: Array<{ cl: string; files: Array<{ path?: string; action?: string }> }> };
   };
   return opened.data.changelists
@@ -126,7 +126,7 @@ describe("self-heal retires opened entries already consumed by HEAD", () => {
       await r.open("edit", ["a.txt"], { content: "v2\n", cl });
       r.externalCommit("a.txt", "v2\n", "land the edit");
 
-      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };
       assert.equal(opened.data.changelists.some((c) => c.cl === cl), false, "emptied named CL should be pruned after self-heal");

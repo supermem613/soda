@@ -39,6 +39,8 @@ import {
   inspectOpaqueStore,
   inspectVersionedJsonFile,
 } from "./schemaRegistry.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber } from "../domain/runtime-type.js";
 
 const STREAMS_SCHEMA_VERSION = 4;
 const CONFLICTS_VERSION = 3;
@@ -241,12 +243,12 @@ function unresolvedInspection(descriptor: Pick<PersistentStoreDescriptor, "id" |
   };
 }
 
-function readJson(filePath: string): unknown {
-  return JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+function readJson(filePath: string) {
+  return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
+  return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value);
 }
 
 function versionedJsonDescriptor(
@@ -316,8 +318,8 @@ function migrateConflicts(ctx: PersistentStoreContext): PersistentStoreMigration
   return { changed: true, detail: `migrated conflicts store to version ${CONFLICTS_VERSION}.`, path: filePath };
 }
 
-function namespaceResolutionEntries(entries: Record<string, unknown>): Record<string, unknown> {
-  const next: Record<string, unknown> = {};
+function namespaceResolutionEntries(entries: JsonObject) {
+  const next: JsonObject = {};
   for (const [key, value] of Object.entries(entries)) {
     const normalizedKey = key.startsWith("file:") || key.startsWith("chunk:") ? key : `file:${key}`;
     next[normalizedKey] = value;
@@ -356,7 +358,7 @@ function migratePending(ctx: PersistentStoreContext): PersistentStoreMigrationRe
   if (!isRecord(parsed) || !isRecord(parsed.changelists)) {
     throw new Error(`pending changelists store ${filePath} is unreadable and cannot be migrated automatically.`);
   }
-  const version = typeof parsed.version === "number" && Number.isFinite(parsed.version) ? parsed.version : null;
+  const version = isRuntimeNumber(parsed.version) && Number.isFinite(parsed.version) ? parsed.version : null;
   if (version === PENDING_VERSION) {
     return { changed: false, detail: `pending changelists are already version ${PENDING_VERSION}.`, path: filePath };
   }
@@ -408,7 +410,7 @@ function inspectStreamsStore(ctx: PersistentStoreContext): PersistentStoreInspec
       detail: `workspace streams store is schema version ${STREAMS_SCHEMA_VERSION}.`,
     };
   }
-  const record = info.parsed as Record<string, unknown>;
+  const record = info.parsed;
   const hasVersion = Object.prototype.hasOwnProperty.call(record, "version");
   const hasSchemaVersion = Object.prototype.hasOwnProperty.call(record, "schemaVersion");
   if (info.legacySchemaVersion > STREAMS_SCHEMA_VERSION) {

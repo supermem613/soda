@@ -11,19 +11,21 @@ import { decodeManifest, encodeManifest, facetNames, facetStem } from "../../src
 import { buildMeta } from "../../src/pack/pending.js";
 import { readArchive, writeArchive } from "../../src/pack/zip.js";
 import { registerPack } from "../../src/commands/pack.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function patchStdout() {
   const chunks: string[] = [];
   const orig = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: string | Uint8Array, encoding?: BufferEncoding | ((err?: Error) => void), cb?: (err?: Error) => void) => {
-    if (typeof chunk === "string") {
+  process.stdout.write = /* SAFETY: asserted as typeof process.stdout.write. */ ((chunk: string | Uint8Array, encoding?: BufferEncoding | ((err?: Error) => void), cb?: (err?: Error) => void) => {
+    if (isRuntimeString(chunk)) {
       chunks.push(chunk);
     } else if (chunk instanceof Uint8Array) {
       chunks.push(Buffer.from(chunk).toString("utf8"));
     }
-    if (typeof encoding === "function") {
+    if (isRuntimeFunction(encoding)) {
       encoding();
-    } else if (typeof cb === "function") {
+    } else if (isRuntimeFunction(cb)) {
       cb();
     }
     return true;
@@ -39,23 +41,23 @@ function patchStdout() {
 async function createPendingDpk(repo: TestRepo, outPath: string): Promise<void> {
   const patched = patchStdout();
   try {
-    await registerPack({ workingDir: repo.cwd })("default", { o: outPath } as never);
+    await registerPack({ workingDir: repo.cwd })("default", /* SAFETY: asserted as never. */ { o: outPath } as never);
   } finally {
     patched.restore();
   }
 }
 
-async function buildCanonicalBundleFromDpk(repoRoot: string, dpkPath: string): Promise<Record<string, unknown>[]> {
+async function buildCanonicalBundleFromDpk(repoRoot: string, dpkPath: string): Promise<JsonObject[]> {
   const archive = await readArchive(dpkPath);
   const manifestText = archive.get("_MANIFEST")?.toString("utf8");
   assert.ok(manifestText, "pack manifest is present");
   const manifest = decodeManifest(manifestText);
-  const bundle: Record<string, unknown>[] = [];
+  const bundle = [];
   for (const record of manifest.records) {
     const stem = facetStem(record.seqno, record.depotSpec, record.baseRev);
     const names = facetNames(stem);
     const pathValue = record.depotSpec.replace(/^\/\/depot\//, "");
-    const bundleRecord: Record<string, unknown> = {
+    const bundleRecord: JsonObject = {
       kind: "file",
       path: pathValue,
       action: record.action,
@@ -88,15 +90,15 @@ async function packBundleToDpk(bundlePath: string, repoRoot: string, outPath: st
   await writeArchive(outPath, [{ name: "_MANIFEST", data: Buffer.from(manifestText, "utf8") }, ...transform.entries]);
 }
 
-async function bundleFromWorkspaceDiff(repo: TestRepo): Promise<Record<string, unknown>[]> {
+async function bundleFromWorkspaceDiff(repo: TestRepo): Promise<JsonObject[]> {
   const ctx = await buildContext({ cwd: repo.cwd, globals: { workingDir: repo.cwd } });
   const rs = await buildDiffResultSet(ctx, [], {}, true);
-  const payload = JSON.parse(formatResult(rs)).data as Array<Record<string, unknown>>;
+  const payload = /* SAFETY: asserted as Array<JsonObject>. */ JSON.parse(formatResult(rs)).data as Array<JsonObject>;
   return payload
     .filter((record) => record.kind === "file")
     .map((record) => {
       let ocd = record.ocd;
-      if (typeof ocd !== "string" || ocd.length !== 3) {
+      if (!isRuntimeString(ocd) || ocd.length !== 3) {
         if (record.action === "add") {
           ocd = "_c_";
         } else if (record.action === "delete") {

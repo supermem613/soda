@@ -23,7 +23,7 @@ test("terminal sessions restore state when the process receives a termination si
   );
   signals.emit("SIGTERM");
 
-  await assert.rejects(session, (error: unknown) =>
+  await assert.rejects(session, <TUnparsed>(error: TUnparsed) =>
     error instanceof SodaError && error.exitCode === 143 && /SIGTERM/.test(error.message)
   );
   assert.deepEqual(events, ["enter", "exit"]);

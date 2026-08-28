@@ -8,6 +8,7 @@ import {
   type RepoSdAudit,
   type SidequestIntegrityAudit,
 } from "./audit.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export interface RepairResult {
   removed: string[];
@@ -16,7 +17,8 @@ export interface RepairResult {
   errors: Record<string, string>;
 }
 
-function removeDirectory(absPath: string): { ok: boolean; error?: string } {
+type RemoveDirectoryResultContract = { ok: boolean; error?: string };
+function removeDirectory(absPath: string): RemoveDirectoryResultContract {
   if (!fs.existsSync(absPath)) {
     return { ok: true };
   }
@@ -28,13 +30,13 @@ function removeDirectory(absPath: string): { ok: boolean; error?: string } {
     fs.rmSync(absPath, { recursive: true, force: true });
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: `directory removal failed: ${(err as Error).message}` };
+    return { ok: false, error: `directory removal failed: ${(/* SAFETY: asserted as Error. */ err as Error).message}` };
   }
 }
 
 export async function repairProfileSd(input?: string | ProfileSdAudit): Promise<RepairResult> {
-  const homeDir = typeof input === "string" ? input : undefined;
-  const audit = typeof input === "string" || input === undefined ? auditProfileSd(homeDir) : input;
+  const homeDir = isRuntimeString(input) ? input : undefined;
+  const audit = isRuntimeString(input) || input === undefined ? auditProfileSd(homeDir) : input;
   const removed: string[] = [];
   const retained: string[] = [];
   const skipped: string[] = [];
@@ -59,8 +61,8 @@ export async function repairProfileSd(input?: string | ProfileSdAudit): Promise<
 }
 
 export async function repairRepoSd(input?: string | RepoSdAudit): Promise<RepairResult> {
-  const repoRoot = typeof input === "string" ? input : undefined;
-  const audit = typeof input === "string" || input === undefined ? auditRepoSd(repoRoot) : input;
+  const repoRoot = isRuntimeString(input) ? input : undefined;
+  const audit = isRuntimeString(input) || input === undefined ? auditRepoSd(repoRoot) : input;
   const removed: string[] = [];
   const retained: string[] = [];
   const skipped: string[] = [];
@@ -85,8 +87,8 @@ export async function repairRepoSd(input?: string | RepoSdAudit): Promise<Repair
 }
 
 export async function repairBrokenSidequests(input?: string | SidequestIntegrityAudit): Promise<RepairResult> {
-  const homeDir = typeof input === "string" ? input : input?.homeDir;
-  const audit = typeof input === "string" || input === undefined ? auditBrokenSidequests(homeDir) : input;
+  const homeDir = isRuntimeString(input) ? input : input?.homeDir;
+  const audit = isRuntimeString(input) || input === undefined ? auditBrokenSidequests(homeDir) : input;
   const skipped: string[] = [];
   const safeIssues = audit.issues.filter((issue) => issue.safeToFix);
   if (safeIssues.length === 0) {

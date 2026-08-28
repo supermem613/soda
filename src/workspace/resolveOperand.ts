@@ -1,5 +1,6 @@
 import { DEFAULT_CL, type PendingState } from "../domain/types.js";
 import { SodaError } from "../errors.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export interface ResolvedPendingCl {
   cl: string;
@@ -29,7 +30,7 @@ export function resolvePendingClOperand(
   pending: PendingState,
   opts: { commandHint?: string } = {},
 ): ResolvedPendingCl {
-  const explicit = typeof raw === "string" ? raw.trim() : "";
+  const explicit = isRuntimeString(raw) ? raw.trim() : "";
   if (explicit.length > 0) {
     return { cl: explicit, inferred: false };
   }
@@ -68,7 +69,7 @@ export function resolveShelfOperand(
   shelves: readonly { id: string }[],
   opts: { commandHint?: string } = {},
 ): ResolvedShelfId {
-  const explicit = typeof raw === "string" ? raw.trim() : "";
+  const explicit = isRuntimeString(raw) ? raw.trim() : "";
   if (explicit.length > 0) {
     return { id: explicit, inferred: false };
   }

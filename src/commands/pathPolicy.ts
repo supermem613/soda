@@ -54,7 +54,7 @@ function isRepoFileSetSelector(value: string): boolean {
   return normalized === "." || normalized === "..." || normalized.includes("*") || normalized.includes("?") || normalized.endsWith("/...");
 }
 
-export const PATH_POLICY_FAMILIES: Record<PathPolicyFamily, PathPolicyFamilySpec> = {
+export const PATH_POLICY_FAMILIES = {
   "opened-file-set": {
     family: "opened-file-set",
     dotMeaning: "opened files under the invocation working directory",

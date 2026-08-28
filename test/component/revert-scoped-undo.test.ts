@@ -7,7 +7,7 @@ import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
 
 function worktreeFiles(operation: UndoOperation): number {
-  const manifest = JSON.parse(
+  const manifest = /* SAFETY: asserted as { worktreeFiles: number }. */ JSON.parse(
     fs.readFileSync(path.join(operation.before.file, "manifest.json"), "utf8"),
   ) as { worktreeFiles: number };
   return manifest.worktreeFiles;
@@ -21,7 +21,7 @@ function latestRevert(repo: TestRepo): UndoOperation {
 }
 
 function openedAction(stdout: string, filePath: string): string | undefined {
-  const data = JSON.parse(stdout).data as {
+  const data = /* SAFETY: asserted as { changelists: Array<{ files: Array<{ path: string; action: string }> }>; }. */ JSON.parse(stdout).data as {
     changelists: Array<{ files: Array<{ path: string; action: string }> }>;
   };
   return data.changelists.flatMap((changelist) => changelist.files)
@@ -48,7 +48,7 @@ describe("sd revert undo capture scope", () => {
       const perfDir = path.join(repoWorkspaceDir(repo.cwd), "perf");
       const reports = fs.readdirSync(perfDir);
       assert.equal(reports.length, 1, reports.join(","));
-      const report = JSON.parse(fs.readFileSync(path.join(perfDir, reports[0]), "utf8")) as {
+      const report = /* SAFETY: asserted as { events: Array<{ name: string; payload?: { mode?: string; staleOpenedMode?: string; targetCount?: number }; }>; }. */ JSON.parse(fs.readFileSync(path.join(perfDir, reports[0]), "utf8")) as {
         events: Array<{
           name: string;
           payload?: { mode?: string; staleOpenedMode?: string; targetCount?: number };

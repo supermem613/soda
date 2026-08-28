@@ -152,7 +152,7 @@ function builderDefinition(name: string): [BuilderName, FixtureBuilderDefinition
   if (!Object.hasOwn(BUILDERS, name)) {
     throw new Error(`unknown fixture builder: ${name}`);
   }
-  const builderName = name as BuilderName;
+  const builderName = /* SAFETY: asserted as BuilderName. */ name as BuilderName;
   return [builderName, BUILDERS[builderName]];
 }
 
@@ -195,7 +195,7 @@ export function buildFixture(name: string, ctx: FixtureBuilderContext): void {
         cpSync(builtRoot, ctx.repoRoot, { recursive: true });
         recordWorktreeMutation(ctx.repoRoot, `root-clone:${builderName}`);
       } else {
-        const cloner = ctx.backend as RepoStateCloner;
+        const cloner = /* SAFETY: asserted as RepoStateCloner. */ ctx.backend as RepoStateCloner;
         cloner.cloneRepoState(builtRoot, ctx.repoRoot);
       }
       return;

@@ -1,5 +1,6 @@
 import { fs, getHostFs } from "../platform/hostFs.js";
 import path from "node:path";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 import { ensureDir } from "./paths.js";
 import { SodaError } from "../errors.js";
@@ -42,7 +43,7 @@ export function lockAcquireError(dir: string, cause: NodeJS.ErrnoException): Sod
     sdMessage: `soda: ${path.basename(dir)} is locked by another sd operation.`,
     hint: "Another sd command holds this lock. Wait for it to finish, then retry.",
     exitCode: 2,
-    code: typeof cause.code === "string" ? cause.code : undefined,
+    code: isRuntimeString(cause.code) ? cause.code : undefined,
     cause,
   });
 }
@@ -73,8 +74,8 @@ export async function safeRelease(release: () => Promise<void>, _dir: string): P
   try {
     await release();
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (typeof code === "string" && EXPECTED_RELEASE_CODES.has(code)) {
+    const code = (/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code;
+    if (isRuntimeString(code) && EXPECTED_RELEASE_CODES.has(code)) {
       return;
     }
     throw err;
@@ -137,7 +138,7 @@ export async function withLock<T>(
     fs.writeFileSync(lockTarget, "");
   }
   let compromise: Error | null = null;
-  const lockOptions = {
+  const lockOptions = /* SAFETY: asserted as Parameters<typeof lockfile.lock>[1]. */ {
     retries: { retries: 50, factor: 1.2, minTimeout: 20, maxTimeout: 200 },
     stale: opts.stale ?? LOCK_STALE_MS,
     // proper-lockfile's default onCompromised rethrows from an internal update
@@ -157,12 +158,12 @@ export async function withLock<T>(
     // than the seam proxy, whose empty target breaks proper-lockfile's
     // non-configurable mtime-precision cache symbol.
     fs: getHostFs(),
-  } as unknown as Parameters<typeof lockfile.lock>[1];
+  } as Parameters<typeof lockfile.lock>[1];
   let release: () => Promise<void>;
   try {
     release = await lockfile.lock(lockTarget, lockOptions);
   } catch (err) {
-    throw lockAcquireError(dir, err as NodeJS.ErrnoException);
+    throw lockAcquireError(dir, /* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException);
   }
   return runGuarded(dir, release, () => compromise, fn);
 }
@@ -184,7 +185,7 @@ export async function isLockHeld(dir: string, staleMs: number = LOCK_STALE_MS): 
   }
   try {
     const { default: lockfile } = await import("proper-lockfile");
-    const checkOptions = { stale: staleMs, fs: getHostFs() } as unknown as Parameters<typeof lockfile.check>[1];
+    const checkOptions = /* SAFETY: asserted as Parameters<typeof lockfile.check>[1]. */ { stale: staleMs, fs: getHostFs() } as Parameters<typeof lockfile.check>[1];
     return await lockfile.check(lockTarget, checkOptions);
   } catch {
     return false;

@@ -61,7 +61,7 @@ function requirePositive(
 }
 
 test("documents safe sidequest stream pull and push across human guides", async () => {
-  const documents = Object.fromEntries(
+  const documents = /* SAFETY: asserted as Record<keyof typeof documentPaths, string>. */ Object.fromEntries(
     await Promise.all(
       Object.entries(documentPaths).map(async ([name, path]) => [
         name,

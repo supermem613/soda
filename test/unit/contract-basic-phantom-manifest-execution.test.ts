@@ -6,10 +6,12 @@ import type {
   ManifestOracleContext,
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
+import * as basicCards from "../contracts/git/basic-contract-cards.js";
+import { isObjectOrNull, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 describe("basic-phantom manifest execution wiring", () => {
   it("uses the frozen manifest contract and ordered handler map", async () => {
-    const manifest = JSON.parse(
+    const manifest = /* SAFETY: asserted as { contracts: Array<{ id: string; steps: Array<{ id: string }>; }>; }. */ JSON.parse(
       fs.readFileSync(
         path.resolve(process.cwd(), "test/contracts/dsl/manifests/m03-basic-b.manifest.json"),
         "utf8",
@@ -24,7 +26,7 @@ describe("basic-phantom manifest execution wiring", () => {
     assert.ok(contract, "m03-basic-b.manifest.json must contain the basic-phantom contract");
     const expectedStepIds = contract.steps.map((step) => step.id);
 
-    const cards = (await import("../contracts/git/basic-contract-cards.js")) as Record<string, unknown>;
+    const cards = basicCards;
 
     const handlersMessage =
       "basic-contract-cards.js must export phantomStatusHandlers as a GitManifestHandlersFactory";
@@ -48,14 +50,14 @@ describe("basic-phantom manifest execution wiring", () => {
       },
     };
     const handlersValue = cards.phantomStatusHandlers;
-    assert.equal(typeof handlersValue, "function", handlersMessage);
-    const handlersFactory = handlersValue as ManifestOracleHandlersFactory;
+    assert.equal(runtimeTypeName(handlersValue), "function", handlersMessage);
+    const handlersFactory = /* SAFETY: asserted as ManifestOracleHandlersFactory. */ handlersValue as ManifestOracleHandlersFactory;
     const handlers = handlersFactory(inertContext, []);
     assert.deepEqual(Object.keys(handlers), expectedStepIds);
 
     const basicPhantomContract = cards.basicPhantomContract;
     assert.ok(
-      typeof basicPhantomContract === "object" &&
+      isObjectOrNull(basicPhantomContract) &&
         basicPhantomContract !== null &&
         !Array.isArray(basicPhantomContract) &&
         "id" in basicPhantomContract &&

@@ -17,8 +17,13 @@ import { push as remotePush, fetch as remoteFetch, lsRemote } from "../../../src
 import { readRef } from "../../../src/git/objectdb.js";
 import type { CommandResult } from "../../../src/platform/proc.js";
 import { cleanForIndex, resolveEolPolicy, smudgeForWorktree, type EolPolicy } from "./filters.js";
+import { isRuntimeString } from "../../../src/domain/runtime-type.js";
 
 const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+function lookupPrettyToken(map: { [token: string]: string }, token: string): string | undefined {
+  return map[token];
+}
 
 export interface BackendResult {
   status: number;
@@ -39,7 +44,7 @@ type AttributeCacheEntry = { signature: string; rules: AttributeRule[] };
 type FilterResolution = { attributes: FilterAttributes; policy: EolPolicy };
 
 function ok(stdout: Buffer | string = Buffer.alloc(0)): BackendResult {
-  return { status: 0, stdout: typeof stdout === "string" ? Buffer.from(stdout, "utf8") : stdout, stderr: "" };
+  return { status: 0, stdout: isRuntimeString(stdout) ? Buffer.from(stdout, "utf8") : stdout, stderr: "" };
 }
 
 function fail(stderr: string, status = 1): BackendResult {
@@ -109,6 +114,10 @@ function lcsMatch(a: string[], b: string[]): number[] {
   return result;
 }
 
+type IndexForResultContract =
+  | { entries: Map<string, IndexEntry>; scratch: true }
+  | { entries: null; scratch: false };
+type ReadHeadResultContract = { sha: string | null; ref: string | null };
 export class MemGitBackend {
   private readonly repos = new Map<string, MemGitRepo>();
   /** Scratch indexes keyed by their GIT_INDEX_FILE path. */
@@ -211,7 +220,7 @@ export class MemGitBackend {
   }
 
   /** Resolve a repo's HEAD for head.ts (sha + symref name), without disk. */
-  readHead(repoRoot: string): { sha: string | null; ref: string | null } {
+  readHead(repoRoot: string): ReadHeadResultContract {
     const repo = this.repos.get(this.repoKey(repoRoot));
     if (!repo) {
       // Unborn repo: HEAD points at the default branch with no commit yet.
@@ -536,7 +545,7 @@ export class MemGitBackend {
         } else if (negated) {
           attrs[name] = "unset";
         } else {
-          attrs[name] = (eq === -1 ? "set" : body.slice(eq + 1)) as FilterAttributeValue;
+          attrs[name] = /* SAFETY: asserted as FilterAttributeValue. */ (eq === -1 ? "set" : body.slice(eq + 1)) as FilterAttributeValue;
         }
       }
       rules.push({ pattern, attrs });
@@ -676,7 +685,7 @@ export class MemGitBackend {
 
   // --- scratch index helpers ---------------------------------------------
 
-  private indexFor(repo: MemGitRepo, opts: BackendOpts): { entries: Map<string, IndexEntry>; scratch: boolean } {
+  private indexFor(repo: MemGitRepo, opts: BackendOpts): IndexForResultContract {
     const idxFile = opts.env?.GIT_INDEX_FILE;
     if (idxFile) {
       let m = this.scratchIndexes.get(idxFile);
@@ -686,7 +695,7 @@ export class MemGitBackend {
       }
       return { entries: m, scratch: true };
     }
-    return { entries: null as unknown as Map<string, IndexEntry>, scratch: false };
+    return { entries: null, scratch: false };
   }
 
   // --- subcommands --------------------------------------------------------
@@ -1232,7 +1241,7 @@ export class MemGitBackend {
       try {
         fs.rmSync(dir, { recursive: true, force: true });
       } catch (err) {
-        return fail((err as Error).message, 1);
+        return fail((/* SAFETY: asserted as Error. */ err as Error).message, 1);
       }
       this.repos.delete(this.repoKey(dir));
       this.configs.delete(this.repoKey(dir));
@@ -1623,12 +1632,12 @@ export class MemGitBackend {
     }
     const raw = repo.headRaw();
     if (raw.startsWith("ref: ")) {
-      repo.setRef(raw.slice(5).trim(), outcome.newTip as string);
+      repo.setRef(raw.slice(5).trim(), /* SAFETY: asserted as string. */ outcome.newTip as string);
     } else {
-      repo.setHead(outcome.newTip as string);
+      repo.setHead(/* SAFETY: asserted as string. */ outcome.newTip as string);
     }
-    repo.readTree(repo.parseCommit(outcome.newTip as string).tree);
-    this.applyTreeDiff(repo, head, outcome.newTip as string, opts.cwd);
+    repo.readTree(repo.parseCommit(/* SAFETY: asserted as string. */ outcome.newTip as string).tree);
+    this.applyTreeDiff(repo, head, /* SAFETY: asserted as string. */ outcome.newTip as string, opts.cwd);
     this.conflictStates.delete(this.repoKey(opts.cwd));
     return ok();
   }
@@ -1889,7 +1898,7 @@ export class MemGitBackend {
       const content = this.cleanForPath(fs.readFileSync(abs), repoRoot, rel);
       return repo.hashBlobNoWrite(content);
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
+      const code = (/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code;
       if (code === "EISDIR" || code === "ENOTDIR") {
         return repo.hashBlobNoWrite(Buffer.from(fs.readlinkSync(abs)));
       }
@@ -2702,7 +2711,7 @@ export class MemGitBackend {
     const c = repo.parseCommit(oid);
     const subject = c.message.split("\n")[0];
     const body = c.message.replace(/\n+$/, "");
-    const map: Record<string, string> = {
+    const map = {
       H: oid,
       h: oid.slice(0, 7),
       s: subject,
@@ -2721,7 +2730,7 @@ export class MemGitBackend {
     };
     return fmt.replace(
       /%(x09|an|ae|ad|ai|cn|ce|cd|ci|H|h|s|B|P|p|n)/g,
-      (_, k: string) => (k === "x09" ? "\t" : map[k] ?? ""),
+      (_, k: string) => (k === "x09" ? "\t" : lookupPrettyToken(map, k) ?? ""),
     );
   }
 

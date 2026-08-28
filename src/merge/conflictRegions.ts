@@ -30,7 +30,8 @@ function storedSide(b64: string | null): ChunkSide {
  * of the delete/modify the merge stored as a null `ours`/`theirs`, NOT a special
  * case bolted beside the chunk model.
  */
-function wholeFileChunk(c: ConflictSides): { chunks: Chunk[]; markerSize: number } {
+type WholeFileChunkResultContract = { chunks: Chunk[]; markerSize: number };
+function wholeFileChunk(c: ConflictSides): WholeFileChunkResultContract {
   const base = storedSide(c.base);
   const ours = storedSide(c.ours);
   const theirs = storedSide(c.theirs);
@@ -51,7 +52,8 @@ function wholeFileChunk(c: ConflictSides): { chunks: Chunk[]; markerSize: number
  * the boundaries match the worktree markers exactly because both come from the same
  * `git merge-file` run.
  */
-export function chunksOf(repoRoot: string, c: ConflictSides): { chunks: Chunk[]; markerSize: number } {
+type ChunksOfResultContract = { chunks: Chunk[]; markerSize: number };
+export function chunksOf(repoRoot: string, c: ConflictSides): ChunksOfResultContract {
   if (c.ours === null || c.theirs === null) {
     return wholeFileChunk(c);
   }

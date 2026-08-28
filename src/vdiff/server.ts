@@ -3,8 +3,11 @@ import { randomBytes } from "node:crypto";
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { createReviewFsWatch, type ReviewFsWatchHandle } from "../review/fsWatch.js";
+import type { BlameRecord } from "./blame.js";
 import { renderVdiffHtml, type VdiffRecord, type VdiffSource } from "./html.js";
 import { createPerfSink, type PerfRecorder } from "../platform/perf.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeBoolean, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 // Persisted viewer layout for the history/source browser. Kept as a small file
 // under the repo's `.sd/` state dir so collapse state and pane widths survive a
@@ -21,15 +24,15 @@ const LAYOUT_MIN_W = 130;
 const LAYOUT_MAX_W = 520;
 const DEFAULT_LAYOUT: VdiffLayout = { histCollapsed: false, filesCollapsed: false, histW: 240, filesW: 260 };
 
-function clampWidth(value: unknown, fallback: number): number {
-  const n = typeof value === "number" && Number.isFinite(value) ? value : Number(value);
+function clampWidth<TUnparsed>(value: TUnparsed, fallback: number): number {
+  const n = isRuntimeNumber(value) && Number.isFinite(value) ? value : Number(value);
   if (!Number.isFinite(n)) {
     return fallback;
   }
   return Math.max(LAYOUT_MIN_W, Math.min(LAYOUT_MAX_W, Math.round(n)));
 }
 
-function sanitizeLayout(base: VdiffLayout, partial: Record<string, unknown>): VdiffLayout {
+function sanitizeLayout(base: VdiffLayout, partial: JsonObject): VdiffLayout {
   return {
     histCollapsed: "histCollapsed" in partial ? Boolean(partial.histCollapsed) : base.histCollapsed,
     filesCollapsed: "filesCollapsed" in partial ? Boolean(partial.filesCollapsed) : base.filesCollapsed,
@@ -42,8 +45,8 @@ export function readVdiffLayout(stateDir: string): VdiffLayout {
   try {
     const raw = fs.readFileSync(path.join(stateDir, LAYOUT_FILE), "utf8");
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return sanitizeLayout(DEFAULT_LAYOUT, parsed as Record<string, unknown>);
+    if (parsed && isObjectOrNull(parsed) && !Array.isArray(parsed)) {
+      return sanitizeLayout(DEFAULT_LAYOUT, parsed);
     }
   } catch {
     // Missing or malformed layout falls back to defaults so a first launch and a
@@ -52,7 +55,7 @@ export function readVdiffLayout(stateDir: string): VdiffLayout {
   return { ...DEFAULT_LAYOUT };
 }
 
-export function writeVdiffLayout(stateDir: string, partial: Record<string, unknown>): VdiffLayout {
+export function writeVdiffLayout(stateDir: string, partial: JsonObject): VdiffLayout {
   const next = sanitizeLayout(readVdiffLayout(stateDir), partial);
   fs.mkdirSync(stateDir, { recursive: true });
   fs.writeFileSync(path.join(stateDir, LAYOUT_FILE), JSON.stringify(next), "utf8");
@@ -64,7 +67,7 @@ export interface VdiffServer {
   close: () => Promise<void>;
 }
 
-export type VdiffActionHandler = (action: unknown) => Promise<VdiffRecord[]>;
+export type VdiffActionHandler = <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>;
 
 export interface VdiffServerOptions {
   // Optional performance recorder for route timings and client perf batches.
@@ -87,7 +90,7 @@ export interface VdiffServerOptions {
   // Lazy blame content for the requested file path/changelist/side. It is only
   // consulted when /blame is requested so the server can stay cheap during /data
   // startup or the initial page render.
-  getBlame?: (path: string, cl: string, side: string) => unknown | Promise<unknown>;
+  getBlame?: (path: string, cl: string, side: string) => BlameRecord[] | Promise<BlameRecord[]>;
   // Selectable diff sources for the history pane. When present, "/sources"
   // advertises the list and "/source?id=" lazily builds that source's bundle so
   // the viewer can swap the diff without recomputing anything at server start.
@@ -180,7 +183,7 @@ export async function startVdiffServer(
 ): Promise<VdiffServer> {
   const token = randomBytes(16).toString("hex");
   const host = "127.0.0.1";
-  const perf = typeof options?.perf === "boolean" ? (options.perf ? createPerfSink({ enabled: true }) : undefined) : options?.perf;
+  const perf = isRuntimeBoolean(options?.perf) ? (options.perf ? createPerfSink({ enabled: true }) : undefined) : options?.perf;
   const perfEnabled = Boolean(perf);
 
   // Lifetime is gated on the page heartbeat, not on the spawned browser child,
@@ -218,424 +221,362 @@ export async function startVdiffServer(
     });
   }
 
-  const server = http.createServer(async (req, res) => {
+  let stopWatchdog = (): void => {};
+
+  async function handleShutdown(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "POST") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    writeNoContent(res);
+    res.once("finish", () => {
+      setImmediate(() => {
+        stopWatchdog();
+        void close(server, { force: true }).then(() => options?.onIdleClose?.());
+      });
+    });
+  }
+
+  async function handlePerf(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (!perfEnabled) {
+      writeText(res, 404, "not found");
+      return;
+    }
+    if (req.method === "GET") {
+      if (perf) {
+        perf.startSpan("server:/perf");
+      }
+      try {
+        const events = perf?.toJSON().events ?? [];
+        writeJson(res, 200, { ok: true, data: events.map((event) => exposePerfEventSource(event)) });
+      } finally {
+        if (perf) {
+          perf.endSpan("server:/perf");
+        }
+      }
+      return;
+    }
+    if (req.method !== "POST") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    if (perf) {
+      perf.startSpan("server:/perf");
+    }
     try {
-      const authority = (typeof req.headers.host === "string" && req.headers.host.length > 0) ? req.headers.host : host;
-      const requestUrl = new URL(req.url ?? "/", `http://${authority}`);
-      if (requestUrl.pathname === "/healthz") {
-        writeJson(res, 200, { ok: true });
-        return;
-      }
-      const isKnownPath =
-        requestUrl.pathname === "/" ||
-        requestUrl.pathname === "/data" ||
-        requestUrl.pathname === "/live" ||
-        requestUrl.pathname === "/file" ||
-        requestUrl.pathname === "/action" ||
-        requestUrl.pathname === "/note" ||
-        requestUrl.pathname === "/threads" ||
-        requestUrl.pathname === "/navigate" ||
-        requestUrl.pathname === "/blame" ||
-        requestUrl.pathname === "/sources" ||
-        requestUrl.pathname === "/source" ||
-        requestUrl.pathname === "/layout" ||
-        requestUrl.pathname === "/shutdown" ||
-        requestUrl.pathname === "/keepalive" ||
-        (perfEnabled && requestUrl.pathname === "/perf");
-      if (!isKnownPath) {
-        writeText(res, 404, "not found");
-        return;
-      }
-      if (requestUrl.searchParams.get("token") !== token) {
-        writeText(res, 403, "forbidden");
-        return;
-      }
-      if (requestUrl.pathname === "/shutdown") {
-        if (req.method !== "POST") {
-          writeText(res, 405, "method not allowed");
-          return;
+      const body = await readJson(req);
+      const incoming: JsonObject | undefined = body && isObjectOrNull(body) && !Array.isArray(body)
+        ? (/* SAFETY: asserted as JsonObject. */ body as JsonObject)
+        : undefined;
+      const events = Array.isArray(incoming?.events) ? incoming.events : [];
+      for (const entry of events) {
+        if (isRuntimeString(entry)) {
+          perf?.recordEvent(entry, { source: "client" });
+          continue;
         }
-        writeNoContent(res);
-        res.once("finish", () => {
-          setImmediate(() => {
-            stopWatchdog();
-            void close(server, { force: true }).then(() => options?.onIdleClose?.());
-          });
-        });
-        return;
-      }
-      markActivity();
-      if (requestUrl.pathname === "/keepalive") {
-        writeNoContent(res);
-        return;
-      }
-      if (requestUrl.pathname === "/perf") {
-        if (!perfEnabled) {
-          writeText(res, 404, "not found");
-          return;
-        }
-        if (req.method === "GET") {
-          if (perf) {
-            perf.startSpan("server:/perf");
+        if (entry && isObjectOrNull(entry) && !Array.isArray(entry)) {
+          const event = /* SAFETY: asserted as JsonObject. */ entry as JsonObject;
+          const name = isRuntimeString(event.name) ? event.name : undefined;
+          if (!name) {
+            continue;
           }
-          try {
-            const events = perf?.toJSON().events ?? [];
-            writeJson(res, 200, { ok: true, data: events.map((event) => exposePerfEventSource(event)) });
-          } finally {
-            if (perf) {
-              perf.endSpan("server:/perf");
-            }
-          }
-          return;
+          const source = isRuntimeString(event.source) ? event.source : "client";
+          const payload = event.payload;
+          perf?.recordEvent(name, withClientSource(payload, source));
         }
-        if (req.method !== "POST") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        if (perf) {
-          perf.startSpan("server:/perf");
-        }
-        try {
-          const body = await readJson(req);
-          const incoming = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
-          const events = Array.isArray(incoming?.events) ? incoming.events : [];
-          for (const entry of events) {
-            if (typeof entry === "string") {
-              perf?.recordEvent(entry, { source: "client" });
-              continue;
-            }
-            if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-              const event = entry as Record<string, unknown>;
-              const name = typeof event.name === "string" ? event.name : undefined;
-              if (!name) {
-                continue;
-              }
-              const source = typeof event.source === "string" ? event.source : "client";
-              const payload = event.payload;
-              perf?.recordEvent(name, withClientSource(payload, source));
-            }
-          }
-          writeJson(res, 200, { ok: true });
-        } finally {
-          if (perf) {
-            perf.endSpan("server:/perf");
-          }
-        }
+      }
+      writeJson(res, 200, { ok: true });
+    } finally {
+      if (perf) {
+        perf.endSpan("server:/perf");
+      }
+    }
+  }
+
+  async function handleActionRoute(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "POST") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    if (!handleAction) {
+      writeJson(res, 400, { ok: false, error: "vdiff actions are unavailable for captured diff input" });
+      return;
+    }
+    const records = await handleAction(await readJson(req));
+    writeJson(res, 200, { ok: true, data: records });
+  }
+
+  async function handleThreads(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "GET") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    if (!options?.getThreads) {
+      writeJson(res, 400, { ok: false, error: "review threads are unavailable for this session" });
+      return;
+    }
+    try {
+      const data = await options.getThreads();
+      writeJson(res, 200, { ok: true, data });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      writeJson(res, 400, { ok: false, error: message });
+    }
+  }
+
+  async function handleNote(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "POST") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    if (!options?.onNote) {
+      writeJson(res, 400, { ok: false, error: "review notes are unavailable for this session" });
+      return;
+    }
+    const raw = await readJson(req);
+    const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+    const actionRaw = typeof bodyObj.action === "string" ? bodyObj.action.trim() : "note";
+    const action =
+      actionRaw === "resolve" || actionRaw === "abandon" || actionRaw === "note"
+        ? actionRaw
+        : null;
+    if (!action) {
+      writeJson(res, 400, { ok: false, error: "note action must be note, resolve, or abandon" });
+      return;
+    }
+    const text = typeof bodyObj.body === "string" ? bodyObj.body.trim() : "";
+    if (action === "note" && !text) {
+      writeJson(res, 400, { ok: false, error: "note body is required" });
+      return;
+    }
+    const file = typeof bodyObj.file === "string" ? bodyObj.file : undefined;
+    const hunkId = typeof bodyObj.hunkId === "string" ? bodyObj.hunkId : undefined;
+    const actor = typeof bodyObj.actor === "string" ? bodyObj.actor : undefined;
+    const taskId = typeof bodyObj.taskId === "string" ? bodyObj.taskId : undefined;
+    let line: number | undefined;
+    if (typeof bodyObj.line === "number" && Number.isInteger(bodyObj.line)) {
+      line = bodyObj.line;
+    } else if (typeof bodyObj.line === "string" && bodyObj.line.trim()) {
+      const parsed = Number(bodyObj.line.trim());
+      if (Number.isInteger(parsed)) {
+        line = parsed;
+      }
+    }
+    if ((action === "resolve" || action === "abandon") && !taskId?.trim()) {
+      writeJson(res, 400, { ok: false, error: "taskId is required for resolve/abandon" });
+      return;
+    }
+    try {
+      const data = await options.onNote({
+        action,
+        ...(text ? { body: text } : {}),
+        ...(file ? { file } : {}),
+        ...(line !== undefined ? { line } : {}),
+        ...(hunkId ? { hunkId } : {}),
+        ...(actor ? { actor } : {}),
+        ...(taskId ? { taskId } : {}),
+      });
+      writeJson(res, 200, { ok: true, data });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      writeJson(res, 400, { ok: false, error: message });
+    }
+  }
+
+  async function handleNavigate(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "POST") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    const raw = await readJson(req);
+    const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+    if (bodyObj.ack === true) {
+      const commandId = typeof bodyObj.id === "string" ? bodyObj.id : "";
+      if (!commandId) {
+        writeJson(res, 400, { ok: false, error: "navigate ack requires id" });
         return;
       }
-      if (requestUrl.pathname === "/action") {
-        if (req.method !== "POST") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        if (!handleAction) {
-          writeJson(res, 400, { ok: false, error: "vdiff actions are unavailable for captured diff input" });
-          return;
-        }
-        const records = await handleAction(await readJson(req));
-        writeJson(res, 200, { ok: true, data: records });
+      const status = bodyObj.status === "failed" ? "failed" : "applied";
+      const error = typeof bodyObj.error === "string" ? bodyObj.error : undefined;
+      if (pendingNavigate?.id === commandId) {
+        pendingNavigate = null;
+      }
+      options?.onNavigateAck?.({
+        commandId,
+        status,
+        ...(error ? { error } : {}),
+      });
+      writeJson(res, 200, { ok: true, data: { id: commandId, status } });
+      return;
+    }
+    const id = typeof bodyObj.id === "string" ? bodyObj.id : "";
+    const targetRaw = bodyObj.target && typeof bodyObj.target === "object" && !Array.isArray(bodyObj.target)
+      ? (bodyObj.target as Record<string, unknown>)
+      : null;
+    const file = typeof targetRaw?.file === "string" ? targetRaw.file.trim() : "";
+    if (!id || !file) {
+      writeJson(res, 400, { ok: false, error: "navigate requires id and target.file" });
+      return;
+    }
+    let line: number | undefined;
+    if (typeof targetRaw?.line === "number" && Number.isInteger(targetRaw.line)) {
+      line = targetRaw.line;
+    }
+    const hunkId = typeof targetRaw?.hunkId === "string" ? targetRaw.hunkId : undefined;
+    pendingNavigate = {
+      id,
+      type: "navigate",
+      status: typeof bodyObj.status === "string" ? bodyObj.status : "pending",
+      ts: typeof bodyObj.ts === "string" ? bodyObj.ts : undefined,
+      target: {
+        file,
+        ...(line !== undefined ? { line } : {}),
+        ...(hunkId ? { hunkId } : {}),
+      },
+    };
+    // Bump so Live clients that only watch revision also notice navigate.
+    liveRevision += 1;
+    writeJson(res, 200, { ok: true, data: pendingNavigate });
+  }
+
+  async function handleData(res: http.ServerResponse): Promise<void> {
+    if (perf) {
+      perf.startSpan("server:/data");
+    }
+    try {
+      writeJson(res, 200, {
+        ok: true,
+        data: await getRecords(),
+        liveRevision,
+        watching: Boolean(fsWatch),
+      });
+    } finally {
+      if (perf) {
+        perf.endSpan("server:/data");
+      }
+    }
+  }
+
+  async function handleFile(requestUrl: URL, res: http.ServerResponse): Promise<void> {
+    if (!options?.getFile) {
+      writeJson(res, 400, { ok: false, error: "vdiff per-file content is unavailable for this input" });
+      return;
+    }
+    const path = requestUrl.searchParams.get("path") ?? "";
+    const cl = requestUrl.searchParams.get("cl") ?? "default";
+    if (perf) {
+      perf.startSpan("server:/file");
+    }
+    try {
+      writeJson(res, 200, { ok: true, data: await options.getFile(path, cl) });
+    } finally {
+      if (perf) {
+        perf.endSpan("server:/file");
+      }
+    }
+  }
+
+  async function handleBlame(req: http.IncomingMessage, requestUrl: URL, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "GET") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    if (!options?.getBlame) {
+      writeJson(res, 400, { ok: false, error: "vdiff blame is unavailable for this input" });
+      return;
+    }
+    const path = requestUrl.searchParams.get("path") ?? "";
+    const cl = requestUrl.searchParams.get("cl") ?? "default";
+    const rawSide = requestUrl.searchParams.get("side") ?? "target";
+    const side = normalizeBlameSide(rawSide);
+    if (!side) {
+      writeJson(res, 400, { ok: false, error: `unsupported blame side: ${rawSide}` });
+      return;
+    }
+    if (perf) {
+      perf.startSpan("server:/blame");
+    }
+    try {
+      writeJson(res, 200, { ok: true, data: await options.getBlame(path, cl, side) });
+    } finally {
+      if (perf) {
+        perf.endSpan("server:/blame");
+      }
+    }
+  }
+
+  async function handleSources(res: http.ServerResponse): Promise<void> {
+    if (!options?.getSources) {
+      writeJson(res, 400, { ok: false, error: "vdiff sources are unavailable for this input" });
+      return;
+    }
+    writeJson(res, 200, { ok: true, data: await options.getSources() });
+  }
+
+  async function handleSource(requestUrl: URL, res: http.ServerResponse): Promise<void> {
+    if (!options?.getSource || !options?.getSources) {
+      writeJson(res, 400, { ok: false, error: "vdiff sources are unavailable for this input" });
+      return;
+    }
+    const id = requestUrl.searchParams.get("id") ?? "";
+    // Validate against the advertised list so a client-supplied id can never
+    // reach the diff machinery as an arbitrary ref.
+    const known = await options.getSources();
+    if (!known.some((source) => source.id === id)) {
+      writeJson(res, 200, { ok: false, error: `unknown source id: ${id}` });
+      return;
+    }
+    if (perf) {
+      perf.startSpan("server:/source");
+    }
+    try {
+      const data = await options.getSource(id);
+      if (!data) {
+        writeJson(res, 200, { ok: false, error: `no diff available for source: ${id}` });
         return;
       }
-      if (requestUrl.pathname === "/threads") {
-        if (req.method !== "GET") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        if (!options?.getThreads) {
-          writeJson(res, 400, { ok: false, error: "review threads are unavailable for this session" });
-          return;
-        }
-        try {
-          const data = await options.getThreads();
-          writeJson(res, 200, { ok: true, data });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          writeJson(res, 400, { ok: false, error: message });
-        }
-        return;
+      writeJson(res, 200, { ok: true, data });
+    } finally {
+      if (perf) {
+        perf.endSpan("server:/source");
       }
-      if (requestUrl.pathname === "/note") {
-        if (req.method !== "POST") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        if (!options?.onNote) {
-          writeJson(res, 400, { ok: false, error: "review notes are unavailable for this session" });
-          return;
-        }
-        const raw = await readJson(req);
-        const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw)
-          ? (raw as Record<string, unknown>)
-          : {};
-        const actionRaw = typeof bodyObj.action === "string" ? bodyObj.action.trim() : "note";
-        const action =
-          actionRaw === "resolve" || actionRaw === "abandon" || actionRaw === "note"
-            ? actionRaw
-            : null;
-        if (!action) {
-          writeJson(res, 400, { ok: false, error: "note action must be note, resolve, or abandon" });
-          return;
-        }
-        const text = typeof bodyObj.body === "string" ? bodyObj.body.trim() : "";
-        if (action === "note" && !text) {
-          writeJson(res, 400, { ok: false, error: "note body is required" });
-          return;
-        }
-        const file = typeof bodyObj.file === "string" ? bodyObj.file : undefined;
-        const hunkId = typeof bodyObj.hunkId === "string" ? bodyObj.hunkId : undefined;
-        const actor = typeof bodyObj.actor === "string" ? bodyObj.actor : undefined;
-        const taskId = typeof bodyObj.taskId === "string" ? bodyObj.taskId : undefined;
-        let line: number | undefined;
-        if (typeof bodyObj.line === "number" && Number.isInteger(bodyObj.line)) {
-          line = bodyObj.line;
-        } else if (typeof bodyObj.line === "string" && bodyObj.line.trim()) {
-          const parsed = Number(bodyObj.line.trim());
-          if (Number.isInteger(parsed)) {
-            line = parsed;
-          }
-        }
-        if ((action === "resolve" || action === "abandon") && !taskId?.trim()) {
-          writeJson(res, 400, { ok: false, error: "taskId is required for resolve/abandon" });
-          return;
-        }
-        try {
-          const data = await options.onNote({
-            action,
-            ...(text ? { body: text } : {}),
-            ...(file ? { file } : {}),
-            ...(line !== undefined ? { line } : {}),
-            ...(hunkId ? { hunkId } : {}),
-            ...(actor ? { actor } : {}),
-            ...(taskId ? { taskId } : {}),
-          });
-          writeJson(res, 200, { ok: true, data });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          writeJson(res, 400, { ok: false, error: message });
-        }
-        return;
+    }
+  }
+
+  async function handleLayout(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    if (!options?.layoutDir) {
+      if (req.method === "POST") {
+        await readJson(req).catch(() => undefined);
       }
-      if (requestUrl.pathname === "/navigate") {
-        if (req.method !== "POST") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        const raw = await readJson(req);
-        const bodyObj = raw && typeof raw === "object" && !Array.isArray(raw)
-          ? (raw as Record<string, unknown>)
-          : {};
-        if (bodyObj.ack === true) {
-          const commandId = typeof bodyObj.id === "string" ? bodyObj.id : "";
-          if (!commandId) {
-            writeJson(res, 400, { ok: false, error: "navigate ack requires id" });
-            return;
-          }
-          const status = bodyObj.status === "failed" ? "failed" : "applied";
-          const error = typeof bodyObj.error === "string" ? bodyObj.error : undefined;
-          if (pendingNavigate?.id === commandId) {
-            pendingNavigate = null;
-          }
-          options?.onNavigateAck?.({
-            commandId,
-            status,
-            ...(error ? { error } : {}),
-          });
-          writeJson(res, 200, { ok: true, data: { id: commandId, status } });
-          return;
-        }
-        const id = typeof bodyObj.id === "string" ? bodyObj.id : "";
-        const targetRaw = bodyObj.target && typeof bodyObj.target === "object" && !Array.isArray(bodyObj.target)
-          ? (bodyObj.target as Record<string, unknown>)
-          : null;
-        const file = typeof targetRaw?.file === "string" ? targetRaw.file.trim() : "";
-        if (!id || !file) {
-          writeJson(res, 400, { ok: false, error: "navigate requires id and target.file" });
-          return;
-        }
-        let line: number | undefined;
-        if (typeof targetRaw?.line === "number" && Number.isInteger(targetRaw.line)) {
-          line = targetRaw.line;
-        }
-        const hunkId = typeof targetRaw?.hunkId === "string" ? targetRaw.hunkId : undefined;
-        pendingNavigate = {
-          id,
-          type: "navigate",
-          status: typeof bodyObj.status === "string" ? bodyObj.status : "pending",
-          ts: typeof bodyObj.ts === "string" ? bodyObj.ts : undefined,
-          target: {
-            file,
-            ...(line !== undefined ? { line } : {}),
-            ...(hunkId ? { hunkId } : {}),
-          },
-        };
-        // Bump so Live clients that only watch revision also notice navigate.
-        liveRevision += 1;
-        writeJson(res, 200, { ok: true, data: pendingNavigate });
-        return;
-      }
-      if (requestUrl.pathname === "/live") {
-        // Cheap revision probe for Live poll. Does not recompute the bundle.
-        const threadRev =
-          typeof options?.getThreadRevision === "function" ? options.getThreadRevision() : 0;
-        writeJson(res, 200, {
-          ok: true,
-          liveRevision,
-          threadRev,
-          watching: Boolean(fsWatch),
-          pendingNavigate: resolvePendingNavigate(),
-        });
-        return;
-      }
-      if (requestUrl.pathname === "/data") {
-        if (perf) {
-          perf.startSpan("server:/data");
-        }
-        try {
-          writeJson(res, 200, {
-            ok: true,
-            data: await getRecords(),
-            liveRevision,
-            watching: Boolean(fsWatch),
-          });
-        } finally {
-          if (perf) {
-            perf.endSpan("server:/data");
-          }
-        }
-        return;
-      }
-      if (requestUrl.pathname === "/file") {
-        if (!options?.getFile) {
-          writeJson(res, 400, { ok: false, error: "vdiff per-file content is unavailable for this input" });
-          return;
-        }
-        const path = requestUrl.searchParams.get("path") ?? "";
-        const cl = requestUrl.searchParams.get("cl") ?? "default";
-        if (perf) {
-          perf.startSpan("server:/file");
-        }
-        try {
-          writeJson(res, 200, { ok: true, data: await options.getFile(path, cl) });
-        } finally {
-          if (perf) {
-            perf.endSpan("server:/file");
-          }
-        }
-        return;
-      }
-      if (requestUrl.pathname === "/blame") {
-        if (req.method !== "GET") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        if (!options?.getBlame) {
-          writeJson(res, 400, { ok: false, error: "vdiff blame is unavailable for this input" });
-          return;
-        }
-        const path = requestUrl.searchParams.get("path") ?? "";
-        const cl = requestUrl.searchParams.get("cl") ?? "default";
-        const rawSide = requestUrl.searchParams.get("side") ?? "target";
-        const side = normalizeBlameSide(rawSide);
-        if (!side) {
-          writeJson(res, 400, { ok: false, error: `unsupported blame side: ${rawSide}` });
-          return;
-        }
-        if (perf) {
-          perf.startSpan("server:/blame");
-        }
-        try {
-          writeJson(res, 200, { ok: true, data: await options.getBlame(path, cl, side) });
-        } finally {
-          if (perf) {
-            perf.endSpan("server:/blame");
-          }
-        }
-        return;
-      }
-      if (requestUrl.pathname === "/sources") {
-        if (!options?.getSources) {
-          writeJson(res, 400, { ok: false, error: "vdiff sources are unavailable for this input" });
-          return;
-        }
-        writeJson(res, 200, { ok: true, data: await options.getSources() });
-        return;
-      }
-      if (requestUrl.pathname === "/source") {
-        if (!options?.getSource || !options?.getSources) {
-          writeJson(res, 400, { ok: false, error: "vdiff sources are unavailable for this input" });
-          return;
-        }
-        const id = requestUrl.searchParams.get("id") ?? "";
-        // Validate against the advertised list so a client-supplied id can never
-        // reach the diff machinery as an arbitrary ref.
-        const known = await options.getSources();
-        if (!known.some((source) => source.id === id)) {
-          writeJson(res, 200, { ok: false, error: `unknown source id: ${id}` });
-          return;
-        }
-        if (perf) {
-          perf.startSpan("server:/source");
-        }
-        try {
-          const data = await options.getSource(id);
-          if (!data) {
-            writeJson(res, 200, { ok: false, error: `no diff available for source: ${id}` });
-            return;
-          }
-          writeJson(res, 200, { ok: true, data });
-        } finally {
-          if (perf) {
-            perf.endSpan("server:/source");
-          }
-        }
-        return;
-      }
-      if (requestUrl.pathname === "/layout") {
-        if (req.method !== "GET" && req.method !== "POST") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        if (!options?.layoutDir) {
-          if (req.method === "POST") {
-            await readJson(req).catch(() => undefined);
-          }
-          writeJson(res, 200, { ok: true, data: { ...DEFAULT_LAYOUT } });
-          return;
-        }
-        if (req.method === "POST") {
-          const body = await readJson(req);
-          const partial = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
-          writeJson(res, 200, { ok: true, data: writeVdiffLayout(options.layoutDir, partial) });
-          return;
-        }
-        writeJson(res, 200, { ok: true, data: readVdiffLayout(options.layoutDir) });
-        return;
-      }
-      if (options?.shellFirst) {
-        // Empty shell: the client fetches /data after first paint. The diff is
-        // computed on that request, off the window-open critical path.
-        if (perf) {
-          perf.startSpan("server:root");
-        }
-        try {
-          writeHtml(res, renderVdiffHtml([], undefined, {
-            perfEnabled: perfEnabled,
-            historyMode: Boolean(options?.historyMode),
-            live: true,
-            liveDefault: Boolean(options?.liveDefault),
-          }));
-        } finally {
-          if (perf) {
-            perf.endSpan("server:root");
-          }
-        }
-        return;
-      }
+      writeJson(res, 200, { ok: true, data: { ...DEFAULT_LAYOUT } });
+      return;
+    }
+    if (req.method === "POST") {
+      const body = await readJson(req);
+      const partial: JsonObject = body && isObjectOrNull(body) && !Array.isArray(body)
+        ? (/* SAFETY: asserted as JsonObject. */ body as JsonObject)
+        : {};
+      writeJson(res, 200, { ok: true, data: writeVdiffLayout(options.layoutDir, partial) });
+      return;
+    }
+    writeJson(res, 200, { ok: true, data: readVdiffLayout(options.layoutDir) });
+  }
+
+  async function handleRoot(res: http.ServerResponse): Promise<void> {
+    if (options?.shellFirst) {
       if (perf) {
         perf.startSpan("server:root");
       }
       try {
-        writeHtml(res, renderVdiffHtml(await getRecords(), undefined, {
+        writeHtml(res, renderVdiffHtml([], undefined, {
           perfEnabled: perfEnabled,
           historyMode: Boolean(options?.historyMode),
           live: true,
@@ -646,6 +587,157 @@ export async function startVdiffServer(
           perf.endSpan("server:root");
         }
       }
+      return;
+    }
+    if (perf) {
+      perf.startSpan("server:root");
+    }
+    try {
+      writeHtml(res, renderVdiffHtml(await getRecords(), undefined, {
+        perfEnabled: perfEnabled,
+        historyMode: Boolean(options?.historyMode),
+        live: true,
+        liveDefault: Boolean(options?.liveDefault),
+      }));
+    } finally {
+      if (perf) {
+        perf.endSpan("server:root");
+      }
+    }
+  }
+
+  function isKnownVdiffPath(pathname: string): boolean {
+    if (pathname === "/") {
+      return true;
+    }
+    if (pathname === "/data") {
+      return true;
+    }
+    if (pathname === "/live") {
+      return true;
+    }
+    if (pathname === "/file") {
+      return true;
+    }
+    if (pathname === "/action") {
+      return true;
+    }
+    if (pathname === "/note") {
+      return true;
+    }
+    if (pathname === "/threads") {
+      return true;
+    }
+    if (pathname === "/navigate") {
+      return true;
+    }
+    if (pathname === "/blame") {
+      return true;
+    }
+    if (pathname === "/sources") {
+      return true;
+    }
+    if (pathname === "/source") {
+      return true;
+    }
+    if (pathname === "/layout") {
+      return true;
+    }
+    if (pathname === "/shutdown") {
+      return true;
+    }
+    if (pathname === "/keepalive") {
+      return true;
+    }
+    return perfEnabled && pathname === "/perf";
+  }
+
+  async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const authority = (isRuntimeString(req.headers.host) && req.headers.host.length > 0) ? req.headers.host : host;
+    const requestUrl = new URL(req.url ?? "/", `http://${authority}`);
+    if (requestUrl.pathname === "/healthz") {
+      writeJson(res, 200, { ok: true });
+      return;
+    }
+    if (!isKnownVdiffPath(requestUrl.pathname)) {
+      writeText(res, 404, "not found");
+      return;
+    }
+    if (requestUrl.searchParams.get("token") !== token) {
+      writeText(res, 403, "forbidden");
+      return;
+    }
+    if (requestUrl.pathname === "/shutdown") {
+      await handleShutdown(req, res);
+      return;
+    }
+    markActivity();
+    if (requestUrl.pathname === "/keepalive") {
+      writeNoContent(res);
+      return;
+    }
+    if (requestUrl.pathname === "/perf") {
+      await handlePerf(req, res);
+      return;
+    }
+    if (requestUrl.pathname === "/action") {
+      await handleActionRoute(req, res);
+      return;
+    }
+    if (requestUrl.pathname === "/threads") {
+      await handleThreads(req, res);
+      return;
+    }
+    if (requestUrl.pathname === "/note") {
+      await handleNote(req, res);
+      return;
+    }
+    if (requestUrl.pathname === "/navigate") {
+      await handleNavigate(req, res);
+      return;
+    }
+    if (requestUrl.pathname === "/live") {
+      const threadRev =
+        typeof options?.getThreadRevision === "function" ? options.getThreadRevision() : 0;
+      writeJson(res, 200, {
+        ok: true,
+        liveRevision,
+        threadRev,
+        watching: Boolean(fsWatch),
+        pendingNavigate: resolvePendingNavigate(),
+      });
+      return;
+    }
+    if (requestUrl.pathname === "/data") {
+      await handleData(res);
+      return;
+    }
+    if (requestUrl.pathname === "/file") {
+      await handleFile(requestUrl, res);
+      return;
+    }
+    if (requestUrl.pathname === "/blame") {
+      await handleBlame(req, requestUrl, res);
+      return;
+    }
+    if (requestUrl.pathname === "/sources") {
+      await handleSources(res);
+      return;
+    }
+    if (requestUrl.pathname === "/source") {
+      await handleSource(requestUrl, res);
+      return;
+    }
+    if (requestUrl.pathname === "/layout") {
+      await handleLayout(req, res);
+      return;
+    }
+    await handleRoot(res);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      await handleRequest(req, res);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       writeJson(res, 500, { ok: false, error: message });
@@ -654,7 +746,7 @@ export async function startVdiffServer(
 
   const port = await listen(server, host);
 
-  const stopWatchdog = (): void => {
+  stopWatchdog = (): void => {
     if (watchdog) {
       clearInterval(watchdog);
       watchdog = undefined;
@@ -693,7 +785,7 @@ function listen(server: http.Server, host: string): Promise<number> {
     server.listen(0, host, () => {
       server.off("error", reject);
       const address = server.address();
-      if (!address || typeof address === "string") {
+      if (!address || isRuntimeString(address)) {
         reject(new Error("vdiff server did not bind to a TCP port"));
         return;
       }
@@ -718,7 +810,7 @@ function close(server: http.Server, opts?: { force?: boolean }): Promise<void> {
   });
 }
 
-function readJson(req: http.IncomingMessage): Promise<unknown> {
+function readJson(req: http.IncomingMessage): Promise<object> {
   return new Promise((resolve, reject) => {
     let body = "";
     req.setEncoding("utf8");
@@ -747,7 +839,7 @@ function writeHtml(res: http.ServerResponse, html: string): void {
   res.end(html);
 }
 
-function writeJson(res: http.ServerResponse, status: number, body: unknown): void {
+function writeJson<TUnparsed>(res: http.ServerResponse, status: number, body: TUnparsed): void {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
@@ -768,21 +860,22 @@ function writeText(res: http.ServerResponse, status: number, body: string): void
   res.end(body);
 }
 
-function withClientSource(payload: unknown, source: string): unknown {
+function withClientSource<TUnparsed>(payload: TUnparsed, source: string) {
   if (payload === undefined) {
     return { source };
   }
-  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-    return { ...(payload as Record<string, unknown>), source };
+  if (payload && isObjectOrNull(payload) && !Array.isArray(payload)) {
+    return { ...(payload), source };
   }
   return { source, value: payload };
 }
 
-function exposePerfEventSource(event: { name: string; payload?: unknown }): { name: string; payload?: unknown; source?: string } {
+type ExposePerfEventSourceResultContract = { name: string; payload?: unknown; source?: string };
+function exposePerfEventSource(event: { name: string; payload?: unknown }): ExposePerfEventSourceResultContract {
   const payload = event.payload;
-  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-    const source = (payload as Record<string, unknown>).source;
-    if (typeof source === "string") {
+  if (payload && isObjectOrNull(payload) && !Array.isArray(payload)) {
+    const source = (/* SAFETY: asserted as JsonObject. */ payload as JsonObject).source;
+    if (isRuntimeString(source)) {
       return { ...event, source };
     }
   }

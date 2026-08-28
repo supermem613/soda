@@ -98,7 +98,8 @@ export class ConfigResolver {
       return bootstrapped;
     }
 
-    const def = CONFIG_DEFAULTS[key];
+    const defaults: Partial<{ [K in ConfigKey]: string }> = CONFIG_DEFAULTS;
+    const def = defaults[key];
     if (def !== undefined) {
       return { key, value: def, sourceType: "default", sourcePath: "", scope: "default" };
     }
@@ -147,7 +148,7 @@ export class ConfigResolver {
     return (config.repoDefaults ?? []).flatMap((entry) =>
       Object.entries(entry.values).map(([key, value]) => ({
         match: entry.match,
-        key: key as RepoDefaultConfigKey,
+        key: /* SAFETY: asserted as RepoDefaultConfigKey. */ key as RepoDefaultConfigKey,
         value,
         scope: "profile" as const,
         sourcePath,
@@ -269,7 +270,7 @@ export class ConfigResolver {
     }
     const profileConfig = readConfigFile(this.pathFor("profile"));
     const defaults = matchRepoDefaults(profileConfig.repoDefaults, repoUri);
-    const imports = Object.entries(defaults) as Array<[RepoDefaultConfigKey, string]>;
+    const imports = /* SAFETY: asserted as Array<[RepoDefaultConfigKey, string]>. */ Object.entries(defaults) as Array<[RepoDefaultConfigKey, string]>;
     if (imports.length === 0) {
       return [];
     }
@@ -385,7 +386,7 @@ export function readConfigFile(p: string): SodaConfigFile {
     raw = fs.readFileSync(p, "utf8");
   } catch (err) {
     throw new SodaError({
-      sdMessage: `soda: config file ${p} could not be read: ${(err as Error).message}.`,
+      sdMessage: `soda: config file ${p} could not be read: ${(/* SAFETY: asserted as Error. */ err as Error).message}.`,
       hint: "Fix the file permissions and retry.",
     });
   }
@@ -393,7 +394,7 @@ export function readConfigFile(p: string): SodaConfigFile {
     return parseConfigFile(JSON.parse(raw), p);
   } catch (err) {
     throw new SodaError({
-      sdMessage: `soda: config file ${p} is invalid: ${(err as Error).message}`,
+      sdMessage: `soda: config file ${p} is invalid: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
       hint: "Fix the JSON config before re-running soda.",
     });
   }

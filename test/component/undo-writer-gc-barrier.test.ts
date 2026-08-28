@@ -49,10 +49,10 @@ test("redo lease contention leaves the workspace and history at the undone state
 
     const lockDir = path.join(fixture.workspaceDir, "journal", "undo", "writer-gc-lease");
     const lockTarget = path.join(lockDir, ".lock");
-    const release = lockfile.lockSync(lockTarget, {
+    const release = lockfile.lockSync(lockTarget, /* SAFETY: asserted as Parameters<typeof lockfile.lockSync>[1]. */ {
       stale: 30_000,
       fs: getHostFs(),
-    } as unknown as Parameters<typeof lockfile.lockSync>[1]);
+    } as Parameters<typeof lockfile.lockSync>[1]);
     try {
       await assert.rejects(() => redoLast(fixture, "capture-1"));
     } finally {

@@ -41,7 +41,7 @@ interface ConflictRecord {
  */
 function simulateUnrecordedCarry(r: TestRepo, p: string): void {
   const cjPath = path.join(r.workspaceWorktreeDir(), "conflicts.json");
-  const rec = (JSON.parse(fs.readFileSync(cjPath, "utf8")) as { conflicts: ConflictRecord[] }).conflicts.find(
+  const rec = (/* SAFETY: asserted as { conflicts: ConflictRecord[] }. */ JSON.parse(fs.readFileSync(cjPath, "utf8")) as { conflicts: ConflictRecord[] }).conflicts.find(
     (c) => c.path === p,
   )!;
   fs.writeFileSync(
@@ -60,7 +60,7 @@ function simulateUnrecordedCarry(r: TestRepo, p: string): void {
  * the record's viewFlushed is false (markers never flushed). */
 function dropMarkersToTheirs(r: TestRepo, p: string): void {
   const cj = path.join(r.workspaceWorktreeDir(), "conflicts.json");
-  const state = JSON.parse(fs.readFileSync(cj, "utf8")) as {
+  const state = /* SAFETY: asserted as { version: number; conflicts: Array<ConflictRecord & { viewFlushed?: boolean }>; }. */ JSON.parse(fs.readFileSync(cj, "utf8")) as {
     version: number;
     conflicts: Array<ConflictRecord & { viewFlushed?: boolean }>;
   };
@@ -106,7 +106,7 @@ describe("durable carry recovery re-materializes the conflict view", () => {
       const res = await r.runSdRaw(["resolve", "conf.txt"]);
       assert.notEqual(res.status, 0, "resolve must not silently clear an interrupted conflict");
       // The record must survive and the markers be restored.
-      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
+      const conflicts = /* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
       assert.notEqual(conflicts.data.length, 0, "the conflict record is preserved");
       assert.ok(
         fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8").includes("<<<<<<<"),
@@ -126,7 +126,7 @@ describe("durable carry recovery re-materializes the conflict view", () => {
 
       const res = await r.runSdRaw(["resolve", "conf.txt"]);
       assert.equal(res.status, 0, res.stderr);
-      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
+      const conflicts = /* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
       assert.deepEqual(conflicts.data, [], "a genuine resolution clears normally, no false heal");
       assert.equal(fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8"), "RESOLVED\n", "resolution kept");
     } finally {
@@ -140,14 +140,14 @@ describe("durable carry recovery re-materializes the conflict view", () => {
       await makeConflict(r); // viewFlushed:true after a completed pull
       // The user resolves by accepting the incoming base bytes verbatim.
       const cj = path.join(r.workspaceWorktreeDir(), "conflicts.json");
-      const rec = (JSON.parse(fs.readFileSync(cj, "utf8")) as { conflicts: ConflictRecord[] }).conflicts.find(
+      const rec = (/* SAFETY: asserted as { conflicts: ConflictRecord[] }. */ JSON.parse(fs.readFileSync(cj, "utf8")) as { conflicts: ConflictRecord[] }).conflicts.find(
         (c) => c.path === "conf.txt",
       )!;
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), Buffer.from(rec.theirs!, "base64"));
 
       const res = await r.runSdRaw(["resolve", "conf.txt"]);
       assert.equal(res.status, 0, "accepting the base on a flushed conflict resolves, no re-materialize loop");
-      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
+      const conflicts = /* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] };
       assert.deepEqual(conflicts.data, [], "the conflict is cleared");
       assert.ok(
         !fs.readFileSync(path.join(r.cwd, "conf.txt"), "utf8").includes("<<<<<<<"),
@@ -167,7 +167,7 @@ describe("durable carry journal recovery (case 1)", () => {
       await makeConflict(r);
       simulateUnrecordedCarry(r, "conf.txt");
       // Pre-recovery: no conflict is recorded (the crash lost it from disk).
-      assert.deepEqual((JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data, []);
+      assert.deepEqual((/* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data, []);
 
       const refused = await r.runSdRaw(["submit", "-d", "should refuse"]);
       assert.notEqual(refused.status, 0, "submit must refuse while the carry journal is present");
@@ -183,7 +183,7 @@ describe("durable carry journal recovery (case 1)", () => {
         false,
         "the journal is cleared after recovery",
       );
-      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
+      const conflicts = /* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
       assert.ok(conflicts.data.some((c) => c.path === "conf.txt"), "the conflict record is restored");
     } finally {
       r.destroy();
@@ -223,7 +223,7 @@ describe("durable carry journal recovery (case 1)", () => {
         "PENDING\n",
         "the carried edit is restored to the worktree",
       );
-      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> }; }. */ JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       assert.ok(

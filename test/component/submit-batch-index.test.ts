@@ -4,6 +4,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 // Positive behavioral guard for submit index-write batching. A submit of a
 // K-file changelist must issue a SMALL, bounded number of `git update-index`
@@ -31,17 +32,17 @@ describe("submit batches index writes", () => {
 
       const r = await repo.runSdRaw(["submit", "-d", "batch index writes", "-z"]);
       assert.equal(r.status, 0, r.stderr || r.stdout);
-      const payload = JSON.parse(r.stdout) as { ok: boolean; command: string };
+      const payload = /* SAFETY: asserted as { ok: boolean; command: string }. */ JSON.parse(r.stdout) as { ok: boolean; command: string };
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "submit");
 
       const perfDir = path.join(repoWorkspaceDir(repo.cwd), "perf");
       const files = fs.readdirSync(perfDir);
       assert.equal(files.length, 1, `expected one perf report, got ${files.join(",")}`);
-      const report = JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
+      const report = /* SAFETY: asserted as PerfReport. */ JSON.parse(fs.readFileSync(path.join(perfDir, files[0]), "utf8")) as PerfReport;
       const names = report.phases
         .map((p) => p.name)
-        .filter((n): n is string => typeof n === "string");
+        .filter((n): n is string => isRuntimeString(n));
       const updateIndexSpans = names.filter((n) => n === "git:update-index");
       const gitSpans = names.filter((n) => n.startsWith("git:"));
 

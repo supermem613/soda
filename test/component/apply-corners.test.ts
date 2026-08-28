@@ -2,11 +2,13 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 import { changeArchivePath } from "../support/archivePath.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type JsonEnvelope = {
   ok: boolean;
   command: string;
-  data?: Array<Record<string, unknown>>;
+  data?: Array<JsonObject>;
   error?: string;
   hint?: string;
 };
@@ -22,7 +24,7 @@ type PendingState = {
 };
 
 function parseJson(stdout: string): JsonEnvelope {
-  return JSON.parse(stdout) as JsonEnvelope;
+  return /* SAFETY: asserted as JsonEnvelope. */ JSON.parse(stdout) as JsonEnvelope;
 }
 
 describe("apply", () => {
@@ -44,12 +46,12 @@ describe("apply", () => {
       const envelope = parseJson(applyOut.stdout);
       assert.equal(envelope.ok, true);
       assert.equal(envelope.command, "apply");
-      const cl = (envelope.data?.[0] as Record<string, unknown> | undefined)?.cl;
-      assert.equal(typeof cl, "string");
+      const cl = (/* SAFETY: asserted as JsonObject | undefined. */ envelope.data?.[0] as JsonObject | undefined)?.cl;
+      assert.equal(runtimeTypeName(cl), "string");
 
-      const pending = r.readPending() as PendingState;
-      assert.ok(pending.changelists[cl as string]);
-      const entry = pending.changelists[cl as string].files.find((file) => file.depotPath === "//depot/a.txt");
+      const pending = /* SAFETY: asserted as PendingState. */ r.readPending() as PendingState;
+      assert.ok(pending.changelists[/* SAFETY: asserted as string. */ cl as string]);
+      const entry = pending.changelists[/* SAFETY: asserted as string. */ cl as string].files.find((file) => file.depotPath === "//depot/a.txt");
       assert.ok(entry, `expected a.txt to be opened by apply in ${cl}`);
       assert.equal(entry?.action, "edit");
       assert.equal(r.readFile("a.txt"), "packed\n");
@@ -74,7 +76,7 @@ describe("apply", () => {
       const applyOut = await r.runSd(["apply", "-c", targetCl, archivePath]);
       assert.equal(applyOut.status, 0, applyOut.stderr);
 
-      const pending = r.readPending() as PendingState;
+      const pending = /* SAFETY: asserted as PendingState. */ r.readPending() as PendingState;
       const entry = pending.changelists[targetCl]?.files.find((file) => file.depotPath === "//depot/a.txt");
       assert.ok(entry, `expected a.txt to be applied into ${targetCl}`);
       assert.equal(entry?.action, "edit");
@@ -96,7 +98,7 @@ describe("apply", () => {
       assert.equal(revertOut.status, 0, revertOut.stderr);
       assert.equal(r.readFile("a.txt"), "base\n");
 
-      const pendingBefore = r.readPending() as PendingState;
+      const pendingBefore = /* SAFETY: asserted as PendingState. */ r.readPending() as PendingState;
       const previewOut = await r.runSd(["apply", "-n", "-d", "show plan", archivePath]);
       assert.equal(previewOut.status, 0, previewOut.stderr);
 
@@ -104,7 +106,7 @@ describe("apply", () => {
       assert.match(previewText, /a\.txt|\/\/depot\/a\.txt/i);
       assert.match(previewText, /edit|change|changelist|package/i);
 
-      const pendingAfter = r.readPending() as PendingState;
+      const pendingAfter = /* SAFETY: asserted as PendingState. */ r.readPending() as PendingState;
       assert.deepEqual(pendingAfter, pendingBefore);
       assert.equal(r.readFile("a.txt"), "base\n");
     } finally {

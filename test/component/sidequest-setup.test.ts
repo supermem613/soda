@@ -33,7 +33,7 @@ interface StartRecord {
 async function start(r: TestRepo, name: string, root: string, extra: string[] = []): Promise<StartRecord> {
   const res = await r.runSd(["sidequest", "start", name, "-r", root, ...extra]);
   assert.equal(res.status, 0, `start failed: ${res.stderr || res.stdout}`);
-  const parsed = JSON.parse(res.stdout) as { ok: boolean; data: StartRecord[] };
+  const parsed = /* SAFETY: asserted as { ok: boolean; data: StartRecord[] }. */ JSON.parse(res.stdout) as { ok: boolean; data: StartRecord[] };
   assert.ok(parsed.ok, "start emits an ok envelope");
   return parsed.data.find((d) => d.name === name) ?? parsed.data[0];
 }

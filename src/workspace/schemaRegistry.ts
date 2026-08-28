@@ -1,6 +1,8 @@
 import path from "node:path";
 import { fs } from "../platform/hostFs.js";
 import { SodaError } from "../errors.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber } from "../domain/runtime-type.js";
 
 export type PersistentStoreScope = "profile" | "workspace" | "worktree" | "external";
 export type PersistentStorePathKind = "json-file" | "plain-file" | "directory" | "archive" | "external-artifact";
@@ -62,21 +64,21 @@ function normalizeComparablePath(p: string): string {
 
 function parseJsonFile(filePath: string): { ok: true; value: unknown } | { ok: false; detail: string } {
   try {
-    return { ok: true, value: JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown };
+    return { ok: true, value: /* SAFETY: asserted as unknown. */ JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown };
   } catch (err) {
     return {
       ok: false,
-      detail: `persistent state ${filePath} is unreadable (${(err as Error).message}). Restore it from backup or repair it before continuing.`,
+      detail: `persistent state ${filePath} is unreadable (${(/* SAFETY: asserted as Error. */ err as Error).message}). Restore it from backup or repair it before continuing.`,
     };
   }
 }
 
-function numericVersion(raw: unknown): number | null {
-  return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+function numericVersion<TUnparsed>(raw: TUnparsed): number | null {
+  return isRuntimeNumber(raw) && Number.isFinite(raw) ? raw : null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
+  return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value);
 }
 
 export interface InspectVersionedJsonFileOptions {

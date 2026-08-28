@@ -4,6 +4,7 @@ import { shelvesRoot, ensureDir } from "./paths.js";
 import { writeJsonAtomic } from "./pending.js";
 import { SodaError } from "../errors.js";
 import { isValidShelfId, mintShelfId } from "./shelfId.js";
+import { isRuntimeNumber } from "../domain/runtime-type.js";
 
 export interface ShelfManifestEntry {
   id: string;
@@ -37,9 +38,9 @@ export function readManifest(workspaceDir: string): ShelfManifest {
     return { formatVersion: CURRENT_FORMAT_VERSION, shelves: {} };
   }
 
-  const parsed = JSON.parse(fs.readFileSync(p, "utf8")) as { formatVersion?: unknown; shelves?: Record<string, ShelfManifestEntry> };
+  const parsed = /* SAFETY: asserted as { formatVersion?: unknown; shelves?: Record<string, ShelfManifestEntry> }. */ JSON.parse(fs.readFileSync(p, "utf8")) as { formatVersion?: unknown; shelves?: Record<string, ShelfManifestEntry> };
   const formatVersion = parsed.formatVersion;
-  if (typeof formatVersion !== "number" || formatVersion > CURRENT_FORMAT_VERSION) {
+  if (!isRuntimeNumber(formatVersion) || formatVersion > CURRENT_FORMAT_VERSION) {
     throw new SodaError({ sdMessage: `soda: shelf manifest at ${p} has unsupported formatVersion ${String(formatVersion)}.` });
   }
   return { formatVersion, shelves: parsed.shelves ?? {} };

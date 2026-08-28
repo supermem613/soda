@@ -435,7 +435,8 @@ function chunkOnly(diff: string): string {
   return firstChunk === -1 ? diff : diff.slice(firstChunk);
 }
 
-function countLineChanges(diff: string): { additions: number; deletions: number } {
+type CountLineChangesResultContract = { additions: number; deletions: number };
+function countLineChanges(diff: string): CountLineChangesResultContract {
   let additions = 0;
   let deletions = 0;
   for (const line of diff.split(/\r?\n/)) {

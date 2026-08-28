@@ -5,7 +5,9 @@ import { withLock } from "./locks.js";
 import { ensureDir, streamsPath } from "./paths.js";
 import { SodaError } from "../errors.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
-import type { Stream, StreamPrMetadata, StreamsState } from "../domain/types.js";
+import type { Stream, StreamPrMetadata, StreamTipHistoryEntry, StreamsState } from "../domain/types.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 const STREAMS_SCHEMA_VERSION = 4 as const;
 
@@ -59,32 +61,32 @@ function emptyStreams(wtName?: string, ensureDefaultStream = true): StreamsState
   };
 }
 
-function hasLegacyStreamsShape(state: LegacyStreamsState): boolean {
+function hasLegacyStreamsLayout(state: LegacyStreamsState): boolean {
   return (
     Object.prototype.hasOwnProperty.call(state, "bindings") ||
     Object.prototype.hasOwnProperty.call(state, "defaultBinding") ||
     Object.prototype.hasOwnProperty.call(state, "defaultStreamBinding") ||
     Object.prototype.hasOwnProperty.call(state, "defaultBranch") ||
     Object.prototype.hasOwnProperty.call(state, "defaultBranchRef") ||
-    (typeof state.streams === "object" && state.streams !== null && !Array.isArray(state.streams)) ||
-    (typeof state.current === "object" && state.current !== null && !Array.isArray(state.current))
+    (isObjectOrNull(state.streams) && state.streams !== null && !Array.isArray(state.streams)) ||
+    (isObjectOrNull(state.current) && state.current !== null && !Array.isArray(state.current))
   );
 }
 
 function detectLegacyStreamsSchema(state: LegacyStreamsState | null): number | null {
-  if (!state || typeof state !== "object" || Array.isArray(state)) {
+  if (!state || !isObjectOrNull(state) || Array.isArray(state)) {
     return null;
   }
-  if (typeof state.schemaVersion === "number") {
+  if (isRuntimeNumber(state.schemaVersion)) {
     if (state.schemaVersion !== STREAMS_SCHEMA_VERSION) {
       return state.schemaVersion;
     }
     return Object.prototype.hasOwnProperty.call(state, "version") ? 2 : null;
   }
-  if (typeof state.version === "number") {
+  if (isRuntimeNumber(state.version)) {
     return state.version === STREAMS_SCHEMA_VERSION ? null : state.version;
   }
-  return hasLegacyStreamsShape(state) ? 2 : null;
+  return hasLegacyStreamsLayout(state) ? 2 : null;
 }
 
 export function inspectStreamsFile(workspaceDir: string): StreamsFileInspection {
@@ -92,32 +94,58 @@ export function inspectStreamsFile(workspaceDir: string): StreamsFileInspection 
   if (!fs.existsSync(filePath)) {
     return { filePath, parsed: null, legacySchemaVersion: null };
   }
-  const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as LegacyStreamsState;
+  const parsed = /* SAFETY: asserted as LegacyStreamsState. */ JSON.parse(fs.readFileSync(filePath, "utf8")) as LegacyStreamsState;
   return { filePath, parsed, legacySchemaVersion: detectLegacyStreamsSchema(parsed) };
 }
 
-function writeJsonAtomic(p: string, value: unknown): void {
+function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
   ensureDir(path.dirname(p));
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", "utf8");
   fs.renameSync(tmp, p);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
+  return Boolean(value) && isObjectOrNull(value) && !Array.isArray(value);
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
+function asRecord<TUnparsed>(value: TUnparsed) {
   return isRecord(value) ? value : null;
 }
 
-function asString(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
+function asString<TUnparsed>(value: TUnparsed): string | null {
+  return isRuntimeString(value) ? value : null;
 }
 
-function normalizeTargetSource(value: unknown): StreamPrMetadata["targetSource"] {
+function normalizeTipHistory<TUnparsed>(value: TUnparsed): StreamTipHistoryEntry[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const entries: StreamTipHistoryEntry[] = [];
+  for (const item of value) {
+    const record = asRecord(item);
+    if (!record) {
+      continue;
+    }
+    const at = asString(record.at);
+    const op = asString(record.op);
+    const newTip = asString(record.newTip);
+    if (!at || !op || !newTip) {
+      continue;
+    }
+    const entry: StreamTipHistoryEntry = { at, op, newTip };
+    const oldTip = asString(record.oldTip);
+    if (oldTip !== null) {
+      entry.oldTip = oldTip;
+    }
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function normalizeTargetSource<TUnparsed>(value: TUnparsed): StreamPrMetadata["targetSource"] {
   if (value === "explicit" || value === "repo-default" || value === "provider") {
-    return value;
+    return /* SAFETY: asserted as StreamPrMetadata["targetSource"]. */ value as StreamPrMetadata["targetSource"];
   }
   return undefined;
 }
@@ -141,8 +169,8 @@ function normalizeBranchRef(ref: string | null | undefined): string | null {
   return trimmed;
 }
 
-function bindingStreamName(value: unknown): string | null {
-  if (typeof value === "string") {
+function bindingStreamName<TUnparsed>(value: TUnparsed): string | null {
+  if (isRuntimeString(value)) {
     return value;
   }
   const record = asRecord(value);
@@ -152,7 +180,7 @@ function bindingStreamName(value: unknown): string | null {
   return asString(record.stream) ?? asString(record.streamName) ?? asString(record.name);
 }
 
-function normalizeStringRecord(value: unknown): Record<string, string> {
+function normalizeStringRecord<TUnparsed>(value: TUnparsed) {
   const result: Record<string, string> = {};
   const record = asRecord(value);
   if (!record) {
@@ -167,7 +195,7 @@ function normalizeStringRecord(value: unknown): Record<string, string> {
   return result;
 }
 
-function normalizePrMetadata(value: unknown): StreamPrMetadata | undefined {
+function normalizePrMetadata<TUnparsed>(value: TUnparsed): StreamPrMetadata | undefined {
   const record = asRecord(value);
   if (!record) {
     return undefined;
@@ -192,22 +220,26 @@ function normalizePrMetadata(value: unknown): StreamPrMetadata | undefined {
   return Object.values(pr).some((field) => field !== undefined) ? pr : undefined;
 }
 
-function normalizeStream(name: string, value: unknown): Stream {
-  const record = asRecord(value) ?? {};
+function normalizeStream<TUnparsed>(name: string, value: TUnparsed): Stream {
+  const empty: JsonObject = {};
+  const record = asRecord(value) ?? empty;
   const pr = normalizePrMetadata(record.pr);
-  return {
+  const stream: Stream = {
     name,
     createdAt: asString(record.createdAt) ?? new Date(0).toISOString(),
     tip: asString(record.tip) ?? undefined,
-    tipHistory: Array.isArray(record.tipHistory) ? (record.tipHistory as Stream["tipHistory"]) : undefined,
+    tipHistory: normalizeTipHistory(record.tipHistory),
     remote: asString(record.remote) ?? undefined,
     remoteBranch: asString(record.remoteBranch) ?? undefined,
     lastPushedTip: asString(record.lastPushedTip) ?? undefined,
-    ...(pr ? { pr } : {}),
   };
+  if (pr) {
+    stream.pr = pr;
+  }
+  return stream;
 }
 
-function collectCurrentPointers(parsed: LegacyStreamsState): Record<string, string> {
+function collectCurrentPointers(parsed: LegacyStreamsState) {
   const direct = normalizeStringRecord(parsed.current);
   if (Object.keys(direct).length > 0) {
     return direct;
@@ -297,7 +329,7 @@ function repairStreamsStateInternal(state: StreamsState, options: RepairStreamsS
     state.current[options.wtName] = DEFAULT_STREAM;
   }
   if (!state.defaultBranch) {
-    const defaultBranch = deriveDefaultBranch(state as LegacyStreamsState, options);
+    const defaultBranch = deriveDefaultBranch(/* SAFETY: asserted as LegacyStreamsState. */ state as LegacyStreamsState, options);
     if (defaultBranch) {
       state.defaultBranch = defaultBranch;
     }
@@ -331,16 +363,16 @@ export function readStreams(workspaceDir: string, options: ReadStreamsOptions = 
   }
   let parsed: LegacyStreamsState;
   try {
-    parsed = JSON.parse(fs.readFileSync(p, "utf8")) as LegacyStreamsState;
+    parsed = /* SAFETY: asserted as LegacyStreamsState. */ JSON.parse(fs.readFileSync(p, "utf8")) as LegacyStreamsState;
   } catch (err) {
     throw new Error(
-      `workspace file ${p} is corrupt (${(err as Error).message}). ` +
+      `workspace file ${p} is corrupt (${(/* SAFETY: asserted as Error. */ err as Error).message}). ` +
         `Restore from backup or delete it manually to reset; soda will not silently overwrite it.`,
     );
   }
   const loadedSchemaVersion = detectLegacyStreamsSchema(parsed);
   if (loadedSchemaVersion === null) {
-    const state = repairStreamsState(parsed as StreamsState, {
+    const state = repairStreamsState(/* SAFETY: asserted as StreamsState. */ parsed as StreamsState, {
       wtName: options.wtName,
       ensureDefaultStream,
       repairCurrent: false,

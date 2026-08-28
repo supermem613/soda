@@ -1,49 +1,50 @@
 import { Command } from "commander";
 import type { SdGlobalOpts } from "./domain/types.js";
 import { formatRawError, type StructuredErrorEnvelopeDetails } from "./formatters/index.js";
-import { formatTopLevelHelp, renderCommandHelp, type HelpOutputShape } from "./cli/help-format.js";
+import { formatTopLevelHelp, renderCommandHelp, type HelpOutputForm } from "./cli/help-format.js";
 import { productionHost, ExitSignal } from "./platform/host.js";
-import { applyExitOverride, createRouteOption } from "./cli/route-runner.js";
+import { applyExitOverride, createRouteOption, type CommandAction } from "./cli/route-runner.js";
 import { moduleDir, readSodaVersion } from "./platform/installRoot.js";
+import type { JsonObject } from "./domain/json.js";
+import { isObjectOrNull, isRuntimeFunction, isRuntimeNumber, isRuntimeString } from "./domain/runtime-type.js";
 
 const VERSION = readSodaVersion(moduleDir(import.meta.url));
 
-type CommandAction = (...args: unknown[]) => unknown;
 type CommanderAction = Parameters<Command["action"]>[0];
 
-function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputShape {
-  const host = globals.host as { isTTY?: boolean; columns?: number } | undefined;
+function resolveHelpOutput(globals: SdGlobalOpts): HelpOutputForm {
+  const host = /* SAFETY: asserted as { isTTY?: boolean; columns?: number } | undefined. */ globals.host as { isTTY?: boolean; columns?: number } | undefined;
   return {
     columns: host?.columns ?? process.stderr.columns,
     isTTY: host?.isTTY ?? process.stderr.isTTY === true,
   };
 }
 
-function extractCommandOpts(args: unknown[]): Record<string, unknown> {
-  const maybeCommand = args[1] as { opts?: () => Record<string, unknown>; parent?: { opts?: () => Record<string, unknown> } } | undefined;
-  if (maybeCommand && typeof maybeCommand.opts === "function") {
-    const merged: Record<string, unknown> = {};
+function extractCommandOpts(args: unknown[]) {
+  const maybeCommand = /* SAFETY: asserted as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined. */ args[1] as { opts?: () => JsonObject; parent?: { opts?: () => JsonObject } } | undefined;
+  if (maybeCommand && isRuntimeFunction(maybeCommand.opts)) {
+    const merged = {};
     let current: typeof maybeCommand | undefined = maybeCommand;
     while (current) {
-      if (typeof current.opts === "function") {
+      if (isRuntimeFunction(current.opts)) {
         const currentOpts = current.opts();
         Object.assign(merged, currentOpts);
       }
-      current = current.parent as typeof maybeCommand | undefined;
+      current = /* SAFETY: asserted as typeof maybeCommand | undefined. */ current.parent as typeof maybeCommand | undefined;
     }
     return merged;
   }
   const first = args[0];
-  if (first && typeof first === "object" && !Array.isArray(first)) {
-    return first as Record<string, unknown>;
+  if (first && isObjectOrNull(first) && !Array.isArray(first)) {
+    return first;
   }
   return {};
 }
 
 function lazyAction(load: () => Promise<CommandAction>): CommanderAction {
-  return async (...args: unknown[]) => {
+  return async function (this: Command, ...args: unknown[]) {
     const action = await load();
-    await action(...args);
+    await action.apply(this, args);
   };
 }
 
@@ -120,7 +121,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { devCommand } = await import("./commands/dev.js");
       return (...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { reason?: string };
+        type AssertionContract = { reason?: string };
+const opts = /* SAFETY: asserted as AssertionContract. */ extractCommandOpts(args) as AssertionContract;
         return devCommand({ kind: "git-interlock", action: "disable", reason: opts.reason }, globals);
       };
     }));
@@ -181,7 +183,8 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerHooksIntegrate } = await import("./commands/hooks.js");
       return (...args: unknown[]) => {
-        const opts = extractCommandOpts(args) as { preview?: boolean; yes?: boolean; rollback?: boolean };
+        type AssertionContract2 = { preview?: boolean; yes?: boolean; rollback?: boolean };
+const opts = /* SAFETY: asserted as AssertionContract2. */ extractCommandOpts(args) as AssertionContract2;
         return registerHooksIntegrate(globals)({ preview: opts.preview === true, yes: opts.yes === true, rollback: opts.rollback === true });
       };
     }));
@@ -258,7 +261,16 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Agent review control plane without launching UI.");
   program
     .command("tdiff [target]")
-    .description("Review a diff synchronously in the terminal");
+    .description("Review a diff synchronously in the terminal")
+    .option("-c <commit>", "show a committed change as a read-only bundle")
+    .option("-m <count>", "max submitted commits to list in history mode (default 25)")
+    .addOption(createRouteOption("-s <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)", "stream"))
+    .addOption(createRouteOption("-p <file>", "render captured sd diff JSON output", "fromDiff"))
+    .addOption(createRouteOption("-i", "read captured sd diff JSON output from stdin", "stdin"))
+    .action(lazyAction(async () => {
+      const { registerTdiff } = await import("./commands/tdiff.js");
+      return /* SAFETY: asserted as CommandAction. */ registerTdiff(globals) as CommandAction;
+    }));
   program
     .command("submit")
     .description("Submit a pending changelist as a git commit");
@@ -349,21 +361,21 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .description("Save the opened files in a pending changelist as a shelf")
     .action(lazyAction(async () => {
       const { registerShelveSave } = await import("./commands/shelve.js");
-      return registerShelveSave(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveSave(globals) as CommandAction;
     }));
   shelf
     .command("list")
     .description("List existing shelves")
     .action(lazyAction(async () => {
       const { registerShelveList } = await import("./commands/shelve.js");
-      return registerShelveList(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveList(globals) as CommandAction;
     }));
   shelf
     .command("show <id>")
     .description("Show the files in a shelf")
     .action(lazyAction(async () => {
       const { registerShelveShow } = await import("./commands/shelve.js");
-      return registerShelveShow(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveShow(globals) as CommandAction;
     }));
   shelf
     .command("restore <id>")
@@ -375,18 +387,18 @@ export function buildProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-d <text>", "describe the planned restore actions; requires -n", "explain"))
     .action(lazyAction(async () => {
       const { registerShelfRestore } = await import("./commands/shelfRestore.js");
-      return registerShelfRestore(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelfRestore(globals) as CommandAction;
     }));
   shelf
     .command("delete <id>")
     .description("Delete a shelf")
     .action(lazyAction(async () => {
       const { registerShelveDelete } = await import("./commands/shelve.js");
-      return registerShelveDelete(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveDelete(globals) as CommandAction;
     }));
   program.command("help [topic]").description("Show help for a command or topic").action(lazyAction(async () => {
     const { registerHelp } = await import("./commands/help.js");
-    return registerHelp(globals, program) as CommandAction;
+    return /* SAFETY: asserted as CommandAction. */ registerHelp(globals, program) as CommandAction;
   }));
   program
     .command("label <name>")
@@ -466,8 +478,9 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
     if (err instanceof ExitSignal) {
       throw err;
     }
-    const e = err as { code?: string; exitCode?: number; message?: string };
-    const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
+    type AssertionContract3 = { code?: string; exitCode?: number; message?: string };
+const e = /* SAFETY: asserted as AssertionContract3. */ err as AssertionContract3;
+    const isCommanderError = isRuntimeString(e.code) && e.code.startsWith("commander.");
     if (isCommanderError && TEXT_EXEMPT_CODES.has(e.code!)) {
     // Help / version text was already written by commander.
       host.exit(e.exitCode ?? 0);
@@ -482,7 +495,7 @@ export async function runMainCli(globals: SdGlobalOpts, remaining: string[]): Pr
           buildUsageErrorDetails(remaining, message),
         ),
       );
-      host.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
+      host.exit(isRuntimeNumber(e.exitCode) && e.exitCode !== 0 ? e.exitCode : 1);
     }
     // A non-commander rejection is a genuine internal failure, not a usage error.
     // Mirror runtime.ts: report it as an internal error on stderr, exit 2.

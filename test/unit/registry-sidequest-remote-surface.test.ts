@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { commandSpecs, type CommandSpec } from "../../src/registry.js";
 
@@ -20,7 +21,7 @@ function surfaceText(spec: CommandSpec): string {
     ...(spec.criticalCases ?? []),
     ...(spec.pitfalls ?? []),
   ]
-    .filter((value): value is string => typeof value === "string")
+    .filter((value): value is string => isRuntimeString(value))
     .join("\n");
 }
 

@@ -56,7 +56,7 @@ describe("sd sidequest finish blocks on a dirty overlapping origin path", () => 
       try {
         const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
         assert.equal(start.status, 0, `start failed for ${scenario.name}: ${start.stderr || start.stdout}`);
-        const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+        const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
 
         const sidequestDest = path.join(sqPath, scenario.sidequestPath);
         fs.mkdirSync(path.dirname(sidequestDest), { recursive: true });

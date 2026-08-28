@@ -7,6 +7,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
@@ -18,7 +19,7 @@ function json(res: { stdout: string }): { ok: boolean; data: JsonRecord[] } {
 function warnings(res: { stdout: string }): string[] {
   return json(res)
     .data.map((record) => record.warning)
-    .filter((warning): warning is string => typeof warning === "string");
+    .filter((warning): warning is string => isRuntimeString(warning));
 }
 
 describe("revert / stale HEAD reporting", () => {

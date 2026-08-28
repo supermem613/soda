@@ -39,7 +39,7 @@ describe("MemFs overlay", () => {
     fs.writeFileSync(path.join(root, "a.txt"), "a");
     fs.mkdirSync(path.join(root, "sub"));
 
-    const names = fs.readdirSync(root) as string[];
+    const names = /* SAFETY: asserted as string[]. */ fs.readdirSync(root) as string[];
     assert.deepEqual(names, ["a.txt", "b.txt", "sub"]);
 
     const dirents = fs.readdirSync(root, { withFileTypes: true });
@@ -139,7 +139,7 @@ describe("MemFs overlay", () => {
     const fs = createMemFs();
     // The repo package.json is a real file outside any memory root.
     assert.equal(fs.existsSync(path.join(repoRoot, "package.json")), true);
-    const pkg = fs.readFileSync(path.join(repoRoot, "package.json"), "utf8") as string;
+    const pkg = /* SAFETY: asserted as string. */ fs.readFileSync(path.join(repoRoot, "package.json"), "utf8") as string;
     assert.ok(pkg.includes("\"name\""));
   });
 });

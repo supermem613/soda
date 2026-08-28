@@ -39,12 +39,13 @@ function treeMap(repo: MemGitRepoLike, commitOrNull: string | null): Map<string,
   return map;
 }
 
+type MergeTreeResultContract = { tree: string; conflicts: string[] };
 function mergeTree(
   repo: MemGitRepoLike,
   base: string | null,
   ours: string,
   theirs: string,
-): { tree: string; conflicts: string[] } {
+): MergeTreeResultContract {
   const baseMap = treeMap(repo, base);
   const oursMap = treeMap(repo, ours);
   const theirsMap = treeMap(repo, theirs);

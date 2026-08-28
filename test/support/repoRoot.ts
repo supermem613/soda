@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 function anchorPath(anchor: string | URL): string {
   return anchor instanceof URL ? fileURLToPath(anchor) : anchor;
@@ -56,11 +57,11 @@ function pathFailure(message: string): never {
   throw error;
 }
 
-export function assertSafeRepoRelativePath(
-  value: unknown,
+export function assertSafeRepoRelativePath<TUnparsed>(
+  value: TUnparsed,
   label = "repository path",
 ): string {
-  if (typeof value !== "string" || value.length === 0) {
+  if (!isRuntimeString(value) || value.length === 0) {
     return pathFailure(
       `${label} must be a non-empty repository-relative path`,
     );
@@ -98,8 +99,8 @@ export function assertSafeRepoRelativePath(
   return normalized;
 }
 
-export function resolveRepositoryPath(
-  repositoryPath: unknown,
+export function resolveRepositoryPath<TUnparsed>(
+  repositoryPath: TUnparsed,
   root = getRepositoryRoot(),
 ): string {
   const safePath = assertSafeRepoRelativePath(repositoryPath);

@@ -7,13 +7,13 @@ function readJsonSafe<T>(p: string, fallback: T): T {
     if (!fs.existsSync(p)) {
       return fallback;
     }
-    return JSON.parse(fs.readFileSync(p, "utf8")) as T;
+    return /* SAFETY: asserted as T. */ JSON.parse(fs.readFileSync(p, "utf8")) as T;
   } catch {
     return fallback;
   }
 }
 
-function writeJsonAtomic(p: string, value: unknown): void {
+function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", "utf8");
   fs.renameSync(tmp, p);

@@ -14,9 +14,9 @@ type ChangeSegment = Extract<DiffSegment, { kind: "change" }>;
  */
 export function chunkSignature(headLines: readonly Buffer[], newLines: readonly Buffer[]): string {
   const h = crypto.createHash("sha1");
-  h.update(Buffer.concat(headLines as Buffer[]));
+  h.update(Buffer.concat(/* SAFETY: asserted as Buffer[]. */ headLines as Buffer[]));
   h.update(Buffer.from([0]));
-  h.update(Buffer.concat(newLines as Buffer[]));
+  h.update(Buffer.concat(/* SAFETY: asserted as Buffer[]. */ newLines as Buffer[]));
   return h.digest("hex");
 }
 

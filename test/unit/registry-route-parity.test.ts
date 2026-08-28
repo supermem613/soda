@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import type { Command } from "commander";
 import { buildProgram } from "../../src/cli-main.js";
-import { classifyCliDispatch, type CliRoute } from "../../src/cli/dispatch.js";
+import { classifyCliDispatch } from "../../src/cli/dispatch.js";
 import { buildRouteProgram as buildArtifactsProgram } from "../../src/cli-routes/artifacts.js";
 import { buildRouteProgram as buildChangeProgram } from "../../src/cli-routes/change.js";
 import { buildRouteProgram as buildHistoryProgram } from "../../src/cli-routes/history.js";
@@ -45,9 +45,7 @@ function registryFlagsFor(command: string): Map<string, FlagType> {
   return flags;
 }
 
-type ProgramBuilder = (globals: SdGlobalOpts) => Command;
-
-const routeBuilders: Record<CliRoute, ProgramBuilder> = {
+const routeBuilders = {
   artifacts: buildArtifactsProgram,
   change: buildChangeProgram,
   history: buildHistoryProgram,

@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { TestRepo } from "../support/testRepo.js";
 
 function errorEnvelope(stdout: string): { error?: string; hint?: string } {
-  return JSON.parse(stdout) as { error?: string; hint?: string };
+  return /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(stdout) as { error?: string; hint?: string };
 }
 
 describe("opened-file commands reject bare directories", () => {
@@ -76,7 +76,7 @@ describe("opened-file commands reject bare directories", () => {
     try {
       await repo.open("edit", ["dir/a.txt"], { content: "A\n" });
       const result = await repo.runSd(["assign", "-c", await repo.newCl(), "//depot/dir/a.txt"]);
-      const envelope = JSON.parse(result.stdout) as { data?: Array<{ path?: string }> };
+      const envelope = /* SAFETY: asserted as { data?: Array<{ path?: string }> }. */ JSON.parse(result.stdout) as { data?: Array<{ path?: string }> };
 
       assert.equal(result.status, 0, result.stdout || result.stderr);
       assert.deepEqual((envelope.data ?? []).map((entry) => entry.path), ["dir/a.txt"]);

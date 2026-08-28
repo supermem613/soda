@@ -427,12 +427,12 @@ export async function runInteractiveTdiff(
           status = `running ${command}`;
           draw();
           const action = buildTdiffAction(
-            command as TdiffMutationCommand,
+            /* SAFETY: asserted as TdiffMutationCommand. */ command as TdiffMutationCommand,
             selected,
             await actionInput(command, driver),
           );
           if (
-            tdiffActionRequiresConfirmation(command as TdiffMutationCommand)
+            tdiffActionRequiresConfirmation(/* SAFETY: asserted as TdiffMutationCommand. */ command as TdiffMutationCommand)
             && !await driver.confirm(`confirm ${command} ${JSON.stringify(action)}`)
           ) {
             status = `${command} cancelled`;

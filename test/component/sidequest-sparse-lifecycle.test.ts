@@ -26,7 +26,7 @@ function mkRoot(): string {
 
 function assertCleanSparseStatus(status: RunResult, label: string): void {
   assert.equal(status.status, 0, `${label} failed: ${status.stderr || status.stdout}`);
-  const parsed = JSON.parse(status.stdout) as {
+  const parsed = /* SAFETY: asserted as { data: { summary?: { clean?: boolean; deleted?: number; conflicts?: number }; files?: Array<{ path?: string }>; }; }. */ JSON.parse(status.stdout) as {
     data: {
       summary?: { clean?: boolean; deleted?: number; conflicts?: number };
       files?: Array<{ path?: string }>;
@@ -62,7 +62,7 @@ describe("sd sidequest — sparse lifecycle (memory)", () => {
     try {
       const start = await r.runSd(["sidequest", "start", "sparse-lifecycle", "-r", root, "-z", "src", "-s", "off"]);
       assert.equal(start.status, 0, `sparse sidequest start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
+      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
       assert.ok(sqPath, `sparse sidequest path missing: ${start.stdout}`);
 
       assert.equal(fs.existsSync(path.join(sqPath, "src", "keep.txt")), true, "requested sparse path is materialized");
@@ -70,7 +70,7 @@ describe("sd sidequest — sparse lifecycle (memory)", () => {
 
       const listAfterStart = await r.runSd(["sidequest", "list"]);
       assert.equal(listAfterStart.status, 0, `sidequest list failed: ${listAfterStart.stderr || listAfterStart.stdout}`);
-      const entriesAfterStart = (JSON.parse(listAfterStart.stdout) as { data: Array<{ name?: string; state?: string }> }).data;
+      const entriesAfterStart = (/* SAFETY: asserted as { data: Array<{ name?: string; state?: string }> }. */ JSON.parse(listAfterStart.stdout) as { data: Array<{ name?: string; state?: string }> }).data;
       const entry = entriesAfterStart.find((candidate) => candidate.name === "sparse-lifecycle");
       assert.ok(entry, "sparse sidequest is listed");
       assert.equal(entry!.state, "active", "sparse sidequest is listed as active");
@@ -91,7 +91,7 @@ describe("sd sidequest — sparse lifecycle (memory)", () => {
       assert.notEqual(invalid.status, 0, "invalid sparse sidequest start should fail");
       const invalidMessage = (() => {
         try {
-          return (JSON.parse(invalid.stdout) as { error?: string }).error ?? "";
+          return (/* SAFETY: asserted as { error?: string }. */ JSON.parse(invalid.stdout) as { error?: string }).error ?? "";
         } catch {
           return invalid.stderr || invalid.stdout;
         }
@@ -100,7 +100,7 @@ describe("sd sidequest — sparse lifecycle (memory)", () => {
 
       const list = await r.runSd(["sidequest", "list"]);
       assert.equal(list.status, 0, `sidequest list failed: ${list.stderr || list.stdout}`);
-      const entries = (JSON.parse(list.stdout) as { data: Array<{ name?: string }> }).data;
+      const entries = (/* SAFETY: asserted as { data: Array<{ name?: string }> }. */ JSON.parse(list.stdout) as { data: Array<{ name?: string }> }).data;
       assert.equal(entries.some((candidate) => candidate.name === "invalid-sparse-demo"), false, "invalid sparse sidequest is not listed");
       assert.equal(fs.existsSync(path.join(root, "invalid-sparse-demo")), false, "invalid sparse sidequest directory is not created");
     } finally {

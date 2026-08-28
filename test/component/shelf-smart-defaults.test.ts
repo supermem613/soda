@@ -11,7 +11,7 @@ describe("sd shelf / pack smart defaults", () => {
 
       const saved = await r.runSd(["shelf", "save"]);
       assert.equal(saved.status, 0, saved.stderr);
-      const body = JSON.parse(saved.stdout) as {
+      const body = /* SAFETY: asserted as { data: Array<{ id: string; sourceCl: string; inferred: boolean }>; }. */ JSON.parse(saved.stdout) as {
         data: Array<{ id: string; sourceCl: string; inferred: boolean }>;
       };
       assert.equal(body.data[0]?.sourceCl, "default");
@@ -29,11 +29,11 @@ describe("sd shelf / pack smart defaults", () => {
       assert.equal(opened.status, 0, opened.stderr);
       const saved = await r.runSd(["shelf", "save", "default"]);
       assert.equal(saved.status, 0, saved.stderr);
-      const id = (JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
+      const id = (/* SAFETY: asserted as { data: Array<{ id: string }> }. */ JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
 
       const shown = await r.runSd(["shelf", "show"]);
       assert.equal(shown.status, 0, shown.stderr);
-      const showBody = JSON.parse(shown.stdout) as {
+      const showBody = /* SAFETY: asserted as { data: Array<{ id: string; inferred: boolean; path: string }>; }. */ JSON.parse(shown.stdout) as {
         data: Array<{ id: string; inferred: boolean; path: string }>;
       };
       assert.equal(showBody.data[0]?.id, id);
@@ -42,7 +42,7 @@ describe("sd shelf / pack smart defaults", () => {
 
       const restored = await r.runSd(["shelf", "restore"]);
       assert.equal(restored.status, 0, restored.stderr);
-      const restoreBody = JSON.parse(restored.stdout) as {
+      const restoreBody = /* SAFETY: asserted as { data: Array<{ id: string; inferred: boolean; path: string; cl: string }>; }. */ JSON.parse(restored.stdout) as {
         data: Array<{ id: string; inferred: boolean; path: string; cl: string }>;
       };
       assert.equal(restoreBody.data[0]?.id, id);
@@ -62,7 +62,7 @@ describe("sd shelf / pack smart defaults", () => {
 
       const packed = await r.runSd(["pack", "-o", "out.dpk"]);
       assert.equal(packed.status, 0, packed.stderr);
-      const body = JSON.parse(packed.stdout) as {
+      const body = /* SAFETY: asserted as { data: Array<{ cl: string; inferred: boolean; fileCount: number }>; }. */ JSON.parse(packed.stdout) as {
         data: Array<{ cl: string; inferred: boolean; fileCount: number }>;
       };
       assert.equal(body.data[0]?.cl, "default");
@@ -88,7 +88,7 @@ describe("sd shelf / pack smart defaults", () => {
 
       const restored = await r.runSd(["shelf", "restore"]);
       assert.notEqual(restored.status, 0, restored.stdout);
-      const err = JSON.parse(restored.stdout) as { error: string; hint?: string };
+      const err = /* SAFETY: asserted as { error: string; hint?: string }. */ JSON.parse(restored.stdout) as { error: string; hint?: string };
       assert.match(err.error, /ambiguous shelf/i);
       assert.ok(err.hint);
       assert.match(err.hint!, /shelf restore s-/);

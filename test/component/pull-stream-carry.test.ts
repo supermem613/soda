@@ -75,7 +75,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
         "pending edit carried across the rebase",
       );
       // And it is still opened (pending) — not lost, not committed.
-      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> }; }. */ JSON.parse((await r.runSdRaw(["opened"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> };
       };
       assert.ok(
@@ -314,7 +314,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       fs.writeFileSync(path.join(r.cwd, "m.txt"), "A\nb\nc\nd\nE\n");
       assert.equal((await r.runSd(["change", "feat"])).status, 0);
       assert.equal((await r.runSd(["chunk", "-c", "feat", "m.txt:5-5"])).status, 0);
-      const before = JSON.parse((await r.runSdRaw(["chunks", "m.txt"])).stdout) as {
+      const before = /* SAFETY: asserted as { data: Array<{ cl?: string }>; }. */ JSON.parse((await r.runSdRaw(["chunks", "m.txt"])).stdout) as {
         data: Array<{ cl?: string }>;
       };
       assert.ok(before.data.some((d) => d.cl === "feat"), "the chunk is assigned to feat before the carry");
@@ -325,7 +325,7 @@ describe("pull carries pending CLs across a stream rebase (B item 2)", () => {
       assert.equal((await r.runSdRaw(["pull"])).status, 0);
 
       // The named-CL chunk ownership survives the rebase.
-      const after = JSON.parse((await r.runSdRaw(["chunks", "m.txt"])).stdout) as {
+      const after = /* SAFETY: asserted as { data: Array<{ cl?: string }>; }. */ JSON.parse((await r.runSdRaw(["chunks", "m.txt"])).stdout) as {
         data: Array<{ cl?: string }>;
       };
       assert.ok(after.data.some((d) => d.cl === "feat"), "the chunk is still assigned to feat after the carry");

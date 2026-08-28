@@ -52,7 +52,7 @@ describe("#1 sd merge <stream> — local stream merge", () => {
       assert.match(mergeJson, /conf\.txt/, "the conflicted path is named");
 
       // Exactly one carried conflict.
-      const conflicts = JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
+      const conflicts = /* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: Array<{ path?: string }> };
       assert.equal(conflicts.data.filter((c) => c.path === "conf.txt").length, 1, "one conflict recorded");
       assert.equal(conflicts.data.length, 1, "no spurious conflicts");
 
@@ -133,7 +133,7 @@ describe("#1 sd merge <stream> — local stream merge", () => {
       const mergeJson = JSON.stringify(JSON.parse(merge.stdout));
       assert.doesNotMatch(mergeJson, /conflicted/, "a disjoint merge has no conflicts");
       assert.deepEqual(
-        (JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
+        (/* SAFETY: asserted as { data: unknown[] }. */ JSON.parse((await r.runSdRaw(["conflicts"])).stdout) as { data: unknown[] }).data,
         [],
         "no conflict records for a clean merge",
       );
@@ -210,7 +210,7 @@ describe("#1 sd merge <stream> — local stream merge", () => {
         "the user's new work survives in the worktree",
       );
       // ... and stays opened in pending (not silently pruned by the merge).
-      const opened = JSON.parse((await r.runSdRaw(["opened"])).stdout) as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> } };
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> } }. */ JSON.parse((await r.runSdRaw(["opened"])).stdout) as { data: { changelists: Array<{ cl: string; files: Array<{ path?: string }> }> } };
       assert.ok(
         opened.data.changelists.flatMap((c) => c.files).some((f) => f.path === "conf.txt"),
         "the re-opened clean path stays opened after finalize",

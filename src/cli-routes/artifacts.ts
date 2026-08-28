@@ -13,7 +13,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-c <cl>", "changelist that owns the file (default: default)")
     .action(lazyAction(async () => {
       const { registerMaterialize } = await import("../commands/materialize.js");
-      return registerMaterialize(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerMaterialize(globals) as CommandAction;
     }));
 
   program
@@ -45,7 +45,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-w", "serve the live visual diff without opening an app window", "noWindow"))
     .action(lazyAction(async () => {
       const { registerVdiff } = await import("../commands/vdiff.js");
-      return registerVdiff(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerVdiff(globals) as CommandAction;
     }));
 
   program
@@ -58,7 +58,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-i", "read captured sd diff JSON output from stdin", "stdin"))
     .action(lazyAction(async () => {
       const { registerTdiff } = await import("../commands/tdiff.js");
-      return registerTdiff(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerTdiff(globals) as CommandAction;
     }));
 
   program
@@ -70,7 +70,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-v <file>", "verify a .dpk archive", "verify"))
     .action(lazyAction(async () => {
       const { registerPack } = await import("../commands/pack.js");
-      return registerPack(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerPack(globals) as CommandAction;
     }));
 
   program
@@ -82,7 +82,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-d <text>", "describe the planned apply actions; requires -n", "explain"))
     .action(lazyAction(async () => {
       const { registerApply } = await import("../commands/apply.js");
-      return registerApply(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerApply(globals) as CommandAction;
     }));
 
   return program;

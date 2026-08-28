@@ -68,7 +68,7 @@ describe("chunk-cleanup / change -d clears assignments", () => {
       // Release cl-a's file; the empty CL is pruned automatically.
       assert.equal((await r.runSd(["revert", "-c", a, "f.txt"])).status, 0);
 
-      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };
       assert.equal(opened.data.changelists.some((c) => c.cl === a), false, "emptied CL should be pruned after its last file is reverted");
@@ -93,7 +93,7 @@ describe("chunk-cleanup / unassign prunes emptied CLs", () => {
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
       assert.equal((await r.runSd(["chunk", "-d", "f.txt:2-2"])).status, 0);
 
-      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };
       assert.equal(opened.data.changelists.some((c) => c.cl === a), false, "emptied CL should be pruned after chunk unassign");

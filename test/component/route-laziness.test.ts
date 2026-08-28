@@ -13,6 +13,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -35,7 +36,7 @@ async function distModulesLoadedByImporting(routeFile: string): Promise<Set<stri
   registerHooks({
     resolve(specifier, context, nextResolve) {
       const resolved = nextResolve(specifier, context);
-      if (typeof resolved.url === "string") {
+      if (isRuntimeString(resolved.url)) {
         loaded.add(resolved.url);
       }
       return resolved;

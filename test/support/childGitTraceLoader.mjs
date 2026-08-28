@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
+import { isObjectOrNull, isRuntimeString } from "./runtime-type.mjs";
 
 const TRACE_ENV = "SODA_TEST_DESCENDANT_GIT_TRACE";
 const tracePath = process.env[TRACE_ENV];
@@ -29,7 +30,7 @@ function byteCount(value) {
   if (value === null || value === undefined) {
     return 0;
   }
-  if (typeof value === "string") {
+  if (isRuntimeString(value)) {
     return Buffer.byteLength(value);
   }
   if (Buffer.isBuffer(value)) {
@@ -42,7 +43,7 @@ function byteCount(value) {
 }
 
 function cwdFor(options) {
-  const cwd = options && typeof options === "object" ? options.cwd : undefined;
+  const cwd = options && isObjectOrNull(options) ? options.cwd : undefined;
   return cwd === undefined ? process.cwd() : String(cwd);
 }
 
@@ -184,7 +185,7 @@ childProcess.execFileSync = function patchedExecFileSync(file, args, options) {
 childProcess.exec = function patchedExec(command) {
   const startedAt = performance.now();
   const argv = shellArgv(command);
-  const options = arguments[1] && typeof arguments[1] === "object" ? arguments[1] : undefined;
+  const options = arguments[1] && isObjectOrNull(arguments[1]) ? arguments[1] : undefined;
   const child = originalExec.apply(this, arguments);
   return observeChild(child, argv, options, startedAt);
 };

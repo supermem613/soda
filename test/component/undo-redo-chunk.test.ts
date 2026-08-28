@@ -20,7 +20,7 @@ interface StateSnapshot {
 }
 
 function parseOpened(stdout: string): OpenedState {
-  return JSON.parse(stdout).data as OpenedState;
+  return /* SAFETY: asserted as OpenedState. */ JSON.parse(stdout).data as OpenedState;
 }
 
 function normalizeOpened(opened: OpenedState): OpenedState {

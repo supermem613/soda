@@ -28,7 +28,7 @@ function undoStack(repo: TestRepo): Array<{ eventId: string; command: string }> 
 async function visibleState(repo: TestRepo, paths: string[]): Promise<string> {
   const files = Object.fromEntries(paths.map((rel) => [rel, repo.exists(rel) ? repo.readFile(rel) : null]));
   const out = await repo.runSd(["opened"]);
-  const data = JSON.parse(out.stdout).data as OpenedData;
+  const data = /* SAFETY: asserted as OpenedData. */ JSON.parse(out.stdout).data as OpenedData;
   const opened = data.changelists
     .map((cl) => [cl.cl, cl.files.map((file) => `${file.path}:${file.action ?? "?"}`).sort()])
     .sort();
@@ -65,7 +65,7 @@ describe("undo and redo across a dirtied workspace", () => {
         "the submit is no longer on the undo stack",
       );
 
-      const payload = JSON.parse(undone.stdout) as { data: { stashedWorkspaceChanges: string | null } };
+      const payload = /* SAFETY: asserted as { data: { stashedWorkspaceChanges: string | null } }. */ JSON.parse(undone.stdout) as { data: { stashedWorkspaceChanges: string | null } };
       assert.ok(payload.data.stashedWorkspaceChanges, "the set-aside drift is reported to the caller");
       assert.match(undone.stderr, /set aside workspace changes/);
       assert.match(undone.stderr, /sd redo/, "the notice names the command that brings them back");
@@ -218,7 +218,7 @@ describe("undo and redo across a dirtied workspace", () => {
 
       const preview = await repo.runSd(["undo", submitEntry.eventId, "-n"]);
       assert.equal(preview.status, 0, preview.stderr || preview.stdout);
-      const payload = JSON.parse(preview.stdout) as { data: { wouldStashWorkspaceChanges: boolean } };
+      const payload = /* SAFETY: asserted as { data: { wouldStashWorkspaceChanges: boolean } }. */ JSON.parse(preview.stdout) as { data: { wouldStashWorkspaceChanges: boolean } };
       assert.equal(payload.data.wouldStashWorkspaceChanges, true);
       assert.equal(repo.exists("b.txt"), false, "a dry run restores nothing");
       assert.equal(undoStack(repo).at(-1)?.eventId, submitEntry.eventId, "a dry run moves nothing");

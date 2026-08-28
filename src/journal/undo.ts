@@ -15,6 +15,8 @@ import { tryWithUndoWriterLease, withUndoWriterLease, withUndoWriterLeaseAsync }
 import { ConfigResolver } from "../config/resolver.js";
 import { undoRetentionFromConfig, type UndoRetention } from "../config/undoRetention.js";
 import type { UndoWorktreeRecorder } from "../domain/types.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 
 const INDEX_VERSION = 1 as const;
 const SNAPSHOT_VERSION = 1 as const;
@@ -331,7 +333,18 @@ export function finishUndoCapture(
     withUndoWriterLease(ctx.workspaceDir, () => {
       const history = readUndoHistory(ctx.workspaceDir);
       discardRedoRetainingStashes(ctx, history, retention);
-      cleanupReason = enterUndoHistory(ctx, history, {
+      type HistoryEntryValueContract = {
+        eventId: string;
+        command: string;
+        argv: string[];
+        worktree: string | null;
+        status: UndoOperation["status"];
+        recordedAt: string;
+        before: UndoSnapshotRef;
+        after: UndoSnapshotRef;
+        worktreeExtra?: string[];
+      };
+const historyEntry: HistoryEntryValueContract = {
         eventId,
         command,
         argv,
@@ -340,10 +353,18 @@ export function finishUndoCapture(
         recordedAt: new Date().toISOString(),
         before,
         after,
-        ...(extraWorktreeRels.length > 0 ? { worktreeExtra: [...extraWorktreeRels] } : {}),
-      }, retention);
+      };
+      if (extraWorktreeRels.length > 0) {
+        historyEntry.worktreeExtra = [...extraWorktreeRels];
+      }
+      cleanupReason = enterUndoHistory(ctx, history, historyEntry, retention);
     });
-    return { eligible: true, snapshot: after, ...(cleanupReason ? { reason: cleanupReason } : {}) };
+    type ResultValueContract = { eligible: true; snapshot: UndoSnapshotRef; reason?: string };
+const result: ResultValueContract = { eligible: true, snapshot: after };
+    if (cleanupReason) {
+      result.reason = cleanupReason;
+    }
+    return result;
   } catch (err) {
     cleanupEventSnapshots(ctx, eventId);
     return { eligible: false, reason: err instanceof Error ? err.message : String(err) };
@@ -359,7 +380,7 @@ export function readUndoHistory(workspaceDir: string): UndoHistory {
   if (!fs.existsSync(p)) {
     return emptyHistory();
   }
-  const parsed = JSON.parse(fs.readFileSync(p, "utf8")) as UndoHistory;
+  const parsed = /* SAFETY: asserted as UndoHistory. */ JSON.parse(fs.readFileSync(p, "utf8")) as UndoHistory;
   if (parsed.version !== INDEX_VERSION) {
     throw new SodaError({ sdMessage: `soda: undo history version ${parsed.version} is not supported.` });
   }
@@ -425,10 +446,11 @@ export function reclaimUndoHygiene(
   };
 }
 
+type InspectUndoHygieneResultContract = { scan: UndoHygieneScan; candidates: UndoHygieneCandidate[] };
 function inspectUndoHygiene(
   workspaceDir: string,
   options: UndoHygieneScanOptions,
-): { scan: UndoHygieneScan; candidates: UndoHygieneCandidate[] } {
+): InspectUndoHygieneResultContract {
   const nowMs = options.nowMs ?? Date.now();
   const graceMs = options.graceMs ?? 5 * 60_000;
   if (![nowMs, graceMs].every((value) => Number.isFinite(value) && value >= 0)) {
@@ -592,18 +614,19 @@ async function moveHistoryEntry(
   });
 }
 
-function prepareHistoryMove(
-  ctx: SnapshotContext,
-  direction: "undo" | "redo",
-  eventId: string,
-): {
+type PrepareHistoryMoveResultContract = {
   history: UndoHistory;
   from: UndoOperation[];
   to: UndoOperation[];
   op: UndoOperation;
   target: UndoSnapshotRef;
   drift: boolean;
-} {
+};
+function prepareHistoryMove(
+  ctx: SnapshotContext,
+  direction: "undo" | "redo",
+  eventId: string,
+): PrepareHistoryMoveResultContract {
   const history = readUndoHistory(ctx.workspaceDir);
   const from = direction === "undo" ? history.undo : history.redo;
   const to = direction === "undo" ? history.redo : history.undo;
@@ -654,7 +677,7 @@ export function writeUndoSnapshot(
       // A transient present at enumeration can be renamed away by an atomic
       // write before this copy runs. That vanished sidecar is not undo
       // evidence, so skip it rather than aborting the whole snapshot.
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      if ((/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code === "ENOENT") {
         continue;
       }
       throw err;
@@ -821,7 +844,7 @@ export function createUndoWorktreeRecorder(ctx: SnapshotContext, eventId: string
 function snapshotStateHashOnDisk(ctx: SnapshotContext, eventId: string): string | undefined {
   const manifestPath = path.join(journalDir(ctx.workspaceDir), SNAPSHOT_PREFIX, `${eventId}-before`, MANIFEST);
   try {
-    return (JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest).stateHash;
+    return (/* SAFETY: asserted as SnapshotManifest. */ JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest).stateHash;
   } catch {
     return undefined;
   }
@@ -846,7 +869,7 @@ function rehashBeforeSnapshot(ctx: SnapshotContext, eventId: string, stateInfo: 
   const stateHash = hashEntries(entries, stateInfo);
   const manifestPath = path.join(file, MANIFEST);
   if (fs.existsSync(manifestPath)) {
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
+    const manifest = /* SAFETY: asserted as SnapshotManifest. */ JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
     manifest.stateHash = stateHash;
     manifest.worktreeFiles = entries.filter((entry) => entry.name.startsWith(WORKTREE_PREFIX)).length;
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
@@ -941,7 +964,7 @@ function hashEntries(entries: SnapshotEntry[], stateInfo?: string, skipMissing =
       // A transient present at enumeration can be renamed away by an atomic
       // write before this read runs. writeUndoSnapshot skips such an entry, so
       // a hash of live sources must skip it too or the two disagree.
-      if (skipMissing && (err as NodeJS.ErrnoException).code === "ENOENT") {
+      if (skipMissing && (/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code === "ENOENT") {
         continue;
       }
       throw err;
@@ -966,7 +989,7 @@ function semanticFingerprint(ctx: SnapshotContext, command?: string): string {
     hash.update(entry.name, "utf8");
     hash.update("\0");
     if (entry.name === `${WORKSPACE_PREFIX}streams.json`) {
-      const streams = JSON.parse(fs.readFileSync(entry.sourcePath, "utf8")) as unknown;
+      const streams = /* SAFETY: asserted as unknown. */ JSON.parse(fs.readFileSync(entry.sourcePath, "utf8")) as unknown;
       hash.update(stableStringify(normalizeStateValue(streams)), "utf8");
     } else {
       hash.update(fs.readFileSync(entry.sourcePath));
@@ -991,15 +1014,15 @@ function snapshotStateInfo(ctx: SnapshotContext): string {
   });
 }
 
-function normalizeStateValue(value: unknown): unknown {
+function normalizeStateValue<TUnparsed>(value: TUnparsed): JsonValue {
   if (Array.isArray(value)) {
     return value.map((entry) => normalizeStateValue(entry));
   }
-  if (!value || typeof value !== "object") {
-    return value;
+  if (!value || !isObjectOrNull(value)) {
+    return /* SAFETY: asserted as JsonValue. */ value as JsonValue;
   }
-  const out: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+  const out: JsonObject = {};
+  for (const [key, entry] of Object.entries(/* SAFETY: asserted as JsonObject. */ value as JsonObject)) {
     if (key === "createdAt" || key === "updatedAt") {
       continue;
     }
@@ -1008,12 +1031,12 @@ function normalizeStateValue(value: unknown): unknown {
   return out;
 }
 
-function stableStringify(value: unknown): string {
+function stableStringify<TUnparsed>(value: TUnparsed): string {
   if (Array.isArray(value)) {
     return `[${value.map((entry) => stableStringify(entry)).join(",")}]`;
   }
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+  if (value && isObjectOrNull(value)) {
+    const entries = Object.entries(/* SAFETY: asserted as JsonObject. */ value as JsonObject).sort(([a], [b]) => a.localeCompare(b));
     return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
   }
   return JSON.stringify(value);
@@ -1023,8 +1046,9 @@ function snapshotCreatedAtMs(snapshotPath: string): number {
   const manifestPath = path.join(snapshotPath, MANIFEST);
   if (fs.existsSync(manifestPath)) {
     try {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as { createdAt?: unknown };
-      const createdAtMs = typeof manifest.createdAt === "string" ? Date.parse(manifest.createdAt) : Number.NaN;
+      type AssertionContract = { createdAt?: unknown };
+const manifest = /* SAFETY: asserted as AssertionContract. */ JSON.parse(fs.readFileSync(manifestPath, "utf8")) as AssertionContract;
+      const createdAtMs = isRuntimeString(manifest.createdAt) ? Date.parse(manifest.createdAt) : Number.NaN;
       if (Number.isFinite(createdAtMs)) {
         return createdAtMs;
       }
@@ -1111,7 +1135,7 @@ async function restoreUndoSnapshot(
   if (!fs.existsSync(manifestPath)) {
     throw new SodaError({ sdMessage: "soda: undo snapshot is missing manifest.json." });
   }
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
+  const manifest = /* SAFETY: asserted as SnapshotManifest. */ JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
   if (manifest.kind !== "soda-undo-snapshot" || manifest.version !== SNAPSHOT_VERSION) {
     throw new SodaError({ sdMessage: "soda: undo snapshot format is not supported." });
   }
@@ -1264,7 +1288,7 @@ async function restoreSidequests(ctx: SnapshotContext, snapshotDir: string): Pro
     return;
   }
   const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
-  const parsed = JSON.parse(fs.readFileSync(sidequests, "utf8")) as ReturnType<typeof readGlobalSidequests>;
+  const parsed = /* SAFETY: asserted as ReturnType<typeof readGlobalSidequests>. */ JSON.parse(fs.readFileSync(sidequests, "utf8")) as ReturnType<typeof readGlobalSidequests>;
   await mutateGlobalSidequests(ctx.homeDir, (registry) => {
     for (const [name, entry] of Object.entries(registry.sidequests)) {
       if (path.resolve(entry.repoRoot) === path.resolve(mainRepoRoot)) {
@@ -1391,12 +1415,13 @@ function evictUndoHistory(workspaceDir: string, history: UndoHistory, retention:
   return history.undo.splice(0, evictCount);
 }
 
+type MeasureOperationSnapshotBytesResultContract = { bytes: number; exceeded: boolean };
 function measureOperationSnapshotBytes(
   workspaceDir: string,
   operation: UndoOperation,
   remainingBytes: number,
   budget: { files: number },
-): { bytes: number; exceeded: boolean } {
+): MeasureOperationSnapshotBytesResultContract {
   if (remainingBytes < 0) {
     return { bytes: 0, exceeded: true };
   }

@@ -35,7 +35,7 @@ const GATED_COMMANDS: string[][] = [
 
 function assertGated(out: { status: number; stdout: string }, command: string): void {
   assert.notEqual(out.status, 0, `${command} should exit non-zero on a git-only repo`);
-  const js = JSON.parse(out.stdout) as { ok?: boolean; error?: string; hint?: string };
+  const js = /* SAFETY: asserted as { ok?: boolean; error?: string; hint?: string }. */ JSON.parse(out.stdout) as { ok?: boolean; error?: string; hint?: string };
   assert.equal(js.ok, false, `${command} should return an error envelope: ${out.stdout}`);
   const text = `${js.error ?? ""} ${js.hint ?? ""}`;
   assert.ok(/sd init/.test(text), `${command} should tell the user to run \`sd init\`: ${out.stdout}`);
@@ -73,7 +73,7 @@ describe("single-creator invariant", () => {
       assert.ok(repoId.length > 0, "init must mint a non-empty .sd/repo-id");
 
       const status = await repo.runSd(["status"]);
-      const js = JSON.parse(status.stdout) as { data: { summary: { initialized: boolean } } };
+      const js = /* SAFETY: asserted as { data: { summary: { initialized: boolean } } }. */ JSON.parse(status.stdout) as { data: { summary: { initialized: boolean } } };
       assert.equal(js.data.summary.initialized, true, `status should report initialized:true after init: ${status.stdout}`);
     } finally {
       repo.destroy();
@@ -88,7 +88,7 @@ describe("single-creator invariant", () => {
 
       const status = await repo.runSd(["status"]);
       assert.equal(status.status, 0, `status should succeed on a git-only repo: ${status.stderr || status.stdout}`);
-      const js = JSON.parse(status.stdout) as { ok: boolean; data: { summary: { initialized: boolean } } };
+      const js = /* SAFETY: asserted as { ok: boolean; data: { summary: { initialized: boolean } } }. */ JSON.parse(status.stdout) as { ok: boolean; data: { summary: { initialized: boolean } } };
       assert.equal(js.ok, true, `status should return ok on a git-only repo: ${status.stdout}`);
       assert.equal(js.data.summary.initialized, false, `status should report initialized:false: ${status.stdout}`);
       assert.ok(!fs.existsSync(sdDir), "status must not create .sd on a git-only repo");

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGitRaw } from "../../src/platform/proc.js";
 import { createPerfSink, runWithPerf } from "../../src/platform/perf.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 describe("git perf spans", () => {
   let gitPerfCwd = "";
@@ -43,7 +44,7 @@ describe("git perf spans", () => {
 
     const result = runGitRaw(["status"], { cwd: gitPerfCwd });
 
-    assert.equal(typeof result.status, "number");
+    assert.equal(runtimeTypeName(result.status), "number");
     assert.equal(recorder.toJSON().phases.length, 0);
   });
 });

@@ -10,7 +10,7 @@ describe("status summary mode", () => {
       r.writeFile("notes.txt", "draft\n");
       assert.equal((await r.runSd(["stream", "switch", "default"])).status, 0);
 
-      const full = JSON.parse((await r.runSdRaw(["status"])).stdout) as {
+      const full = /* SAFETY: asserted as { data: { summary: unknown; files?: Array<unknown>; conflicts?: Array<unknown>; caseCollisions?: Array<unknown>; diagnostics?: Array<unknown>; }; }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as {
         data: {
           summary: unknown;
           files?: Array<unknown>;
@@ -21,7 +21,7 @@ describe("status summary mode", () => {
       };
 
       const sres = await r.runSdRaw(["status", "-s"]);
-      const summary = JSON.parse(sres.stdout) as {
+      const summary = /* SAFETY: asserted as { data: { summary: unknown; files?: Array<unknown>; conflicts?: Array<unknown>; caseCollisions?: Array<unknown>; diagnostics?: Array<unknown>; }; }. */ JSON.parse(sres.stdout) as {
         data: {
           summary: unknown;
           files?: Array<unknown>;

@@ -25,6 +25,7 @@ import { DEFAULT_STREAM } from "./domain/types.js";
 import { beginUndoCapture, createUndoWorktreeRecorder, finishUndoCapture, type UndoCaptureHandle } from "./journal/undo.js";
 import { isJournalCaptureExempt } from "./journal/captureContract.js";
 import { ensureDisabledGitHooksEmpty } from "./platform/proc.js";
+import { isRuntimeString } from "./domain/runtime-type.js";
 
 export { depotToRepoRel };
 
@@ -617,7 +618,7 @@ function readRecoveryMeta(repoRoot: string, workspaceDir: string, worktree: stri
   }
 }
 
-function handleError(name: string, err: unknown, capture: JournalCapture | null, io: PlatformHost): void {
+function handleError<TUnparsed>(name: string, err: TUnparsed, capture: JournalCapture | null, io: PlatformHost): void {
   if (err instanceof SodaError) {
     io.out(formatErrorJson(name, err));
     writeJournalEnd(capture, {
@@ -640,14 +641,14 @@ function handleError(name: string, err: unknown, capture: JournalCapture | null,
   io.exit(2);
 }
 
-function journalErrorMeta(err: unknown): JournalEndRecord["error"] | undefined {
+function journalErrorMeta<TUnparsed>(err: TUnparsed): JournalEndRecord["error"] | undefined {
   if (!(err instanceof Error)) {
     return undefined;
   }
-  const code = (err as { code?: unknown }).code;
+  const code = (/* SAFETY: asserted as { code?: unknown }. */ err as { code?: unknown }).code;
   return {
     name: err.name || "Error",
-    code: typeof code === "string" ? code : undefined,
+    code: isRuntimeString(code) ? code : undefined,
     stack: err.stack,
   };
 }

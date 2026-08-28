@@ -2,6 +2,7 @@ import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { detectSetupPlan, detectCheckPlan, type PackageManager } from "../workspace/ecosystem.js";
 import { runSetup, runCheck, type CommandResult, type SetupTool } from "../platform/proc.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export type SetupMode = "auto" | "install" | "off";
 
@@ -48,8 +49,8 @@ function isYarnBerryWorkspace(worktreePath: string): boolean {
   const packageJsonPath = path.join(worktreePath, "package.json");
   if (fs.existsSync(packageJsonPath)) {
     try {
-      const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as { packageManager?: unknown };
-      if (typeof packageJson.packageManager === "string") {
+      const packageJson = /* SAFETY: asserted as { packageManager?: unknown }. */ JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as { packageManager?: unknown };
+      if (isRuntimeString(packageJson.packageManager)) {
         const version = packageJson.packageManager.replace(/^yarn@/, "");
         const major = Number.parseInt(version.split(".")[0] ?? "", 10);
         if (Number.isInteger(major) && major >= 2) {

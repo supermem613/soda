@@ -15,7 +15,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-f", "force-resolve a case collision by rewriting HEAD to drop the colliding index entry")
     .action(lazyAction(async () => {
       const { registerRevert } = await import("../commands/revert.js");
-      return registerRevert(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerRevert(globals) as CommandAction;
     }));
 
   program
@@ -25,7 +25,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-d <description>", "set/update the target changelist description when files are assigned")
     .action(lazyAction(async () => {
       const { registerAssign } = await import("../commands/assign.js");
-      return registerAssign(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerAssign(globals) as CommandAction;
     }));
 
   program
@@ -35,7 +35,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-d", "unassign the chunk(s) back to default")
     .action(lazyAction(async () => {
       const { registerChunk } = await import("../commands/chunk.js");
-      return registerChunk(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerChunk(globals) as CommandAction;
     }));
 
   program
@@ -48,7 +48,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-b", "accept the base side of the conflict", "base"))
     .action(lazyAction(async () => {
       const { registerResolve } = await import("../commands/resolve.js");
-      return registerResolve(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerResolve(globals) as CommandAction;
     }));
 
   program
@@ -56,7 +56,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Continue the active conflict transaction after resolution")
     .action(lazyAction(async () => {
       const { registerContinue } = await import("../commands/continue.js");
-      return registerContinue(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerContinue(globals) as CommandAction;
     }));
 
   program
@@ -64,7 +64,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Abort the active conflict transaction")
     .action(lazyAction(async () => {
       const { registerAbort } = await import("../commands/abort.js");
-      return registerAbort(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerAbort(globals) as CommandAction;
     }));
 
   program
@@ -74,7 +74,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-d <description>", "override changelist description")
     .action(lazyAction(async () => {
       const { registerSubmit } = await import("../commands/submit.js");
-      return registerSubmit(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerSubmit(globals) as CommandAction;
     }));
 
   const changeCmd = program
@@ -85,7 +85,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-d <reason>", "optional reason to record when blocking submit", "message"))
     .action(lazyAction(async () => {
       const { registerChange } = await import("../commands/change.js");
-      return registerChange(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerChange(globals) as CommandAction;
     }));
   changeCmd
     .command("delete <cl>")
@@ -93,7 +93,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerChange } = await import("../commands/change.js");
       const command = registerChange(globals);
-      return ((cl: string) => command(cl, { delete: true })) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ ((cl: string) => command(cl, { delete: true })) as CommandAction;
     }));
 
   const shelf = program
@@ -105,7 +105,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Save the opened files in a pending changelist as a shelf (omitted cl: non-empty default, else sole non-empty CL)")
     .action(lazyAction(async () => {
       const { registerShelveSave } = await import("../commands/shelve.js");
-      return registerShelveSave(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveSave(globals) as CommandAction;
     }));
 
   shelf
@@ -113,7 +113,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("List existing shelves")
     .action(lazyAction(async () => {
       const { registerShelveList } = await import("../commands/shelve.js");
-      return registerShelveList(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveList(globals) as CommandAction;
     }));
 
   shelf
@@ -121,7 +121,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Show the files in a shelf (omitted id: sole shelf)")
     .action(lazyAction(async () => {
       const { registerShelveShow } = await import("../commands/shelve.js");
-      return registerShelveShow(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveShow(globals) as CommandAction;
     }));
 
   shelf
@@ -134,7 +134,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-d <text>", "describe the planned restore actions; requires -n", "explain"))
     .action(lazyAction(async () => {
       const { registerShelfRestore } = await import("../commands/shelfRestore.js");
-      return registerShelfRestore(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelfRestore(globals) as CommandAction;
     }));
 
   shelf
@@ -142,7 +142,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Delete a shelf")
     .action(lazyAction(async () => {
       const { registerShelveDelete } = await import("../commands/shelve.js");
-      return registerShelveDelete(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerShelveDelete(globals) as CommandAction;
     }));
 
   return program;

@@ -78,7 +78,7 @@ function writeUndoHistory(workspaceDir: string): void {
 }
 
 function globalsFor(workspaceDir: string): SdGlobalOpts {
-  return { workingDir: workspaceDir } as SdGlobalOpts;
+  return /* SAFETY: asserted as SdGlobalOpts. */ { workingDir: workspaceDir } as SdGlobalOpts;
 }
 
 describe("journal undo command helpers", () => {
@@ -106,14 +106,14 @@ describe("journal undo command helpers", () => {
       writeJournalOperation(workspaceDir, "evt-2", "pull", "error", false);
 
       const listResult = await runJournal(globalsFor(workspaceDir), undefined, { limit: "1", command: "submit", status: "ok" });
-      const listPayload = listResult.data as { count: number; operations: Array<{ eventId: string; command: string; undoable: boolean }> };
+      const listPayload = /* SAFETY: asserted as { count: number; operations: Array<{ eventId: string; command: string; undoable: boolean }> }. */ listResult.data as { count: number; operations: Array<{ eventId: string; command: string; undoable: boolean }> };
       assert.equal(listPayload.count, 1);
       assert.equal(listPayload.operations[0].eventId, "evt-1");
       assert.equal(listPayload.operations[0].command, "submit");
       assert.equal(listPayload.operations[0].undoable, true);
 
       const detailResult = await runJournal(globalsFor(workspaceDir), "evt-2", {});
-      const detailPayload = detailResult.data as { eventId: string; operation: { eventId: string; status: "ok" | "error" | null } | null };
+      const detailPayload = /* SAFETY: asserted as { eventId: string; operation: { eventId: string; status: "ok" | "error" | null } | null }. */ detailResult.data as { eventId: string; operation: { eventId: string; status: "ok" | "error" | null } | null };
       assert.equal(detailPayload.eventId, "evt-2");
       assert.equal(detailPayload.operation?.status, "error");
     });
@@ -126,13 +126,13 @@ describe("journal undo command helpers", () => {
       writeUndoHistory(workspaceDir);
 
       const undoableResult = await runJournal(globalsFor(workspaceDir), "undoable", { limit: "1" });
-      const undoablePayload = undoableResult.data as { count: number; operations: Array<{ eventId: string; undoable: boolean }> };
+      const undoablePayload = /* SAFETY: asserted as { count: number; operations: Array<{ eventId: string; undoable: boolean }> }. */ undoableResult.data as { count: number; operations: Array<{ eventId: string; undoable: boolean }> };
       assert.equal(undoablePayload.count, 1);
       assert.equal(undoablePayload.operations[0].eventId, "evt-1");
       assert.equal(undoablePayload.operations[0].undoable, true);
 
       const redoableResult = await runJournal(globalsFor(workspaceDir), "redoable", {});
-      const redoablePayload = redoableResult.data as { count: number; operations: Array<{ eventId: string; redoable: boolean }> };
+      const redoablePayload = /* SAFETY: asserted as { count: number; operations: Array<{ eventId: string; redoable: boolean }> }. */ redoableResult.data as { count: number; operations: Array<{ eventId: string; redoable: boolean }> };
       assert.equal(redoablePayload.count, 1);
       assert.equal(redoablePayload.operations[0].eventId, "evt-2");
       assert.equal(redoablePayload.operations[0].redoable, true);
@@ -153,7 +153,7 @@ describe("journal undo command helpers", () => {
         worktree: "wt-1",
         pid: 1,
       });
-      appendRecord(dir, {
+      appendRecord(dir, /* SAFETY: asserted as JournalEndRecord. */ {
         v: JOURNAL_SCHEMA_VERSION,
         type: "end",
         eventId: "evt-lock",
@@ -173,7 +173,7 @@ describe("journal undo command helpers", () => {
       } as JournalEndRecord);
 
       const detailResult = await runJournal(globalsFor(workspaceDir), "evt-lock", {});
-      const detailPayload = detailResult.data as {
+      const detailPayload = /* SAFETY: asserted as { operation: { error?: { name?: string; code?: string; stack?: string } } | null; }. */ detailResult.data as {
         operation: { error?: { name?: string; code?: string; stack?: string } } | null;
       };
       assert.equal(detailPayload.operation?.error?.name, "Error");
@@ -189,7 +189,7 @@ describe("journal undo command helpers", () => {
       const outputFile = path.join(workspaceDir, "journal-export.zip");
 
       const exportResult = await runJournal(globalsFor(workspaceDir), "export", { output: outputFile });
-      const exportPayload = exportResult.data as { file: string; entries: number; records: number };
+      const exportPayload = /* SAFETY: asserted as { file: string; entries: number; records: number }. */ exportResult.data as { file: string; entries: number; records: number };
       assert.equal(exportPayload.file, outputFile);
       assert.equal(exportPayload.records, 4);
       assert.ok(exportPayload.entries > 0);
@@ -197,7 +197,7 @@ describe("journal undo command helpers", () => {
       const importWorkspaceDir = mkdtempSync(path.join(tmpdir(), "soda-journal-import-"));
       try {
         const importResult = await runJournal(globalsFor(importWorkspaceDir), "import", { from: outputFile });
-        const importPayload = importResult.data as { importedDir: string; entries: number; records: number };
+        const importPayload = /* SAFETY: asserted as { importedDir: string; entries: number; records: number }. */ importResult.data as { importedDir: string; entries: number; records: number };
         assert.equal(importPayload.importedDir, path.join(importWorkspaceDir, "journal"));
         assert.equal(importPayload.records, 4);
         assert.ok(importPayload.entries > 0);

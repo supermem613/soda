@@ -5,6 +5,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import { isRuntimeNumber } from "../../src/domain/runtime-type.js";
 
 function revParse(r: TestRepo, rev: string): string {
   const out = r.runGit(["rev-parse", rev]);
@@ -22,10 +23,10 @@ interface AnnotateRecord {
 async function annotate(r: TestRepo, arg: string): Promise<AnnotateRecord[]> {
   const out = await r.runSdRaw(["annotate", arg]);
   assert.equal(out.status, 0, out.stderr || out.stdout);
-  const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: AnnotateRecord[] };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: AnnotateRecord[] }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data: AnnotateRecord[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "annotate");
-  return payload.data.filter((d) => typeof d.line === "number");
+  return payload.data.filter((d) => isRuntimeNumber(d.line));
 }
 
 function byLine(records: AnnotateRecord[], line: number): AnnotateRecord {

@@ -11,6 +11,10 @@ import {
 } from "../../../src/config/schema.js";
 import { journalLimitsFromConfig } from "../../../src/config/journalLimits.js";
 
+function lookupString(map: { [key: string]: string }, key: string): string | undefined {
+  return map[key];
+}
+
 describe("journal config schema", () => {
   const keys = [
     "journal.ringMaxBytes",
@@ -64,13 +68,13 @@ describe("journal config schema", () => {
 
 describe("journalLimitsFromConfig", () => {
   it("maps valid numeric strings to limits fields", () => {
-    const values: Partial<Record<ConfigKey, string>> = {
+    const values = {
       "journal.ringMaxBytes": "123",
       "journal.segmentMaxBytes": "456",
       "journal.outputPreviewCapBytes": "789",
     };
 
-    assert.deepEqual(journalLimitsFromConfig((key) => values[key]), {
+    assert.deepEqual(journalLimitsFromConfig((key) => lookupString(values, key)), {
       RING_MAX_BYTES: 123,
       SEGMENT_MAX_BYTES: 456,
       OUTPUT_PREVIEW_CAP_BYTES: 789,

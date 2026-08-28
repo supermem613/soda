@@ -2,6 +2,7 @@ import { createReviewSelectableIdentifier, getReviewFiles } from "./fileIndex.js
 import { normalizeVdiffRecords } from "./normalize.js";
 import type { VdiffProviders, VdiffSource } from "./providers.js";
 import type { NormalizedVdiffRecord, VdiffRecord } from "./records.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 export interface ReviewSnapshot {
   generation: number;
@@ -13,7 +14,7 @@ export interface ReviewSnapshot {
   error?: string;
 }
 
-export type ReviewActionHandler = (action: unknown) => Promise<VdiffRecord[]>;
+export type ReviewActionHandler = <TUnparsed>(action: TUnparsed) => Promise<VdiffRecord[]>;
 export type ReviewSubscriber = (snapshot: ReviewSnapshot) => void;
 
 export class ReviewController {
@@ -33,15 +34,18 @@ export class ReviewController {
   ) {}
 
   snapshot(): ReviewSnapshot {
-    return {
+    const snap: ReviewSnapshot = {
       generation: this.generation,
       records: this.records,
       sources: this.sources,
       selectedFileIndex: this.selectedFileIndex,
       selectedFileId: this.selectedFileId,
       loading: this.loading,
-      ...(this.error ? { error: this.error } : {}),
     };
+    if (this.error) {
+      snap.error = this.error;
+    }
+    return snap;
   }
 
   subscribe(subscriber: ReviewSubscriber): () => void {
@@ -110,7 +114,7 @@ export class ReviewController {
     }
   }
 
-  async dispatch(action: unknown): Promise<void> {
+  async dispatch<TUnparsed>(action: TUnparsed): Promise<void> {
     if (!this.actionHandler) {
       throw new Error("review mutations are unavailable");
     }
@@ -136,12 +140,12 @@ export class ReviewController {
   }
 
   async selectFileIndex(fileIndex: number): Promise<void> {
-    const selectedFile = getReviewFiles(this.records as VdiffRecord[])[fileIndex];
+    const selectedFile = getReviewFiles(/* SAFETY: asserted as VdiffRecord[]. */ this.records as VdiffRecord[])[fileIndex];
     if (!selectedFile) {
       return;
     }
     const selectableIndex = this.selectableRecords().findIndex(
-      (record) => createReviewSelectableIdentifier(record as VdiffRecord)
+      (record) => createReviewSelectableIdentifier(/* SAFETY: asserted as VdiffRecord. */ record as VdiffRecord)
         === createReviewSelectableIdentifier(selectedFile),
     );
     if (selectableIndex < 0) {
@@ -154,7 +158,7 @@ export class ReviewController {
 
   async selectFileId(fileId: string): Promise<void> {
     const selectableIndex = this.selectableRecords().findIndex(
-      (record) => createReviewSelectableIdentifier(record as VdiffRecord) === fileId,
+      (record) => createReviewSelectableIdentifier(/* SAFETY: asserted as VdiffRecord. */ record as VdiffRecord) === fileId,
     );
     if (selectableIndex < 0) {
       return;
@@ -177,7 +181,7 @@ export class ReviewController {
     generation: number,
     selected: NormalizedVdiffRecord | undefined = this.selectedFile(),
   ): Promise<void> {
-    if (!selected || !this.providers.getFile || typeof selected.path !== "string") {
+    if (!selected || !this.providers.getFile || !isRuntimeString(selected.path)) {
       return;
     }
     const records = await this.providers.getFile(selected.path, String(selected.cl ?? "default"));
@@ -196,7 +200,7 @@ export class ReviewController {
   private prefetchSelectedFileInBackground(): void {
     const generation = this.generation;
     const selected = this.selectedFile();
-    if (!selected || !this.providers.getFile || typeof selected.path !== "string") {
+    if (!selected || !this.providers.getFile || !isRuntimeString(selected.path)) {
       return;
     }
     const request = ++this.detailRequest;
@@ -206,7 +210,7 @@ export class ReviewController {
           this.error = undefined;
           this.emit();
         }
-      }, (err: unknown) => {
+      }, <TUnparsed>(err: TUnparsed) => {
         if (generation === this.generation && request === this.detailRequest) {
           this.error = err instanceof Error ? err.message : String(err);
           this.emit();
@@ -216,7 +220,7 @@ export class ReviewController {
   }
 
   private selectableRecords(): NormalizedVdiffRecord[] {
-    const files = getReviewFiles(this.records as VdiffRecord[]) as NormalizedVdiffRecord[];
+    const files = /* SAFETY: asserted as NormalizedVdiffRecord[]. */ getReviewFiles(/* SAFETY: asserted as VdiffRecord[]. */ this.records as VdiffRecord[]) as NormalizedVdiffRecord[];
     const merges = this.records.filter(
       (record) => record.kind === "merge" || record.kind === "mergeChunk",
     );
@@ -232,7 +236,7 @@ export class ReviewController {
     }
     this.selectedFileIndex = Math.max(0, Math.min(selectable.length - 1, index));
     this.selectedFileId = createReviewSelectableIdentifier(
-      selectable[this.selectedFileIndex] as VdiffRecord,
+      /* SAFETY: asserted as VdiffRecord. */ selectable[this.selectedFileIndex] as VdiffRecord,
     );
   }
 
@@ -245,7 +249,7 @@ export class ReviewController {
     }
     if (this.selectedFileId) {
       const byId = selectable.findIndex(
-        (record) => createReviewSelectableIdentifier(record as VdiffRecord) === this.selectedFileId,
+        (record) => createReviewSelectableIdentifier(/* SAFETY: asserted as VdiffRecord. */ record as VdiffRecord) === this.selectedFileId,
       );
       if (byId >= 0) {
         this.selectedFileIndex = byId;

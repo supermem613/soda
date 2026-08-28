@@ -30,6 +30,7 @@ import { emitAutoDiscoveryWarnings, previewAutoDiscoveredPending } from "../reco
 import type { SdContext } from "../context.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { invocationWorkingDir } from "./pathPolicy.js";
+import type { JsonObject } from "../domain/json.js";
 
 /**
  * sd diff [file...] — show diff between have-rev and workspace.
@@ -86,7 +87,7 @@ export function registerDiff(globals: SdGlobalOpts) {
   };
 }
 
-export type StreamPreviewRecord = Record<string, unknown>;
+export type StreamPreviewRecord = JsonObject;
 
 export async function buildStreamPreviewManifestRecords(
   ctx: SdContext,
@@ -127,6 +128,86 @@ export async function buildStreamPreviewFileRecords(
   return renderedClDiffToRecord(rendered, true);
 }
 
+async function buildFromRangeDiffResultSet(
+  ctx: SdContext,
+  files: string[],
+  from: string,
+  to: string | undefined,
+  bundle: boolean,
+  opts: RenderClDiffOptions,
+): Promise<ResultSet> {
+  const rs = new ResultSet("diff");
+  const fromSha = pal.history.revParse(from, ctx.repoRoot);
+  if (!fromSha) {
+    throw new SodaError({ sdMessage: `soda: -i revision ${from} is unknown.` });
+  }
+  const toRef = to ?? "HEAD";
+  const toSha = pal.history.revParse(toRef, ctx.repoRoot);
+  if (!toSha) {
+    throw new SodaError({ sdMessage: `soda: -t revision ${toRef} is unknown.` });
+  }
+  const diffTargets = await buildRevRangeDiffTargets(ctx, fromSha, toSha);
+  const selected = selectRangeTargetsByPathspec(diffTargets, files, ctx);
+  if (bundle) {
+    rs.addRecord(
+      [
+        { tag: "kind", value: "meta" },
+        { tag: "head", value: toSha },
+        { tag: "from", value: fromSha },
+        { tag: "to", value: toSha },
+        { tag: "previewKind", value: "revrange" },
+        { tag: "readOnly", value: true },
+      ],
+      `range ${fromSha}..${toSha}`,
+    );
+  }
+  const readOnlyTargets = selected.map((target) => ({ ...target, readOnly: true }));
+  for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
+    const recordFields = recordToResultFields(renderedClDiffToRecord(rendered, bundle));
+    rs.addRecord(recordFields, rendered.display);
+  }
+  return rs;
+}
+
+async function buildStreamPreviewDiffResultSet(
+  ctx: SdContext,
+  stream: string,
+  bundle: boolean,
+  opts: RenderClDiffOptions,
+): Promise<ResultSet> {
+  const rs = new ResultSet("diff");
+  const finishStreamPreview = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview") : undefined;
+  try {
+    const streamPreview = await buildStreamPreviewDiffTargets(ctx, stream, opts.perf);
+    if (bundle) {
+      const head = streamPreview.head ?? readHeadDirect(ctx.repoRoot).sha ?? "";
+      rs.addRecord(
+        [
+          { tag: "kind", value: "meta" },
+          { tag: "head", value: head },
+          { tag: "previewKind", value: "stream" },
+          { tag: "previewStream", value: streamPreview.streamName },
+          { tag: "readOnly", value: true },
+        ],
+        `head ${head}`,
+      );
+    }
+    const finishRenderTargets = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview:render-targets") : undefined;
+    try {
+      const readOnlyTargets = streamPreview.diffTargets.map((target) => ({ ...target, readOnly: true }));
+      for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
+        const recordFields = recordToResultFields(renderedClDiffToRecord(rendered, bundle));
+        rs.addRecord(recordFields, rendered.display);
+      }
+      return rs;
+    } finally {
+      finishRenderTargets?.();
+    }
+  } finally {
+    finishStreamPreview?.();
+  }
+}
+
 export async function buildDiffResultSet(
   ctx: SdContext,
   files: string[],
@@ -163,70 +244,11 @@ export async function buildDiffResultSet(
   };
 
   if (cmdOpts.from !== undefined) {
-    const fromSha = pal.history.revParse(cmdOpts.from, ctx.repoRoot);
-    if (!fromSha) {
-      throw new SodaError({ sdMessage: `soda: -i revision ${cmdOpts.from} is unknown.` });
-    }
-    const toRef = cmdOpts.to ?? "HEAD";
-    const toSha = pal.history.revParse(toRef, ctx.repoRoot);
-    if (!toSha) {
-      throw new SodaError({ sdMessage: `soda: -t revision ${toRef} is unknown.` });
-    }
-    const diffTargets = await buildRevRangeDiffTargets(ctx, fromSha, toSha);
-    const selected = selectRangeTargetsByPathspec(diffTargets, files, ctx);
-    if (bundle) {
-      rs.addRecord(
-        [
-          { tag: "kind", value: "meta" },
-          { tag: "head", value: toSha },
-          { tag: "from", value: fromSha },
-          { tag: "to", value: toSha },
-          { tag: "previewKind", value: "revrange" },
-          { tag: "readOnly", value: true },
-        ],
-        `range ${fromSha}..${toSha}`,
-      );
-    }
-    const readOnlyTargets = selected.map((target) => ({ ...target, readOnly: true }));
-    for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
-      const recordFields = recordToResultFields(renderedClDiffToRecord(rendered, bundle));
-      rs.addRecord(recordFields, rendered.display);
-    }
-    return rs;
+    return buildFromRangeDiffResultSet(ctx, files, cmdOpts.from, cmdOpts.to, bundle, opts);
   }
 
   if (cmdOpts.stream) {
-    const finishStreamPreview = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview") : undefined;
-    try {
-      const streamPreview = await buildStreamPreviewDiffTargets(ctx, cmdOpts.stream, opts.perf);
-      if (bundle) {
-        const head = streamPreview.head ?? readHeadDirect(ctx.repoRoot).sha ?? "";
-        rs.addRecord(
-          [
-            { tag: "kind", value: "meta" },
-            { tag: "head", value: head },
-            { tag: "previewKind", value: "stream" },
-            { tag: "previewStream", value: streamPreview.streamName },
-            { tag: "readOnly", value: true },
-          ],
-          `head ${head}`,
-        );
-      }
-      const finishRenderTargets = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview:render-targets") : undefined;
-      try {
-        const readOnlyTargets = streamPreview.diffTargets.map((target) => ({ ...target, readOnly: true }));
-        for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
-          const recordFields = recordToResultFields(renderedClDiffToRecord(rendered, bundle));
-          rs.addRecord(recordFields, rendered.display);
-        }
-        return rs;
-      } finally {
-        finishRenderTargets?.();
-      }
-
-    } finally {
-      finishStreamPreview?.();
-    }
+    return buildStreamPreviewDiffResultSet(ctx, cmdOpts.stream, bundle, opts);
   }
 
   if (cmdOpts.c) {
@@ -556,31 +578,60 @@ function repoRelPath(ctx: SdContext, target: { abs: string }): string {
   return path.relative(ctx.repoRoot, target.abs).split(path.sep).join("/");
 }
 
-function renderedClDiffToRecord(rendered: RenderedClDiff, includeKind: boolean): StreamPreviewRecord {
-  return {
-    ...(includeKind ? { kind: "file" } : {}),
+function renderedClDiffToRecord(rendered: RenderedClDiff, includeKind: boolean) {
+  const record: JsonObject = {
     path: depotToRepoRel(rendered.depotPath),
     action: rendered.action,
-    ...(rendered.change ? { cl: rendered.change } : {}),
     oldPath: depotToRepoRel(rendered.oldPath),
     newPath: depotToRepoRel(rendered.newPath),
     format: rendered.format,
     additions: rendered.additions,
     deletions: rendered.deletions,
     diff: rendered.diff,
-    ...(rendered.type ? { type: rendered.type } : {}),
-    ...(rendered.ocd !== undefined ? { ocd: rendered.ocd } : {}),
-    ...(rendered.depotSpec ? { depotSpec: rendered.depotSpec } : {}),
-    ...(rendered.baseRev !== undefined ? { baseRev: rendered.baseRev } : {}),
-    ...(rendered.mappedSpec ? { mappedSpec: rendered.mappedSpec } : {}),
-    ...(rendered.orig ? { orig: rendered.orig } : {}),
-    ...(rendered.changed ? { changed: rendered.changed } : {}),
-    ...(rendered.oldContent !== undefined ? { oldContent: rendered.oldContent } : {}),
-    ...(rendered.newContent !== undefined ? { newContent: rendered.newContent } : {}),
-    ...(rendered.source ? { source: rendered.source } : {}),
-    ...(rendered.readOnly !== undefined ? { readOnly: rendered.readOnly } : {}),
-    ...(rendered.context ? { context: rendered.context } : {}),
   };
+  if (includeKind) {
+    record.kind = "file";
+  }
+  if (rendered.change) {
+    record.cl = rendered.change;
+  }
+  if (rendered.type) {
+    record.type = rendered.type;
+  }
+  if (rendered.ocd !== undefined) {
+    record.ocd = rendered.ocd;
+  }
+  if (rendered.depotSpec) {
+    record.depotSpec = rendered.depotSpec;
+  }
+  if (rendered.baseRev !== undefined) {
+    record.baseRev = rendered.baseRev;
+  }
+  if (rendered.mappedSpec) {
+    record.mappedSpec = rendered.mappedSpec;
+  }
+  if (rendered.orig) {
+    record.orig = rendered.orig;
+  }
+  if (rendered.changed) {
+    record.changed = rendered.changed;
+  }
+  if (rendered.oldContent !== undefined) {
+    record.oldContent = rendered.oldContent;
+  }
+  if (rendered.newContent !== undefined) {
+    record.newContent = rendered.newContent;
+  }
+  if (rendered.source) {
+    record.source = rendered.source;
+  }
+  if (rendered.readOnly !== undefined) {
+    record.readOnly = rendered.readOnly;
+  }
+  if (rendered.context) {
+    record.context = rendered.context;
+  }
+  return record;
 }
 
 function recordToResultFields(record: StreamPreviewRecord): { tag: string; value: ReturnType<typeof asResultValue> }[] {
@@ -791,7 +842,8 @@ async function resolveRequestedStreamName(ctx: SdContext, streamName: string): P
   return streamName;
 }
 
-function resolveStreamOrigin(ctx: SdContext, streamName: string): { baseSha: string | null; originRef: string | null } {
+type ResolveStreamOriginResultContract = { baseSha: string | null; originRef: string | null };
+function resolveStreamOrigin(ctx: SdContext, streamName: string): ResolveStreamOriginResultContract {
   const registry = readGlobalSidequests(ctx.homeDir);
   const entry = Object.values(registry.sidequests).find(
     (sidequest) => sidequest.stream === streamName && sidequest.state !== "orphaned",
@@ -896,8 +948,8 @@ function startPerfMilestone(perf: PerfRecorder | undefined, name: string): (() =
   return () => perf.endSpan(name);
 }
 
-function asResultValue(value: unknown): string | number | boolean | null {
-  return value as never;
+function asResultValue<TUnparsed>(value: TUnparsed): string | number | boolean | null {
+  return /* SAFETY: asserted as never. */ value as never;
 }
 
 function firstDescriptionLine(description: string): string {

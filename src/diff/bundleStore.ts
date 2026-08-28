@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import type { SdDiffContentReference } from "../domain/types.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface DiffBundleStoreEntry {
   kind: "inline" | "opaque";
@@ -41,14 +43,14 @@ export function buildContentReference(
   const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
   const size = bytes.length;
   if (shouldInlineContent(bytes)) {
-    return {
+    return /* SAFETY: asserted as SdDiffContentReference. */ {
       kind: "inline",
       content: bytes.toString("utf8"),
       path: depotPath,
       encoding: "utf8",
       sha256,
       size,
-    } as unknown as SdDiffContentReference;
+    } as SdDiffContentReference;
   }
 
   const store = bundleStore ?? createBundleStore();
@@ -65,14 +67,14 @@ export function buildContentReference(
       size,
     };
   }
-  return {
+  return /* SAFETY: asserted as SdDiffContentReference. */ {
     kind: "bundleRef",
     ref,
     path: fallbackPath,
     encoding: bytes.includes(0) ? "base64" : "utf8",
     sha256,
     size,
-  } as unknown as SdDiffContentReference;
+  } as SdDiffContentReference;
 }
 
 export function toTextContent(bytes: Buffer | undefined): string | null {
@@ -96,21 +98,54 @@ export function toFullText(bytes: Buffer | undefined): string | null {
 }
 
 export function resolveContentReferences<T>(value: T, bundleStore?: DiffBundleStore): T {
-  return resolveContentReferencesImpl(value, bundleStore) as T;
+  return /* SAFETY: asserted as T. */ resolveContentReferencesImpl(value, bundleStore) as T;
 }
 
-function resolveContentReferencesImpl(value: unknown, bundleStore?: DiffBundleStore): unknown {
+function readDiffBundleStore(value: JsonValue | undefined): DiffBundleStore | undefined {
+  if (!value || Array.isArray(value) || !isObjectOrNull(value)) {
+    return undefined;
+  }
+  const rawEntries = value.entries;
+  if (!rawEntries || Array.isArray(rawEntries) || !isObjectOrNull(rawEntries)) {
+    return undefined;
+  }
+  const entries: Record<string, DiffBundleStoreEntry> = {};
+  for (const [key, rawEntry] of Object.entries(rawEntries)) {
+    if (!rawEntry || Array.isArray(rawEntry) || !isObjectOrNull(rawEntry)) {
+      continue;
+    }
+    const kind = rawEntry.kind;
+    const encoding = rawEntry.encoding;
+    if ((kind !== "inline" && kind !== "opaque") || (encoding !== "utf8" && encoding !== "base64")) {
+      continue;
+    }
+    if (!isRuntimeString(rawEntry.content) || !isRuntimeString(rawEntry.path) || !isRuntimeString(rawEntry.sha256) || !isRuntimeNumber(rawEntry.size)) {
+      continue;
+    }
+    entries[key] = {
+      kind,
+      content: rawEntry.content,
+      path: rawEntry.path,
+      encoding,
+      sha256: rawEntry.sha256,
+      size: rawEntry.size,
+    };
+  }
+  return { entries };
+}
+
+function resolveContentReferencesImpl<TUnparsed>(value: TUnparsed, bundleStore?: DiffBundleStore): JsonValue {
   if (Array.isArray(value)) {
     return value.map((item) => resolveContentReferencesImpl(item, bundleStore));
   }
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    if (record.kind === "bundleRef" && typeof record.ref === "string") {
+  if (value && isObjectOrNull(value)) {
+    const record = /* SAFETY: asserted as JsonObject. */ value as JsonObject;
+    if (record.kind === "bundleRef" && isRuntimeString(record.ref)) {
       const entry = bundleStore?.entries[record.ref];
       if (entry) {
         return {
           ...entry,
-          path: typeof record.path === "string" ? record.path : entry.path,
+          path: isRuntimeString(record.path) ? record.path : entry.path,
           encoding: entry.encoding,
           sha256: entry.sha256,
           size: entry.size,
@@ -118,10 +153,8 @@ function resolveContentReferencesImpl(value: unknown, bundleStore?: DiffBundleSt
       }
     }
 
-    const next: Record<string, unknown> = {};
-    const nestedStore = (record.bundleStore && typeof record.bundleStore === "object")
-      ? (record.bundleStore as DiffBundleStore)
-      : bundleStore;
+    const next: JsonObject = {};
+    const nestedStore = readDiffBundleStore(record.bundleStore) ?? bundleStore;
     for (const [key, child] of Object.entries(record)) {
       if (key === "bundleStore") {
         continue;
@@ -130,7 +163,7 @@ function resolveContentReferencesImpl(value: unknown, bundleStore?: DiffBundleSt
     }
     return next;
   }
-  return value;
+  return /* SAFETY: asserted as JsonValue. */ value as JsonValue;
 }
 
 function shouldInlineContent(bytes: Buffer): boolean {

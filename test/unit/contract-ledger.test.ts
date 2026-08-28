@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { JsonObject } from "../../src/domain/json.js";
 
 function findRepoRoot(start: string): string {
   let dir = start;
@@ -33,7 +34,7 @@ interface Ledger {
 }
 
 function readLedger(): Ledger {
-  return JSON.parse(readFileSync(ledgerPath, "utf8")) as Ledger;
+  return /* SAFETY: asserted as Ledger. */ JSON.parse(readFileSync(ledgerPath, "utf8")) as Ledger;
 }
 
 function walkContractFiles(dir: string): string[] {
@@ -91,8 +92,8 @@ describe("contract ledger", () => {
   });
 
   it("is the only spawn authority in perf-budgets (no dual ceiling fields)", () => {
-    const budgets = JSON.parse(readFileSync(path.join(repoRoot, "test", "perf-budgets.json"), "utf8")) as {
-      contracts?: Record<string, unknown>;
+    const budgets = /* SAFETY: asserted as { contracts?: JsonObject; }. */ JSON.parse(readFileSync(path.join(repoRoot, "test", "perf-budgets.json"), "utf8")) as {
+      contracts?: JsonObject;
     };
     const contracts = budgets.contracts ?? {};
     for (const banned of [

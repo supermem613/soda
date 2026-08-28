@@ -9,7 +9,7 @@ function combineOutput(result: { stdout: string; stderr: string }): string {
 }
 
 function doctorData(stdout: string): Array<{ name?: string; ok?: boolean; detail?: string; hint?: string; action?: string; issueKind?: string }> {
-  return (JSON.parse(stdout) as { data: Array<{ name?: string; ok?: boolean; detail?: string; hint?: string; action?: string; issueKind?: string }> }).data;
+  return (/* SAFETY: asserted as { data: Array<{ name?: string; ok?: boolean; detail?: string; hint?: string; action?: string; issueKind?: string }> }. */ JSON.parse(stdout) as { data: Array<{ name?: string; ok?: boolean; detail?: string; hint?: string; action?: string; issueKind?: string }> }).data;
 }
 
 function findInterlock(records: Array<{ name?: string; ok?: boolean; detail?: string; hint?: string; action?: string; issueKind?: string }>) {

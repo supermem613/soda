@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { CAPTURE_EXEMPT, CAPTURED_SAMPLES } from "../fixtures/journalCoverage.js";
 import { TestRepo } from "./harness.js";
@@ -44,7 +45,7 @@ function readJournalRecords(repo: TestRepo): JournalRecord[] {
             .filter(Boolean)
             .flatMap((line): JournalRecord[] => {
               try {
-                const parsed = JSON.parse(line) as JournalRecord;
+                const parsed = /* SAFETY: asserted as JournalRecord. */ JSON.parse(line) as JournalRecord;
                 return parsed.type === "begin" || parsed.type === "end" ? [parsed] : [];
               } catch {
                 return [];
@@ -59,9 +60,9 @@ function readJournalRecords(repo: TestRepo): JournalRecord[] {
 
 function assertUndoMetadata(record: JournalRecord, command: string): void {
   assert.ok(record.undo, `command '${command}' ${record.type} record missing undo metadata`);
-  assert.equal(typeof record.undo?.eligible, "boolean", `command '${command}' ${record.type} record should set undo.eligible`);
+  assert.equal(runtimeTypeName(record.undo?.eligible), "boolean", `command '${command}' ${record.type} record should set undo.eligible`);
   if (record.undo?.eligible === false) {
-    assert.equal(typeof record.undo.reason, "string", `command '${command}' ${record.type} record should explain non-undoable state`);
+    assert.equal(runtimeTypeName(record.undo.reason), "string", `command '${command}' ${record.type} record should explain non-undoable state`);
     assert.ok(record.undo.reason!.length > 0, `command '${command}' ${record.type} record should include a non-empty undo reason`);
   }
 }

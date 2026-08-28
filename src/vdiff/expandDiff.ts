@@ -1,5 +1,6 @@
 import type { VdiffRecord } from "../review/records.js";
 import { diffTokens } from "../diff/myers.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 function splitContentLines(text: string): string[] {
   const lines = String(text == null ? "" : text).split(/\r?\n/);
@@ -132,14 +133,14 @@ function expandFileRecord(record: VdiffRecord): VdiffRecord {
   // Primary path: re-inflate git's own diff to full context using the full new
   // content. O(file length), so it works at any size. Only an edit reaches here
   // with both a diff and new content; an add or delete already emits every line.
-  if (typeof diff === "string" && diff !== "" && typeof newContent === "string") {
+  if (isRuntimeString(diff) && diff !== "" && isRuntimeString(newContent)) {
     return { ...record, diff: inflateUnifiedDiffToFullContext(diff, newContent) };
   }
   // Fallback: no usable git diff but both sides are present (captured input).
   // The full-context LCS is linear-space now, so there is no size gate here and
   // no record is handed to the viewer without a diff because it was too large.
   const oldContent = record.oldContent;
-  if (typeof oldContent === "string" && typeof newContent === "string") {
+  if (isRuntimeString(oldContent) && isRuntimeString(newContent)) {
     return { ...record, diff: fullContextUnifiedDiff(oldContent, newContent) };
   }
   return record;

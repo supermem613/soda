@@ -2,7 +2,8 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { diffTokens, type EditOp } from "../../src/diff/myers.js";
 
-function apply(a: string[], b: string[], ops: EditOp[]): { out: string[]; keeps: number } {
+type ApplyResultContract = { out: string[]; keeps: number };
+function apply(a: string[], b: string[], ops: EditOp[]): ApplyResultContract {
   const out: string[] = [];
   let i = 0;
   let j = 0;

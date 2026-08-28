@@ -8,6 +8,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 interface StatusData {
   summary: Record<string, string | number | boolean | string[] | null>;
@@ -16,7 +17,7 @@ interface StatusData {
 }
 
 function parseStatus(stdout: string): { ok: boolean; command: string; data: StatusData } {
-  return JSON.parse(stdout) as { ok: boolean; command: string; data: StatusData };
+  return /* SAFETY: asserted as { ok: boolean; command: string; data: StatusData }. */ JSON.parse(stdout) as { ok: boolean; command: string; data: StatusData };
 }
 
 describe("status / unified working-tree + CL view", () => {
@@ -36,7 +37,7 @@ describe("status / unified working-tree + CL view", () => {
       assert.equal(summary.deleted, 0);
       assert.equal(summary.changelists, 0);
       assert.equal(summary.defaultOpened, 0);
-      assert.equal(typeof summary.snapshotToken, "string");
+      assert.equal(runtimeTypeName(summary.snapshotToken), "string");
       assert.notEqual(summary.snapshotToken, "");
     } finally {
       r.destroy();

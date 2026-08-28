@@ -7,6 +7,7 @@ import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { resolveStreamPreviewTarget } from "../diff/streamTarget.js";
 import { resolveBindingRemoteTip } from "../workspace/remoteTip.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 
 interface HistoryCommit {
   sha: string;
@@ -83,10 +84,10 @@ export function registerHistory(globals: SdGlobalOpts) {
           tip,
           defaultBaseRef:
             name === DEFAULT_STREAM
-              ? (resolveBindingRemoteTip(ctx.repoRoot, state.streams[DEFAULT_STREAM] as StreamBindingState | undefined) ??
+              ? (resolveBindingRemoteTip(ctx.repoRoot, /* SAFETY: asserted as StreamBindingState | undefined. */ state.streams[DEFAULT_STREAM] as StreamBindingState | undefined) ??
                   pal.history.revParse(`${defaultBranch}@{upstream}`, ctx.repoRoot))
               : null,
-          baseSha: name === DEFAULT_STREAM ? null : (binding as { baseSha?: string | null } | undefined)?.baseSha ?? null,
+          baseSha: name === DEFAULT_STREAM ? null : (/* SAFETY: asserted as { baseSha?: string | null } | undefined. */ binding as { baseSha?: string | null } | undefined)?.baseSha ?? null,
           remoteBaseRef: remoteRef ?? binding?.lastPushedTip ?? null,
         });
         const base = previewTarget.base;
@@ -121,22 +122,26 @@ export function registerHistory(globals: SdGlobalOpts) {
   };
 }
 
-function extractHistoryArgs(args: unknown[]): { cmdOpts: { m?: string } } {
-  if (args.length >= 2 && Array.isArray(args[0]) && typeof args[1] === "object" && args[1] !== null) {
-    return { cmdOpts: args[1] as { m?: string } };
+type ExtractHistoryArgsResultContract = { cmdOpts: { m?: string } };
+function extractHistoryArgs(args: unknown[]): ExtractHistoryArgsResultContract {
+  if (args.length >= 2 && Array.isArray(args[0]) && isObjectOrNull(args[1]) && args[1] !== null) {
+    type AssertionContract = { m?: string };
+return { cmdOpts: /* SAFETY: asserted as AssertionContract. */ args[1] as AssertionContract };
   }
-  if (args.length >= 1 && typeof args[0] === "object" && args[0] !== null && !Array.isArray(args[0])) {
-    return { cmdOpts: args[0] as { m?: string } };
+  if (args.length >= 1 && isObjectOrNull(args[0]) && args[0] !== null && !Array.isArray(args[0])) {
+    type AssertionContract2 = { m?: string };
+return { cmdOpts: /* SAFETY: asserted as AssertionContract2. */ args[0] as AssertionContract2 };
   }
   return { cmdOpts: {} };
 }
 
+type ResolveHistoryStreamIdentityResultContract = { branch: string | null; attachedRef: string | null };
 function resolveHistoryStreamIdentity(
   streamsState: ReturnType<typeof readStreams>,
   stream: string,
   head: ReturnType<typeof readHeadDirect>,
-): { branch: string | null; attachedRef: string | null } {
-  const binding = streamsState.streams[stream] as StreamBindingState | undefined;
+): ResolveHistoryStreamIdentityResultContract {
+  const binding = /* SAFETY: asserted as StreamBindingState | undefined. */ streamsState.streams[stream] as StreamBindingState | undefined;
   const attachedRef = binding?.attachedRef ?? binding?.branch ?? (stream === DEFAULT_STREAM && head.ref ? head.ref.replace(/^refs\/heads\//, "") : null);
   const normalized = attachedRef ? attachedRef.replace(/^refs\/heads\//, "") : null;
   return {

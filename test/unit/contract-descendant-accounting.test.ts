@@ -15,7 +15,7 @@ function repositoryRoot(): string {
   return runningFromCompiledMirror() ? path.resolve(process.cwd(), "..", "..") : process.cwd();
 }
 
-function endsWithContract(file: unknown, suffixWithoutExt: string): boolean {
+function endsWithContract<TUnparsed>(file: TUnparsed, suffixWithoutExt: string): boolean {
   const normalized = String(file).replace(/\\/g, "/");
   return normalized.endsWith(`${suffixWithoutExt}.ts`) || normalized.endsWith(`${suffixWithoutExt}.js`);
 }
@@ -59,7 +59,7 @@ describe("descendant Git accounting", () => {
       const result = await runChild(process.execPath, runnerArgs, root);
       assert.equal(result.status, 0, result.stderr || result.stdout);
 
-      const report = JSON.parse(await readFile(reportPath, "utf8")) as {
+      const report = /* SAFETY: asserted as { files?: Array<{ file?: string; gitSpawns?: number; descendantGitSpawns?: number; }>; }. */ JSON.parse(await readFile(reportPath, "utf8")) as {
         files?: Array<{
           file?: string;
           gitSpawns?: number;

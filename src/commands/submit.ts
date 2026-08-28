@@ -28,6 +28,7 @@ import { assertNoMissingWorkspaceOpened } from "../reconcile/missingWorkspaceOpe
 import type { SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import type { MergeTransaction } from "../domain/types.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 /**
  * sd submit [-c <cl>] [-d <description>] — commit opened files to git.
@@ -153,11 +154,11 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     }
 
     const isNotSubmittable =
-      (lockedCh as { protected?: boolean }).protected === true ||
-      (lockedCh as { allowSubmit?: boolean }).allowSubmit === false ||
-      (lockedCh as { submitAllowed?: boolean }).submitAllowed === false ||
-      (lockedCh as { notSubmittable?: boolean }).notSubmittable === true ||
-      (lockedCh as { submittable?: boolean }).submittable === false;
+      (/* SAFETY: asserted as { protected?: boolean }. */ lockedCh as { protected?: boolean }).protected === true ||
+      (/* SAFETY: asserted as { allowSubmit?: boolean }. */ lockedCh as { allowSubmit?: boolean }).allowSubmit === false ||
+      (/* SAFETY: asserted as { submitAllowed?: boolean }. */ lockedCh as { submitAllowed?: boolean }).submitAllowed === false ||
+      (/* SAFETY: asserted as { notSubmittable?: boolean }. */ lockedCh as { notSubmittable?: boolean }).notSubmittable === true ||
+      (/* SAFETY: asserted as { submittable?: boolean }. */ lockedCh as { submittable?: boolean }).submittable === false;
     if (isNotSubmittable) {
       throw new SodaError({
         sdMessage: `soda: changelist ${cl} is marked not submittable.`,
@@ -313,7 +314,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         records.push({
           depotPath: f.depotPath,
           rel,
-          action: f.action as "edit" | "add",
+          action: /* SAFETY: asserted as "edit" | "add". */ f.action as "edit" | "add",
           mode: currentFileMode(f.workspacePath),
           content,
           wholeFile: content === worktreeBytes || content.equals(worktreeBytes),
@@ -322,7 +323,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
         records.push({
           depotPath: f.depotPath,
           rel,
-          action: f.action as "edit" | "add",
+          action: /* SAFETY: asserted as "edit" | "add". */ f.action as "edit" | "add",
           mode: currentFileMode(f.workspacePath),
           wholeFile: true,
         });
@@ -342,7 +343,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
       }
       // Chunk-materialized content differs from the on-disk file, so hash its
       // exact bytes directly rather than re-reading the file.
-      r.blob = r.wholeFile ? batchOids[batchIdx++] : hashObjectForPath(r.content as Buffer, ctx.repoRoot, r.rel);
+      r.blob = r.wholeFile ? batchOids[batchIdx++] : hashObjectForPath(/* SAFETY: asserted as Buffer. */ r.content as Buffer, ctx.repoRoot, r.rel);
     }
 
     // Stage every upsert into the scratch index in ONE `update-index
@@ -744,7 +745,7 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
     // git spawns on every clean merge — skip it.
     ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
     const conflictPaths = t.conflictPaths.filter(
-      (entry): entry is string => typeof entry === "string" && entry.length > 0,
+      (entry): entry is string => isRuntimeString(entry) && entry.length > 0,
     );
     // The full set of paths the merge touched, for pending cleanup and the user
     // index refresh below.

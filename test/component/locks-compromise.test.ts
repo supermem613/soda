@@ -14,7 +14,7 @@ import {
 import { fs } from "../../src/platform/hostFs.js";
 
 function withCode(message: string, code: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(message), { code }) as NodeJS.ErrnoException;
+  return /* SAFETY: asserted as NodeJS.ErrnoException. */ Object.assign(new Error(message), { code }) as NodeJS.ErrnoException;
 }
 
 test("runGuarded surfaces a lock compromise as a structured ECOMPROMISED error and still releases", async () => {
@@ -31,7 +31,7 @@ test("runGuarded surfaces a lock compromise as a structured ECOMPROMISED error a
         () => compromise,
         async () => "committed",
       ),
-    (err: unknown) =>
+    <TUnparsed>(err: TUnparsed) =>
       err instanceof SodaError && err.code === "ECOMPROMISED" && err.exitCode === 2,
   );
 
@@ -65,7 +65,7 @@ test("runGuarded prefers the guarded function's own error over a lock compromise
           throw boom;
         },
       ),
-    (err: unknown) => err === boom,
+    <TUnparsed>(err: TUnparsed) => err === boom,
   );
 });
 
@@ -84,7 +84,7 @@ test("safeRelease rethrows an unexpected release failure so a real stale lock is
       safeRelease(async () => {
         throw eperm;
       }, "x"),
-    (err: unknown) => err === eperm,
+    <TUnparsed>(err: TUnparsed) => err === eperm,
   );
 });
 
@@ -129,17 +129,27 @@ test("withLock contains a real proper-lockfile compromise instead of crashing th
         // lock directory makes its next update stat fail with ENOENT, which is
         // exactly what fires onCompromised in the field.
         fs.rmSync(path.join(dir, ".lock.lock"), { recursive: true, force: true });
-        const waitResult = await Promise.race([
-          compromised.then(() => "compromised" as const),
-          new Promise<"timeout">((resolve) => {
-            setTimeout(() => resolve("timeout"), 5_000);
-          }),
-        ]);
-        assert.equal(
-          waitResult,
-          "compromised",
-          "expected proper-lockfile onCompromised within 5s after removing the lock dir",
-        );
+        // Keep a ref'd timeout so the worker event loop cannot drain before
+        // onCompromised. Clear it as soon as the race settles so the file
+        // process does not sit for the full 5s pad after a fast compromise.
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const waitResult = await Promise.race([
+            compromised.then(() => "compromised" as const),
+            new Promise<"timeout">((resolve) => {
+              timeoutHandle = setTimeout(() => resolve("timeout"), 5_000);
+            }),
+          ]);
+          assert.equal(
+            waitResult,
+            "compromised",
+            "expected proper-lockfile onCompromised within 5s after removing the lock dir",
+          );
+        } finally {
+          if (timeoutHandle !== undefined) {
+            clearTimeout(timeoutHandle);
+          }
+        }
         return "done";
       },
       {
@@ -150,7 +160,7 @@ test("withLock contains a real proper-lockfile compromise instead of crashing th
       },
     ).then(
       (value) => ({ ok: true as const, value }),
-      (err: unknown) => ({ ok: false as const, err }),
+      <TUnparsed>(err: TUnparsed) => ({ ok: false as const, err }),
     );
 
     assert.equal(outcome.ok, false, "a compromise must surface as a rejection, not a silent success");

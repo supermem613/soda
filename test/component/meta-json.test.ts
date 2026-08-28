@@ -5,6 +5,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 describe("meta commands are JSON-only", () => {
   it("sd doctor emits the shared { ok, command, data } envelope", async () => {
@@ -25,7 +26,7 @@ describe("meta commands are JSON-only", () => {
     try {
       const res = await r.runSdRaw(["doctor", "--text"]);
       assert.notEqual(res.status, 0, "--text is no longer a valid flag");
-      const js = JSON.parse(res.stdout) as { ok: boolean; error: string };
+      const js = /* SAFETY: asserted as { ok: boolean; error: string }. */ JSON.parse(res.stdout) as { ok: boolean; error: string };
       assert.equal(js.ok, false);
       assert.match(js.error, /unknown option|--text/i);
       assert.equal(res.stderr, "", "parse errors are JSON on stdout, not text on stderr");
@@ -49,9 +50,9 @@ describe("meta commands are JSON-only", () => {
         await r.runSdRaw(["diff", "missing.txt"]),
       ];
       for (const res of cases) {
-        const env = JSON.parse(res.stdout) as { schemaVersion?: unknown; timingMs?: unknown };
+        const env = /* SAFETY: asserted as { schemaVersion?: unknown; timingMs?: unknown }. */ JSON.parse(res.stdout) as { schemaVersion?: unknown; timingMs?: unknown };
         assert.equal(env.schemaVersion, 2, `schemaVersion must be 2 on: ${res.stdout.slice(0, 80)}`);
-        assert.equal(typeof env.timingMs, "number", `timingMs must be a number on: ${res.stdout.slice(0, 80)}`);
+        assert.equal(runtimeTypeName(env.timingMs), "number", `timingMs must be a number on: ${res.stdout.slice(0, 80)}`);
       }
     } finally {
       r.destroy();
@@ -63,15 +64,15 @@ describe("meta commands are JSON-only", () => {
     try {
       const assign = await r.runSdRaw(["assign"]);
       assert.notEqual(assign.status, 0, "assign should fail");
-      const parsedAssign = JSON.parse(assign.stdout) as { ok: boolean; command: string; error?: string };
+      const parsedAssign = /* SAFETY: asserted as { ok: boolean; command: string; error?: string }. */ JSON.parse(assign.stdout) as { ok: boolean; command: string; error?: string };
       assert.equal(parsedAssign.ok, false);
       assert.equal(parsedAssign.command, "assign");
       assert.equal(assign.stderr, "", "assign errors are JSON on stdout, not text on stderr");
-      assert.equal(typeof parsedAssign.error, "string");
+      assert.equal(runtimeTypeName(parsedAssign.error), "string");
 
       const status = await r.runSdRaw(["status", "--bogus"]);
       assert.notEqual(status.status, 0, "status should fail");
-      const parsedStatus = JSON.parse(status.stdout) as { ok: boolean; command: string; schema?: string; help?: string; };
+      const parsedStatus = /* SAFETY: asserted as { ok: boolean; command: string; schema?: string; help?: string; }. */ JSON.parse(status.stdout) as { ok: boolean; command: string; schema?: string; help?: string; };
       assert.equal(parsedStatus.ok, false);
       assert.equal(parsedStatus.command, "status");
       assert.equal(status.stderr, "", "status parse errors are JSON on stdout, not text on stderr");
@@ -90,7 +91,7 @@ describe("meta commands are JSON-only", () => {
     try {
       const res = await r.runSdRaw(["shelf", "restore", "--bogus"]);
       assert.notEqual(res.status, 0, "a nested subcommand parse error should fail");
-      const parsed = JSON.parse(res.stdout) as { ok: boolean; error?: string };
+      const parsed = /* SAFETY: asserted as { ok: boolean; error?: string }. */ JSON.parse(res.stdout) as { ok: boolean; error?: string };
       assert.equal(parsed.ok, false, "nested parse errors surface an error envelope");
       assert.match(parsed.error ?? "", /unknown option|--bogus/i);
       assert.equal(res.stderr, "", "nested parse errors are JSON on stdout, not text on stderr");

@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CONSTRUCTIVE_VERBS, verbOf } from "./contractVerbs.mjs";
+import { isObjectOrNull } from "./runtime-type.mjs";
 
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -21,7 +22,7 @@ function normalizeTestStatus(status) {
 }
 
 function normalizeGateReport(report, options = {}) {
-  if (!report || typeof report !== "object") {
+  if (!report || !isObjectOrNull(report)) {
     return {
       summary: { totalCalls: 0, unrecordedSpawns: 0 },
       tests: [],
@@ -164,7 +165,7 @@ function readBuilderGroupOptions(groupName, builderGroupsPath) {
     return null;
   }
 
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || !isObjectOrNull(parsed)) {
     return null;
   }
 
@@ -187,16 +188,17 @@ function readBuilderGroupOptions(groupName, builderGroupsPath) {
     return null;
   }
 
-  return {
+  const result = {
     builderScope: builderScope.map((file) => normalizeFilePath(file)),
-    ...(Array.isArray(entry) || entry.spawnCap === undefined
-      ? {}
-      : { spawnCap: Number(entry.spawnCap) }),
-    ...(Array.isArray(entry) || entry.unattributedCap === undefined
-      ? {}
-      : { unattributedCap: Number(entry.unattributedCap) }),
     requireAttribution: !Array.isArray(entry) && entry.requireAttribution === true,
   };
+  if (!Array.isArray(entry) && entry.spawnCap !== undefined) {
+    result.spawnCap = Number(entry.spawnCap);
+  }
+  if (!Array.isArray(entry) && entry.unattributedCap !== undefined) {
+    result.unattributedCap = Number(entry.unattributedCap);
+  }
+  return result;
 }
 
 export function evaluateLaneGate(report, options = {}) {
@@ -283,8 +285,10 @@ function runCli() {
   const groupOptions = args.group ? readBuilderGroupOptions(args.group, builderGroupsPath) : null;
   const options = {
     max: args.max,
-    ...(groupOptions ? { group: groupOptions } : {}),
   };
+  if (groupOptions) {
+    options.group = groupOptions;
+  }
 
   const child = spawnSync("node", ["test/run.mjs", "test/contracts/**/*.test.ts", "--report", reportPath], {
     cwd: repoRoot,

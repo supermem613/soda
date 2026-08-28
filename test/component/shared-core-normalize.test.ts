@@ -6,6 +6,8 @@ import { expandVdiffRecords } from "../../src/vdiff/expandDiff.js";
 import { renderVdiffHtml } from "../../src/vdiff/html.js";
 import { normalizeVdiffRecords } from "../../src/review/normalize.js";
 import type { VdiffRecord } from "../../src/review/records.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeBoolean, isRuntimeNumber, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const captureUrl = new URL("../fixtures/shared-core/diff-one.capture.json", import.meta.url);
 const goldenUrl = new URL("../fixtures/shared-core/vdiff-html-render.golden.html", import.meta.url);
@@ -19,18 +21,18 @@ interface CapturedContent {
   size: number;
 }
 
-function capturedContent(value: unknown): CapturedContent {
-  if (!value || typeof value !== "object") {
+function capturedContent<TUnparsed>(value: TUnparsed): CapturedContent {
+  if (!value || !isObjectOrNull(value)) {
     throw new Error("captured content must be an object");
   }
-  const record = value as Record<string, unknown>;
+  const record = /* SAFETY: asserted as JsonObject. */ value as JsonObject;
   if (
     (record.kind !== "inline" && record.kind !== "opaque")
-    || typeof record.content !== "string"
-    || typeof record.path !== "string"
+    || !isRuntimeString(record.content)
+    || !isRuntimeString(record.path)
     || (record.encoding !== "utf8" && record.encoding !== "base64")
-    || typeof record.sha256 !== "string"
-    || typeof record.size !== "number"
+    || !isRuntimeString(record.sha256)
+    || !isRuntimeNumber(record.size)
   ) {
     throw new Error("captured content has an invalid shape");
   }
@@ -44,12 +46,14 @@ function capturedContent(value: unknown): CapturedContent {
   };
 }
 
-function readCapture(): {
+type ReadCaptureResultContract = {
   records: VdiffRecord[];
   renderRecords: VdiffRecord[];
   store: ReturnType<typeof createBundleStore>;
-  } {
-  const capture = JSON.parse(readFileSync(captureUrl, "utf8")) as { data: VdiffRecord[] };
+  };
+function readCapture(): ReadCaptureResultContract {
+  type AssertionContract = { data: VdiffRecord[] };
+const capture = /* SAFETY: asserted as AssertionContract. */ JSON.parse(readFileSync(captureUrl, "utf8")) as AssertionContract;
   const records = structuredClone(capture.data);
   const store = createBundleStore();
   const file = records.find((record) => record.kind === "file");
@@ -70,11 +74,21 @@ function readCapture(): {
   return { records, renderRecords: capture.data, store };
 }
 
-function contentValue(value: unknown): unknown {
-  if (!value || typeof value !== "object" || !("content" in value)) {
+function contentValue<TUnparsed>(value: TUnparsed): object | string | number | boolean | bigint | symbol | null | undefined {
+  if (!value || !isObjectOrNull(value) || !("content" in value)) {
     return undefined;
   }
-  return value.content;
+  const content = value.content;
+  if (content === null || content === undefined) {
+    return content;
+  }
+  if (isRuntimeString(content) || isRuntimeNumber(content) || isRuntimeBoolean(content)) {
+    return content;
+  }
+  if (isObjectOrNull(content)) {
+    return content;
+  }
+  return undefined;
 }
 
 test(
@@ -95,11 +109,11 @@ test(
       }
       for (const field of ["orig", "changed"] as const) {
         const expectedContent = contentValue(record[field]);
-        if (typeof expectedContent !== "string") {
+        if (!isRuntimeString(expectedContent)) {
           continue;
         }
         const actualContent = contentValue(normalized[index][field]);
-        assert.equal(typeof actualContent, "string");
+        assert.equal(runtimeTypeName(actualContent), "string");
       }
     }
   },

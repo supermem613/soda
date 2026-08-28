@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import os from "node:os";
 import path from "node:path";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { TestRepo } from "./harness.js";
 
@@ -29,7 +30,7 @@ function writeDefaultBinding(repo: TestRepo, remote: string, remoteBranch: strin
   const streamsPath = path.join(repo.workspaceRepoDir(), "streams.json");
   const wtName = path.basename(repo.workspaceWorktreeDir());
   const reg = fs.existsSync(streamsPath)
-    ? (JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
+    ? (/* SAFETY: asserted as { schemaVersion?: number; streams?: Record<string, { name?: string; createdAt?: string; remote?: string; remoteBranch?: string }>; current?: Record<string, string>; defaultBranch?: string; }. */ JSON.parse(fs.readFileSync(streamsPath, "utf8")) as {
         schemaVersion?: number;
         streams?: Record<string, { name?: string; createdAt?: string; remote?: string; remoteBranch?: string }>;
         current?: Record<string, string>;
@@ -91,7 +92,7 @@ async function makeCleanUnionDivergence(
 }
 
 function openedFileCount(openedStdout: string): number {
-  const data = (JSON.parse(openedStdout) as { data: { changelists: Array<{ files?: unknown[] }> } }).data;
+  const data = (/* SAFETY: asserted as { data: { changelists: Array<{ files?: unknown[] }> } }. */ JSON.parse(openedStdout) as { data: { changelists: Array<{ files?: unknown[] }> } }).data;
   return data.changelists.reduce((n, cl) => n + (cl.files?.length ?? 0), 0);
 }
 
@@ -104,7 +105,7 @@ describe("sd sync clean-union divergence finalizes without opening files", () =>
 
       const sync = await repo.runSdRaw(["sync"]);
       assert.equal(sync.status, 0, sync.stderr || sync.stdout);
-      const syncRecord = (JSON.parse(sync.stdout) as { data: Array<Record<string, unknown>> }).data[0]!;
+      const syncRecord = (/* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(sync.stdout) as { data: Array<JsonObject> }).data[0]!;
 
       // Forensics: the journal must capture WHICH incoming file the sync
       // integrated, so a later investigator can reconstruct what changed from
@@ -114,7 +115,7 @@ describe("sd sync clean-union divergence finalizes without opening files", () =>
       // choose the field, but cannot omit the path.
       const journal = await repo.runSdRaw(["journal", "-c", "sync", "-m", "1"]);
       assert.equal(journal.status, 0, journal.stderr || journal.stdout);
-      const op = (JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: unknown }> } }).data.operations[0]!;
+      const op = (/* SAFETY: asserted as { data: { operations: Array<{ detail?: unknown }> } }. */ JSON.parse(journal.stdout) as { data: { operations: Array<{ detail?: unknown }> } }).data.operations[0]!;
       assert.match(
         JSON.stringify(op.detail ?? {}),
         /feature-b\.txt/,

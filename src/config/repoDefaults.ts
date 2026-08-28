@@ -22,7 +22,7 @@ export function normalizeRepoUri(uri: string): string {
   }
 }
 
-export function matchRepoDefaults(entries: readonly RepoDefaultConfigEntry[] | undefined, repoUri: string): RepoDefaultValues {
+export function matchRepoDefaults(entries: readonly RepoDefaultConfigEntry[] | undefined, repoUri: string) {
   if (!entries || entries.length === 0) {
     return {};
   }

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import type { ContractManifestContract } from "../contracts/dsl/manifest.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 // One table replaces three sliced completeness files that rebuilt the same map.
 const BASIC_IDS = [
@@ -18,7 +18,7 @@ const BASIC_IDS = [
 describe("basic contract action completeness", () => {
   it("relocated contracts keep frozen step tuples", async () => {
     const cards = await import("../contracts/git/basic-contract-cards.js");
-    const byId: Record<string, ContractManifestContract> = {
+    const byId = {
       "basic-blame": cards.basicBlameContract,
       "basic-conflict": cards.basicConflictContract,
       "basic-exec-bit": cards.basicExecBitContract,
@@ -35,8 +35,8 @@ describe("basic contract action completeness", () => {
       assert.ok(contract, id + " missing");
       assert.equal(contract.id, id);
       for (const step of contract.steps) {
-        assert.equal(typeof step.id, "string");
-        assert.equal(typeof step.category, "string");
+        assert.equal(runtimeTypeName(step.id), "string");
+        assert.equal(runtimeTypeName(step.category), "string");
         assert.ok(Array.isArray(step.dependsOn));
       }
       const stepIds = new Set(contract.steps.map((s: { id: string }) => s.id));

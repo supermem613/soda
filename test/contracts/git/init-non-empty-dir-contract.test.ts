@@ -23,7 +23,7 @@ describe("sd init on a directory that already has files", () => {
     try {
       const out = await runSd(["init"], repo, makeEnv(home));
       assert.equal(out.status, 0, out.stderr || out.stdout);
-      const envelope = JSON.parse(out.stdout) as { ok?: boolean; command?: string };
+      const envelope = /* SAFETY: asserted as { ok?: boolean; command?: string }. */ JSON.parse(out.stdout) as { ok?: boolean; command?: string };
       assert.equal(envelope.ok, true, `sd init returned an error envelope: ${out.stdout}`);
       assert.equal(envelope.command, "init");
 

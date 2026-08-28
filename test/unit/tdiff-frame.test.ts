@@ -5,7 +5,7 @@ import { renderReviewFrame } from "../../src/tdiff/frame.js";
 import { normalizeVdiffRecords } from "../../src/review/normalize.js";
 import type { VdiffRecord } from "../../src/review/records.js";
 
-const capture = JSON.parse(
+const capture = /* SAFETY: asserted as { data: VdiffRecord[] }. */ JSON.parse(
   readFileSync("test/fixtures/shared-core/diff-one.capture.json", "utf8"),
 ) as { data: VdiffRecord[] };
 

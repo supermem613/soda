@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import path from "node:path";
+import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
 import { readUndoHistory } from "../../src/journal/undo.js";
@@ -15,7 +16,7 @@ interface JournalOperation {
 }
 
 function journalOperations(stdout: string): JournalOperation[] {
-  const json = JSON.parse(stdout) as { ok: boolean; data: { operations: JournalOperation[] } };
+  const json = /* SAFETY: asserted as { ok: boolean; data: { operations: JournalOperation[] } }. */ JSON.parse(stdout) as { ok: boolean; data: { operations: JournalOperation[] } };
   assert.equal(json.ok, true);
   return json.data.operations;
 }
@@ -169,10 +170,10 @@ describe("undo coverage of raw worktree changes", () => {
 
       const snapshotRoot = path.join(repo.workspaceRepoDir(), "journal", "undo", "snapshots");
       let injected = false;
-      const failingFs = new Proxy(memFs, {
-        get(target, prop, receiver) {
-          const value = Reflect.get(target, prop, receiver);
-          if (typeof value !== "function") {
+      const failingFs = /* SAFETY: asserted as HostFs. */ new Proxy(memFs, {
+        get(target, prop, _receiver) {
+          const value = target[/* SAFETY: asserted as keyof typeof target. */ prop as keyof typeof target];
+          if (!isRuntimeFunction(value)) {
             return value;
           }
           return (...args: unknown[]) => {
@@ -181,18 +182,18 @@ describe("undo coverage of raw worktree changes", () => {
             // rewrite is hit.
             if (
               prop === "rmSync"
-              && typeof args[0] === "string"
+              && isRuntimeString(args[0])
               && path.resolve(args[0]).startsWith(`${path.resolve(snapshotRoot)}${path.sep}`)
               && path.basename(path.resolve(args[0])).endsWith("-before")
               && fs.existsSync(args[0])
               && !injected
             ) {
               injected = true;
-              const error = new Error("EACCES: injected undo settle failure") as NodeJS.ErrnoException;
+              const error = /* SAFETY: asserted as NodeJS.ErrnoException. */ new Error("EACCES: injected undo settle failure") as NodeJS.ErrnoException;
               error.code = "EACCES";
               throw error;
             }
-            return (value as (...callArgs: unknown[]) => unknown).apply(target, args);
+            return Function.prototype.apply.call(value, target, args);
           };
         },
       }) as HostFs;

@@ -215,7 +215,8 @@ function resolveCommitIdentity(
   return { name, email, when: stamped.when, tz: stamped.tz };
 }
 
-function parseGitDateEnv(raw: string | undefined): { when: number; tz: string } {
+type ParseGitDateEnvResultContract = { when: number; tz: string };
+function parseGitDateEnv(raw: string | undefined): ParseGitDateEnvResultContract {
   const now = new Date();
   const localTz = formatGitTz(now);
   if (!raw || raw.trim() === "") {
@@ -448,7 +449,8 @@ function worktreeListPorcelainViaFs(cwd: string): GitResult | null {
   }
 }
 
-function readHeadFromGitDir(gitDir: string): { sha: string | null; ref: string | null } {
+type ReadHeadFromGitDirResultContract = { sha: string | null; ref: string | null };
+function readHeadFromGitDir(gitDir: string): ReadHeadFromGitDirResultContract {
   const head = fs.readFileSync(join(gitDir, "HEAD"), "utf8").trim();
   if (head.startsWith("ref: ")) {
     const ref = head.slice(5).trim();
@@ -933,7 +935,8 @@ export async function statusPorcelainV1ZScopedStream(
   return gitStreamAsync(args, { cwd }, onText);
 }
 
-export function showBlobBuf(spec: string, cwd: string): { status: number; stdout: Buffer; stderr: string } {
+type ShowBlobBufResultContract = { status: number; stdout: Buffer; stderr: string };
+export function showBlobBuf(spec: string, cwd: string): ShowBlobBufResultContract {
   const viaFs = showBlobBufViaLoose(spec, cwd);
   if (viaFs) {
     return viaFs;

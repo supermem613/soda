@@ -4,11 +4,13 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../../src/domain/runtime-type.js";
 
-type JsonRecord = Record<string, unknown>;
+type JsonRecord = JsonObject;
 
-function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonRecord[] } {
-  return JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonRecord[] };
+function parseJson(stdout: string): { ok: boolean; command: string; data?: JsonObject | JsonObject[] } {
+  return /* SAFETY: asserted as { ok: boolean; command: string; data?: JsonObject | JsonObject[] }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: JsonObject | JsonObject[] };
 }
 
 function successData(stdout: string, command: string): JsonRecord[] {
@@ -20,7 +22,7 @@ function successData(stdout: string, command: string): JsonRecord[] {
 }
 
 function historySubmitted(stdout: string): JsonRecord[] {
-  const json = JSON.parse(stdout) as { ok: boolean; command: string; data?: { submitted?: JsonRecord[] } };
+  const json = /* SAFETY: asserted as { ok: boolean; command: string; data?: { submitted?: JsonRecord[] } }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: { submitted?: JsonRecord[] } };
   assert.equal(json.ok, true);
   assert.equal(json.command, "history");
   assert.ok(Array.isArray(json.data?.submitted));
@@ -43,7 +45,7 @@ describe("files", () => {
       assert.ok(paths.includes("src/foo.ts"));
       assert.ok(paths.includes("src/bar.ts"));
       assert.ok(!paths.includes("README.md"));
-      assert.ok(paths.every((filePath) => typeof filePath === "string" && !filePath.startsWith("//depot/")));
+      assert.ok(paths.every((filePath) => isRuntimeString(filePath) && !filePath.startsWith("//depot/")));
     } finally {
       r.destroy();
     }
@@ -71,7 +73,7 @@ describe("describe", () => {
       const out = await r.runSd(["describe", "HEAD"]);
       assert.equal(out.status, 0, out.stderr);
       const description = successData(out.stdout, "describe")[0]?.body;
-      assert.ok(typeof description === "string");
+      assert.ok(isRuntimeString(description));
       assert.match(description, /initial commit message/);
       assert.match(description, /a\.txt/);
     } finally {
@@ -109,8 +111,16 @@ describe("opened / pending CL view", () => {
       const json = parseJson(out.stdout);
       assert.equal(json.ok, true);
       assert.equal(json.command, "opened");
-      const data = json.data as unknown as { changelists: Array<{ cl: string }> };
-      assert.ok(data.changelists.some((record) => record.cl === "default"));
+      assert.ok(json.data !== undefined && !Array.isArray(json.data));
+      const changelistsValue = json.data.changelists;
+      assert.ok(Array.isArray(changelistsValue));
+      const changelists: Array<{ cl: string }> = [];
+      for (const entry of changelistsValue) {
+        assert.ok(isObjectOrNull(entry) && entry !== null && !Array.isArray(entry));
+        assert.ok(isRuntimeString(entry.cl));
+        changelists.push({ cl: entry.cl });
+      }
+      assert.ok(changelists.some((record) => record.cl === "default"));
     } finally {
       r.destroy();
     }
@@ -128,7 +138,7 @@ describe("filelog", () => {
     try {
       const out = await r.runSd(["filelog", "a.txt"]);
       assert.equal(out.status, 0, out.stderr);
-      const payload = JSON.parse(out.stdout) as {
+      const payload = /* SAFETY: asserted as { data: { files: Array<{ path: string; revisions: Array<{ description?: string }> }> }; }. */ JSON.parse(out.stdout) as {
         data: { files: Array<{ path: string; revisions: Array<{ description?: string }> }> };
       };
       const descriptions = payload.data.files.flatMap((f) => f.revisions.map((rev) => rev.description));
@@ -151,7 +161,7 @@ describe("shelf save + restore", () => {
 
       const shelve = await r.runSd(["shelf", "save", cl]);
       assert.equal(shelve.status, 0, shelve.stderr);
-      const shelfId = (JSON.parse(shelve.stdout) as { data: Array<{ id: string }> }).data[0].id;
+      const shelfId = (/* SAFETY: asserted as { data: Array<{ id: string }> }. */ JSON.parse(shelve.stdout) as { data: Array<{ id: string }> }).data[0].id;
       // revert local changes
       await r.runSd(["revert", "a.txt"]);
       r.writeFile("a.txt", "hello\n");

@@ -15,8 +15,9 @@ import {
   runnerGitSpawnCount,
   testGitBackend,
 } from "../support/testBackend.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
-const BUILDER_NAMES = Object.keys(BUILDERS) as Array<keyof typeof BUILDERS>;
+const BUILDER_NAMES = /* SAFETY: asserted as Array<keyof typeof BUILDERS>. */ Object.keys(BUILDERS) as Array<keyof typeof BUILDERS>;
 type CanonicalBuilder = (typeof BUILDERS)[keyof typeof BUILDERS];
 type SeededBuilder = Extract<CanonicalBuilder, { seedFileName: string }>;
 
@@ -54,7 +55,7 @@ describe("canonical fixture builders", () => {
       assert.equal(Object.hasOwn(builder, "commitMessage"), true);
       assert.equal(builder.commitMessage, "initial");
       assert.deepEqual(builder.identity, FIXED_IDENTITY);
-      assert.equal(typeof builder.spawnBudget, "number");
+      assert.equal(runtimeTypeName(builder.spawnBudget), "number");
       assert.equal(Number.isInteger(builder.spawnBudget), true);
 
       const ctx = makeContext();

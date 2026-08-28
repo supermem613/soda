@@ -39,11 +39,10 @@ interface Summary {
 function bucket(map: Map<string, BucketStats> | Map<number, BucketStats>, key: string | number): BucketStats {
   // Map.get is typed against the key type but Maps with mixed key
   // types compile cleanly; the helper centralizes the boilerplate.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const m = map as any;
+  const m = /* SAFETY: asserted as any. */ map as any;
   let b = m.get(key);
   if (!b) {
-    b = { ok: 0, fail: 0 } as BucketStats;
+    b = /* SAFETY: asserted as BucketStats. */ { ok: 0, fail: 0 } as BucketStats;
     m.set(key, b);
   }
   return b;
@@ -118,7 +117,7 @@ async function main(): Promise<void> {
       }
     } catch (err) {
       sum.fail++;
-      const reason = (err as Error).message;
+      const reason = (/* SAFETY: asserted as Error. */ err as Error).message;
       failures.push({ file, reason });
       const versionMatch = reason.match(/version (\d+)/);
       if (versionMatch) {

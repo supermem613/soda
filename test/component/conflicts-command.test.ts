@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import os from "node:os";
 import path from "node:path";
+import type { JsonObject } from "../../src/domain/json.js";
 
 import { buildConflictsResult } from "../../src/commands/conflicts.js";
 import { formatResultOrStructured } from "../../src/formatters/index.js";
@@ -63,7 +64,7 @@ function writeState(workspaceDir: string, conflicts: CarryConflict[], state: Pen
   writeConflictsDirect(workspaceDir, WT, { version: 2, conflicts });
 }
 
-function conflictsJson(workspaceDir: string): { ok: boolean; command: string; data: Array<Record<string, unknown>> } {
+function conflictsJson(workspaceDir: string): { ok: boolean; command: string; data: Array<JsonObject> } {
   return JSON.parse(formatResultOrStructured(buildConflictsResult(workspaceDir, WT)));
 }
 

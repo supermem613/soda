@@ -41,7 +41,7 @@ describe("buildLifecycleEnvelopeFromBase", () => {
         cwd,
         "post-checkout",
       );
-      const parsed = JSON.parse(out) as {
+      const parsed = /* SAFETY: asserted as { status?: string; warning?: string; data?: { hooks?: Array<{ hook: string; exitCode: number }> }; }. */ JSON.parse(out) as {
         status?: string;
         warning?: string;
         data?: { hooks?: Array<{ hook: string; exitCode: number }> };
@@ -62,7 +62,7 @@ describe("buildLifecycleEnvelopeFromBase", () => {
         cwd,
         "post-merge",
       );
-      const parsed = JSON.parse(out) as { warning?: string; status?: string };
+      const parsed = /* SAFETY: asserted as { warning?: string; status?: string }. */ JSON.parse(out) as { warning?: string; status?: string };
       assert.equal(parsed.status, "ok");
       assert.equal(parsed.warning, undefined);
     });

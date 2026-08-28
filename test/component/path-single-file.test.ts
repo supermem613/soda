@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { TestRepo } from "../support/testRepo.js";
 
 function errorText(stdout: string): string {
-  const parsed = JSON.parse(stdout) as { error?: string; hint?: string };
+  const parsed = /* SAFETY: asserted as { error?: string; hint?: string }. */ JSON.parse(stdout) as { error?: string; hint?: string };
   return `${parsed.error ?? ""}\n${parsed.hint ?? ""}`;
 }
 

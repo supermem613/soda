@@ -12,7 +12,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("List files in the depot matching pattern(s)")
     .action(lazyAction(async () => {
       const { registerFiles } = await import("../commands/files.js");
-      return registerFiles(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerFiles(globals) as CommandAction;
     }));
 
   program
@@ -21,7 +21,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-q", "quiet header")
     .action(lazyAction(async () => {
       const { registerPrint } = await import("../commands/print.js");
-      return registerPrint(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerPrint(globals) as CommandAction;
     }));
 
   program
@@ -29,7 +29,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Describe one or more changelists (submitted = commit)")
     .action(lazyAction(async () => {
       const { registerDescribe } = await import("../commands/describe.js");
-      return registerDescribe(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerDescribe(globals) as CommandAction;
     }));
 
   program
@@ -37,7 +37,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Per-line blame for a file (path@rev for a specific revision)")
     .action(lazyAction(async () => {
       const { registerAnnotate } = await import("../commands/annotate.js");
-      return registerAnnotate(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerAnnotate(globals) as CommandAction;
     }));
 
   program
@@ -47,7 +47,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-d <description>", "new description", "description"))
     .action(lazyAction(async () => {
       const { registerReword } = await import("../commands/reword.js");
-      return registerReword(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerReword(globals) as CommandAction;
     }));
 
   program
@@ -56,7 +56,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-m <count>", "max number of submitted changes to include")
     .action(lazyAction(async () => {
       const { registerHistory } = await import("../commands/history.js");
-      return registerHistory(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerHistory(globals) as CommandAction;
     }));
 
   program
@@ -65,7 +65,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-m <count>", "max revisions per file")
     .action(lazyAction(async () => {
       const { registerFilelog } = await import("../commands/filelog.js");
-      return registerFilelog(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerFilelog(globals) as CommandAction;
     }));
 
   const labelCmd = program
@@ -74,7 +74,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-d <msg>", "create an annotated label with this message", "message"))
     .action(lazyAction(async () => {
       const { registerLabel } = await import("../commands/label.js");
-      return registerLabel(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerLabel(globals) as CommandAction;
     }));
   labelCmd
     .command("delete <name>")
@@ -82,7 +82,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerLabel } = await import("../commands/label.js");
       const command = registerLabel(globals);
-      return ((name: string) => command(name, { delete: true })) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ ((name: string) => command(name, { delete: true })) as CommandAction;
     }));
 
   program
@@ -90,7 +90,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("List labels (git tags) matching optional substring pattern")
     .action(lazyAction(async () => {
       const { registerLabels } = await import("../commands/label.js");
-      return registerLabels(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerLabels(globals) as CommandAction;
     }));
  
   program
@@ -99,7 +99,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-n", "preview the targeted undo event without restoring state", "dryRun"))
     .action(lazyAction(async () => {
       const { registerUndo } = await import("../commands/undoRedo.js");
-      return registerUndo(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerUndo(globals) as CommandAction;
     }));
   
   program
@@ -108,7 +108,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-n", "preview the targeted redo event without restoring state", "dryRun"))
     .action(lazyAction(async () => {
       const { registerRedo } = await import("../commands/undoRedo.js");
-      return registerRedo(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerRedo(globals) as CommandAction;
     }));
  
   return program;

@@ -13,10 +13,10 @@ describe("sd shelf save transactional one-way", () => {
       const saved = await r.runSd(["shelf", "save", src]);
       assert.equal(saved.status, 0, saved.stderr);
 
-      const id = (JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
+      const id = (/* SAFETY: asserted as { data: Array<{ id: string }> }. */ JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
       assert.match(id, /^s-[0-9a-hjkmnp-tv-z]{10}$/, `expected minted shelf id, got ${saved.stdout}`);
 
-      const openedAfter = JSON.parse((await r.runSd(["opened"])).stdout) as { data?: { changelists?: Array<{ cl: string }> } };
+      const openedAfter = /* SAFETY: asserted as { data?: { changelists?: Array<{ cl: string }> } }. */ JSON.parse((await r.runSd(["opened"])).stdout) as { data?: { changelists?: Array<{ cl: string }> } };
       assert.equal((openedAfter.data?.changelists ?? []).some((c) => c.cl === src), false, `expected ${src} drained: ${JSON.stringify(openedAfter)}`);
 
       assert.equal(r.readFile("a.txt"), "base\n", "shelf save must revert the working tree to have-rev with no manual revert");

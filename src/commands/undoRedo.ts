@@ -4,23 +4,27 @@ import { SodaError } from "../errors.js";
 import { runMutatingCommand } from "../runtime.js";
 import { redoLast, undoLast, type UndoHistoryMoveOutcome } from "../journal/undo.js";
 import { productionHost } from "../platform/host.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeFunction, isRuntimeString } from "../domain/runtime-type.js";
 
-function parseUndoRedoArgs(args: unknown[]): { eventId: string; dryRun: boolean } {
-  const commandLike = args[1] as { opts?: () => Record<string, unknown> } | undefined;
-  const opts = (commandLike && typeof commandLike.opts === "function" ? commandLike.opts() : args[1]) as Record<string, unknown> | undefined;
+type ParseUndoRedoArgsResultContract = { eventId: string; dryRun: boolean };
+function parseUndoRedoArgs(args: unknown[]): ParseUndoRedoArgsResultContract {
+  const commandLike = /* SAFETY: asserted as { opts?: () => JsonObject } | undefined. */ args[1] as { opts?: () => JsonObject } | undefined;
+  const opts = /* SAFETY: asserted as JsonObject | undefined. */ (commandLike && isRuntimeFunction(commandLike.opts) ? commandLike.opts() : args[1]) as JsonObject | undefined;
   const dryRun = opts?.dryRun === true;
 
   const first = args[0];
-  if (typeof first === "string") {
+  if (isRuntimeString(first)) {
     return { eventId: first, dryRun };
   }
-  if (first && typeof first === "object" && !Array.isArray(first)) {
-    const candidate = (first as { eventId?: unknown }).eventId;
-    if (typeof candidate === "string") {
+  if (first && isObjectOrNull(first) && !Array.isArray(first)) {
+    type AssertionContract = { eventId?: unknown };
+    const candidate = (/* SAFETY: asserted as AssertionContract. */ first as AssertionContract).eventId;
+    if (isRuntimeString(candidate)) {
       return { eventId: candidate, dryRun };
     }
   }
-  if (Array.isArray(first) && typeof first[0] === "string") {
+  if (Array.isArray(first) && isRuntimeString(first[0])) {
     return { eventId: first[0], dryRun };
   }
   return { eventId: "", dryRun };

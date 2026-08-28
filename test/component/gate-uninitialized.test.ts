@@ -6,7 +6,7 @@ import { TestRepo } from "./harness.js";
 
 function assertGated(out: { status: number; stdout: string; stderr: string }, command: string): void {
   assert.notEqual(out.status, 0, `${command} should have exited non-zero on an uninitialized repo`);
-  const js = JSON.parse(out.stdout) as { ok?: boolean; error?: string; hint?: string };
+  const js = /* SAFETY: asserted as { ok?: boolean; error?: string; hint?: string }. */ JSON.parse(out.stdout) as { ok?: boolean; error?: string; hint?: string };
   assert.equal(js.ok, false, `${command} should return an error envelope: ${out.stdout}`);
   const text = `${js.error ?? ""} ${js.hint ?? ""}`;
   assert.ok(/sd init/.test(text), `${command} error should tell the user to run \`sd init\`: ${out.stdout}`);
@@ -52,7 +52,7 @@ describe("initialization gate / uninitialized repo", () => {
 
       const afterInit = await repo.runSd(["opened"]);
       assert.equal(afterInit.status, 0, `opened should succeed after init: ${afterInit.stderr || afterInit.stdout}`);
-      const js = JSON.parse(afterInit.stdout) as { ok?: boolean };
+      const js = /* SAFETY: asserted as { ok?: boolean }. */ JSON.parse(afterInit.stdout) as { ok?: boolean };
       assert.equal(js.ok, true, `opened should succeed after init: ${afterInit.stdout}`);
     } finally {
       repo.destroy();

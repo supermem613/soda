@@ -14,7 +14,7 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: Js
 }
 
 function openedFiles(res: { stdout: string }): JsonRecord[] {
-  const data = json(res).data as unknown as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
+  const data = /* SAFETY: asserted as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> }. */ json(res).data as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
@@ -357,7 +357,7 @@ describe("revert / empty CL pruning", () => {
       const rev = await r.runSd(["revert", "-c", sideCl, "a.txt"]);
       assert.equal(rev.status, 0, rev.stderr);
 
-      const opened = JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
+      const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };
       assert.equal(opened.data.changelists.some((c) => c.cl === sideCl), false, "emptied named CL should be pruned after revert");

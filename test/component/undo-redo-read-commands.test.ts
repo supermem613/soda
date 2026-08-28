@@ -15,7 +15,7 @@ interface Envelope<T> {
 }
 
 function parseEnvelope<T>(stdout: string): Envelope<T> {
-  return JSON.parse(stdout) as Envelope<T>;
+  return /* SAFETY: asserted as Envelope<T>. */ JSON.parse(stdout) as Envelope<T>;
 }
 
 function latestUndoEventId(repo: TestRepo): string {
@@ -64,7 +64,7 @@ describe("undo/redo read-only command matrix", () => {
       await repo.open("edit", ["a.txt"], { content: "pending\n" });
       const shelved = await repo.runSd(["shelf", "save", "default"]);
       assert.equal(shelved.status, 0, shelved.stderr || shelved.stdout);
-      const shelfIdDefault = (JSON.parse(shelved.stdout) as { data: Array<{ id: string }> }).data[0].id;
+      const shelfIdDefault = (/* SAFETY: asserted as { data: Array<{ id: string }> }. */ JSON.parse(shelved.stdout) as { data: Array<{ id: string }> }).data[0].id;
       const showCase = cases.find((c) => c.name === "shelve show");
       if (showCase) {
         showCase.args = ["shelf", "show", shelfIdDefault];

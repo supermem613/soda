@@ -32,7 +32,7 @@ export function tryWithUndoWriterLease<T>(workspaceDir: string, fn: () => T): Un
   try {
     release = acquire(workspaceDir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ELOCKED") {
+    if ((/* SAFETY: asserted as NodeJS.ErrnoException. */ error as NodeJS.ErrnoException).code === "ELOCKED") {
       return { acquired: false };
     }
     throw error;
@@ -51,9 +51,9 @@ function acquire(workspaceDir: string): () => void {
   if (!fs.existsSync(target)) {
     fs.writeFileSync(target, "");
   }
-  const options = {
+  const options = /* SAFETY: asserted as Parameters<typeof lockfile.lockSync>[1]. */ {
     stale: LOCK_STALE_MS,
     fs: getHostFs(),
-  } as unknown as Parameters<typeof lockfile.lockSync>[1];
+  } as Parameters<typeof lockfile.lockSync>[1];
   return lockfile.lockSync(target, options);
 }

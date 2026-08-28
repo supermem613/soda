@@ -26,13 +26,13 @@ function makeStubBackend(): StubBackend {
     run(args: string[], { cwd }: { cwd: string }) {
       calls.push({ argv: [...args], cwd });
       mkdirSync(join(cwd, ".git"), { recursive: true });
-      return { status: 0, stdout: "", stderr: "" };
+      return { status: 0, stdout: Buffer.alloc(0), stderr: "" };
     },
     readHead() {
       return { sha: null, ref: null };
     },
   };
-  return backend as unknown as StubBackend;
+  return /* SAFETY: asserted as StubBackend. */ backend as StubBackend;
 }
 
 function makeContext(repoRoot: string, backend: StubBackend): FixtureBuilderContext {

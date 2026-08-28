@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 import { buildProgram } from "../../src/cli-main.js";
 import { renderCommandHelp } from "../../src/cli/help-format.js";
@@ -7,16 +8,16 @@ import { buildSchema, type CommandSpec } from "../../src/registry.js";
 
 const ESC = String.fromCharCode(27);
 
-interface StreamShape {
+interface StreamRecord {
   columns?: number;
   isTTY?: boolean;
 }
 
-function withStreamShape<T>(stream: NodeJS.WriteStream, shape: StreamShape, run: () => T): T {
+function withStreamRecord<T>(stream: NodeJS.WriteStream, streamInfo: StreamRecord, run: () => T): T {
   const columnsDescriptor = Object.getOwnPropertyDescriptor(stream, "columns");
   const isTtyDescriptor = Object.getOwnPropertyDescriptor(stream, "isTTY");
-  Object.defineProperty(stream, "columns", { configurable: true, value: shape.columns });
-  Object.defineProperty(stream, "isTTY", { configurable: true, value: shape.isTTY });
+  Object.defineProperty(stream, "columns", { configurable: true, value: streamInfo.columns });
+  Object.defineProperty(stream, "isTTY", { configurable: true, value: streamInfo.isTTY });
   try {
     return run();
   } finally {
@@ -33,14 +34,14 @@ function withStreamShape<T>(stream: NodeJS.WriteStream, shape: StreamShape, run:
   }
 }
 
-function withOutputShapes<T>(shapes: { stdout?: StreamShape; stderr?: StreamShape }, run: () => T): T {
-  return withStreamShape(process.stdout, shapes.stdout ?? {}, () =>
-    withStreamShape(process.stderr, shapes.stderr ?? {}, run));
+function withOutputForms<T>(streams: { stdout?: StreamRecord; stderr?: StreamRecord }, run: () => T): T {
+  return withStreamRecord(process.stdout, streams.stdout ?? {}, () =>
+    withStreamRecord(process.stderr, streams.stderr ?? {}, run));
 }
 
 describe("top-level help formatting", () => {
   it("keeps non-tty help detailed and grouped", () => {
-    const help = withOutputShapes({ stderr: { columns: undefined, isTTY: false } }, () => buildProgram({}).helpInformation());
+    const help = withOutputForms({ stderr: { columns: undefined, isTTY: false } }, () => buildProgram({}).helpInformation());
 
     assert.match(help, / {2}== Workspace ==\n {2}- chunks \[options\] \[file\]\n {4}List the per-chunk ownership/);
     assert.match(help, / {2}== Changelists ==\n {2}- abort \[options\]\n {4}Abort the active conflict transaction/);
@@ -50,7 +51,7 @@ describe("top-level help formatting", () => {
   });
 
   it("flows wrapped command cards horizontally when the terminal is wide", () => {
-    const help = withOutputShapes({ stderr: { columns: 160, isTTY: false } }, () => buildProgram({}).helpInformation());
+    const help = withOutputForms({ stderr: { columns: 160, isTTY: false } }, () => buildProgram({}).helpInformation());
 
     assert.match(help, / {2}- chunks \[options\] \[file\]\s+\|\s+- conflicts \[options\]/);
     assert.match(help, / {4}List the per-chunk ownership.+List carried conflicts/);
@@ -58,7 +59,7 @@ describe("top-level help formatting", () => {
   });
 
   it("styles section names and command names when stderr is interactive", () => {
-    const help = withOutputShapes({
+    const help = withOutputForms({
       stdout: { columns: 160, isTTY: false },
       stderr: { columns: 160, isTTY: true },
     }, () => buildProgram({}).helpInformation());
@@ -91,7 +92,7 @@ describe("registry-generated rich help", () => {
   });
 
   it("renders sidequest and status help sections from registry metadata", () => {
-    const schema = buildSchema("0.1.0") as { commands: CommandSpec[] };
+    const schema = /* SAFETY: asserted as { commands: CommandSpec[] }. */ buildSchema("0.1.0") as { commands: CommandSpec[] };
     const sidequest = schema.commands.find((command) => command.path.join(" ") === "sidequest");
     const status = schema.commands.find((command) => command.path.join(" ") === "status");
     assert.ok(sidequest, "sidequest command missing from schema");
@@ -133,12 +134,12 @@ describe("registry-generated rich help", () => {
       assert.ok(sidequestHelp.includes(criticalCase), `sidequest help should render critical case ${criticalCase}`);
     }
     for (const link of sidequestSeeAlso.slice(0, 2)) {
-      const label = typeof link === "string" ? link : (link.label ?? link.command ?? "");
+      const label = isRuntimeString(link) ? link : (link.label ?? link.command ?? "");
       assert.ok(label, "sidequest help should have a see-also label");
       assert.ok(sidequestHelp.includes(label), `sidequest help should render see-also link ${label}`);
     }
     for (const exitCode of sidequestExitCodes.slice(0, 1)) {
-      const token = typeof exitCode === "string" ? exitCode : (exitCode.summary ?? `${exitCode.code ?? ""}`);
+      const token = isRuntimeString(exitCode) ? exitCode : (exitCode.summary ?? `${exitCode.code ?? ""}`);
       assert.ok(token, "sidequest help should have exit-code metadata");
       assert.ok(sidequestHelp.includes(token), `sidequest help should render exit code metadata ${token}`);
     }
@@ -150,7 +151,7 @@ describe("registry-generated rich help", () => {
       assert.ok(statusHelp.includes(example), `status help should render example ${example}`);
     }
     for (const link of statusSeeAlso.slice(0, 2)) {
-      const label = typeof link === "string" ? link : (link.label ?? link.command ?? "");
+      const label = isRuntimeString(link) ? link : (link.label ?? link.command ?? "");
       assert.ok(label, "status help should have a see-also label");
       assert.ok(statusHelp.includes(label), `status help should render see-also link ${label}`);
     }

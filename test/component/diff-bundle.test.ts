@@ -12,6 +12,8 @@ import path from "node:path";
 import { TestRepo } from "./harness.js";
 import { resolveContentReferences } from "../../src/diff/bundleStore.js";
 import { renderVdiffHtml } from "../../src/vdiff/html.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 interface BundleRef {
   kind?: string;
@@ -37,15 +39,15 @@ interface Rec {
   type?: string;
   orig?: BundleRef;
   changed?: BundleRef;
-  source?: Record<string, unknown>;
+  source?: JsonObject;
   readOnly?: boolean;
-  context?: Record<string, unknown>;
+  context?: JsonObject;
 }
 
 async function bundle(r: TestRepo): Promise<Rec[]> {
   const out = await r.runSdRaw(["diff"]);
   assert.equal(out.status, 0, out.stderr);
-  const payload = JSON.parse(out.stdout) as { ok: boolean; command: string; data: Rec[] };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: Rec[] }. */ JSON.parse(out.stdout) as { ok: boolean; command: string; data: Rec[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "diff");
   return payload.data;
@@ -69,8 +71,8 @@ describe("diff bundle / content references", () => {
       assert.match(String(file.changed?.ref), /^content:/, "changed reference resolves from content storage");
       assert.equal(file.orig?.encoding, "utf8", "orig content reference is utf8 encoded");
       assert.equal(file.changed?.encoding, "utf8", "changed content reference is utf8 encoded");
-      assert.equal(typeof file.orig?.size, "number", "orig bundleRef carries a byte size");
-      assert.equal(typeof file.changed?.size, "number", "changed bundleRef carries a byte size");
+      assert.equal(runtimeTypeName(file.orig?.size), "number", "orig bundleRef carries a byte size");
+      assert.equal(runtimeTypeName(file.changed?.size), "number", "changed bundleRef carries a byte size");
     } finally {
       r.destroy();
     }
@@ -96,8 +98,8 @@ describe("diff bundle / content references", () => {
       assert.match(String(file.changed?.ref), /^content:/, "changed reference resolves from content storage");
       assert.equal(file.orig?.encoding, "base64", "orig content reference is base64 encoded");
       assert.equal(file.changed?.encoding, "base64", "changed content reference is base64 encoded");
-      assert.equal(typeof file.orig?.sha256, "string", "orig bundleRef carries a sha256");
-      assert.equal(typeof file.changed?.sha256, "string", "changed bundleRef carries a sha256");
+      assert.equal(runtimeTypeName(file.orig?.sha256), "string", "orig bundleRef carries a sha256");
+      assert.equal(runtimeTypeName(file.changed?.sha256), "string", "changed bundleRef carries a sha256");
     } finally {
       r.destroy();
     }
@@ -115,7 +117,7 @@ describe("diff bundle / content references", () => {
       const outFile = path.join(offlineDir, "offline.html");
       fs.writeFileSync(diffFile, diff.stdout);
 
-      const payload = JSON.parse(fs.readFileSync(diffFile, "utf8")) as { data: Array<Record<string, unknown>> };
+      const payload = /* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(fs.readFileSync(diffFile, "utf8")) as { data: Array<JsonObject> };
       fs.writeFileSync(outFile, renderVdiffHtml(resolveContentReferences(payload.data)), "utf8");
 
       const html = fs.readFileSync(outFile, "utf8");
@@ -162,7 +164,7 @@ describe("diff bundle / JSON default", () => {
       assert.equal(chunks.length, 2, "two chunk records for the split file");
       assert.equal(chunks.find((c) => c.worktreeStart === 2)!.cl, "default", "line-2 chunk -> default");
       assert.equal(chunks.find((c) => c.worktreeStart === 4)!.cl, cl, "line-4 chunk -> named CL");
-      assert.equal(typeof chunks[0].headStart, "number", "chunk carries a HEAD anchor");
+      assert.equal(runtimeTypeName(chunks[0].headStart), "number", "chunk carries a HEAD anchor");
 
       // add/delete are whole-file tiles with no sub-file chunk records.
       assert.equal(data.filter((d) => d.kind === "chunk" && d.path === "new.txt").length, 0);

@@ -45,13 +45,20 @@ export function createReviewLiveSession(
     }
   };
 
-  const snapshot = (): ReviewLiveSnapshot => ({
-    enabled,
-    phase,
-    generation,
-    ...(lastSuccessAt !== undefined ? { lastSuccessAt } : {}),
-    ...(error !== undefined ? { error } : {}),
-  });
+  const snapshot = (): ReviewLiveSnapshot => {
+    const snap: ReviewLiveSnapshot = {
+      enabled,
+      phase,
+      generation,
+    };
+    if (lastSuccessAt !== undefined) {
+      snap.lastSuccessAt = lastSuccessAt;
+    }
+    if (error !== undefined) {
+      snap.error = error;
+    }
+    return snap;
+  };
 
   return {
     snapshot,

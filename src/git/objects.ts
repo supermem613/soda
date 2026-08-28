@@ -6,11 +6,12 @@ export type GitObjectType = "blob" | "tree" | "commit" | "tag";
 export type ObjectFormat = "sha1" | "sha256";
 
 /** Wrap a body in the git object envelope and return its oid + stored bytes. */
+type HashObjectResultContract = { oid: string; stored: Buffer };
 export function hashObject(
   type: GitObjectType,
   body: Buffer,
   objectFormat: ObjectFormat = "sha1",
-): { oid: string; stored: Buffer } {
+): HashObjectResultContract {
   const header = Buffer.from(`${type} ${body.length}\0`, "utf8");
   const stored = Buffer.concat([header, body]);
   const oid = createHash(objectFormat === "sha256" ? "sha256" : "sha1").update(stored).digest("hex");
@@ -27,7 +28,8 @@ export interface TreeEntry {
   oid: string;
 }
 
-export function buildTree(entries: TreeEntry[], objectFormat: ObjectFormat = "sha1"): { oid: string; body: Buffer } {
+type BuildTreeResultContract = { oid: string; body: Buffer };
+export function buildTree(entries: TreeEntry[], objectFormat: ObjectFormat = "sha1"): BuildTreeResultContract {
   const sortKey = (e: TreeEntry): Buffer => Buffer.from(e.mode === "40000" ? `${e.name}/` : e.name, "utf8");
   const sorted = [...entries].sort((a, b) => Buffer.compare(sortKey(a), sortKey(b)));
   const parts: Buffer[] = [];
@@ -58,7 +60,8 @@ function identityLine(id: CommitIdentity): string {
   return `${id.name} <${id.email}> ${id.when} ${id.tz}`;
 }
 
-export function buildCommit(input: CommitInput, objectFormat: ObjectFormat = "sha1"): { oid: string; body: Buffer } {
+type BuildCommitResultContract = { oid: string; body: Buffer };
+export function buildCommit(input: CommitInput, objectFormat: ObjectFormat = "sha1"): BuildCommitResultContract {
   const lines: string[] = [`tree ${input.tree}`];
   for (const p of input.parents) {
     lines.push(`parent ${p}`);

@@ -36,7 +36,8 @@ export interface ResolutionResult {
  * null side means that ref deletes the file. Throws with the valid refs listed
  * when the ref does not name a side of this conflict.
  */
-function sideForRef(rec: CarryConflict, ref: string): { bytes: Buffer | null; mode: string | null } {
+type SideForRefResultContract = { bytes: Buffer | null; mode: string | null };
+function sideForRef(rec: CarryConflict, ref: string): SideForRefResultContract {
   const resolvedRef = resolveRoleRef(rec, ref);
   const candidates: Array<{ ref: string; b64: string | null; mode: string | null }> = [];
   if (rec.currentRef) {
@@ -106,7 +107,8 @@ export function applyResolution(ctx: SdContext, input: ResolutionInput): Resolut
   // The resolution that ends up in the worktree, captured so it can be written
   // into the content-addressed cache below. bytes === null means the resolution
   // deletes the file.
-  let resolved: { bytes: Buffer | null; mode: string | null; provenance: string };
+  type ResolvedValueContract = { bytes: Buffer | null; mode: string | null; provenance: string };
+let resolved: ResolvedValueContract;
 
   if (input.kind === "take-ref") {
     // Accept the named side's bytes verbatim; this overwrites any markers, so no
@@ -214,8 +216,9 @@ function applyChunkResolution(
   }
 
   const positional = identityToPositional(rec, ref);
-  const newDecisions: Record<string, ChunkDecision> = { ...(rec.decisions ?? {}), [chunkId]: { kind: "take-ref", ref: positional } };
-  const decisionMap = new Map<string, ChunkDecision>(Object.entries(newDecisions));
+  const decisionMap = new Map<string, ChunkDecision>(Object.entries(rec.decisions ?? {}));
+  decisionMap.set(chunkId, { kind: "take-ref", ref: positional });
+  const newDecisions = Object.fromEntries(decisionMap);
   const labels = { ours: rec.currentRef?.ref, theirs: rec.otherRef?.ref };
   const mode = rec.oursMode ?? rec.theirsMode ?? null;
   const projection = chunkProjection(chunks, decisionMap, markerSize, labels);

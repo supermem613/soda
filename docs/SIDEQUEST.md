@@ -246,7 +246,7 @@ or `sd doctor` to confirm the workspace state.
 
 Because the working-tree checkout only materializes **git-tracked** files, and
 `node_modules/` is gitignored, a fresh sidequest worktree starts with **no
-installed dependencies**. Tools resolved from `node_modules/.bin` (eslint, tsc,
+installed dependencies**. Tools resolved from `node_modules/.bin` (oxlint, tsc,
 the build) would fail with "not recognized" until you installed by hand.
 
 To make the worktree usable immediately, `sd sidequest start` runs a
@@ -284,7 +284,7 @@ sidequest entry so a failed or interrupted install stays visible.
   sidequest — the worktree stays and the failure is reported so you can rerun the
   install manually.
 - Installing populates `node_modules/.bin`, so `npm run lint` / `npm test` work.
-  A bare `eslint` on your shell `PATH` still needs the package runner.
+  A bare `oxlint` on your shell `PATH` still needs the package runner.
 - Install runs the project's `postinstall` scripts, i.e. repo code. This is fine
   for trusted repos; it is a deliberate consequence of installing.
 - If a `.nvmrc` / `.node-version` requests a different Node major than the one

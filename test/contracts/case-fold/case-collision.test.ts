@@ -25,7 +25,7 @@ interface DoctorRecord {
 }
 
 function caseCollisionRecord(stdout: string): DoctorRecord | undefined {
-  const data = (JSON.parse(stdout) as { data: DoctorRecord[] }).data;
+  const data = (/* SAFETY: asserted as { data: DoctorRecord[] }. */ JSON.parse(stdout) as { data: DoctorRecord[] }).data;
   return data.find((rec) => rec.issueKind === "case-collision" && rec.path === "dir/readme.md");
 }
 
@@ -40,7 +40,7 @@ describe("case-fold collision: status + doctor + revert on one fixture", () => {
 
       // BOUNDARY: status does not auto-open and names the collision.
       const statusRes = await r.runSd(["status"]);
-      const status = (JSON.parse(statusRes.stdout) as { data: StatusData }).data;
+      const status = (/* SAFETY: asserted as { data: StatusData }. */ JSON.parse(statusRes.stdout) as { data: StatusData }).data;
       const opened = status.files.map((f) => f.path.split("\\").join("/").toLowerCase());
       assert.ok(!opened.includes("dir/readme.md"), `status must not auto-open sibling: ${JSON.stringify(status.files)}`);
       const collisions = Array.isArray(status.caseCollisions) ? status.caseCollisions : [];

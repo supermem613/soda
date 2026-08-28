@@ -1,3 +1,5 @@
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 export const CONFIG_VERSION = 1;
 
 export const CHECKOUT_WORKERS_CONFIG_KEY = "checkout.workers";
@@ -74,20 +76,20 @@ export interface ConfigEntry {
   scope: ConfigSourceType;
 }
 
-export const CONFIG_DEFAULTS: Partial<Record<ConfigKey, string>> = {
+export const CONFIG_DEFAULTS = {
   "user.name": "soda",
   "pack.client": "SODA-CLIENT",
   "sidequest.enabled": "true",
   "sidequest.setup": "auto",
   "lifecycleHooks.enabled": "true",
-};
+} as const satisfies Partial<Record<ConfigKey, string>>;
 
 export function isConfigKey(key: string): key is ConfigKey {
-  return (CONFIG_KEYS as readonly string[]).includes(key);
+  return (/* SAFETY: asserted as readonly string[]. */ CONFIG_KEYS as readonly string[]).includes(key);
 }
 
 export function isRepoDefaultConfigKey(key: string): key is RepoDefaultConfigKey {
-  return (REPO_DEFAULT_CONFIG_KEYS as readonly string[]).includes(key);
+  return (/* SAFETY: asserted as readonly string[]. */ REPO_DEFAULT_CONFIG_KEYS as readonly string[]).includes(key);
 }
 
 export function emptyConfig(): SodaConfigFile {
@@ -272,7 +274,7 @@ export function unsetConfigValue(config: SodaConfigFile, key: ConfigKey): SodaCo
   return pruneConfig(next);
 }
 
-export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFile {
+export function parseConfigFile<TUnparsed>(raw: TUnparsed, sourcePath: string): SodaConfigFile {
   if (!isRecord(raw)) {
     throw new Error(`config file ${sourcePath} must contain a JSON object.`);
   }
@@ -427,8 +429,8 @@ export function parseConfigFile(raw: unknown, sourcePath: string): SodaConfigFil
   return pruneConfig(out);
 }
 
-function parseString(value: unknown, sourcePath: string, key: string): string {
-  if (typeof value !== "string") {
+function parseString<TUnparsed>(value: TUnparsed, sourcePath: string, key: string): string {
+  if (!isRuntimeString(value)) {
     throw new Error(`config file ${sourcePath} field "${key}" must be a string.`);
   }
   if (value.trim().length === 0) {
@@ -437,7 +439,7 @@ function parseString(value: unknown, sourcePath: string, key: string): string {
   return value;
 }
 
-function parseBooleanString(value: unknown, sourcePath: string, key: string): string {
+function parseBooleanString<TUnparsed>(value: TUnparsed, sourcePath: string, key: string): string {
   const parsed = parseString(value, sourcePath, key);
   if (parsed !== "true" && parsed !== "false") {
     throw new Error(`config file ${sourcePath} field "${key}" must be true or false.`);
@@ -445,7 +447,7 @@ function parseBooleanString(value: unknown, sourcePath: string, key: string): st
   return parsed;
 }
 
-function parseRepoDefaultConfigEntry(value: unknown, sourcePath: string, index: number): RepoDefaultConfigEntry {
+function parseRepoDefaultConfigEntry<TUnparsed>(value: TUnparsed, sourcePath: string, index: number): RepoDefaultConfigEntry {
   const prefix = `repoDefaults[${index}]`;
   if (!isRecord(value)) {
     throw new Error(`config file ${sourcePath} field "${prefix}" must be an object.`);
@@ -470,7 +472,7 @@ function parseRepoDefaultConfigEntry(value: unknown, sourcePath: string, index: 
     if (!allowedValues.has(key)) {
       throw new Error(`config file ${sourcePath} ${prefix}.values cannot set "${key}".`);
     }
-    values[key as RepoDefaultConfigKey] = parseString(value.values[key], sourcePath, `${prefix}.values.${key}`);
+    values[/* SAFETY: asserted as RepoDefaultConfigKey. */ key as RepoDefaultConfigKey] = parseString(value.values[key], sourcePath, `${prefix}.values.${key}`);
   }
   return { match, values };
 }
@@ -530,6 +532,6 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   return next;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }

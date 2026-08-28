@@ -4,13 +4,14 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
-function assertOkEnvelope(out: { status: number; stdout: string; stderr: string }, command: string): Record<string, unknown> {
+function assertOkEnvelope(out: { status: number; stdout: string; stderr: string }, command: string): JsonObject {
   assert.equal(out.status, 0, `${command} failed: ${out.stderr || out.stdout}`);
-  const js = JSON.parse(out.stdout) as { ok?: boolean; command?: string; data?: Record<string, unknown> };
+  const js = /* SAFETY: asserted as { ok?: boolean; command?: string; data?: JsonObject }. */ JSON.parse(out.stdout) as { ok?: boolean; command?: string; data?: JsonObject };
   assert.equal(js.ok, true, `${command} returned an error envelope: ${out.stdout}`);
   assert.equal(js.command, command);
-  return js as Record<string, unknown>;
+  return /* SAFETY: asserted as JsonObject. */ js as JsonObject;
 }
 
 describe("repo bootstrap / memory mode", () => {
@@ -43,7 +44,7 @@ describe("repo bootstrap / memory mode", () => {
       assert.equal(bareInit.status, 0, `git init --bare failed: ${bareInit.stderr || bareInit.stdout}`);
 
       const connectOut = await repo.runSd(["connect", remoteDir]);
-      const connectEnvelope = assertOkEnvelope(connectOut, "connect") as { data?: Record<string, unknown> };
+      const connectEnvelope = /* SAFETY: asserted as { data?: JsonObject }. */ assertOkEnvelope(connectOut, "connect") as { data?: JsonObject };
       const data = connectEnvelope.data ?? {};
       assert.ok(
         data.origin !== undefined || data.remote !== undefined || data.remotes !== undefined,
@@ -68,7 +69,7 @@ describe("repo bootstrap / memory mode", () => {
       const cloneOut = await repo.runSdIn(tempRoot, ["clone", remoteDir]);
       assert.equal(cloneOut.status, 0, `expected clone to succeed when path is omitted, got: ${cloneOut.stderr || cloneOut.stdout}`);
 
-      const envelope = JSON.parse(cloneOut.stdout) as { ok?: boolean; command?: string; data?: { repoRoot?: string } };
+      const envelope = /* SAFETY: asserted as { ok?: boolean; command?: string; data?: { repoRoot?: string } }. */ JSON.parse(cloneOut.stdout) as { ok?: boolean; command?: string; data?: { repoRoot?: string } };
       assert.equal(envelope.ok, true, `expected clone envelope to succeed, got: ${cloneOut.stdout}`);
       assert.equal(envelope.command, "clone");
       assert.equal(envelope.data?.repoRoot, derivedDir, `expected clone repoRoot to be ${derivedDir}, got: ${cloneOut.stdout}`);

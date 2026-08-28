@@ -6,11 +6,13 @@ import type {
   ManifestOracleContext,
   ManifestOracleHandlersFactory,
 } from "./contract-manifest-oracle-types.js";
+import * as basicCards from "../contracts/git/basic-contract-cards.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 type BasicManifestCase = {
   id: string;
-  contractExport: string;
-  handlersExport: string;
+  contractExport: keyof typeof basicCards;
+  handlersExport: keyof typeof basicCards;
   deletedWrapper: string;
 };
 
@@ -85,15 +87,16 @@ function inertContext(): ManifestOracleContext {
 describe("basic manifest execution wiring", () => {
   for (const c of CASES) {
     it(`keeps ${c.id} handlers ordered and deletes the PAL wrapper`, async () => {
-      const cards = (await import("../contracts/git/basic-contract-cards.js")) as Record<string, unknown>;
-      const contract = cards[c.contractExport] as { id?: string; steps?: Array<{ id: string }> };
+      const cards: typeof basicCards = basicCards;
+      const contractValue = cards[c.contractExport];
+      const contract = /* SAFETY: asserted as { id?: string; steps?: Array<{ id: string }> }. */ contractValue as { id?: string; steps?: Array<{ id: string }> };
       assert.equal(contract?.id, c.id);
       const expectedStepIds = (contract.steps ?? []).map((step) => step.id);
       assert.ok(expectedStepIds.length > 0);
 
       const handlersValue = cards[c.handlersExport];
-      assert.equal(typeof handlersValue, "function");
-      const handlers = (handlersValue as ManifestOracleHandlersFactory)(inertContext(), []);
+      assert.equal(runtimeTypeName(handlersValue), "function");
+      const handlers = (/* SAFETY: asserted as ManifestOracleHandlersFactory. */ handlersValue as ManifestOracleHandlersFactory)(inertContext(), []);
       assert.deepEqual(Object.keys(handlers), expectedStepIds);
 
       assert.equal(

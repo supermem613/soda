@@ -27,7 +27,7 @@ test("buildReviewPathTree nests path segments and keeps CL on leaves", () => {
   const names = root.children.map((child) => child.name).sort();
   assert.deepEqual(names, ["docs", "src"]);
 
-  const src = root.children.find((child) => child.name === "src") as ReviewPathTreeDir;
+  const src = /* SAFETY: asserted as ReviewPathTreeDir. */ root.children.find((child) => child.name === "src") as ReviewPathTreeDir;
   assert.equal(src.kind, "dir");
   assert.equal(src.fileCount, 3);
 

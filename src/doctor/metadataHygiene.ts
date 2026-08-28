@@ -7,6 +7,8 @@ import {
   type SidequestMetadata,
 } from "../sidequest/metadata.js";
 import { mutateGlobalSidequests, readGlobalSidequests } from "../workspace/globalSidequests.js";
+import type { JsonObject } from "../domain/json.js";
+import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
 
 export type MetadataHygieneClass = "invalid-pair" | "oversized-bag" | "orphan-bag";
 
@@ -25,12 +27,12 @@ function utf8Bytes(text: string): number {
   return Buffer.byteLength(text, "utf8");
 }
 
-function classifyInvalid(entryName: string, metadata: unknown): MetadataHygieneFinding[] {
+function classifyInvalid<TUnparsed>(entryName: string, metadata: TUnparsed): MetadataHygieneFinding[] {
   const findings: MetadataHygieneFinding[] = [];
   if (metadata === undefined) {
     return findings;
   }
-  if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata)) {
+  if (metadata === null || !isObjectOrNull(metadata) || Array.isArray(metadata)) {
     findings.push({
       entryName,
       className: "invalid-pair",
@@ -39,7 +41,7 @@ function classifyInvalid(entryName: string, metadata: unknown): MetadataHygieneF
     return findings;
   }
 
-  const entries = Object.entries(metadata as Record<string, unknown>);
+  const entries = Object.entries(/* SAFETY: asserted as JsonObject. */ metadata as JsonObject);
   if (entries.length === 0) {
     findings.push({
       entryName,
@@ -52,7 +54,7 @@ function classifyInvalid(entryName: string, metadata: unknown): MetadataHygieneF
   let total = 0;
   let pairIssues = 0;
   for (const [key, value] of entries) {
-    if (typeof key !== "string" || key.length === 0 || typeof value !== "string") {
+    if (!isRuntimeString(key) || key.length === 0 || !isRuntimeString(value)) {
       pairIssues += 1;
       continue;
     }
@@ -133,14 +135,14 @@ export async function repairSidequestMetadata(homeDir: string | undefined): Prom
       if (entry.metadata === undefined) {
         continue;
       }
-      if (typeof entry.metadata !== "object" || Array.isArray(entry.metadata)) {
+      if (!isObjectOrNull(entry.metadata) || Array.isArray(entry.metadata)) {
         delete entry.metadata;
         repaired.add(entry.name);
         continue;
       }
       const cleaned: SidequestMetadata = {};
       for (const [key, value] of Object.entries(entry.metadata)) {
-        if (typeof key !== "string" || key.length === 0 || typeof value !== "string") {
+        if (!isRuntimeString(key) || key.length === 0 || !isRuntimeString(value)) {
           continue;
         }
         if (utf8Bytes(key) > SIDEQUEST_METADATA_MAX_KEY_BYTES) {

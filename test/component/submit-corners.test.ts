@@ -29,7 +29,7 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: Js
 }
 
 function openedFiles(res: { stdout: string }): JsonRecord[] {
-  const data = json(res).data as unknown as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
+  const data = /* SAFETY: asserted as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> }. */ json(res).data as { changelists?: Array<{ cl: string; files?: JsonRecord[] }> };
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
 }
 
@@ -91,7 +91,7 @@ describe("submit / index safety", () => {
       const started = await r.runSd(["sidequest", "start", sidequestName, "-r", tempRoot]);
       assert.equal(started.status, 0, started.stderr || started.stdout);
 
-      const startedData = JSON.parse(started.stdout) as { data?: Array<{ path?: string }> };
+      const startedData = /* SAFETY: asserted as { data?: Array<{ path?: string }> }. */ JSON.parse(started.stdout) as { data?: Array<{ path?: string }> };
       const sidequestRoot = startedData.data?.[0]?.path;
       assert.ok(sidequestRoot, "sidequest workspace path is recorded");
 

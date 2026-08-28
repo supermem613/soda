@@ -4,6 +4,8 @@ import {
   type CallCategory,
   type ParameterRole,
 } from "./types.js";
+import type { JsonObject } from "../../../src/domain/json.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../../../src/domain/runtime-type.js";
 
 export interface ContractManifestContractSource {
   file: string;
@@ -44,12 +46,12 @@ export interface ContractManifest {
   contracts: ContractManifestContract[];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function isRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & JsonObject {
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }
 
-function isCallCategory(value: unknown): value is CallCategory {
-  if (typeof value !== "string") {
+function isCallCategory<TUnparsed>(value: TUnparsed): value is TUnparsed & CallCategory {
+  if (!isRuntimeString(value)) {
     return false;
   }
   for (const category of CALL_CATEGORIES) {
@@ -60,8 +62,8 @@ function isCallCategory(value: unknown): value is CallCategory {
   return false;
 }
 
-function isParameterRole(value: unknown): value is ParameterRole {
-  if (typeof value !== "string") {
+function isParameterRole<TUnparsed>(value: TUnparsed): value is TUnparsed & ParameterRole {
+  if (!isRuntimeString(value)) {
     return false;
   }
   for (const role of PARAMETER_ROLES) {
@@ -72,16 +74,16 @@ function isParameterRole(value: unknown): value is ParameterRole {
   return false;
 }
 
-function requireIdentifier(value: unknown, description: string): asserts value is string {
-  if (typeof value !== "string" || value.length === 0) {
+function requireIdentifier<TUnparsed>(value: TUnparsed, description: string): asserts value is TUnparsed & string {
+  if (!isRuntimeString(value) || value.length === 0) {
     throw new TypeError(`${description} must be a non-empty string`);
   }
 }
 
-function validateContractSource(
-  value: unknown,
+function validateContractSource<TUnparsed>(
+  value: TUnparsed,
   contractId: string,
-): asserts value is ContractManifestContractSource {
+): asserts value is TUnparsed & ContractManifestContractSource {
   if (!isRecord(value)) {
     throw new TypeError(`source for manifest contract ${contractId} must be an object`);
   }
@@ -89,23 +91,23 @@ function validateContractSource(
   requireIdentifier(value.test, `source test for manifest contract ${contractId}`);
 }
 
-function validateStepSource(
-  value: unknown,
+function validateStepSource<TUnparsed>(
+  value: TUnparsed,
   stepId: string,
-): asserts value is ContractManifestStepSource {
+): asserts value is TUnparsed & ContractManifestStepSource {
   if (!isRecord(value)) {
     throw new TypeError(`source for manifest step ${stepId} must be an object`);
   }
   requireIdentifier(value.file, `source file for manifest step ${stepId}`);
-  if (typeof value.line !== "number" || !Number.isInteger(value.line)) {
+  if (!isRuntimeNumber(value.line) || !Number.isInteger(value.line)) {
     throw new TypeError(`source line for manifest step ${stepId} must be an integer`);
   }
-  if (typeof value.evidence !== "string" || value.evidence.length === 0) {
+  if (!isRuntimeString(value.evidence) || value.evidence.length === 0) {
     throw new Error(`step ${stepId} requires source evidence`);
   }
 }
 
-function validateParameter(value: unknown): asserts value is ContractManifestParameter {
+function validateParameter<TUnparsed>(value: TUnparsed): asserts value is TUnparsed & ContractManifestParameter {
   if (!isRecord(value)) {
     throw new TypeError("manifest parameters must be objects");
   }
@@ -118,7 +120,7 @@ function validateParameter(value: unknown): asserts value is ContractManifestPar
   }
 }
 
-function validateStep(value: unknown): asserts value is ContractManifestStep {
+function validateStep<TUnparsed>(value: TUnparsed): asserts value is TUnparsed & ContractManifestStep {
   if (!isRecord(value)) {
     throw new TypeError("manifest steps must be objects");
   }
@@ -162,7 +164,7 @@ function validateStep(value: unknown): asserts value is ContractManifestStep {
   }
 }
 
-function validateContract(value: unknown): asserts value is ContractManifestContract {
+function validateContract<TUnparsed>(value: TUnparsed): asserts value is TUnparsed & ContractManifestContract {
   if (!isRecord(value)) {
     throw new TypeError("manifest contracts must be objects");
   }
@@ -171,18 +173,20 @@ function validateContract(value: unknown): asserts value is ContractManifestCont
   if (!Array.isArray(value.steps)) {
     throw new TypeError(`steps for manifest contract ${value.id} must be an array`);
   }
-  for (const step of value.steps) {
-    validateStep(step);
+  const steps: ContractManifestStep[] = [];
+  for (const rawStep of value.steps) {
+    validateStep(rawStep);
+    steps.push(rawStep);
   }
 
   const stepIds = new Set<string>();
-  for (const step of value.steps) {
+  for (const step of steps) {
     if (stepIds.has(step.id)) {
       throw new Error(`duplicate step id: ${step.id}`);
     }
     stepIds.add(step.id);
   }
-  for (const step of value.steps) {
+  for (const step of steps) {
     for (const dependency of step.dependsOn) {
       if (!stepIds.has(dependency)) {
         throw new Error(

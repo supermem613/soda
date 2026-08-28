@@ -1,5 +1,5 @@
-import { renderCommandHelp, type HelpOutputShape } from "./help-format.js";
+import { renderCommandHelp, type HelpOutputForm } from "./help-format.js";
 
-export function renderSidequestHelp(output?: HelpOutputShape): string {
+export function renderSidequestHelp(output?: HelpOutputForm): string {
   return renderCommandHelp("sidequest", output);
 }

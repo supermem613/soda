@@ -40,7 +40,7 @@ describe("submit after durable commit", () => {
 
       const res = await submit;
       assert.equal(res.status, 0, res.stderr || res.stdout);
-      const payload = JSON.parse(res.stdout) as SubmitEnvelope;
+      const payload = /* SAFETY: asserted as SubmitEnvelope. */ JSON.parse(res.stdout) as SubmitEnvelope;
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "submit");
       assert.equal(payload.data?.[0]?.commit, committedHead);
@@ -63,7 +63,7 @@ describe("submit after durable commit", () => {
 
       const res = await repo.runSd(["submit", "-d", "already consumed"]);
       assert.equal(res.status, 0, res.stderr || res.stdout);
-      const payload = JSON.parse(res.stdout) as SubmitEnvelope;
+      const payload = /* SAFETY: asserted as SubmitEnvelope. */ JSON.parse(res.stdout) as SubmitEnvelope;
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "submit");
       assert.equal(payload.data?.[0]?.commit, consumedHead);

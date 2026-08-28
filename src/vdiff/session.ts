@@ -1,5 +1,6 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
+import { isRuntimeFunction, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface VdiffWorkerReadiness {
   ok: boolean;
@@ -37,7 +38,7 @@ export function parseVdiffWorkerReadiness(line: string): VdiffWorkerReadiness | 
     return null;
   }
   try {
-    const parsed = JSON.parse(trimmed) as Partial<VdiffWorkerReadiness>;
+    const parsed = /* SAFETY: asserted as Partial<VdiffWorkerReadiness>. */ JSON.parse(trimmed) as Partial<VdiffWorkerReadiness>;
     return {
       ok: Boolean(parsed.ok),
       sessionId: parsed.sessionId ?? "",
@@ -54,9 +55,9 @@ export function parseVdiffWorkerReadiness(line: string): VdiffWorkerReadiness | 
       error: parsed.error,
       hint: parsed.hint,
       status: parsed.status,
-      cwd: typeof parsed.cwd === "string" ? parsed.cwd : undefined,
-      repoRoot: typeof parsed.repoRoot === "string" ? parsed.repoRoot : undefined,
-      idleCloseReason: typeof parsed.idleCloseReason === "string" ? parsed.idleCloseReason : undefined,
+      cwd: isRuntimeString(parsed.cwd) ? parsed.cwd : undefined,
+      repoRoot: isRuntimeString(parsed.repoRoot) ? parsed.repoRoot : undefined,
+      idleCloseReason: isRuntimeString(parsed.idleCloseReason) ? parsed.idleCloseReason : undefined,
     };
   } catch {
     return null;
@@ -86,15 +87,15 @@ export function writeVdiffWorkerReadiness(payload: VdiffWorkerReadiness): void {
 }
 
 export function sendVdiffWorkerReadiness(readyChannel: VdiffWorkerReadyChannel, payload: VdiffWorkerReadiness): void {
-  if (typeof readyChannel.write === "function") {
+  if (isRuntimeFunction(readyChannel.write)) {
     readyChannel.write(formatVdiffWorkerReadiness(payload));
   }
-  if (typeof readyChannel.close === "function") {
+  if (isRuntimeFunction(readyChannel.close)) {
     readyChannel.close();
   }
 }
 
-function sessionRecord(payload: VdiffWorkerReadiness): Record<string, unknown> {
+function sessionRecord(payload: VdiffWorkerReadiness) {
   return {
     pid: payload.workerPid,
     cwd: payload.cwd ?? path.dirname(payload.sessionPath),
@@ -111,7 +112,7 @@ function sessionRecord(payload: VdiffWorkerReadiness): Record<string, unknown> {
   };
 }
 
-function logRecord(payload: VdiffWorkerReadiness): Record<string, unknown> {
+function logRecord(payload: VdiffWorkerReadiness) {
   return {
     sessionId: payload.sessionId,
     workerPid: payload.workerPid,

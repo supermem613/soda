@@ -220,7 +220,7 @@ function pathExists(absPath: string): boolean {
   } catch (err) {
     // Only treat true absence as missing. Permission and I/O failures must
     // not look like ghost opens or doctor fix will drop live work.
-    const code = (err as NodeJS.ErrnoException).code;
+    const code = (/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") {
       return false;
     }

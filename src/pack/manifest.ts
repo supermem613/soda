@@ -109,7 +109,15 @@ const SUPPORTED_TYPES: ReadonlySet<PackType> = new Set([
 ]);
 
 const OCD_ABSENT = new Set(["_", "-", "~"]);
-const OCD_PRESENT_AT: Record<number, string> = { 0: "o", 1: "c", 2: "d" };
+const OCD_PRESENT_AT = { 0: "o", 1: "c", 2: "d" };
+
+function lookupPresentAt(map: { [index: number]: string }, index: number): string | undefined {
+  return map[index];
+}
+
+function ocdPresentAt(index: number): string | undefined {
+  return lookupPresentAt(OCD_PRESENT_AT, index);
+}
 
 export function encodeManifest(meta: PackMeta, records: PackRecord[]): string {
   if (meta.versionRead !== SODA_WRITE_VERSION) {
@@ -361,7 +369,7 @@ function validateOcdString(ocd: string, where: string): void {
   }
   for (let i = 0; i < 3; i++) {
     const c = ocd.charAt(i);
-    const expectedPresent = OCD_PRESENT_AT[i];
+    const expectedPresent = ocdPresentAt(i);
     if (c !== expectedPresent && !OCD_ABSENT.has(c)) {
       throw new SodaError({
         sdMessage: `soda: ${where} OCD char "${c}" at pos ${i} is not "${expectedPresent}" or absent marker.`,
@@ -370,7 +378,8 @@ function validateOcdString(ocd: string, where: string): void {
   }
 }
 
-export function ocdPresent(ocd: string): { orig: boolean; changed: boolean; diff: boolean } {
+type OcdPresentResultContract = { orig: boolean; changed: boolean; diff: boolean };
+export function ocdPresent(ocd: string): OcdPresentResultContract {
   validateOcdString(ocd, "ocdPresent");
   return {
     orig: ocd.charAt(0) === "o",
@@ -391,14 +400,14 @@ function parseStrictInt(s: string, where: string): number {
 }
 
 function isPackAction(s: string): s is PackAction {
-  return SUPPORTED_ACTIONS.has(s as PackAction);
+  return SUPPORTED_ACTIONS.has(/* SAFETY: asserted as PackAction. */ s as PackAction);
 }
 
 // Read-side validation is permissive: types are preserved verbatim
 // so unknown SD type strings round-trip. Apply enforces the subset
 // it can safely materialize.
 export function isKnownPackType(s: string): s is PackType {
-  return SUPPORTED_TYPES.has(s as PackType);
+  return SUPPORTED_TYPES.has(/* SAFETY: asserted as PackType. */ s as PackType);
 }
 
 function stripCr(s: string): string {
@@ -422,7 +431,8 @@ export function facetStem(seqno: number, depotSpec: string, baseRev: number): st
   return `${padSeqno(seqno)}_${leaf}_v${baseRev}`;
 }
 
-export function facetNames(stem: string): { orig: string; changed: string; diff: string } {
+type FacetNamesResultContract = { orig: string; changed: string; diff: string };
+export function facetNames(stem: string): FacetNamesResultContract {
   return {
     orig: stem,
     changed: `${stem}_changed`,

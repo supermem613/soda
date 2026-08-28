@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { runGlobalCommand } from "../../src/runtime.js";
 import { structured } from "../../src/domain/StructuredResult.js";
@@ -37,7 +38,7 @@ test("SodaError routes error envelope through host.out and exits via host.exit",
   }
 
   assert.ok(thrown instanceof ExitSignal);
-  assert.equal(typeof thrown.code, "number");
+  assert.equal(runtimeTypeName(thrown.code), "number");
   assert.match(cap.stdout(), /"ok":false/);
   assert.match(cap.stdout(), /"error":"boom"/);
 });
@@ -46,7 +47,7 @@ test("internal errors persist diagnostic details in journal", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-home-"));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "sd-rt-cwd-"));
   const cap = makeCaptureHost({ homeDir: home });
-  const err = new Error("Unable to update lock within the stale threshold") as Error & { code?: string };
+  const err = /* SAFETY: asserted as Error & { code?: string }. */ new Error("Unable to update lock within the stale threshold") as Error & { code?: string };
   err.code = "ECOMPROMISED";
   err.stack = [
     "Error: Unable to update lock within the stale threshold",
@@ -64,7 +65,7 @@ test("internal errors persist diagnostic details in journal", async () => {
 
   const end = readRecords(profileJournalDir(home)).find((record) => record.type === "end");
   assert.ok(end?.type === "end");
-  const error = (end as typeof end & { error?: { name?: string; code?: string; stack?: string } }).error;
+  const error = (/* SAFETY: asserted as typeof end & { error?: { name?: string; code?: string; stack?: string } }. */ end as typeof end & { error?: { name?: string; code?: string; stack?: string } }).error;
   assert.equal(error?.name, "Error");
   assert.equal(error?.code, "ECOMPROMISED");
   assert.match(error?.stack ?? "", /proper-lockfile\\lib\\lockfile\.js:136:25/);

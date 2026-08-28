@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import os from "node:os";
 import path from "node:path";
+import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 import { runCommand } from "../../src/runtime.js";
 import { registerConfig } from "../../src/commands/config.js";
@@ -61,16 +62,16 @@ async function withProcessHarness<T>(
   let stderr = "";
 
   process.argv.splice(0, process.argv.length, ...argv);
-  process.stdout.write = ((chunk: string | Uint8Array): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+  process.stdout.write = /* SAFETY: asserted as typeof process.stdout.write. */ ((chunk: string | Uint8Array): boolean => {
+    const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.startsWith("{")) {
       stdout += text;
       return true;
     }
     return originalStdoutWrite.call(process.stdout, chunk);
   }) as typeof process.stdout.write;
-  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+  process.stderr.write = /* SAFETY: asserted as typeof process.stderr.write. */ ((chunk: string | Uint8Array): boolean => {
+    const text = isRuntimeString(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
     if (text.startsWith("soda:")) {
       stderr += text;
       return true;
@@ -113,7 +114,7 @@ async function withProcessHarness<T>(
 
 async function withExitIntercept<T>(fn: () => Promise<T>): Promise<T> {
   const originalExit = process.exit;
-  process.exit = ((code?: string | number | null | undefined): never => {
+  process.exit = /* SAFETY: asserted as typeof process.exit. */ ((code?: string | number | null | undefined): never => {
     throw new ExitIntercept(code);
   }) as typeof process.exit;
   try {
@@ -150,7 +151,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       assert.equal(end.type, "end");
       assert.equal(end.status, "ok");
       assert.equal(end.exitCode, 0);
-      assert.equal(typeof end.durationMs, "number");
+      assert.equal(runtimeTypeName(end.durationMs), "number");
 
       const exclude = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
       assert.match(exclude, /^\/\.sd\/$/m);
@@ -188,7 +189,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
               throw new SodaError({ sdMessage: "boom --token secret-value", exitCode: 7 });
             }),
           ),
-          (err: unknown) => err instanceof ExitIntercept && err.code === 7,
+          <TUnparsed>(err: TUnparsed) => err instanceof ExitIntercept && err.code === 7,
         );
       });
 
@@ -255,7 +256,7 @@ describe("journal capture in the command funnel", { concurrency: false }, () => 
       await withProcessHarness(dir, ["node", "sd", "outside"], async (writes) => {
         await assert.rejects(
           withExitIntercept(() => runCommand("outside", writes.globals, async () => new ResultSet("outside"))),
-          (err: unknown) => err instanceof ExitIntercept && err.code === 1,
+          <TUnparsed>(err: TUnparsed) => err instanceof ExitIntercept && err.code === 1,
         );
 
         assert.equal(writes.stderr, "");

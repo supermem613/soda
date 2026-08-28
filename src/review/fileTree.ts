@@ -1,5 +1,6 @@
 import type { ReviewFileIndexEntry } from "./fileIndex.js";
 import { reviewFileMatchesQuery } from "./fileNav.js";
+import { isRuntimeNumber } from "../domain/runtime-type.js";
 
 export interface ReviewPathTreeFile {
   kind: "file";
@@ -82,7 +83,7 @@ function ensureChildDir(parent: MutableDir, segment: string): MutableDir {
 }
 
 function countOrZero(value: number | null | undefined): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  return isRuntimeNumber(value) && Number.isFinite(value) ? value : 0;
 }
 
 function freezeDir(node: MutableDir): ReviewPathTreeDir {

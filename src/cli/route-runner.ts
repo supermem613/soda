@@ -3,11 +3,12 @@ import { formatRawError, type StructuredErrorEnvelopeDetails } from "../formatte
 import { productionHost, ExitSignal } from "../platform/host.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { moduleDir, readSodaVersion } from "../platform/installRoot.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export const VERSION = readSodaVersion(moduleDir(import.meta.url));
 
-export type CommandAction = (...args: unknown[]) => unknown;
 type CommanderAction = Parameters<Command["action"]>[0];
+export type CommandAction = CommanderAction;
 
 // Route modules must not statically import their sibling command modules. If
 // they did, running any one command in a route would load every command in that
@@ -16,9 +17,9 @@ type CommanderAction = Parameters<Command["action"]>[0];
 // and do only local work. lazyAction defers a command module import until that
 // command is actually invoked.
 export function lazyAction(load: () => Promise<CommandAction>): CommanderAction {
-  return async (...args: unknown[]) => {
+  return async function (this: Command, ...args: unknown[]) {
     const action = await load();
-    await action(...args);
+    await action.apply(this, args);
   };
 }
 
@@ -118,8 +119,8 @@ export async function parseRouteProgram(program: Command, remaining: string[], g
     if (err instanceof ExitSignal) {
       throw err;
     }
-    const e = err as { code?: string; exitCode?: number; message?: string };
-    const isCommanderError = typeof e.code === "string" && e.code.startsWith("commander.");
+    const e = /* SAFETY: asserted as { code?: string; exitCode?: number; message?: string }. */ err as { code?: string; exitCode?: number; message?: string };
+    const isCommanderError = isRuntimeString(e.code) && e.code.startsWith("commander.");
     if (isCommanderError && textExemptCodes.has(e.code!)) {
       host.exit(e.exitCode ?? 0);
     }
@@ -134,7 +135,7 @@ export async function parseRouteProgram(program: Command, remaining: string[], g
           buildUsageErrorDetails(remaining, message),
         ),
       );
-      host.exit(typeof e.exitCode === "number" && e.exitCode !== 0 ? e.exitCode : 1);
+      host.exit(isRuntimeNumber(e.exitCode) && e.exitCode !== 0 ? e.exitCode : 1);
     }
     const msg = err instanceof Error ? err.message : String(err);
     host.err(`soda: internal error: ${msg}\n`);

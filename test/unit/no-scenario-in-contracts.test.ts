@@ -33,7 +33,7 @@ interface Waiver {
 // it exceeds that budget, the entry waives the budget and records which git
 // behaviour justifies keeping the contract pinned to real git. Every entry must
 // name the git behaviour that justifies it rather than any cost.
-const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
+const INTENTIONAL_BOUNDARY = {
   "test/contracts/case-fold/case-collision.test.ts": {
     count: 6,
     reason: "On a case-insensitive filesystem, real git can track two paths that differ only by case and leave the worktree permanently dirty. Status must report the collision without auto-open, doctor must flag it read-only even under fix, and only explicit `sd revert <path> -f` may rewrite HEAD. Bare revert and bulk `sd revert -a` must fail or no-op. MemoryPal cannot host a real case-folding filesystem collision. The six sd calls are the minimum product surface on one shared fixture: status, doctor, doctor fix, bare refuse, bulk refuse, and -f resolve.",
@@ -44,7 +44,7 @@ const INTENTIONAL_BOUNDARY: Record<string, Waiver> = {
 // ledger for the contract restructuring. Its terminal state is empty; nothing
 // should ever be added here without a migration plan. Kept separate from
 // INTENTIONAL_BOUNDARY so debt can never be mistaken for a decision.
-const KNOWN_DEFERRED: Record<string, Waiver> = {
+const KNOWN_DEFERRED = {
 };
 
 const EXPECTED_DEFERRED = 0;
@@ -73,12 +73,18 @@ function countRunSd(file: string): number {
   return (readFileSync(file, "utf8").match(RUNSD_CALL) ?? []).length;
 }
 
+function waiverFrom(map: { [rel: string]: Waiver }, rel: string): Waiver | undefined {
+  return map[rel];
+}
+
 function waiverFor(rel: string): { bucket: string; waiver: Waiver } | null {
-  if (rel in INTENTIONAL_BOUNDARY) {
-    return { bucket: "INTENTIONAL_BOUNDARY", waiver: INTENTIONAL_BOUNDARY[rel] };
+  const boundary = waiverFrom(INTENTIONAL_BOUNDARY, rel);
+  if (boundary) {
+    return { bucket: "INTENTIONAL_BOUNDARY", waiver: boundary };
   }
-  if (rel in KNOWN_DEFERRED) {
-    return { bucket: "KNOWN_DEFERRED", waiver: KNOWN_DEFERRED[rel] };
+  const deferred = waiverFrom(KNOWN_DEFERRED, rel);
+  if (deferred) {
+    return { bucket: "KNOWN_DEFERRED", waiver: deferred };
   }
   return null;
 }
@@ -99,7 +105,7 @@ describe("contracts stay git-boundary shaped", () => {
 
   it("every waiver still points at a contract that exists", () => {
     const stale: string[] = [];
-    for (const [bucket, entries] of [
+    for (const [bucket, entries] of /* SAFETY: asserted as Array<[string, Record<string, Waiver>]>. */ [
       ["INTENTIONAL_BOUNDARY", INTENTIONAL_BOUNDARY],
       ["KNOWN_DEFERRED", KNOWN_DEFERRED],
     ] as Array<[string, Record<string, Waiver>]>) {
@@ -119,7 +125,7 @@ describe("contracts stay git-boundary shaped", () => {
 
   it("every waiver records the current call count, so the ledger cannot silently rot", () => {
     const drifted: string[] = [];
-    for (const [bucket, entries] of [
+    for (const [bucket, entries] of /* SAFETY: asserted as Array<[string, Record<string, Waiver>]>. */ [
       ["INTENTIONAL_BOUNDARY", INTENTIONAL_BOUNDARY],
       ["KNOWN_DEFERRED", KNOWN_DEFERRED],
     ] as Array<[string, Record<string, Waiver>]>) {

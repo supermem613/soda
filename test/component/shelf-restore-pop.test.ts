@@ -10,7 +10,7 @@ function json(res: { stdout: string }): { ok: boolean; command: string; data: Js
 }
 
 function savedId(res: { stdout: string }): string {
-  const id = json(res).data[0].id as string;
+  const id = /* SAFETY: asserted as string. */ json(res).data[0].id as string;
   assert.match(id, /^s-[0-9a-hjkmnp-tv-z]{10}$/, `expected minted shelf id, got ${res.stdout}`);
   return id;
 }

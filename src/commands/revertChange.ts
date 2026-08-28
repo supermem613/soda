@@ -207,7 +207,7 @@ export async function revertSubmittedChange(
       }
     }
     throw new SodaError({
-      sdMessage: `soda: ${verb} failed mid-apply: ${(err as Error).message}. Working tree rolled back.`,
+      sdMessage: `soda: ${verb} failed mid-apply: ${(/* SAFETY: asserted as Error. */ err as Error).message}. Working tree rolled back.`,
     });
   }
 

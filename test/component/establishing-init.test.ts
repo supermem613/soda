@@ -4,13 +4,15 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
-function assertOkEnvelope(out: { status: number; stdout: string; stderr: string }, command: string): Record<string, unknown> {
+function assertOkEnvelope(out: { status: number; stdout: string; stderr: string }, command: string): JsonObject {
   assert.equal(out.status, 0, `${command} failed: ${out.stderr || out.stdout}`);
-  const js = JSON.parse(out.stdout) as { ok?: boolean; command?: string; data?: Record<string, unknown> };
+  const js = /* SAFETY: asserted as { ok?: boolean; command?: string; data?: JsonObject }. */ JSON.parse(out.stdout) as { ok?: boolean; command?: string; data?: JsonObject };
   assert.equal(js.ok, true, `${command} returned an error envelope: ${out.stdout}`);
   assert.equal(js.command, command);
-  return js as Record<string, unknown>;
+  return /* SAFETY: asserted as JsonObject. */ js as JsonObject;
 }
 
 function assertCompleteWorkspaceArtifacts(dir: string): void {
@@ -21,9 +23,9 @@ function assertCompleteWorkspaceArtifacts(dir: string): void {
 
   const metaPath = path.join(dir, ".sd", "meta.json");
   assert.ok(fs.existsSync(metaPath), `expected ${metaPath} to exist`);
-  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { repoId?: unknown };
-  assert.equal(typeof meta.repoId, "string", `expected ${metaPath} to contain a string repoId`);
-  assert.ok((meta.repoId as string).trim().length > 0, `expected ${metaPath} repoId to be non-empty`);
+  const meta = /* SAFETY: asserted as { repoId?: unknown }. */ JSON.parse(fs.readFileSync(metaPath, "utf8")) as { repoId?: unknown };
+  assert.equal(runtimeTypeName(meta.repoId), "string", `expected ${metaPath} to contain a string repoId`);
+  assert.ok((/* SAFETY: asserted as string. */ meta.repoId as string).trim().length > 0, `expected ${metaPath} repoId to be non-empty`);
 }
 
 describe("establishing verbs / initializeOrAdopt", () => {
@@ -83,7 +85,7 @@ describe("establishing verbs / initializeOrAdopt", () => {
 
       const beforeRepoId = fs.readFileSync(path.join(emptyDir, ".sd", "repo-id"), "utf8");
       const beforeMeta = fs.readFileSync(path.join(emptyDir, ".sd", "meta.json"), "utf8");
-      const beforeMetaObj = JSON.parse(beforeMeta) as { repoId?: unknown };
+      const beforeMetaObj = /* SAFETY: asserted as { repoId?: unknown }. */ JSON.parse(beforeMeta) as { repoId?: unknown };
 
       const secondOut = await repo.runSdIn(emptyDir, ["init"]);
       assertOkEnvelope(secondOut, "init");
@@ -91,7 +93,7 @@ describe("establishing verbs / initializeOrAdopt", () => {
       const afterRepoId = fs.readFileSync(path.join(emptyDir, ".sd", "repo-id"), "utf8");
       assert.equal(afterRepoId, beforeRepoId, "expected re-running sd init to leave repo-id unchanged");
 
-      const afterMeta = JSON.parse(fs.readFileSync(path.join(emptyDir, ".sd", "meta.json"), "utf8")) as { repoId?: unknown };
+      const afterMeta = /* SAFETY: asserted as { repoId?: unknown }. */ JSON.parse(fs.readFileSync(path.join(emptyDir, ".sd", "meta.json"), "utf8")) as { repoId?: unknown };
       assert.equal(afterMeta.repoId, beforeMetaObj.repoId, "expected re-running sd init to leave meta.json repoId unchanged");
     } finally {
       repo.destroy();

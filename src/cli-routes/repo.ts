@@ -21,7 +21,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Initialize a git repository in the target directory")
     .action(lazyAction(async () => {
       const { registerInit } = await import("../commands/init.js");
-      return registerInit(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerInit(globals) as CommandAction;
     }));
 
   program
@@ -29,7 +29,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Remove soda-managed git interlock state and the repo workspace")
     .action(lazyAction(async () => {
       const { registerUninit } = await import("../commands/uninit.js");
-      return registerUninit(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerUninit(globals) as CommandAction;
     }));
 
   program
@@ -37,7 +37,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Connect an existing repository to a local or bare remote")
     .action(lazyAction(async () => {
       const { registerConnect } = await import("../commands/connect.js");
-      return registerConnect(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerConnect(globals) as CommandAction;
     }));
 
   program
@@ -45,7 +45,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Clone a local or bare remote into a new working repository")
     .action(lazyAction(async () => {
       const { registerClone } = await import("../commands/clone.js");
-      return registerClone(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerClone(globals) as CommandAction;
     }));
 
   program
@@ -58,7 +58,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createNoHooksOption())
     .action(lazyAction(async () => {
       const { registerPull } = await import("../commands/pull.js");
-      return registerPull(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerPull(globals) as CommandAction;
     }));
 
   program
@@ -69,7 +69,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .addOption(createRouteOption("-t <branch>", "explicit integration target branch for a named stream", "target"))
     .action(lazyAction(async () => {
       const { registerPush } = await import("../commands/push.js");
-      return registerPush(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerPush(globals) as CommandAction;
     }));
 
   program
@@ -79,7 +79,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-x", "also remove ignored files")
     .action(lazyAction(async () => {
       const { registerClean } = await import("../commands/clean.js");
-      return registerClean(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerClean(globals) as CommandAction;
     }));
 
   program
@@ -92,8 +92,8 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .allowExcessArguments(true)
     .action(lazyAction(async () => {
       const { registerSync } = await import("../commands/sync.js");
-      return ((cmdOpts: unknown, command: { args: string[] }) =>
-        registerSync(globals)(command.args, cmdOpts as { f?: boolean; n?: boolean; r?: string; noHooks?: boolean })) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ (<TUnparsed>(cmdOpts: TUnparsed, command: { args: string[] }) =>
+        registerSync(globals)(command.args, /* SAFETY: asserted as { f?: boolean; n?: boolean; r?: string; noHooks?: boolean }. */ cmdOpts as { f?: boolean; n?: boolean; r?: string; noHooks?: boolean })) as CommandAction;
     }));
 
   program
@@ -103,7 +103,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-f", "rewind even when the file is opened")
     .action(lazyAction(async () => {
       const { registerRewind } = await import("../commands/rewind.js");
-      return registerRewind(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerRewind(globals) as CommandAction;
     }));
 
   const mergeCmd = program
@@ -112,7 +112,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .option("-f", "force the merge even with opened files")
     .action(lazyAction(async () => {
       const { registerMerge } = await import("../commands/merge.js");
-      return registerMerge(globals) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ registerMerge(globals) as CommandAction;
     }));
   mergeCmd
     .command("abort")
@@ -137,7 +137,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);
-      return (() => command("list")) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ (() => command("list")) as CommandAction;
     }));
   streamCmd
     .command("create <name>")
@@ -146,7 +146,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);
-      return ((name: string, opts: { noHooks?: boolean } = {}) => command("create", name, opts)) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ ((name: string, opts: { noHooks?: boolean } = {}) => command("create", name, opts)) as CommandAction;
     }));
   streamCmd
     .command("switch <name>")
@@ -155,7 +155,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);
-      return ((name: string, opts: { noHooks?: boolean } = {}) => command("switch", name, opts)) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ ((name: string, opts: { noHooks?: boolean } = {}) => command("switch", name, opts)) as CommandAction;
     }));
   streamCmd
     .command("delete <name>")
@@ -163,7 +163,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);
-      return ((name: string) => command("delete", name)) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ ((name: string) => command("delete", name)) as CommandAction;
     }));
   streamCmd
     .command("compact")
@@ -175,7 +175,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);
-      return ((opts: { n?: boolean; reason?: string; base?: string; threshold?: string } = {}) =>
+      return /* SAFETY: asserted as CommandAction. */ ((opts: { n?: boolean; reason?: string; base?: string; threshold?: string } = {}) =>
         command("compact", opts)) as CommandAction;
     }));
 

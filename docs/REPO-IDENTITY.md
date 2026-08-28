@@ -67,6 +67,6 @@ backfill, `repoIdentity` fails loud with a hint to run `sd doctor fix`.
 
 ## Lint rule
 
-`eslint.config.js` bans `fs.realpathSync.native` and `realpathSync` calls across
-`src/`, with an override only for `src/workspace/repoIdentity.ts`. This prevents
-new code from reintroducing path- or realpath-based identity.
+The oxlint soda-bans plugin bans `fs.realpathSync.native` and `realpathSync` calls
+across `src/`, with an override only for `src/workspace/repoIdentity.ts`. This
+prevents new code from reintroducing path- or realpath-based identity.

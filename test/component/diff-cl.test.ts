@@ -2,6 +2,8 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import type { JsonObject } from "../../src/domain/json.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 interface DiffRecord {
   kind?: string;
@@ -18,17 +20,17 @@ interface DiffRecord {
 }
 
 function diffData(stdout: string): DiffRecord[] {
-  const payload = JSON.parse(stdout) as { ok: boolean; command: string; data: DiffRecord[] };
+  const payload = /* SAFETY: asserted as { ok: boolean; command: string; data: DiffRecord[] }. */ JSON.parse(stdout) as { ok: boolean; command: string; data: DiffRecord[] };
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "diff");
   return payload.data;
 }
 
 function appliedCl(stdout: string): string {
-  const payload = JSON.parse(stdout) as { ok: boolean; data: Array<{ cl?: string }> };
+  const payload = /* SAFETY: asserted as { ok: boolean; data: Array<{ cl?: string }> }. */ JSON.parse(stdout) as { ok: boolean; data: Array<{ cl?: string }> };
   assert.equal(payload.ok, true);
   const cl = payload.data[0]?.cl;
-  if (typeof cl !== "string") {
+  if (!isRuntimeString(cl)) {
     assert.fail("apply output includes a changelist name");
   }
   return cl;
@@ -73,27 +75,27 @@ describe("sd diff changelist scope", () => {
       assert.equal(edit.status, 0, edit.stderr);
       const submit = await r.runSd(["submit", "-c", cl, "-d", "submitted a"]);
       assert.equal(submit.status, 0, submit.stderr);
-      const sha = (JSON.parse(submit.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange;
+      const sha = (/* SAFETY: asserted as { data: Array<{ submittedChange: string }> }. */ JSON.parse(submit.stdout) as { data: Array<{ submittedChange: string }> }).data[0].submittedChange;
 
       const out = await r.runSdRaw(["diff", "-c", sha]);
       assert.equal(out.status, 0, out.stderr);
-      const payload = JSON.parse(out.stdout) as { data: Array<Record<string, unknown>> };
+      const payload = /* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(out.stdout) as { data: Array<JsonObject> };
       const meta = payload.data.find((d) => d.kind === "meta");
       const rec = payload.data.find((d) => d.kind === "file" && d.path === "a.txt");
       assert.ok(meta, "meta record present");
-      assert.equal((meta as { kind?: string }).kind, "meta");
-      assert.equal((meta as { head?: string }).head, sha);
+      assert.equal((/* SAFETY: asserted as { kind?: string }. */ meta as { kind?: string }).kind, "meta");
+      assert.equal((/* SAFETY: asserted as { head?: string }. */ meta as { head?: string }).head, sha);
       assert.ok(rec, "a.txt file record present");
-      assert.equal((rec as { kind?: string }).kind, "file");
-      assert.equal((rec as { path?: string }).path, "a.txt");
-      assert.equal((rec as { action?: string }).action, "edit");
-      assert.equal((rec as { cl?: string }).cl, sha);
-      assert.equal((rec as { oldPath?: string }).oldPath, "a.txt");
-      assert.equal((rec as { newPath?: string }).newPath, "a.txt");
-      assert.equal((rec as { format?: string }).format, "unified");
-      assert.equal((rec as { readOnly?: boolean }).readOnly, true);
-      const orig = (rec as { orig?: { content?: string } }).orig;
-      const changed = (rec as { changed?: { content?: string } }).changed;
+      assert.equal((/* SAFETY: asserted as { kind?: string }. */ rec as { kind?: string }).kind, "file");
+      assert.equal((/* SAFETY: asserted as { path?: string }. */ rec as { path?: string }).path, "a.txt");
+      assert.equal((/* SAFETY: asserted as { action?: string }. */ rec as { action?: string }).action, "edit");
+      assert.equal((/* SAFETY: asserted as { cl?: string }. */ rec as { cl?: string }).cl, sha);
+      assert.equal((/* SAFETY: asserted as { oldPath?: string }. */ rec as { oldPath?: string }).oldPath, "a.txt");
+      assert.equal((/* SAFETY: asserted as { newPath?: string }. */ rec as { newPath?: string }).newPath, "a.txt");
+      assert.equal((/* SAFETY: asserted as { format?: string }. */ rec as { format?: string }).format, "unified");
+      assert.equal((/* SAFETY: asserted as { readOnly?: boolean }. */ rec as { readOnly?: boolean }).readOnly, true);
+      const orig = (/* SAFETY: asserted as { orig?: { content?: string } }. */ rec as { orig?: { content?: string } }).orig;
+      const changed = (/* SAFETY: asserted as { changed?: { content?: string } }. */ rec as { changed?: { content?: string } }).changed;
       assert.equal(orig?.content, "a1\n");
       assert.equal(changed?.content, "a2\n");
     } finally {
@@ -171,7 +173,7 @@ describe("sd diff changelist scope", () => {
 
       const out = await r.runSdRaw(["diff"]);
       assert.equal(out.status, 0, out.stderr);
-      const payload = JSON.parse(out.stdout) as { data: Array<{ kind?: string; path?: string; action?: string; cl?: string; oldPath?: string; newPath?: string; format?: string; additions?: number; deletions?: number; diff?: string }> };
+      const payload = /* SAFETY: asserted as { data: Array<{ kind?: string; path?: string; action?: string; cl?: string; oldPath?: string; newPath?: string; format?: string; additions?: number; deletions?: number; diff?: string }> }. */ JSON.parse(out.stdout) as { data: Array<{ kind?: string; path?: string; action?: string; cl?: string; oldPath?: string; newPath?: string; format?: string; additions?: number; deletions?: number; diff?: string }> };
       const rec = payload.data.find((d) => d.kind === "file" && d.path === "a.txt")!;
       assert.ok(rec, "a.txt file record present");
       assert.equal(rec.oldPath, "a.txt");
@@ -198,11 +200,11 @@ describe("sd diff changelist scope", () => {
 
       const out = await r.runSdRaw(["diff", "-c", cl]);
       assert.equal(out.status, 0, out.stderr);
-      const payload = JSON.parse(out.stdout) as { data: Array<Record<string, unknown>> };
+      const payload = /* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(out.stdout) as { data: Array<JsonObject> };
       const rec = payload.data.find((d) => d.kind === "file" && d.path === "a.txt")!;
       assert.ok(rec, "a.txt file record present");
-      const orig = rec.orig as { content?: string } | undefined;
-      const changed = rec.changed as { content?: string } | undefined;
+      const orig = /* SAFETY: asserted as { content?: string } | undefined. */ rec.orig as { content?: string } | undefined;
+      const changed = /* SAFETY: asserted as { content?: string } | undefined. */ rec.changed as { content?: string } | undefined;
       assert.equal(orig?.content, "a1\n");
       assert.equal(changed?.content, "a2\n");
       assert.equal(rec.action, "edit");
@@ -228,7 +230,7 @@ describe("sd diff changelist scope", () => {
 
       const out = await target.runSd(["diff", "-c", cl]);
       assert.equal(out.status, 0, out.stderr || out.stdout);
-      const payload = JSON.parse(out.stdout) as { data: Array<Record<string, unknown>> };
+      const payload = /* SAFETY: asserted as { data: Array<JsonObject> }. */ JSON.parse(out.stdout) as { data: Array<JsonObject> };
       const files = diffData(out.stdout).filter((d) => d.kind === "file");
       const editRecord = files.find((d) => d.path === "edit.txt");
       const deleteRecord = files.find((d) => d.path === "gone.txt");
@@ -245,11 +247,11 @@ describe("sd diff changelist scope", () => {
       assert.match(deleteRecord.diff ?? "", /-remove me/);
       assert.equal(editBundleRecord.oldContent, "old\n");
       assert.equal(editBundleRecord.newContent, "new\n");
-      assert.equal((editBundleRecord.orig as { content?: string }).content, "old\n");
-      assert.equal((editBundleRecord.changed as { content?: string }).content, "new\n");
+      assert.equal((/* SAFETY: asserted as { content?: string }. */ editBundleRecord.orig as { content?: string }).content, "old\n");
+      assert.equal((/* SAFETY: asserted as { content?: string }. */ editBundleRecord.changed as { content?: string }).content, "new\n");
       assert.equal(deleteBundleRecord.oldContent, "remove me\n");
       assert.equal(deleteBundleRecord.newContent, null);
-      assert.equal((deleteBundleRecord.orig as { content?: string }).content, "remove me\n");
+      assert.equal((/* SAFETY: asserted as { content?: string }. */ deleteBundleRecord.orig as { content?: string }).content, "remove me\n");
     } finally {
       source.destroy();
       target.destroy();
@@ -288,7 +290,7 @@ describe("sd diff changelist scope", () => {
       const out = await r.runSd(["diff", "-c", "12345"]);
       assert.notEqual(out.status, 0);
       assert.equal(out.stderr, "");
-      const payload = JSON.parse(out.stdout) as { error: string };
+      const payload = /* SAFETY: asserted as { error: string }. */ JSON.parse(out.stdout) as { error: string };
       assert.match(payload.error, /Change 12345 unknown\./);
     } finally {
       r.destroy();
