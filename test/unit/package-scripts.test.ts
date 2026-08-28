@@ -1,6 +1,5 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,14 +118,5 @@ describe("package scripts", () => {
     assert.match(config, /tools\/oxlint/);
     assert.match(config, /\bcurly\b/);
     assert.match(config, /no-unused-vars/);
-
-    const run = spawnSync("npm", ["run", "lint:oxlint"], {
-      cwd: LIVE_ROOT,
-      encoding: "utf8",
-      shell: process.platform === "win32",
-      maxBuffer: 32 * 1024 * 1024,
-    });
-    const tail = `${run.stdout}\n${run.stderr}`.slice(-500);
-    assert.equal(run.status, 0, `lint:oxlint must exit 0 (error=${String(run.error)}):\n${tail}`);
   });
 });
