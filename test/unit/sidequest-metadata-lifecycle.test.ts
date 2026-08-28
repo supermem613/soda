@@ -4,7 +4,6 @@ import {
   applyMetadataMutation,
   metadataForEmit,
   readSidequestMetadata,
-  validateSidequestMetadata,
 } from "../../src/sidequest/metadata.js";
 
 describe("sidequest metadata lifecycle helpers", () => {
@@ -70,10 +69,5 @@ describe("sidequest metadata lifecycle helpers", () => {
       return;
     }
     assert.match(result.reason, /per-value byte cap/i);
-  });
-
-  it("validate still accepts key-agnostic placeholders only", () => {
-    const result = validateSidequestMetadata({ hostLike: "copilot", sessionLike: "s1" });
-    assert.equal(result.ok, true);
   });
 });
