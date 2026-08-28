@@ -156,9 +156,10 @@ Commands:
 
   - review [options] [op] [target]
     List/show sessions, post threaded notes, navigate live UI, and drain the pull-based thread
-    inbox (inbox|note|navigate|claim|release|reply|resolve|abandon) under .sd/review/sessions.
+    inbox (inbox|note|navigate|claim|release|reply|resolve|abandon|mcp) under .sd/review/sessions.
     Threads hold ordered human/agent messages with status active|resolved|abandoned.
-    Structure-first by default; does not open vdiff or tdiff.
+    Structure-first by default; does not open vdiff or tdiff. `review mcp` is a stdio MCP adapter
+    over the same verbs; stdout is MCP JSON-RPC, not the soda envelope.
 
   - tdiff [options] [target]
     Review captured, packed, or live diff sources in a synchronous terminal interface.

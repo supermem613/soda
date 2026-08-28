@@ -87,7 +87,8 @@ up (manifest, journal, structure, runtime). Closing vdiff/tdiff deletes the
 session and all threads. Drain the inbox before the human closes the UI.
 Structure is the default projection; full patch bodies are not loaded by
 default (`-p` is reserved and currently reports not available). Output is the
-normal soda JSON envelope with `command: "review"`.
+normal soda JSON envelope with `command: "review"`, except `sd review mcp`,
+which speaks MCP JSON-RPC on stdio (Copilot local server `sd-review`).
 
 Each note thread is one work item with an ordered `messages[]` transcript:
 

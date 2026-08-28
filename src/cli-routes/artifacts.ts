@@ -18,7 +18,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
 
   program
     .command("review [op] [target]")
-    .description("Agent review control plane (list|show|inbox|note|navigate|claim|release|reply|resolve|abandon). Does not launch interactive UI.")
+    .description("Agent review control plane (list|show|inbox|note|navigate|claim|release|reply|resolve|abandon|mcp). Does not launch interactive UI.")
     .addOption(createRouteOption("-f <file>", "show: limit structure; note/navigate: file path", "file"))
     .addOption(createRouteOption("-p", "show: include patch bodies when available", "patch"))
     .addOption(createRouteOption("-s <id>", "session id when the target positional is a task id", "session"))

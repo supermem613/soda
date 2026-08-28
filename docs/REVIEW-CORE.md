@@ -33,7 +33,9 @@ The renderer-neutral seam has these modules:
   live-UI-scoped; there is no long-lived suspended review inbox. Doctor reclaim
   (`sd doctor` / `sd doctor fix`) removes crash orphans with dead pids.
 - `src/review/taskJournal.ts` owns the append-only review **thread** journal used
-  by `sd review inbox|note|claim|release|reply|resolve|abandon`. Each thread has
+  by `sd review inbox|note|claim|release|reply|resolve|abandon`. `sd review mcp`
+  is a stdio MCP adapter over those verbs; its stdout is MCP JSON-RPC, not the
+  soda envelope. Each thread has
   conversation status `active|resolved|abandoned`, an ordered `messages[]`
   transcript (human and agent turns), and optional claim ownership. Queue labels
   `waiting|claimed|idle` are derived. Human `note` creates or appends; notes on
