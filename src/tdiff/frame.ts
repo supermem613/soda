@@ -45,6 +45,24 @@ export interface ReviewFrame {
   maxScroll: number;
 }
 
+export interface ReviewThreadMarker {
+  taskId?: string;
+  status?: string;
+  queue?: string;
+  body?: string;
+  messages?: ReadonlyArray<{ role?: string; body?: string }>;
+  anchor?: { file?: string; line?: number };
+}
+
+export interface ReviewThreadOverlay {
+  open: boolean;
+  file?: string;
+  line?: number;
+  selectedTaskId?: string;
+  composer?: string;
+  threads?: readonly ReviewThreadMarker[];
+}
+
 export interface FrameSize {
   width: number;
   height: number;
@@ -54,6 +72,8 @@ export interface FrameSize {
   sources?: Array<{ id: string; label: string }>;
   scrollOffset?: number;
   focus?: PaneFocus;
+  threads?: readonly ReviewThreadMarker[];
+  overlay?: ReviewThreadOverlay;
 }
 
 interface DiffRow {
@@ -103,9 +123,10 @@ export function renderReviewFrame(
   rows.push(headerRow(records, selectedIndex, files.length, width));
   rows.push([{ text: "─".repeat(width), style: "border" }]);
 
-  const bodyHeight = height - 3;
+  const overlayHeight = size.overlay?.open ? 6 : 0;
+  const bodyHeight = height - 3 - overlayHeight;
   const selectedPane = selected
-    ? selectedFileRows(selected, mainWidth, bodyHeight, size.scrollOffset ?? 0, focus)
+    ? selectedFileRows(selected, mainWidth, bodyHeight, size.scrollOffset ?? 0, focus, size.threads)
     : { rows: emptyReviewRows(mainWidth, bodyHeight), scrollOffset: 0, maxScroll: 0 };
   const sidebarRows = sidebarWidth
     ? fileSidebarRows(files, selectedIndex, sidebarWidth, bodyHeight, size.sources ?? [], focus)
@@ -123,6 +144,9 @@ export function renderReviewFrame(
       { text: "│", style: "separator" },
       ...main,
     ]);
+  }
+  if (size.overlay?.open) {
+    rows.push(...threadOverlayRows(size.overlay, width));
   }
   rows.push([{ text: fit(size.status || terminalHelp(), width), style: "status" }]);
 
@@ -273,6 +297,7 @@ function selectedFileRows(
   height: number,
   requestedOffset: number,
   focus: PaneFocus,
+  threads?: readonly ReviewThreadMarker[],
 ): SelectedFileRowsResultContract {
   const rows: FrameSegment[][] = [];
   const path = sanitizeTerminalText(file.path || file.newPath || file.oldPath || "(unknown)");
@@ -282,9 +307,10 @@ function selectedFileRows(
 
   const overviewWidth = width >= 40 ? 2 : 0;
   const contentWidth = width - overviewWidth;
+  const filePath = file.path || file.newPath || file.oldPath || "";
   const renderedDiffRows = width >= 76
-    ? splitDiffRows(file.diff, contentWidth, focus)
-    : unifiedDiffRows(file.diff, contentWidth, focus);
+    ? splitDiffRows(file.diff, contentWidth, focus, filePath, threads)
+    : unifiedDiffRows(file.diff, contentWidth, focus, filePath, threads);
   const columnHeader = renderedDiffRows[0] ?? [{ text: " ".repeat(contentWidth), style: "column-header" as const }];
   const allDiffRows = renderedDiffRows.slice(1);
   const visibleCount = Math.max(0, height - 2);
@@ -311,7 +337,13 @@ function selectedFileRows(
   return { rows: rows.slice(0, height), scrollOffset, maxScroll };
 }
 
-function splitDiffRows<TUnparsed>(diff: TUnparsed, width: number, focus: PaneFocus): FrameSegment[][] {
+function splitDiffRows<TUnparsed>(
+  diff: TUnparsed,
+  width: number,
+  focus: PaneFocus,
+  filePath = "",
+  threads?: readonly ReviewThreadMarker[],
+): FrameSegment[][] {
   const gap = 1;
   const half = Math.max(8, Math.floor((width - gap) / 2));
   const rows: FrameSegment[][] = [[
@@ -332,8 +364,8 @@ function splitDiffRows<TUnparsed>(diff: TUnparsed, width: number, focus: PaneFoc
       rows.push([{ text: fit(` ${row.hunk ?? ""}`, width), style: "hunk" }]);
       continue;
     }
-    const left = formatSide(row.oldNumber, row.oldText, half);
-    const right = formatSide(row.newNumber, row.newText, width - half - 1);
+    const left = formatSide(row.oldNumber, row.oldText, half, filePath, threads);
+    const right = formatSide(row.newNumber, row.newText, width - half - 1, filePath, threads);
     rows.push([
       {
         text: left,
@@ -351,13 +383,21 @@ function splitDiffRows<TUnparsed>(diff: TUnparsed, width: number, focus: PaneFoc
   return rows;
 }
 
-function unifiedDiffRows<TUnparsed>(diff: TUnparsed, width: number, focus: PaneFocus): FrameSegment[][] {
+function unifiedDiffRows<TUnparsed>(
+  diff: TUnparsed,
+  width: number,
+  focus: PaneFocus,
+  filePath = "",
+  threads?: readonly ReviewThreadMarker[],
+): FrameSegment[][] {
   const target = { kind: "pane" as const, pane: "modified" as const };
   const rows: FrameSegment[][] = [[{
     text: fit(" CHANGES", width),
     style: focus === "modified" ? "column-header-focused" : "column-header",
     target,
   }]];
+  let oldNumber = 0;
+  let newNumber = 0;
   for (const line of String(diff ?? "").split(/\r?\n/)) {
     const style: FrameStyle = line.startsWith("+")
       ? "add"
@@ -366,7 +406,24 @@ function unifiedDiffRows<TUnparsed>(diff: TUnparsed, width: number, focus: PaneF
         : line.startsWith("@@")
           ? "hunk"
           : "context";
-    rows.push([{ text: fit(` ${sanitizeTerminalText(line)}`, width), style, target }]);
+    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    let lineNo: number | undefined;
+    if (hunk) {
+      oldNumber = Number.parseInt(hunk[1], 10);
+      newNumber = Number.parseInt(hunk[2], 10);
+    } else if (line.startsWith("+") && !line.startsWith("+++")) {
+      lineNo = newNumber;
+      newNumber += 1;
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      lineNo = oldNumber;
+      oldNumber += 1;
+    } else if (line.startsWith(" ")) {
+      lineNo = newNumber;
+      oldNumber += 1;
+      newNumber += 1;
+    }
+    const mark = threads ? threadMark(threads, filePath, lineNo) : " ";
+    rows.push([{ text: fit(`${mark}${sanitizeTerminalText(line)}`, width), style, target }]);
   }
   return rows;
 }
@@ -484,9 +541,59 @@ function emptyReviewRows(width: number, height: number): FrameSegment[][] {
   return rows;
 }
 
-function formatSide(number: number | undefined, text: string | undefined, width: number): string {
+function threadOverlayRows(overlay: ReviewThreadOverlay, width: number): FrameSegment[][] {
+  const file = sanitizeTerminalText(overlay.file ?? "");
+  const line = overlay.line !== undefined ? String(overlay.line) : "?";
+  const selected = overlay.threads?.find((thread) => thread.taskId === overlay.selectedTaskId)
+    ?? overlay.threads?.[0];
+  const preview = sanitizeTerminalText(selected?.body ?? selected?.messages?.[0]?.body ?? "(empty)");
+  const composer = sanitizeTerminalText(overlay.composer ?? "");
+  return [
+    [{ text: "─".repeat(width), style: "border" }],
+    [{ text: fit(` THREADS ${file}:${line}`, width), style: "sidebar-title" }],
+    [{ text: fit(` > ${sanitizeTerminalText(selected?.taskId ?? "-")} ${sanitizeTerminalText(selected?.status ?? "")} ${preview}`, width), style: "sidebar-selected" }],
+    [{ text: fit(` composer ${composer}`, width), style: "status" }],
+    [{ text: fit(" n compose   m reply   y resolve   d abandon   t close", width), style: "muted" }],
+    [{ text: " ".repeat(width), style: "plain" }],
+  ];
+}
+
+function threadMark(
+  threads: readonly ReviewThreadMarker[] | undefined,
+  filePath: string,
+  line?: number,
+): string {
+  if (!threads?.length || line === undefined || !filePath) {
+    return " ";
+  }
+  let count = 0;
+  for (const thread of threads) {
+    if (thread.anchor?.file === filePath && thread.anchor.line === line) {
+      count += 1;
+    }
+  }
+  if (count <= 0) {
+    return " ";
+  }
+  if (count === 1) {
+    return "*";
+  }
+  if (count < 10) {
+    return String(count);
+  }
+  return "+";
+}
+
+function formatSide(
+  number: number | undefined,
+  text: string | undefined,
+  width: number,
+  filePath = "",
+  threads?: readonly ReviewThreadMarker[],
+): string {
   const numberText = number === undefined ? "    " : String(number).padStart(4);
-  return fit(`${numberText} ${sanitizeTerminalText(text ?? "")}`, width);
+  const mark = threads ? threadMark(threads, filePath, number) : "";
+  return fit(`${mark}${numberText} ${sanitizeTerminalText(text ?? "")}`, width);
 }
 
 function actionBadge<TUnparsed>(action: TUnparsed): string {

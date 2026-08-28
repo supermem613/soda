@@ -18,6 +18,7 @@ const EXEMPT_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
   ["help", ["help"]],
   ["journal", ["journal"]],
   ["opened", ["opened"]],
+  ["review", ["review"]],
   ["schema", ["schema"]],
   ["status", ["status"]],
   ["uninit", ["uninit"]],

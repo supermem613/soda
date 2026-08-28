@@ -4,7 +4,12 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
-import { startVdiffServer, type VdiffServerOptions } from "../vdiff/server.js";
+import {
+  startVdiffServer,
+  type VdiffNoteResultContract,
+  type VdiffServerOptions,
+  type VdiffThreadsResultContract,
+} from "../vdiff/server.js";
 import { type PerfRecorder } from "../platform/perf.js";
 import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { parseVdiffWorkerReadiness, sendVdiffWorkerReadiness, writeVdiffWorkerReadiness, type VdiffWorkerReadyChannel, type VdiffWorkerReadiness } from "../vdiff/session.js";
@@ -35,12 +40,36 @@ import {
 import { applyVdiffSourceMeta, createVdiffProviderOperations, resultSetToRecords, startPerfMilestone } from "../vdiff/providerOperations.js";
 import { createVdiffProviders, type VdiffProviders } from "../review/providers.js";
 import { ReviewController } from "../review/controller.js";
+import {
+  tryBindReviewSession,
+  tryDisposeBoundReviewSession,
+  tryRefreshReviewSessionStructure,
+  type BoundReviewSession,
+} from "../review/sessionLifecycle.js";
+import {
+  ackReviewNavigateCommand,
+  readPendingReviewNavigate,
+} from "../review/navigate.js";
+import {
+  abandonReviewTask,
+  listReviewTasks,
+  normalizeReviewTaskAnchor,
+  postReviewTask,
+  resolveReviewTask,
+  reviewThreadRevision,
+  type PostReviewTaskInput,
+  type ReviewTask,
+  type TaskMutationInput,
+} from "../review/taskJournal.js";
+import { readReviewSession } from "../review/sessionStore.js";
 import type { JsonObject } from "../domain/json.js";
 import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface InternalVdiffLaunchFlags {
   internalWorker?: boolean;
 }
+
+type VdiffNavigateAckRequestContract = Parameters<typeof ackReviewNavigateCommand>[0];
 
 type VdiffCommandOptions = { html?: string; fromDiff?: string; stdin?: boolean; c?: string; stream?: string; m?: string; noWindow?: boolean; window?: boolean } & InternalVdiffLaunchFlags;
 
@@ -533,19 +562,169 @@ async function serveProgressive(
   };
 
   const finishServer = startPerfMilestone(perf, "server", { mode: "progressive" });
+  let boundSession: BoundReviewSession | null = null;
+  const disposeBound = (): void => {
+    tryDisposeBoundReviewSession(boundSession);
+    boundSession = null;
+  };
   const server = await startVdiffServer(seededGetBundle, handleAction, {
-    onIdleClose: () => process.exit(0),
+    onIdleClose: () => {
+      disposeBound();
+      process.exit(0);
+    },
     shellFirst: true,
     getFile,
     getBlame,
     perf,
+    onNote: async (input) => {
+      const bound = boundSession;
+      if (!bound) {
+        throw new Error("review notes are unavailable until a soda workspace session binds");
+      }
+      const actor = input.actor?.trim() || "human";
+      const action = input.action ?? "note";
+      let task: ReviewTask;
+      if (action === "resolve") {
+        if (!input.taskId?.trim()) {
+          throw new Error("taskId is required to resolve a thread");
+        }
+        const mutationInput: TaskMutationInput = {
+          workspaceDir: bound.workspaceDir,
+          sessionId: bound.sessionId,
+          taskId: input.taskId,
+          actor,
+        };
+        if (input.body?.trim()) {
+          mutationInput.message = input.body.trim();
+        }
+        task = resolveReviewTask(mutationInput);
+      } else if (action === "abandon") {
+        if (!input.taskId?.trim()) {
+          throw new Error("taskId is required to abandon a thread");
+        }
+        const mutationInput: TaskMutationInput = {
+          workspaceDir: bound.workspaceDir,
+          sessionId: bound.sessionId,
+          taskId: input.taskId,
+          actor,
+        };
+        if (input.body?.trim()) {
+          mutationInput.message = input.body.trim();
+        }
+        task = abandonReviewTask(mutationInput);
+      } else {
+        const anchor = normalizeReviewTaskAnchor({
+          file: input.file,
+          line: input.line,
+          hunkId: input.hunkId,
+        });
+        if (!input.body?.trim()) {
+          throw new Error("note body is required");
+        }
+        const postInput: PostReviewTaskInput = {
+          workspaceDir: bound.workspaceDir,
+          sessionId: bound.sessionId,
+          body: input.body,
+          actor,
+        };
+        if (input.taskId?.trim()) {
+          postInput.taskId = input.taskId;
+        }
+        if (anchor) {
+          postInput.anchor = anchor;
+        }
+        task = postReviewTask(postInput);
+      }
+      const session = readReviewSession(bound.workspaceDir, bound.sessionId);
+      const data: VdiffNoteResultContract = {
+        taskId: task.taskId,
+        threadId: task.threadId ?? task.taskId,
+        status: task.status,
+        state: task.state,
+        queue: task.queue,
+        body: task.body,
+        messages: task.messages,
+        openTaskCount: session?.manifest.openTaskCount ?? 0,
+        rev: session?.manifest.rev ?? 0,
+        threadRev: reviewThreadRevision(bound.workspaceDir, bound.sessionId),
+        sessionId: bound.sessionId,
+      };
+      if (task.anchor) {
+        data.anchor = task.anchor;
+      }
+      return data;
+    },
+    getThreads: async () => {
+      const bound = boundSession;
+      if (!bound) {
+        throw new Error("review threads are unavailable until a soda workspace session binds");
+      }
+      const threads = listReviewTasks({
+        workspaceDir: bound.workspaceDir,
+        sessionId: bound.sessionId,
+      });
+      const result: VdiffThreadsResultContract = {
+        threads,
+        threadRev: reviewThreadRevision(bound.workspaceDir, bound.sessionId),
+        sessionId: bound.sessionId,
+      };
+      return result;
+    },
+    getThreadRevision: () => {
+      const bound = boundSession;
+      if (!bound) {
+        return 0;
+      }
+      return reviewThreadRevision(bound.workspaceDir, bound.sessionId);
+    },
+    getPendingNavigate: () => {
+      const bound = boundSession;
+      if (!bound) {
+        return null;
+      }
+      return readPendingReviewNavigate(bound.workspaceDir, bound.sessionId);
+    },
+    onNavigateAck: (input) => {
+      const bound = boundSession;
+      if (!bound) {
+        return;
+      }
+      const ackInput: VdiffNavigateAckRequestContract = {
+        workspaceDir: bound.workspaceDir,
+        sessionId: bound.sessionId,
+        commandId: input.commandId,
+        status: input.status,
+      };
+      if (input.error) {
+        ackInput.error = input.error;
+      }
+      ackReviewNavigateCommand(ackInput);
+    },
     ...extra,
   });
-  installShutdown(server);
+  installShutdown(server, disposeBound);
 
   const sessionId = `vdiff-worker-${process.pid}`;
   const diagnostics = createWorkerDiagnosticPaths(sessionId, diagnosticsDir);
   try {
+    const startedAt = new Date().toISOString();
+    boundSession = tryBindReviewSession({
+      sessionId,
+      surface: "vdiff",
+      cwd: diagnosticsDir,
+      runtime: {
+        kind: "vdiff-worker",
+        pid: process.pid,
+        url: server.url,
+        startedAt,
+        heartbeatAt: startedAt,
+        // vdiff browser applies agent navigation via /live + /navigate.
+        capabilities: ["navigate"],
+      },
+    });
+    void computeFirst().then((records) => {
+      tryRefreshReviewSessionStructure(boundSession, records);
+    });
     const readiness: VdiffWorkerReadiness | undefined = readyChannel
       ? {
         ok: true,
@@ -556,9 +735,12 @@ async function serveProgressive(
         mode: "worker",
         window: noWindow ? "skipped" : "launching",
         logPath: diagnostics.logPath,
+        // Diagnostic readiness file stays a loose JSON path. The unified agent
+        // session lives under .sd/review/sessions and is listed by sd review.
         sessionPath: diagnostics.sessionPath,
-        startedAt: new Date().toISOString(),
-        readyAt: new Date().toISOString(),
+        startedAt,
+        readyAt: startedAt,
+        cwd: diagnosticsDir,
       }
       : undefined;
     if (readiness) {
@@ -579,13 +761,27 @@ async function serveProgressive(
       try {
         const windowLaunch = await launchVdiffWindow(server.url);
         await computeFirst();
-        const rs = windowResult(server.url, windowLaunch);
+        const rs = windowResult(server.url, windowLaunch, undefined, {
+          ok: true,
+          sessionId,
+          workerPid: process.pid,
+          url: server.url,
+          mode: "launch",
+          window: windowLaunch.ok ? "launched" : "unavailable",
+          logPath: diagnostics.logPath,
+          sessionPath: diagnostics.sessionPath,
+          startedAt,
+          readyAt: new Date().toISOString(),
+          launcher: windowLaunch.launcher,
+          browserPid: windowLaunch.pid,
+          cwd: diagnosticsDir,
+        }, boundSession?.sessionDir);
         return rs;
       } finally {
         finishWindow?.();
       }
     }
-    const rs = windowResult(server.url, { ok: false }, undefined, readiness);
+    const rs = windowResult(server.url, { ok: false }, undefined, readiness, boundSession?.sessionDir);
     return rs;
   } finally {
     finishServer?.();
@@ -635,13 +831,23 @@ async function serveLegacy(
 // Lifetime is gated on the page heartbeat (server self-close) and Ctrl+C, never
 // on the spawned browser child: a shared persistent profile can hand the URL to
 // a running browser and let our child exit at once.
-function installShutdown(server: { close: () => Promise<void> }): void {
+function installShutdown(
+  server: { close: () => Promise<void> },
+  onShutdown?: () => void,
+): void {
   process.once("SIGINT", () => {
+    onShutdown?.();
     void server.close().finally(() => process.exit(0));
   });
 }
 
-function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount?: number | null, readiness?: VdiffWorkerReadiness | null): ResultSet {
+function windowResult(
+  url: string,
+  windowLaunch: VdiffWindowLaunch,
+  recordCount?: number | null,
+  readiness?: VdiffWorkerReadiness | null,
+  reviewSessionDir?: string | null,
+): ResultSet {
   const rs = new ResultSet("vdiff");
   const resolvedWindow = readiness?.window ?? (windowLaunch.ok ? "launched" : "unavailable");
   const resolvedLauncher = readiness?.launcher ?? windowLaunch.launcher;
@@ -657,6 +863,7 @@ function windowResult(url: string, windowLaunch: VdiffWindowLaunch, recordCount?
       ...(isRuntimeNumber(readiness?.workerPid) ? [{ tag: "workerPid", value: readiness.workerPid }] : []),
       ...(readiness?.logPath ? [{ tag: "logPath", value: readiness.logPath }] : []),
       ...(readiness?.sessionPath ? [{ tag: "sessionPath", value: readiness.sessionPath }] : []),
+      ...(reviewSessionDir ? [{ tag: "reviewSessionDir", value: reviewSessionDir }] : []),
     ],
     windowMessage(url, windowLaunch, readiness),
   );

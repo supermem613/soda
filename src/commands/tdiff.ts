@@ -89,6 +89,8 @@ export function registerTdiff(globals: SdGlobalOpts) {
           );
           await runInteractiveTdiff(controller, createTerminalKitDriver(), {
             watchRoots: [ctx.repoRoot],
+            repoRoot: ctx.repoRoot,
+            cwd: ctx.globals.workingDir ?? ctx.repoRoot,
           });
           return undefined;
         }

@@ -154,6 +154,17 @@ Commands:
     Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the
     non-empty default CL, else the sole non-empty pending CL.
 
+  - review [options] [op] [target]
+    List/show sessions, post threaded notes, navigate live UI, and drain the pull-based thread
+    inbox (inbox|note|navigate|claim|release|reply|resolve|abandon|mcp) under .sd/review/sessions.
+    Threads hold ordered human/agent messages with status active|resolved|abandoned.
+    Structure-first by default; does not open vdiff or tdiff. `review mcp` is a stdio MCP adapter
+    over the same verbs; stdout is MCP JSON-RPC, not the soda envelope.
+
+  - tdiff [options] [target]
+    Review captured, packed, or live diff sources in a synchronous terminal interface.
+    Non-interactive output is deterministic and read-only.
+
   - vdiff [options] [target]
     Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for the
     commit-history pane.
@@ -207,9 +218,5 @@ Commands:
 
   - hooks [options] [command]
     Manage sd-managed git hooks integration.
-
-  - tdiff [options] [target]
-    Review captured, packed, or live diff sources in a synchronous terminal interface.
-    Non-interactive output is deterministic and read-only.
 
 Run 'sd help <command>' for details on a command.

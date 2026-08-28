@@ -4,6 +4,28 @@ import {
   formatReviewLiveStatus,
 } from "../review/liveSession.js";
 import { ReviewController } from "../review/controller.js";
+import { getReviewFiles } from "../review/fileIndex.js";
+import {
+  ackReviewNavigateCommand,
+  readPendingReviewNavigate,
+} from "../review/navigate.js";
+import type { VdiffRecord } from "../review/records.js";
+import {
+  tryBindReviewSession,
+  tryDisposeBoundReviewSession,
+  tryRefreshReviewSessionStructure,
+  type BoundReviewSession,
+} from "../review/sessionLifecycle.js";
+import {
+  abandonReviewTask,
+  listReviewTasks,
+  normalizeReviewTaskAnchor,
+  postReviewTask,
+  resolveReviewTask,
+  type PostReviewTaskInput,
+  type ReviewTask,
+  type TaskMutationInput,
+} from "../review/taskJournal.js";
 import {
   buildTdiffAction,
   tdiffActionRequiresConfirmation,
@@ -17,6 +39,7 @@ import {
   type ReviewFrame,
 } from "./frame.js";
 import { withTerminalSession, type InteractiveTerminalDriver, type TdiffTerminalCommand } from "./terminal.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 // Measured with Live on: 1000ms keeps terminal redraws calm while still catching
 // FS-watch-coalesced saves that already debounced at 150ms.
@@ -24,6 +47,9 @@ const TDIFF_LIVE_POLL_MS = 1000;
 
 export interface RunInteractiveTdiffOptions {
   watchRoots?: string[];
+  /** Repo root used to bind the unified review session when a soda workspace exists. */
+  repoRoot?: string;
+  cwd?: string;
 }
 
 export async function runInteractiveTdiff(
@@ -39,6 +65,182 @@ export async function runInteractiveTdiff(
   let pendingWatchReload = false;
   const liveSession = createReviewLiveSession();
   let fsWatch: ReviewFsWatchHandle | undefined;
+  let boundSession: BoundReviewSession | null = null;
+  let overlayOpen = false;
+  let overlayComposer = "";
+  let selectedTaskId: string | undefined;
+  // tdiff has no independent line cursor yet. Compose and navigate share this line.
+  let selectedLine = 1;
+  let threads: ReviewTask[] = [];
+  const sessionId = `tdiff-${process.pid}`;
+  const startedAt = new Date().toISOString();
+  const refreshThreads = (): void => {
+    if (!boundSession) {
+      threads = [];
+      return;
+    }
+    try {
+      threads = listReviewTasks({
+        workspaceDir: boundSession.workspaceDir,
+        sessionId: boundSession.sessionId,
+      });
+    } catch {
+      // Parallel tdiff tests and UI close can delete the pid-keyed session while we list.
+      threads = [];
+      return;
+    }
+    if (selectedTaskId && !threads.some((thread) => thread.taskId === selectedTaskId)) {
+      selectedTaskId = threads[0]?.taskId;
+    }
+  };
+
+  const handleThreadCommand = async (
+    command: Extract<
+      TdiffTerminalCommand,
+      "threadOverlay" | "threadCompose" | "threadReply" | "threadResolve" | "threadAbandon"
+    >,
+    terminal: InteractiveTerminalDriver,
+  ): Promise<string> => {
+    if (command === "threadOverlay") {
+      overlayOpen = !overlayOpen;
+      refreshThreads();
+      return overlayOpen ? "threads open" : "threads closed";
+    }
+    if (!boundSession) {
+      return "review notes are unavailable until a soda workspace session binds";
+    }
+    overlayOpen = true;
+    const file = selectedFilePath(controller);
+    if (command === "threadCompose") {
+      const body = (await terminal.prompt("note")).trim();
+      overlayComposer = body;
+      if (!body) {
+        return "compose cancelled";
+      }
+      const anchor = normalizeReviewTaskAnchor({
+        file,
+        line: selectedLine,
+      });
+      const postInput: PostReviewTaskInput = {
+        workspaceDir: boundSession.workspaceDir,
+        sessionId: boundSession.sessionId,
+        body,
+        actor: "human",
+      };
+      if (anchor) {
+        postInput.anchor = anchor;
+      }
+      const task = postReviewTask(postInput);
+      selectedTaskId = task.taskId;
+      refreshThreads();
+      return `note ${task.taskId}`;
+    }
+    if (!selectedTaskId) {
+      refreshThreads();
+      selectedTaskId = threads[0]?.taskId;
+    }
+    if (!selectedTaskId) {
+      return "no selected thread";
+    }
+    if (command === "threadReply") {
+      const body = (await terminal.prompt("reply")).trim();
+      overlayComposer = body;
+      if (!body) {
+        return "reply cancelled";
+      }
+      postReviewTask({
+        workspaceDir: boundSession.workspaceDir,
+        sessionId: boundSession.sessionId,
+        taskId: selectedTaskId,
+        body,
+        actor: "human",
+      });
+      refreshThreads();
+      return `reply ${selectedTaskId}`;
+    }
+    const message = (await terminal.prompt(command === "threadResolve" ? "resolve message" : "abandon message")).trim();
+    overlayComposer = message;
+    if (command === "threadResolve") {
+      const mutationInput: TaskMutationInput = {
+        workspaceDir: boundSession.workspaceDir,
+        sessionId: boundSession.sessionId,
+        taskId: selectedTaskId,
+        actor: "human",
+      };
+      if (message) {
+        mutationInput.message = message;
+      }
+      resolveReviewTask(mutationInput);
+      refreshThreads();
+      return `resolved ${selectedTaskId}`;
+    }
+    const mutationInput: TaskMutationInput = {
+      workspaceDir: boundSession.workspaceDir,
+      sessionId: boundSession.sessionId,
+      taskId: selectedTaskId,
+      actor: "human",
+    };
+    if (message) {
+      mutationInput.message = message;
+    }
+    abandonReviewTask(mutationInput);
+    refreshThreads();
+    return `abandoned ${selectedTaskId}`;
+  };
+
+  const applyPendingNavigate = async (): Promise<boolean> => {
+    if (!boundSession) {
+      return false;
+    }
+    const pending = readPendingReviewNavigate(boundSession.workspaceDir, boundSession.sessionId);
+    if (!pending) {
+      return false;
+    }
+    const files = getReviewFiles(
+      /* SAFETY: ReviewController snapshots expose normalized JSON records. */
+      controller.snapshot().records as VdiffRecord[],
+    );
+    const index = files.findIndex((file) => file.path === pending.target.file);
+    if (index < 0) {
+      ackReviewNavigateCommand({
+        workspaceDir: boundSession.workspaceDir,
+        sessionId: boundSession.sessionId,
+        commandId: pending.id,
+        status: "failed",
+        error: `file not in review: ${pending.target.file}`,
+      });
+      status = `navigate failed ${pending.target.file}`;
+      return true;
+    }
+    await controller.selectFileIndex(index);
+    if (isRuntimeNumber(pending.target.line)) {
+      selectedLine = pending.target.line;
+    }
+    scrollOffset = 0;
+    ackReviewNavigateCommand({
+      workspaceDir: boundSession.workspaceDir,
+      sessionId: boundSession.sessionId,
+      commandId: pending.id,
+      status: "applied",
+    });
+    status = `navigate ${pending.target.file}`;
+    return true;
+  };
+
+  boundSession = tryBindReviewSession({
+    sessionId,
+    surface: "tdiff",
+    cwd: options?.cwd ?? process.cwd(),
+    repoRootHint: options?.repoRoot,
+    runtime: {
+      kind: "tdiff-process",
+      pid: process.pid,
+      startedAt,
+      heartbeatAt: startedAt,
+      // tdiff applies agent navigation from runtime/command.json on liveTick.
+      capabilities: ["navigate"],
+    },
+  });
 
   const draw = (): void => {
     const snapshot = controller.snapshot();
@@ -52,6 +254,17 @@ export async function runInteractiveTdiff(
       sources: snapshot.sources,
       scrollOffset,
       focus,
+      threads,
+      overlay: overlayOpen
+        ? {
+          open: true,
+          file: selectedFilePath(controller),
+          line: selectedLine,
+          selectedTaskId,
+          composer: overlayComposer,
+          threads,
+        }
+        : undefined,
     });
     scrollOffset = frame.scrollOffset;
     lastMaxScroll = frame.maxScroll;
@@ -71,6 +284,8 @@ export async function runInteractiveTdiff(
       } else {
         liveSession.endRefreshOk();
         status = silent ? "live updated" : "reloaded";
+        tryRefreshReviewSessionStructure(boundSession, snapshot.records);
+        refreshThreads();
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -100,9 +315,11 @@ export async function runInteractiveTdiff(
     try {
       await Promise.all([controller.refresh(), controller.loadSources()]);
       status = "ready";
+      tryRefreshReviewSessionStructure(boundSession, controller.snapshot().records);
+      refreshThreads();
       draw();
       while (true) {
-        const command = await nextInteractiveCommand(driver, liveSession.snapshot().enabled);
+        const command = await nextInteractiveCommand(driver);
         if (command === "exit") {
           return;
         }
@@ -124,6 +341,10 @@ export async function runInteractiveTdiff(
         if (command === "liveTick") {
           if (pendingWatchReload) {
             await applyReload(true);
+          }
+          const navigated = await applyPendingNavigate();
+          if (navigated && !pendingWatchReload) {
+            draw();
           }
           continue;
         }
@@ -189,6 +410,17 @@ export async function runInteractiveTdiff(
           draw();
           continue;
         }
+        if (
+          command === "threadOverlay"
+          || command === "threadCompose"
+          || command === "threadReply"
+          || command === "threadResolve"
+          || command === "threadAbandon"
+        ) {
+          status = await handleThreadCommand(command, driver);
+          draw();
+          continue;
+        }
         if (command === "source") {
           const source = await driver.prompt("source id");
           if (source) {
@@ -233,17 +465,17 @@ export async function runInteractiveTdiff(
       unsubscribeLive();
       unsubscribe();
       fsWatch?.close();
+      tryDisposeBoundReviewSession(boundSession);
+      boundSession = null;
     }
   });
 }
 
 async function nextInteractiveCommand(
   driver: InteractiveTerminalDriver,
-  liveEnabled: boolean,
 ): Promise<TdiffTerminalCommand> {
-  if (!liveEnabled) {
-    return driver.nextCommand();
-  }
+  // Always poll so agent navigate applies without a keypress. Live reload
+  // uses the same tick. Measured with Live on: 1000ms keeps redraws calm.
   return driver.nextCommand({
     timeoutMs: TDIFF_LIVE_POLL_MS,
     timeoutCommand: "liveTick",
@@ -254,6 +486,14 @@ function cycleFocus(focus: PaneFocus, delta: number): PaneFocus {
   const panes: PaneFocus[] = ["files", "original", "modified"];
   const index = panes.indexOf(focus);
   return panes[(index + delta + panes.length) % panes.length];
+}
+
+function selectedFilePath(controller: ReviewController): string {
+  const selected = controller.selectedRecord();
+  if (selected && "path" in selected && isRuntimeString(selected.path) && selected.path.trim()) {
+    return selected.path.trim();
+  }
+  return "";
 }
 
 async function actionInput(

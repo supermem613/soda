@@ -21,6 +21,7 @@ import {
   streamsPath,
   submitAtomicDir,
   worktreesRoot,
+  reviewSessionsRoot,
 } from "./paths.js";
 import { writeJsonAtomic } from "./pending.js";
 import {
@@ -960,6 +961,25 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
       return /^\.sd-vdiff-.*\.(json|log)$/.test(path.basename(candidatePath));
     },
   },
+  opaqueDescriptor({
+    id: "workspace-review-sessions",
+    title: "unified review sessions",
+    scope: "workspace",
+    pathKind: "directory",
+    matchMode: "prefix",
+    schemaField: null,
+    currentVersion: null,
+    minReadableVersion: null,
+    minWritableVersion: null,
+    criticality: "derived",
+    classification: "derived-discardable",
+    readPolicy: "opaque",
+    lockDomain: "workspace",
+    // Doctor reclaims dead/malformed sessions via the review-sessions check.
+    // Live review runtimes must not be bulk-pruned; dead sessions are doctor reclaim.
+    doctorAction: "manual",
+    resolvePaths: (ctx) => (ctx.workspaceDir ? [reviewSessionsRoot(ctx.workspaceDir)] : []),
+  }),
   versionedJsonDescriptor({
     id: "journal-undo-history",
     title: "undo history",

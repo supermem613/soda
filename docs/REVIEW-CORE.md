@@ -25,6 +25,33 @@ The renderer-neutral seam has these modules:
   Live reload (server and tdiff process), not browser-owned watchers.
 - `src/review/controller.ts` owns selection, refresh generation, and prefetch
   for both renderers.
+- `src/review/sessionStore.ts` owns the unified durable review-session artifact
+  under `.sd/review/sessions/<id>/` (manifest, journal, runtime, logs, structure)
+  shared by `sd vdiff`, `sd tdiff`, and the agent-facing `sd review` control
+  plane. Launchers bind through `src/review/sessionLifecycle.ts`. UI close
+  always deletes the session directory (threads included). Sessions are
+  live-UI-scoped; there is no long-lived suspended review inbox. Doctor reclaim
+  (`sd doctor` / `sd doctor fix`) removes crash orphans with dead pids.
+- `src/review/taskJournal.ts` owns the append-only review **thread** journal used
+  by `sd review inbox|note|claim|release|reply|resolve|abandon`. `sd review mcp`
+  is a stdio MCP adapter over those verbs; its stdout is MCP JSON-RPC, not the
+  soda envelope. Agents drain that inbox through skill `sd-review-drain`
+  (`.claude/skills/sd-review-drain` and `.github/skills/sd-review-drain`).
+  Copilot CLI has no `/sd drain` slash. Type `drain` so the skill loads. Each thread has
+  conversation status `active|resolved|abandoned`, an ordered `messages[]`
+  transcript (human and agent turns), and optional claim ownership. Queue labels
+  `waiting|claimed|idle` are derived. Human `note` creates or appends; notes on
+  closed threads reopen them to `active`. Claims do not auto-expire until a
+  measured lease policy lands. Live vdiff posts notes through authenticated
+  `POST /note` into the same journal.
+- `src/review/navigate.ts` owns capability-negotiated agent navigation
+  (`sd review navigate`). Live runtimes advertise `capabilities: ["navigate"]`
+  (vdiff worker and tdiff process). The CLI writes `runtime/command.json`,
+  returns immediately (`accepted`/`unavailable`/`failed`), and best-effort
+  notifies the vdiff worker HTTP channel when a URL exists. The browser
+  consumes `pendingNavigate` from `/live` and acks via `POST /navigate`.
+  tdiff has no HTTP URL. It polls `runtime/command.json` on the live tick
+  and acks applied or failed.
 
 `src/vdiff/providerOperations.ts` is the single repository-bound adapter that
 constructs the provider operations bag. It is not part of the renderer-neutral

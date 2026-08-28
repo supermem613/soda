@@ -57,6 +57,80 @@ equivalent; skills keep it as git in both modes.
 through it. Run it with `node --test scripts/vcs-mode.test.mjs` from this skill
 directory.
 
+## Review control plane (`sd review`)
+
+Human review UIs stay on their launchers:
+
+- `sd vdiff` opens the browser review surface (detached worker + loopback HTTP).
+- `sd tdiff` opens the terminal review surface.
+
+Agents must not launch those UIs just to inspect a review. Use the agent control
+plane instead:
+
+```
+sd review list
+sd review show <sessionId>
+sd review show <sessionId> -f <path-or-id>
+sd review inbox [sessionId] [-t active|resolved|abandoned|waiting|claimed|idle]
+sd review note [sessionId] -m <text> [-f <file>] [-l <line>] [-k <hunkId>]
+sd review note <threadId> -s <sessionId> -m <text>
+sd review navigate [sessionId] -f <file> [-l <line>] [-k <hunkId>]
+sd review claim [threadId] [-s <sessionId>] [-r <rev>]
+sd review release <threadId> -m <reason> [-s <sessionId>]
+sd review reply <threadId> -m <text> [-s <sessionId>]
+sd review resolve <threadId> [-m <text>] [-s <sessionId>]
+sd review abandon <threadId> [-m <text>] [-s <sessionId>]
+```
+
+Sessions live under `.sd/review/sessions/<id>/` only while the UI process is
+up (manifest, journal, structure, runtime). Closing vdiff/tdiff deletes the
+session and all threads. Drain the inbox before the human closes the UI.
+Structure is the default projection; full patch bodies are not loaded by
+default (`-p` is reserved and currently reports not available). Output is the
+normal soda JSON envelope with `command: "review"`, except `sd review mcp`,
+which speaks MCP JSON-RPC on stdio (Copilot local server `sd-review`).
+
+Each note thread is one work item with an ordered `messages[]` transcript:
+
+1. Conversation status: `active` | `resolved` | `abandoned`.
+2. Queue (derived): `waiting` (needs agent), `claimed`, or `idle` (active, last speaker agent, unclaimed).
+3. CLI: `sd review note -m "..." -f path [-l n] [-k hunkId]` creates a thread.
+4. CLI: `sd review note <threadId> -s <session> -m "..."` appends a human message.
+   On resolved/abandoned threads this reopens status to `active`.
+5. Browser vdiff: Shift+A posts through authenticated `/note` when a soda session is bound.
+6. `note` never claims work. Agents `claim`, may `reply` multiple times, then
+   `resolve` / `abandon`, or `release -m` to return ownership.
+
+Navigate the live UI (no hang):
+
+1. CLI: `sd review navigate -f path [-l n] [-k hunkId]`.
+2. Returns immediately with `accepted` when the live runtime advertises `navigate`
+   (vdiff worker or tdiff process), or `unavailable` when the surface cannot navigate.
+3. The worker records `runtime/command.json` and best-effort POSTs `/navigate`.
+   The browser polls `/live` for `pendingNavigate`, applies, and acks. Do not wait
+   for UI apply in the agent turn.
+
+When the user says **drain**, invoke skill `sd-review-drain` (`.claude/skills/sd-review-drain` and `.github/skills/sd-review-drain`). That skill is the short trigger. Do not require a long pasted prompt.
+
+Thread drain (pull loop):
+
+1. At review-turn start and checkpoints, run `sd review inbox -t waiting` (or `claim`).
+2. `claim` takes the oldest waiting thread when thread id is omitted.
+3. Read full `messages[]`, act, then `reply` (repeatable while claimed).
+4. Close with `resolve` or `abandon`. Use `release -m` to return a claimed thread.
+5. Claims do not auto-expire (lease duration is unmeasured). Ownership ends only
+   on release, resolve, or abandon. Diff changes never auto-close a thread.
+6. Do not hang waiting for annotations. Exit the turn when the waiting inbox is empty.
+7. Public flags are single-letter only (`-s` session, `-t` state, `-r` rev, `-m` message, `-a` actor, `-f` file, `-l` line, `-k` hunk).
+
+Lifecycle:
+
+1. A live `vdiff`/`tdiff` runtime registers the session when a soda workspace exists.
+2. Clean exit disposes the session (delete when no open tasks; suspend when open tasks remain).
+3. Crashes leave residue for doctor: `sd doctor` reports `review-sessions`; `sd doctor fix` reclaims dead or malformed sessions and never kills a live pid or deletes an open-task journal.
+
+Do not invent a second session store under loose `.sd-vdiff-*` diagnostic files.
+
 ## Diagnostic bundle workflow
 
 When an `sd` command fails or behaves unexpectedly, run `sd report create`, read the returned zip path, then run `sd report inspect <zip>` and use that JSON summary before root-causing or escalating.

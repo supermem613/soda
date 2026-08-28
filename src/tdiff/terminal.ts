@@ -80,7 +80,12 @@ export type TdiffTerminalCommand =
   | "revertCl"
   | "submitCl"
   | "resolveTakeRef"
-  | "resolveTakeChunk";
+  | "resolveTakeChunk"
+  | "threadOverlay"
+  | "threadCompose"
+  | "threadReply"
+  | "threadResolve"
+  | "threadAbandon";
 
 export function createTerminalKitDriver(term: typeof terminal = terminal): InteractiveTerminalDriver {
   let entered = false;
@@ -254,6 +259,11 @@ export function terminalCommand(name: string): TdiffTerminalCommand | undefined 
     s: "submitCl",
     o: "resolveTakeRef",
     x: "resolveTakeChunk",
+    t: "threadOverlay",
+    n: "threadCompose",
+    m: "threadReply",
+    y: "threadResolve",
+    d: "threadAbandon",
   } as const;
   if (!Object.hasOwn(commands, name)) {
     return undefined;

@@ -47,6 +47,7 @@ describe("undo/redo read-only command matrix", () => {
       { name: "conflicts", args: ["conflicts"] },
       { name: "diff", args: ["diff", "a.txt"] },
       { name: "tdiff", args: ["tdiff"] },
+      { name: "review", args: ["review", "list"] },
       { name: "vdiff", args: ["vdiff", "-o", vdiffHtmlPath] },
       { name: "journal", args: ["journal"] },
       { name: "materialize", args: ["materialize", "a.txt"] },

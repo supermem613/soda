@@ -23,6 +23,7 @@ import { inspectStreamsFile, repairStreamsState, readStreams } from "../workspac
 import { resolveSidequestRoot, auditSidequestRoot } from "../workspace/sidequestReclaim.js";
 import { readMeta } from "../workspace/repoMeta.js";
 import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersistentStore, persistentStoreDescriptor } from "../workspace/persistentStores.js";
+import { reclaimReviewSessions } from "../review/sessionStore.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
 import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant, isAncestor } from "../git/plumbing.js";
@@ -908,6 +909,71 @@ async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean):
   };
 }
 
+async function checkReviewSessions(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let workspaceDir: string | undefined;
+  try {
+    const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+    workspaceDir = repoWorkspaceDir(repoRoot);
+  } catch {
+    return { name: "review-sessions", ok: true, detail: "no soda workspace in scope for review sessions" };
+  }
+  if (!workspaceDir || !fs.existsSync(workspaceDir)) {
+    return { name: "review-sessions", ok: true, detail: "no soda workspace in scope for review sessions" };
+  }
+
+  const result = reclaimReviewSessions({ workspaceDir, fix });
+  const reclaimable = result.deadCount + result.malformedCount;
+  if (reclaimable === 0 && result.failed.length === 0) {
+    return {
+      name: "review-sessions",
+      ok: true,
+      detail: `review sessions healthy: ${result.liveCount} live`,
+    };
+  }
+
+  const records: DoctorRecord[] = result.items
+    .filter((item) => item.action === "dispose-dead" || item.action === "remove-malformed")
+    .map((item) => {
+      const removed = result.removed.includes(item.sessionId);
+      const failed = result.failed.includes(item.sessionId);
+      return {
+        recordType: "issue",
+        name: "review-sessions",
+        ok: removed,
+        issueKind: item.action,
+        path: item.path,
+        detail: item.detail,
+        action: fix
+          ? (removed ? "removed" : failed ? "retry after clearing filesystem blocker" : "manual action required")
+          : "run sd doctor fix",
+        fixStatus: fix
+          ? (removed ? "removed" : failed ? "failed" : undefined)
+          : undefined,
+      };
+    });
+
+  if (fix) {
+    const unresolved = reclaimable - result.removed.length + result.failed.length;
+    return {
+      name: "review-sessions",
+      ok: unresolved === 0 && result.failed.length === 0,
+      detail: `review sessions reclaim: removed ${result.removed.length}, failed ${result.failed.length}`,
+      hint: result.failed.length > 0
+        ? `could not reclaim: ${result.failed.join(", ")}`
+        : undefined,
+      records,
+    };
+  }
+
+  return {
+    name: "review-sessions",
+    ok: false,
+    detail: `review sessions reclaim needed: ${result.deadCount} dead runtime(s), ${result.malformedCount} malformed`,
+    hint: "run `sd doctor fix` to dispose dead review sessions and remove malformed session dirs",
+    records,
+  };
+}
+
 export async function runChecks(
   globals: SdGlobalOpts,
   fix: boolean,
@@ -921,6 +987,7 @@ export async function runChecks(
     { name: "profile-sd-structure", run: () => checkProfileSdStructure(globals, fix) },
     { name: "repo-sd-structure", run: () => checkRepoSdStructure(globals, fix) },
     { name: "registered-temp-residue", run: () => checkRegisteredTempResidue(globals, fix) },
+    { name: "review-sessions", run: () => checkReviewSessions(globals, fix) },
     { name: "undo-hygiene", run: () => checkUndoHygiene(globals, fix, onProgress) },
     { name: "persistent-state-schema", run: () => checkPersistentStateSchemas(globals, fix) },
     { name: "repo-meta", run: () => checkRepoMeta(globals, fix) },

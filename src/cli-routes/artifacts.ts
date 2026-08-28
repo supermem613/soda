@@ -17,6 +17,23 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     }));
 
   program
+    .command("review [op] [target]")
+    .description("Agent review control plane (list|show|inbox|note|navigate|claim|release|reply|resolve|abandon|mcp). Does not launch interactive UI.")
+    .addOption(createRouteOption("-f <file>", "show: limit structure; note/navigate: file path", "file"))
+    .addOption(createRouteOption("-p", "show: include patch bodies when available", "patch"))
+    .addOption(createRouteOption("-s <id>", "session id when the target positional is a task id", "session"))
+    .addOption(createRouteOption("-t <state>", "inbox: filter by waiting|claimed|replied|resolved", "state"))
+    .addOption(createRouteOption("-m <text>", "note/release/reply/resolve message or reason", "message"))
+    .addOption(createRouteOption("-r <rev>", "fail when session rev does not match", "ifMatch"))
+    .addOption(createRouteOption("-a <name>", "note/navigate/claim/reply actor label", "actor"))
+    .addOption(createRouteOption("-l <line>", "note/navigate: 1-based line (requires -f)", "line"))
+    .addOption(createRouteOption("-k <hunkId>", "note/navigate: hunk id (requires -f)", "hunk"))
+    .action(lazyAction(async () => {
+      const { registerReview } = await import("../commands/review.js");
+      return /* SAFETY: asserted as CommandAction. */ registerReview(globals) as CommandAction;
+    }));
+
+  program
     .command("vdiff [target]")
     .description("Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for the commit-history pane.")
     .option("-c <commit>", "show a committed change as a read-only bundle")

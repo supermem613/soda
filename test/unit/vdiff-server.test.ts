@@ -7,12 +7,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startVdiffServer } from "../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
+import type { VdiffServerOptions } from "../../src/vdiff/server.js";
 import { selectBlameContent } from "../../src/vdiff/blame.js";
 import type { JsonObject } from "../../src/domain/json.js";
 import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
 const vdiffProviderSourcePath = fileURLToPath(new URL("../../src/review/providers.ts", import.meta.url));
+type NoteInput = Parameters<NonNullable<VdiffServerOptions["onNote"]>>[0];
 
 const sourceBundleA: VdiffRecord[] = [
   { kind: "meta", head: "aaaaaaa" },
@@ -52,6 +54,178 @@ describe("vdiff server lifecycle", () => {
       const res = await fetch(url);
       assert.equal(res.status, 204);
       await res.arrayBuffer();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("posts /note through onNote when provided", async () => {
+    const seen: NoteInput[] = [];
+    const server = await startVdiffServer(() => records, undefined, {
+      onNote: async (input) => {
+        seen.push(input);
+        return {
+          taskId: "t-note",
+          state: "waiting",
+          body: input.body ?? "",
+          anchor: input.file ? { file: input.file, line: input.line } : undefined,
+          openTaskCount: 1,
+          rev: 2,
+          sessionId: "sess-note",
+        };
+      },
+    });
+    try {
+      const url = new URL(server.url);
+      url.pathname = "/note";
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body: "fix me", file: "a.ts", line: 9 }),
+      });
+      assert.equal(res.status, 200);
+      // SAFETY: /note returns the route's task envelope asserted below.
+      const json = await res.json() as { ok: boolean; data: { taskId: string } };
+      assert.equal(json.ok, true);
+      assert.equal(json.data.taskId, "t-note");
+      assert.equal(seen[0]?.body, "fix me");
+      assert.equal(seen[0]?.file, "a.ts");
+      assert.equal(seen[0]?.line, 9);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("posts /note resolve/abandon and serves /threads + threadRev on /live", async () => {
+    const seen: NoteInput[] = [];
+    const server = await startVdiffServer(() => records, undefined, {
+      onNote: async (input) => {
+        seen.push(input);
+        return {
+          taskId: String(input.taskId || "t-1"),
+          threadId: String(input.taskId || "t-1"),
+          status: input.action === "resolve" ? "resolved" : input.action === "abandon" ? "abandoned" : "active",
+          state: input.action === "resolve" ? "resolved" : "waiting",
+          queue: "idle",
+          body: input.body ?? "hi",
+          messages: [{ messageId: "m1", ts: "t", role: "human", actor: "human", body: input.body ?? "hi" }],
+          openTaskCount: input.action === "note" ? 1 : 0,
+          rev: 3,
+          threadRev: 4,
+          sessionId: "sess-threads",
+        };
+      },
+      getThreads: async () => ({
+        threads: [{ taskId: "t-1", status: "active", body: "hi", messages: [] }],
+        threadRev: 4,
+        sessionId: "sess-threads",
+      }),
+      getThreadRevision: () => 4,
+    });
+    try {
+      const noteUrl = new URL(server.url);
+      noteUrl.pathname = "/note";
+      const resolveRes = await fetch(noteUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resolve", taskId: "t-1" }),
+      });
+      assert.equal(resolveRes.status, 200);
+      assert.equal(seen[0]?.action, "resolve");
+      assert.equal(seen[0]?.taskId, "t-1");
+
+      const threadsUrl = new URL(server.url);
+      threadsUrl.pathname = "/threads";
+      const threadsRes = await fetch(threadsUrl);
+      assert.equal(threadsRes.status, 200);
+      // SAFETY: /threads returns the route's thread envelope asserted below.
+      const threadsJson = await threadsRes.json() as {
+        ok: boolean;
+        data: { threadRev: number; threads: Array<{ taskId: string }> };
+      };
+      assert.equal(threadsJson.ok, true);
+      assert.equal(threadsJson.data.threadRev, 4);
+      assert.equal(threadsJson.data.threads[0]?.taskId, "t-1");
+
+      const liveUrl = new URL(server.url);
+      liveUrl.pathname = "/live";
+      const liveRes = await fetch(liveUrl);
+      // SAFETY: /live returns the route's live envelope asserted below.
+      const liveJson = await liveRes.json() as { ok: boolean; threadRev: number };
+      assert.equal(liveJson.ok, true);
+      assert.equal(liveJson.threadRev, 4);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("rejects /note when onNote is absent", async () => {
+    const server = await startVdiffServer(() => records);
+    try {
+      const url = new URL(server.url);
+      url.pathname = "/note";
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body: "x" }),
+      });
+      assert.equal(res.status, 400);
+      // SAFETY: /note error response matches the asserted error envelope.
+      const json = await res.json() as { ok: boolean; error: string };
+      assert.equal(json.ok, false);
+      assert.match(json.error, /unavailable/i);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("posts /navigate and surfaces pendingNavigate on /live until ack", async () => {
+    const acks: Array<{ commandId: string; status: string }> = [];
+    const server = await startVdiffServer(() => records, undefined, {
+      onNavigateAck: (input) => {
+        acks.push({ commandId: input.commandId, status: input.status });
+      },
+    });
+    try {
+      const navUrl = new URL(server.url);
+      navUrl.pathname = "/navigate";
+      const post = await fetch(navUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "nav-abc",
+          type: "navigate",
+          status: "pending",
+          target: { file: "src/a.ts", line: 4 },
+        }),
+      });
+      assert.equal(post.status, 200);
+
+      const liveUrl = new URL(server.url);
+      liveUrl.pathname = "/live";
+      const live = await fetch(liveUrl);
+      assert.equal(live.status, 200);
+      // SAFETY: /live returns the pending navigate envelope asserted below.
+      const liveJson = await live.json() as {
+        ok: boolean;
+        pendingNavigate: { id: string; target: { file: string } } | null;
+      };
+      assert.equal(liveJson.ok, true);
+      assert.equal(liveJson.pendingNavigate?.id, "nav-abc");
+      assert.equal(liveJson.pendingNavigate?.target.file, "src/a.ts");
+
+      const ack = await fetch(navUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ack: true, id: "nav-abc", status: "applied" }),
+      });
+      assert.equal(ack.status, 200);
+      assert.deepEqual(acks, [{ commandId: "nav-abc", status: "applied" }]);
+
+      const liveAfter = await fetch(liveUrl);
+      // SAFETY: /live returns the pending navigate envelope asserted below.
+      const liveAfterJson = await liveAfter.json() as { pendingNavigate: unknown };
+      assert.equal(liveAfterJson.pendingNavigate, null);
     } finally {
       await server.close();
     }

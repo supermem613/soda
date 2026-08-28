@@ -257,17 +257,11 @@ const opts = /* SAFETY: asserted as AssertionContract2. */ extractCommandOpts(ar
     .command("vdiff [target]")
     .description("Open, serve, or write the standalone visual diff surface.");
   program
+    .command("review [op] [target]")
+    .description("Agent review control plane without launching UI.");
+  program
     .command("tdiff [target]")
-    .description("Review a diff synchronously in the terminal")
-    .option("-c <commit>", "show a committed change as a read-only bundle")
-    .option("-m <count>", "max submitted commits to list in history mode (default 25)")
-    .addOption(createRouteOption("-s <name>", "show the aggregate stream base-to-tip bundle as a read-only preview (. = current stream)", "stream"))
-    .addOption(createRouteOption("-p <file>", "render captured sd diff JSON output", "fromDiff"))
-    .addOption(createRouteOption("-i", "read captured sd diff JSON output from stdin", "stdin"))
-    .action(lazyAction(async () => {
-      const { registerTdiff } = await import("./commands/tdiff.js");
-      return /* SAFETY: asserted as CommandAction. */ registerTdiff(globals) as CommandAction;
-    }));
+    .description("Review a diff synchronously in the terminal");
   program
     .command("submit")
     .description("Submit a pending changelist as a git commit");

@@ -59,6 +59,7 @@ describe("persistent state registry", () => {
       "workspace-perf-reports",
       "workspace-vdiff-server-state",
       "workspace-vdiff-diagnostics",
+      "workspace-review-sessions",
       "journal-undo-history",
       "journal-undo-history-temp",
       "journal-undo-snapshots",
