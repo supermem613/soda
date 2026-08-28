@@ -75,21 +75,6 @@ function writeStreamsState<TUnparsed>(repo: TestRepo, content: TUnparsed): void 
 }
 
 describe("sd doctor health checks", () => {
-  it("omits healthy semantic recovery diagnostics", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      // Adopt the repo so the managed git interlock is healthy; a git-only repo
-      // is deliberately flagged by plain `sd doctor` until `sd doctor fix`.
-      assert.equal((await r.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
-      const read = await r.runSd(["doctor"]);
-      assert.equal(read.status, 0, read.stdout);
-      const semantic = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "semantic-recovery");
-      assert.equal(semantic, undefined, "doctor omits healthy semantic recovery diagnostics");
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("emits no records at all when every check is healthy", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {

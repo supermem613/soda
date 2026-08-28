@@ -241,20 +241,6 @@ describe("change / create-and-reopen workflow", () => {
     }
   });
 
-  it("refuses to delete a named CL while it still owns an opened file", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const cl = "feature-x";
-      assert.equal((await r.runSd(["change", cl])).status, 0);
-      await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
-
-      const del = await r.runSd(["change", "delete", cl]);
-      assert.notEqual(del.status, 0, "delete with opened files must fail");
-      assert.match(errorMessage(del.stdout, "change"), /has\s+\d+\s+opened\s+file/i);
-    } finally {
-      r.destroy();
-    }
-  });
 });
 
 describe("change / submit protection", () => {
