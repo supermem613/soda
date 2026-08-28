@@ -313,7 +313,7 @@ body.hist-collapsed #col-history,body.files-collapsed #col-files{padding-right:0
 .file-action.act-add{color:#3fb950}.file-action.act-edit{color:#d29922}.file-action.act-delete{color:#f85149}.file-action.act-rename{color:#a371f7}.file-action.act-other{color:var(--muted)}
 .file-action.conflict-badge{color:#fff;background:#f85149;border-radius:3px;padding:0 4px;font-size:9px}
 #file-pane{display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
-#pane-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;min-height:36px}
+#pane-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 44px 6px 12px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;min-height:36px}
 .pane-actions{display:flex;align-items:center;gap:12px;flex-shrink:0}
 .seg{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
 .seg-btn{border:none;border-radius:0;background:transparent;color:var(--muted);padding:4px 13px;font-size:11px;font-weight:600;transition:background .12s,color .12s}
@@ -365,6 +365,9 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .thread-chip.st-resolved{background:#238636;color:#fff;border-color:#3fb950}
 .thread-chip.st-abandoned{background:#484f58;color:#c9d1d9;border-color:#6e7681}
 .thread-chip.multi{min-width:18px}
+.thread-add{position:absolute;left:2px;top:50%;transform:translateY(-50%);width:12px;height:12px;padding:0;border:0;border-radius:2px;background:transparent;color:var(--accent);font:11px/12px ui-sans-serif,system-ui,sans-serif;cursor:pointer;opacity:0;z-index:2}
+tr:hover .thread-add{opacity:1}
+.thread-add:hover,.thread-add:focus{opacity:1;color:#fff}
 #thread-panel{position:fixed;top:0;right:0;width:min(380px,92vw);height:100%;background:var(--surface);border-left:1px solid var(--border);display:flex;flex-direction:column;z-index:50;transform:translateX(100%);transition:transform .15s ease;box-shadow:none}
 #thread-panel.open{transform:translateX(0);box-shadow:-8px 0 24px rgba(0,0,0,.35)}
 #thread-panel-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--border);flex-shrink:0}
@@ -461,7 +464,8 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .review-stream-nav-pair{display:inline-flex;flex-shrink:0;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
 .review-stream-progress-btn{width:28px;height:24px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;box-sizing:border-box}
 .review-stream-progress-btn+.review-stream-progress-btn{border-left:1px solid var(--border)}
-.review-stream-progress-btn:hover{background:var(--sel);color:var(--fg)}
+.review-stream-progress-btn:disabled{opacity:.45;cursor:not-allowed}
+.review-stream-progress-btn:hover:not(:disabled){background:var(--sel);color:var(--fg)}
 .review-stream-progress-btn:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
 .review-stream-main{flex:1;display:flex;flex-direction:column;gap:12px;padding:12px 40px 24px 16px;overflow:auto;min-height:0;background:var(--bg)}
 .review-stream-file-section{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg)}
@@ -485,6 +489,7 @@ button.active{border-color:var(--accent);color:var(--accent)}
 .change-overview-marker.add{background:#3fb950}
 .change-overview-marker.del{background:#f85149}
 .change-overview-marker.chg{background:#d29922}
+.change-overview-marker.thread{background:#1f6feb;width:7px;left:1px;min-height:4px;z-index:1}
 tr.active-hunk{outline:1px solid var(--accent);outline-offset:-1px}
 </style>
 </head>
@@ -534,6 +539,10 @@ ${historyColumnMarkup}${filesColOpen}<nav id="sidebar" data-review-stream-left-p
       <div class="review-stream-nav-pair" data-review-stream-line-nav>
         <button class="review-stream-progress-btn" type="button" data-review-stream-prev-line aria-label="Previous line" title="Previous changed line">←</button>
         <button class="review-stream-progress-btn" type="button" data-review-stream-next-line aria-label="Next line" title="Next changed line">→</button>
+      </div>
+      <div class="review-stream-nav-pair" data-review-stream-thread-nav>
+        <button class="review-stream-progress-btn" type="button" data-review-stream-prev-thread aria-label="Previous thread" title="Previous note" disabled>‹</button>
+        <button class="review-stream-progress-btn" type="button" data-review-stream-next-thread aria-label="Next thread" title="Next note" disabled>›</button>
       </div>
     </div>
   </div>
@@ -1458,10 +1467,14 @@ function bindReviewStreamNavigation(){
   var nextHunk=root.querySelector('[data-review-stream-next-hunk]');
   var prevLine=root.querySelector('[data-review-stream-prev-line]');
   var nextLine=root.querySelector('[data-review-stream-next-line]');
+  var prevThread=root.querySelector('[data-review-stream-prev-thread]');
+  var nextThread=root.querySelector('[data-review-stream-next-thread]');
   if(prevHunk)prevHunk.addEventListener('click',function(){navigateReviewStreamHunk(-1);});
   if(nextHunk)nextHunk.addEventListener('click',function(){navigateReviewStreamHunk(1);});
   if(prevLine)prevLine.addEventListener('click',function(){navigateReviewStreamLine(-1);});
   if(nextLine)nextLine.addEventListener('click',function(){navigateReviewStreamLine(1);});
+  if(prevThread)prevThread.addEventListener('click',function(){navigateReviewThread(-1);});
+  if(nextThread)nextThread.addEventListener('click',function(){navigateReviewThread(1);});
 }
 
 function renderFileContextControls(f){
@@ -1558,6 +1571,50 @@ function navigateReviewStreamLine(delta){
   }
   var nextIndex=idx<0?(delta>0?0:lines.length-1):(idx+delta+lines.length)%lines.length;
   activateReviewStreamHunk(lines[nextIndex]);
+}
+
+function findReviewThreadRow(file,line){
+  var wantFile=String(file||'');
+  var wantLine=String(line||'');
+  if(!wantFile||!wantLine)return null;
+  var rows=document.querySelectorAll('tr[data-file][data-work-line],tr[data-file][data-line]');
+  for(var r=0;r<rows.length;r++){
+    var row=rows[r];
+    if(String(row.getAttribute('data-file')||'')!==wantFile)continue;
+    var rowLine=row.getAttribute('data-work-line')||row.getAttribute('data-line')||'';
+    if(String(rowLine)===wantLine)return row;
+  }
+  return null;
+}
+
+function listThreadRows(){
+  var rows=[];
+  var seen={};
+  for(var i=0;i<reviewThreads.length;i++){
+    var t=reviewThreads[i];
+    if(!threadVisible(t))continue;
+    var file=t.anchor&&t.anchor.file?String(t.anchor.file):'';
+    var line=t.anchor&&t.anchor.line!=null?String(t.anchor.line):'';
+    var key=file+'\\0'+line;
+    if(!file||!line||seen[key])continue;
+    seen[key]=1;
+    var row=findReviewThreadRow(file,line);
+    if(row)rows.push(row);
+  }
+  return rows;
+}
+
+function navigateReviewThread(dir){
+  var rows=listThreadRows();
+  if(!rows.length)return;
+  var idx=activeHunkEl?rows.indexOf(activeHunkEl):-1;
+  if(idx<0&&activeHunkEl){
+    for(var i=0;i<rows.length;i++){
+      if(rows[i]===activeHunkEl||rows[i].contains(activeHunkEl)||activeHunkEl.contains(rows[i])){idx=i;break;}
+    }
+  }
+  var nextIndex=idx<0?(dir>0?0:rows.length-1):(idx+dir+rows.length)%rows.length;
+  activateReviewStreamHunk(rows[nextIndex]);
 }
 
 function activateReviewStreamHunk(row){
@@ -2420,6 +2477,26 @@ function updateChangeOverview(){
     marker.style.height=run.heightPercent+'%';
     rail.appendChild(marker);
   }
+  paintThreadOverviewMarks(rail,main);
+}
+
+function paintThreadOverviewMarks(rail,main){
+  if(!rail||!main)return;
+  var rows=listThreadRows();
+  var height=Math.max(1,main.scrollHeight);
+  var mainRect=main.getBoundingClientRect();
+  for(var i=0;i<rows.length;i++){
+    var row=rows[i];
+    var rowRect=row.getBoundingClientRect();
+    var rowTop=(rowRect.top-mainRect.top)+main.scrollTop;
+    var topPercent=Math.max(0,Math.min(98,Math.round((rowTop/height)*100)));
+    var marker=document.createElement('span');
+    marker.className='change-overview-marker thread';
+    marker.setAttribute('data-change-overview-marker','thread');
+    marker.style.top=topPercent+'%';
+    marker.style.height='4px';
+    rail.appendChild(marker);
+  }
 }
 
 function appendSplitRows(tbl,pairs,f,lang){
@@ -2801,6 +2878,15 @@ function signalShutdown(){
 // promptly instead of waiting for the ~90s idle grace; the server-side idle
 // watchdog stays as the safety net.
 window.addEventListener('pagehide',signalShutdown);
+// WHY: browser reload fires pagehide and /shutdown. Ctrl+R must refresh /data
+// in place so the worker stays up.
+document.addEventListener('keydown',function(e){
+  if((e.ctrlKey||e.metaKey)&&!e.altKey&&(e.key==='r'||e.key==='R')){
+    e.preventDefault();
+    refreshData(false);
+    return;
+  }
+});
 ` : ''}
 
 function refreshData(silent){
@@ -3254,15 +3340,25 @@ function refreshReviewThreads(force){
 
 function paintThreadChrome(){
   var badge=document.getElementById('thread-badge');
-  if(!badge)return;
-  var active=0,waiting=0;
+  var active=0,waiting=0,navigable=0;
   for(var i=0;i<reviewThreads.length;i++){
     var t=reviewThreads[i];
+    if(threadVisible(t)){
+      var file=t.anchor&&t.anchor.file?String(t.anchor.file):'';
+      var line=t.anchor&&t.anchor.line!=null?String(t.anchor.line):'';
+      if(file&&line)navigable++;
+    }
     if(t&&t.status==='active'){
       active++;
       if(t.queue==='waiting'||t.needsAgent)waiting++;
     }
   }
+  var prevThread=document.querySelector('[data-review-stream-prev-thread]');
+  var nextThread=document.querySelector('[data-review-stream-next-thread]');
+  var navOff=!navigable;
+  if(prevThread)prevThread.disabled=navOff;
+  if(nextThread)nextThread.disabled=navOff;
+  if(!badge)return;
   if(!active){
     badge.className='';
     badge.textContent='0';
@@ -3324,6 +3420,33 @@ function paintThreadChips(){
       ln.appendChild(chip);
     }
   });
+  paintThreadAddButtons();
+}
+
+function paintThreadAddButtons(){
+  var old=document.querySelectorAll('.thread-add');
+  for(var o=0;o<old.length;o++)old[o].parentNode&&old[o].parentNode.removeChild(old[o]);
+  var rows=document.querySelectorAll('tr[data-file][data-work-line],tr[data-file][data-line]');
+  for(var r=0;r<rows.length;r++){
+    (function(row){
+      var ln=row.querySelector('td.ln');
+      if(!ln||ln.querySelector('.thread-chip'))return;
+      if(getComputedStyle(ln).position==='static')ln.style.position='relative';
+      var btn=document.createElement('button');
+      btn.type='button';
+      btn.className='thread-add';
+      btn.title='Add note';
+      btn.setAttribute('aria-label','Add note');
+      btn.textContent='+';
+      btn.addEventListener('click',function(ev){
+        ev.preventDefault();
+        ev.stopPropagation();
+        activateReviewStreamHunk(row);
+        promptReviewNote();
+      });
+      ln.appendChild(btn);
+    })(rows[r]);
+  }
 }
 
 function paintThreadPanel(){
@@ -3394,7 +3517,13 @@ function paintThreadPanel(){
     el.className='thread-msg role-'+(msg.role==='agent'?'agent':'human');
     var head=document.createElement('div');
     head.className='m-head';
-    head.textContent=String(msg.role||'human')+' · '+String(msg.actor||'')+' · '+String(msg.ts||'');
+    var role=String(msg.role||'human');
+    var actor=String(msg.actor||'');
+    var ts=String(msg.ts||'');
+    var parts=[role];
+    if(actor&&actor!==role) parts.push(actor);
+    if(ts) parts.push(ts);
+    head.textContent=parts.join(' · ');
     var mb=document.createElement('div');
     mb.className='m-body';
     mb.textContent=String(msg.body||'');

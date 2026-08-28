@@ -48,6 +48,77 @@ describe("vdiff review stream planning", () => {
     assert.doesNotMatch(html, /Loading later files in background/);
   });
 
+  it("exposes thread add, scrollbar ticks, and next/prev thread controls", () => {
+    const manifest: VdiffRecord[] = [
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+    ];
+
+    const html = renderVdiffHtml(manifest);
+
+    assert.match(html, /data-review-stream-thread-nav/);
+    assert.match(html, /data-review-stream-prev-thread/);
+    assert.match(html, /data-review-stream-next-thread/);
+    assert.match(html, /aria-label="Previous thread"/);
+    assert.match(html, /aria-label="Next thread"/);
+    assert.match(html, /change-overview-marker\.thread/);
+    assert.match(html, /\.thread-add\{/);
+    assert.match(html, /btn\.title='Add note'/);
+    assert.match(html, /function navigateReviewThread\(/);
+    assert.match(html, /paintThreadOverviewMarks\(/);
+    assert.match(
+      html,
+      /#pane-bar\{[^}]*padding:6px 44px 6px 12px/,
+      "pane-bar keeps thread nav clear of the fixed thread badge",
+    );
+  });
+
+  it("omits a duplicate actor from the thread message head", () => {
+    const html = renderVdiffHtml([
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+    ]);
+
+    assert.match(
+      html,
+      /actor&&actor!==role/,
+      "thread message head skips actor when it repeats role (human · human)",
+    );
+    assert.match(html, /head\.textContent=parts\.join\(' · '\)/);
+  });
+
+  it("disables note navigation when there are no notes", () => {
+    const manifest: VdiffRecord[] = [
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+    ];
+
+    const html = renderVdiffHtml(manifest);
+
+    assert.match(html, /data-review-stream-prev-thread[^>]*\bdisabled\b/);
+    assert.match(html, /data-review-stream-next-thread[^>]*\bdisabled\b/);
+    assert.match(
+      html,
+      /function paintThreadChrome\([\s\S]*data-review-stream-prev-thread[\s\S]*\.disabled=/,
+      "paintThreadChrome enables note nav only when threads exist",
+    );
+    assert.match(html, /\.review-stream-progress-btn:disabled\{/);
+  });
+
+  it("Ctrl+R refreshes live data without a full page reload", () => {
+    const manifest: VdiffRecord[] = [
+      { kind: "meta", head: "HEAD" },
+      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
+    ];
+
+    const html = renderVdiffHtml(manifest, undefined, { live: true });
+    assert.match(
+      html,
+      /\(e\.ctrlKey\|\|e\.metaKey\)[\s\S]*e\.key==='r'[\s\S]*e\.preventDefault\(\);[\s\S]*refreshData\(false\)/,
+      "Ctrl+R or Meta+R reloads /data in place so pagehide does not shut the server down",
+    );
+  });
+
   it("keeps sidebar file jumps on the existing review stream DOM", () => {
     const manifest: VdiffRecord[] = [
       { kind: "meta", head: "HEAD" },
