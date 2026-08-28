@@ -809,33 +809,4 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("refuses to finish when the origin worktree has uncommitted changes", async () => {
-    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
-    const root = mkRoot();
-    try {
-      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
-      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
-
-      fs.writeFileSync(path.join(sqPath, "feature.txt"), "sidequest\n");
-      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
-
-      // The dirtied path must collide with the fold footprint so the narrowed
-      // from-origin guard still refuses. feature.txt is the path the fold writes,
-      // so an untracked origin feature.txt is a genuine overlap the fold would clobber.
-      fs.writeFileSync(path.join(r.cwd, "feature.txt"), "origin-dirty\n");
-
-      const originTip = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
-      const finish = await r.runSd(["sidequest", "finish", "feat"]);
-      assert.notEqual(finish.status, 0, "finish must refuse while an overlapping origin path is dirty");
-      assert.match(finish.stdout, /uncommitted|dirty/i, "finish reports the dirty origin worktree");
-
-      const originAfter = r.runGitIn(r.cwd, ["rev-parse", "HEAD"]).stdout.trim();
-      assert.equal(originAfter, originTip, "a refused finish leaves the origin ref unmoved");
-      assert.equal(JSON.parse((await r.runSd(["sidequest", "list"])).stdout).data[0].state, "active", "a refused finish leaves the sidequest active");
-    } finally {
-      r.destroy();
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
 });

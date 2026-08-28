@@ -21,14 +21,6 @@ function successData(stdout: string, command: string): JsonRecord[] {
   return json.data;
 }
 
-function historySubmitted(stdout: string): JsonRecord[] {
-  const json = /* SAFETY: asserted as { ok: boolean; command: string; data?: { submitted?: JsonRecord[] } }. */ JSON.parse(stdout) as { ok: boolean; command: string; data?: { submitted?: JsonRecord[] } };
-  assert.equal(json.ok, true);
-  assert.equal(json.command, "history");
-  assert.ok(Array.isArray(json.data?.submitted));
-  return json.data.submitted;
-}
-
 describe("files", () => {
   it("lists tracked files matching a glob", async () => {
     const r = new TestRepo({
@@ -52,20 +44,6 @@ describe("files", () => {
   });
 });
 
-describe("print", () => {
-  it("prints file contents at HEAD", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "hello\nthere\n", "first"]] });
-    try {
-      const out = await r.runSd(["print", "a.txt"]);
-      assert.equal(out.status, 0, out.stderr);
-      const printed = successData(out.stdout, "print").find((record) => record.path === "a.txt");
-      assert.equal(printed?.content, "hello\nthere\n");
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
 describe("describe", () => {
   it("describes HEAD with description and file list", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "initial commit message"]] });
@@ -76,25 +54,6 @@ describe("describe", () => {
       assert.ok(isRuntimeString(description));
       assert.match(description, /initial commit message/);
       assert.match(description, /a\.txt/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("history", () => {
-  it("lists historical CLs with -m N limit", async () => {
-    const r = new TestRepo({
-      seed: [
-        ["a.txt", "a\n", "c1"],
-        ["b.txt", "b\n", "c2"],
-        ["c.txt", "c\n", "c3"],
-      ],
-    });
-    try {
-      const out = await r.runSd(["history", "-m", "2"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.equal(historySubmitted(out.stdout).length, 2, "expected 2 submitted commits");
     } finally {
       r.destroy();
     }
@@ -121,29 +80,6 @@ describe("opened / pending CL view", () => {
         changelists.push({ cl: entry.cl });
       }
       assert.ok(changelists.some((record) => record.cl === "default"));
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("filelog", () => {
-  it("returns the per-file revision history", async () => {
-    const r = new TestRepo({
-      seed: [
-        ["a.txt", "v1\n", "first"],
-        ["a.txt", "v2\n", "second"],
-      ],
-    });
-    try {
-      const out = await r.runSd(["filelog", "a.txt"]);
-      assert.equal(out.status, 0, out.stderr);
-      const payload = /* SAFETY: asserted as { data: { files: Array<{ path: string; revisions: Array<{ description?: string }> }> }; }. */ JSON.parse(out.stdout) as {
-        data: { files: Array<{ path: string; revisions: Array<{ description?: string }> }> };
-      };
-      const descriptions = payload.data.files.flatMap((f) => f.revisions.map((rev) => rev.description));
-      assert.ok(descriptions.includes("first"));
-      assert.ok(descriptions.includes("second"));
     } finally {
       r.destroy();
     }

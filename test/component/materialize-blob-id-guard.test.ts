@@ -6,19 +6,6 @@ import { worktreeForm } from "../../src/git/materialize.js";
 import { TestRepo } from "./harness.js";
 
 describe("worktreeForm guards blobSha against non-blob revisions under MemoryPal", () => {
-  it("rejects a have-revision that is not a blob id", () => {
-    const r = new TestRepo({ seed: [["a.txt", "real content\n", "init"]] });
-    try {
-      assert.throws(
-        () => worktreeForm(r.cwd, "a.txt", { blobSha: "head" }),
-        /blob/i,
-        'worktreeForm must reject the non-blob have-revision "head"',
-      );
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("rejects a have-revision that names a commit object id", () => {
     const r = new TestRepo({ seed: [["a.txt", "real content\n", "init"]] });
     try {

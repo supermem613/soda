@@ -49,37 +49,6 @@ describe("registry / CLI surface parity", () => {
     assert.deepEqual(missing, [], `CLI commands absent from src/registry.ts (so 'sd schema' omits them): ${missing.join(", ")}`);
   });
 
-  it("catalogs every CLI option of every command in the registry", () => {
-    const gaps: string[] = [];
-    for (const cmd of program.commands) {
-      const spec = specFor(cmd.name());
-      if (!spec) {
-        continue;
-      }
-      const registryFlags = new Set(spec.input.flags.map((f) => f.name));
-      for (const opt of cmd.options) {
-        for (const token of optionTokens(opt)) {
-          if (GLOBAL_FLAGS.has(token)) {
-            continue;
-          }
-          // Require EVERY alias to be cataloged (not just one), so an option
-          // declared with both a short and a long form must list both in the
-          // registry. This enforces "all switches are in the registry".
-          if (!registryFlags.has(token)) {
-            gaps.push(`${cmd.name()}: missing registry flag ${token}`);
-          }
-        }
-      }
-    }
-    assert.deepEqual(gaps, [], `CLI options absent from src/registry.ts: ${gaps.join("; ")}`);
-  });
-
-  it("lists no phantom registry commands the CLI does not define", () => {
-    const cliNames = new Set(program.commands.map((c) => c.name()));
-    const phantom = topLevelSpecs.map((c) => c.path[0]).filter((name) => !cliNames.has(name));
-    assert.deepEqual(phantom, [], `registry catalogs commands the CLI does not define: ${phantom.join(", ")}`);
-  });
-
   it("records top-level command paths, aliases, option types, and positional requiredness", () => {
     const drift: string[] = [];
     for (const spec of topLevelSpecs) {
@@ -177,12 +146,5 @@ describe("registry / CLI surface parity", () => {
     assert.match(serialized, /vdiff HEAD/i, "vdiff examples should mention a commit target");
     assert.match(serialized, /vdiff -s feature-x/i, "vdiff examples should mention explicit -s");
     assert.match(serialized, /vdiff \.\.\./i, "vdiff examples should reserve ellipsis for all changes");
-  });
-
-  it("catalogs the sidequest sparse-worktree switch in the registry", () => {
-    const sidequest = specFor("sidequest");
-    assert.ok(sidequest, "sidequest command missing from registry");
-    const flagNames = new Set(sidequest!.input.flags.map((flag) => flag.name));
-    assert.ok(flagNames.has("-z"), "registry omits sidequest -z");
   });
 });

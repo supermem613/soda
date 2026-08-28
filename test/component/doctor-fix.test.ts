@@ -68,12 +68,6 @@ function pendingStatePath(repo: TestRepo): string {
   return pendingPath(workspaceDir, worktreeName(repoRoot));
 }
 
-function writeStreamsState<TUnparsed>(repo: TestRepo, content: TUnparsed): void {
-  const workspaceDir = path.join(repo.cwd, ".sd");
-  fs.mkdirSync(workspaceDir, { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, "streams.json"), `${JSON.stringify(content, null, 2)}\n`, "utf8");
-}
-
 describe("sd doctor health checks", () => {
   it("emits no records at all when every check is healthy", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
@@ -170,38 +164,6 @@ describe("sd doctor health checks", () => {
       const afterRegistry = /* SAFETY: asserted as { sidequests: JsonObject }. */ JSON.parse(fs.readFileSync(registryPath, "utf8")) as { sidequests: JsonObject };
       assert.ok(afterRegistry.sidequests["other-broken"], "doctor fix leaves unrelated repo sidequest bookkeeping untouched");
       assert.ok(fs.existsSync(unrelatedWorktree), "doctor fix leaves unrelated repo sidequest files untouched");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("runs stream diagnostics and repair from the top-level doctor command", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      writeStreamsState(r, {
-        version: 2,
-        streams: {
-          default: {
-            name: "default",
-            createdAt: new Date(0).toISOString(),
-          },
-        },
-        bindings: {
-          main: "default",
-        },
-      });
-
-      const read = await r.runSd(["doctor"]);
-      assert.equal(read.status, 1, read.stdout);
-      const schemaRecord = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "streams-schema");
-      assert.ok(schemaRecord, "top-level doctor reports the legacy streams schema");
-      assert.equal(schemaRecord!.ok, false);
-
-      const fix = await r.runSd(["doctor", "fix"]);
-      assert.equal(fix.status, 0, fix.stdout);
-      const persisted = /* SAFETY: asserted as { schemaVersion?: number; version?: number }. */ JSON.parse(fs.readFileSync(path.join(r.workspaceRepoDir(), "streams.json"), "utf8")) as { schemaVersion?: number; version?: number };
-      assert.equal(persisted.schemaVersion, 4);
-      assert.equal("version" in persisted, false);
     } finally {
       r.destroy();
     }

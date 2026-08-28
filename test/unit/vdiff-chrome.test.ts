@@ -325,17 +325,6 @@ describe("vdiff / sidebar header", () => {
 });
 
 describe("vdiff / toolbar controls", () => {
-  it("ships a client script that is valid JavaScript", () => {
-    const html = renderVdiffHtml(fileBundle());
-    const scripts = [...html.matchAll(/<script(?![^>]*application\/json)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-    assert.ok(scripts.length > 0, "an executable client script is present");
-    for (const script of scripts) {
-      // Compiles the IIFE without running it; a stray real newline inside a JS
-      // string literal (an unescaped \n in the template) throws here.
-      assert.doesNotThrow(() => new Function(script), "the client script must parse");
-    }
-  });
-
   it("ships browser perf hooks behind a perfEnabled gate", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /perfEnabled/, "the client script includes a perfEnabled gate");

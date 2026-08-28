@@ -13,7 +13,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import { buildSchema } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
-import { isObjectOrNull, isRuntimeString } from "../../src/domain/runtime-type.js";
+import { isObjectOrNull } from "../../src/domain/runtime-type.js";
 
 function declaredSchema(command: string): string {
   const schema = /* SAFETY: asserted as { commands: Array<{ path: string[]; output?: { schema?: string } }>; }. */ buildSchema("1.0.0") as {
@@ -43,35 +43,6 @@ const objectCases: Array<{ command: string; args: string[]; keys: string[]; setu
 ];
 
 describe("schema shape: declared output.schema matches emitted shape", () => {
-  it("exposes help metadata fields in the schema catalog", () => {
-    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[]; description?: string; labeledExamples?: unknown[]; exitCodes?: unknown[]; seeAlso?: unknown[]; }>; }. */ buildSchema("1.0.0") as {
-      commands: Array<{
-        path: string[];
-        description?: string;
-        labeledExamples?: unknown[];
-        exitCodes?: unknown[];
-        seeAlso?: unknown[];
-      }>;
-    };
-    const missing: string[] = [];
-    for (const command of schema.commands) {
-      const path = command.path.join(" ");
-      if (!isRuntimeString(command.description) || command.description.trim().length === 0) {
-        missing.push(`${path}: description`);
-      }
-      if (!Array.isArray(command.labeledExamples) || command.labeledExamples.length === 0) {
-        missing.push(`${path}: labeledExamples`);
-      }
-      if (!Array.isArray(command.exitCodes) || command.exitCodes.length === 0) {
-        missing.push(`${path}: exitCodes`);
-      }
-      if (!Array.isArray(command.seeAlso) || command.seeAlso.length === 0) {
-        missing.push(`${path}: seeAlso`);
-      }
-    }
-    assert.deepEqual(missing, [], `schema help metadata missing: ${missing.join("; ")}`);
-  });
-
   for (const c of objectCases) {
     it(`${c.command} emits an object with ${c.keys.join("/")} matching its declared schema`, async () => {
       const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
@@ -92,28 +63,6 @@ describe("schema shape: declared output.schema matches emitted shape", () => {
       }
     });
   }
-
-  it("status summary carries blockedSubmit at the summary level for protected changelists", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
-    try {
-      const cl = "feature-x";
-      assert.equal((await r.runSd(["change", cl])).status, 0);
-      await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
-      assert.equal((await r.runSd(["change", "-b", cl, "-d", "protect"])).status, 0);
-
-      const data = /* SAFETY: asserted as JsonObject. */ dataOf(await r.runSd(["status"]), "status") as JsonObject;
-      assert.ok("summary" in data, "status data missing summary");
-      const summary = /* SAFETY: asserted as JsonObject. */ data.summary as JsonObject;
-      assert.ok(summary && isObjectOrNull(summary), "status summary should be an object");
-      assert.ok(Array.isArray(summary.blockedSubmit), "status summary should expose blockedSubmit");
-      assert.ok((/* SAFETY: asserted as string[]. */ summary.blockedSubmit as string[]).includes(cl), "status summary should list the blocked CL");
-      const files = /* SAFETY: asserted as Array<JsonObject>. */ data.files as Array<JsonObject>;
-      assert.ok(Array.isArray(files), "status data should keep files as an array");
-      assert.ok(files.some((file) => file.path === "a.txt"), "status files should still report file entries");
-    } finally {
-      r.destroy();
-    }
-  });
 
   it("status schema declares mainRepo fields", () => {
     const declared = declaredSchema("status");

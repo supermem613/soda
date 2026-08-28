@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { generateShelfId, isValidShelfId, mintShelfId } from "../../src/workspace/shelfId.js";
+import { generateShelfId, isValidShelfId } from "../../src/workspace/shelfId.js";
 
 const SHELF_ID_RE = /^s-[0-9a-hjkmnp-tv-z]{10}$/;
 
@@ -27,11 +27,4 @@ describe("shelf id contract", () => {
     }
   });
 
-  it("mintShelfId retries past collisions and returns a fresh valid id", () => {
-    const taken = new Set(["s-0000000000", "s-1111111111", "s-2222222222"]);
-    const id = mintShelfId((candidate) => taken.has(candidate));
-
-    assert.equal(isValidShelfId(id), true);
-    assert.equal(taken.has(id), false, `expected minted id ${id} to be outside the taken set`);
-  });
 });

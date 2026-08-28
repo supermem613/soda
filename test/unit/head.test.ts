@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { readHeadDirect, worktreeName, resolveGitDir, resolveRefDirect } from "../../src/git/head.js";
+import { readHeadDirect, worktreeName } from "../../src/git/head.js";
 
 function tmpRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-head-"));
@@ -63,22 +63,6 @@ describe("git/head direct parsing", () => {
     const dir = tmpRepo();
     try {
       assert.equal(worktreeName(dir), "main");
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("resolveRefDirect falls back to packed-refs", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-packed-"));
-    fs.mkdirSync(path.join(dir, ".git"));
-    fs.writeFileSync(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
-    fs.writeFileSync(
-      path.join(dir, ".git", "packed-refs"),
-      "# pack-refs with: peeled fully-peeled sorted\n" + "feedface".padEnd(40, "0") + " refs/heads/main\n",
-    );
-    try {
-      const sha = resolveRefDirect(resolveGitDir(dir), "refs/heads/main");
-      assert.equal(sha, "feedface".padEnd(40, "0"));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

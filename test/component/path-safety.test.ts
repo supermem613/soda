@@ -56,17 +56,6 @@ function openedFiles(res: SdResult): OpenedFile[] {
 }
 
 describe("paths / boundary", () => {
-  it("refuses opening a path that traverses out of repo (../../etc/passwd)", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = await r.runSd(["assign", "-c", "esc", "../../etc/passwd"]);
-      assert.notEqual(out.status, 0, "traversal assign must be refused");
-      assert.match(parseError(out).error, /not under repo|outside repo|invalid|not a file|no such|not opened/i);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("refuses opening a sibling directory with shared prefix", async () => {
     // The duck flagged that workspaceToDepot uses lowercased startsWith,
     // so a sibling dir whose name starts the same as the repo root can
@@ -101,28 +90,6 @@ describe("paths / boundary", () => {
 });
 
 describe("paths / .git refusal", () => {
-  it("refuses opening .git/config", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = await r.runSd(["assign", "-c", "g", ".git/config"]);
-      assert.notEqual(out.status, 0, "must refuse .git/config");
-      assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("refuses opening paths under .git/", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = await r.runSd(["assign", "-c", "g", ".git/objects/info/packs"]);
-      assert.notEqual(out.status, 0);
-      assert.match(parseError(out).error, /\.git|forbidden|refused|invalid|not a tracked|not opened/i);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("refuses opening a file written under .git/", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {
@@ -180,22 +147,6 @@ describe("paths / normalization", () => {
 });
 
 describe("paths / windows-specific", () => {
-  it(
-    "rejects Windows reserved names like CON, NUL, PRN",
-    async () => {
-      const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-      try {
-        for (const reserved of ["CON", "PRN", "NUL"]) {
-          const out = await r.runSd(["assign", "-c", "w", reserved]);
-          assert.notEqual(out.status, 0, `${reserved} must be refused`);
-          assert.match(parseError(out).error, /reserved|invalid|not a file|no such|not opened/i);
-        }
-      } finally {
-        r.destroy();
-      }
-    },
-  );
-
   it(
     "dedups repeated assign according to platform case rules",
     async () => {

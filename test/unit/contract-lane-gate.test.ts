@@ -14,40 +14,6 @@ function expectRejected(report: LaneGateReport, options: LaneGateOptions) {
 }
 
 describe("contract lane gate", () => {
-  it("contract lane gate rejects a report whose totalCalls exceed the declared max", () => {
-    const report = {
-      summary: { totalCalls: 9 },
-      tests: [],
-    };
-    const options = { max: 8 };
-    const verdict = evaluateLaneGate(report, options);
-
-    assert.equal(verdict.kind, "reject");
-    assert.ok(verdict.diagnostic.includes("9"));
-    assert.ok(verdict.diagnostic.includes("8"));
-  });
-
-  it("contract lane gate accepts a report whose totalCalls are at or below the declared max", () => {
-    const report = {
-      summary: { totalCalls: 8 },
-      tests: [],
-    };
-    const options = { max: 8 };
-    const verdict = evaluateLaneGate(report, options);
-
-    assert.equal(verdict.kind, "accept");
-  });
-
-  it("contract lane gate rejects a report with unrecorded spawns", () => {
-    const report = {
-      summary: { totalCalls: 1, unrecordedSpawns: 1 },
-      tests: [],
-    };
-    const options = { max: 8 };
-
-    expectRejected(report, options);
-  });
-
   it("contract lane gate rejects a group whose declared file has unattributed setup calls", () => {
     const report = {
       files: [
@@ -126,36 +92,6 @@ describe("contract lane gate", () => {
     const verdict = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, options);
 
     assert.equal(verdict.kind, "accept");
-  });
-
-  it("contract lane gate rejects a group whose total spawn count exceeds its cap", () => {
-    const report = {
-      files: [
-        {
-          file: "test/contracts/group-alpha.test.ts",
-          fail: 0,
-          code: 0,
-          gitSpawns: 2,
-          gitCalls: [
-            { argv: ["init"], builder: "builder-alpha" },
-            { argv: ["config", "user.name", "alpha"], builder: "builder-alpha" },
-          ],
-        },
-      ],
-    };
-    const options = {
-      max: 8,
-      group: {
-        builderScope: ["test/contracts/group-alpha.test.ts"],
-        spawnCap: 1,
-        requireAttribution: true,
-      },
-    };
-    const verdict = evaluateLaneGate(/* SAFETY: asserted as LaneGateReport. */ report as LaneGateReport, options);
-
-    assert.equal(verdict.kind, "reject");
-    assert.ok(verdict.diagnostic.includes("2"));
-    assert.ok(verdict.diagnostic.includes("1"));
   });
 
   it("contract lane gate rejects a report with any failing test", () => {

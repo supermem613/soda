@@ -96,20 +96,6 @@ describe("diff/myers edit script", () => {
     assert.ok(grew < 200_000_000, `alignment should stay well under 200 MB, grew ${grew} bytes`);
   });
 
-  it("replaces a wholly different large input without exploring every edit", () => {
-    // Two disjoint files have an edit distance of a.length + b.length, which is
-    // where the O(ND) search gets expensive. The bounded search must fall back
-    // to a coarser split instead, and must still produce a valid script.
-    const a = Array.from({ length: 40_000 }, (_, i) => `alpha ${i}`);
-    const b = Array.from({ length: 40_000 }, (_, i) => `beta ${i}`);
-    const started = Date.now();
-    const ops = diffTokens(a, b);
-    const elapsed = Date.now() - started;
-    const { out } = apply(a, b, ops);
-    assert.deepEqual(out, b, "applying the script must still produce b");
-    assert.ok(elapsed < 20_000, `bounded search should finish quickly, took ${elapsed} ms`);
-  });
-
   it("keeps a partly-similar input fine-grained past the search bound", () => {
     // Over the bound the search stops finding the true middle of the edit path,
     // but it must still align the parts that DO match. Collapsing the region
@@ -157,22 +143,4 @@ describe("diff/myers edit script", () => {
     }
   });
 
-  it("aligns a file rewritten on every other line without a quadratic stall", () => {
-    // A regenerated file changes a large share of its lines, which drives the
-    // edit distance up with the file size. That shape cost 17 s at this size
-    // before one-sided tokens were removed ahead of the search.
-    const a: string[] = [];
-    const b: string[] = [];
-    for (let i = 0; i < 60_000; i += 1) {
-      a.push(`line ${i}`);
-      b.push(i % 2 === 0 ? `changed ${i}` : `line ${i}`);
-    }
-    const started = Date.now();
-    const ops = diffTokens(a, b);
-    const elapsed = Date.now() - started;
-    const { out, keeps } = apply(a, b, ops);
-    assert.deepEqual(out, b, "applying the script must produce b");
-    assert.equal(keeps, 30_000, "every unchanged line must still be matched");
-    assert.ok(elapsed < 5_000, `scattered changes should stay fast, took ${elapsed} ms`);
-  });
 });

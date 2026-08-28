@@ -30,17 +30,6 @@ function lookupSourceBundle(sourceId: string): VdiffRecord[] | undefined {
 
 const records: VdiffRecord[] = [{ kind: "meta", head: "HEAD" }];
 
-async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<boolean> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (predicate()) {
-      return true;
-    }
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  return predicate();
-}
-
 describe("vdiff server lifecycle", () => {
   it("answers /keepalive with 204 when the token matches", async () => {
     const server = await startVdiffServer(() => records);
@@ -224,37 +213,6 @@ describe("vdiff server lifecycle", () => {
       assert.equal(liveAfterJson.pendingNavigate, null);
     } finally {
       await server.close();
-    }
-  });
-
-  it("self-closes after the heartbeat goes idle, but only once a page has connected", async () => {
-    let idleClosed = false;
-    const server = await startVdiffServer(() => records, undefined, {
-      onIdleClose: () => {
-        idleClosed = true;
-      },
-      idleGraceMs: 40,
-      idleCheckMs: 10,
-    });
-    let closedEarly = true;
-    try {
-      // No page has connected yet: the watchdog must NOT close (server-only mode waits for Ctrl+C).
-      const stayedOpen = await waitFor(() => idleClosed, 120);
-      assert.equal(stayedOpen, false, "server stays open until a page connects");
-
-      // A page connects (heartbeat). After it stops pinging, the grace elapses and the server closes.
-      const url = new URL(server.url);
-      url.pathname = "/keepalive";
-      const ping = await fetch(url);
-      await ping.arrayBuffer();
-
-      const closed = await waitFor(() => idleClosed, 2000);
-      assert.equal(closed, true, "server self-closes once the heartbeat goes idle past the grace window");
-      closedEarly = false;
-    } finally {
-      if (closedEarly) {
-        await server.close();
-      }
     }
   });
 

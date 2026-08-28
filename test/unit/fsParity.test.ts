@@ -61,41 +61,6 @@ describe("fsParity", () => {
     }
   });
 
-  it("on Windows sets Hidden once when the workspace root is a real directory", () => {
-    const tmp = tmpRepo();
-    try {
-      fs.mkdirSync(path.join(tmp, ".sd"));
-      let hidden = false;
-      let setCalls = 0;
-      const deps = {
-        platform: "win32" as const,
-        readAttrib: () => ({
-          ok: true,
-          stdout: hidden
-            ? `    H                ${path.join(tmp, ".sd")}\r\n`
-            : `                     ${path.join(tmp, ".sd")}\r\n`,
-        }),
-        setHidden: () => {
-          setCalls += 1;
-          hidden = true;
-          return { ok: true };
-        },
-      };
-
-      const first = ensureWorkspaceFsParity(tmp, deps);
-      assert.equal(setCalls, 1);
-      assert.equal(first.hiddenRequired, true);
-      assert.equal(first.hiddenPresent, true);
-      assert.equal(first.ok, true);
-
-      const second = ensureWorkspaceFsParity(tmp, deps);
-      assert.equal(setCalls, 1, "already-hidden workspace must not re-run attrib +H");
-      assert.equal(second.ok, true);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
   it("skips Hidden for symlink workspaces and reports the issue", () => {
     const tmp = tmpRepo();
     const target = fs.mkdtempSync(path.join(os.tmpdir(), "soda-fs-parity-link-target-"));

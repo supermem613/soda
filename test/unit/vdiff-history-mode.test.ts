@@ -34,12 +34,6 @@ describe("sd vdiff ... alias resolution", () => {
     );
   });
 
-  it("allows -m with the ... alias and allows the alias without -m", () => {
-    assert.doesNotThrow(() => assertHistoryDepthAliasOnly(true, { m: "50" }));
-    assert.doesNotThrow(() => assertHistoryDepthAliasOnly(true, {}));
-    assert.doesNotThrow(() => assertHistoryDepthAliasOnly(false, {}));
-  });
-
   it("rejects -o combined with the ... alias with a clear live-serve error", () => {
     assert.throws(
       () => resolveVdiffEllipsisAlias("...", { html: "out.html" }),

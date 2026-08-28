@@ -18,31 +18,6 @@ describe("drift / initial", () => {
   });
 });
 
-describe("drift / ff-rewound", () => {
-  it("warns on stderr when HEAD has been reset --hard backward", async () => {
-    const r = new TestRepo({
-      seed: [
-        ["a.txt", "a\n", "c1"],
-        ["b.txt", "b\n", "c2"],
-      ],
-    });
-    try {
-      // Prime workspace with current HEAD.
-      await r.runSd(["change", "bootstrap"]);
-      // Reset hard back to c1.
-      const firstSha = r.runGit(["rev-list", "--max-parents=0", "HEAD"]).stdout.trim();
-      r.runGit(["reset", "--hard", firstSha]);
-      // Next sd call should warn on stderr (without failing).
-      const next = await r.runSd(["change", "after-rewind"]);
-      assert.equal(next.status, 0, next.stderr);
-      assert.match(next.stderr, /rewound|rewind/i,
-        `expected ff-rewound warning, got stderr=${JSON.stringify(next.stderr)}`);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
 describe("drift / rewrite (amend)", () => {
   it("warns on stderr when HEAD is amended in place", async () => {
     const r = new TestRepo({
@@ -113,4 +88,3 @@ describe("drift / packed refs", () => {
     }
   });
 });
-

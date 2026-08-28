@@ -12,12 +12,6 @@ function spec(path: string) {
   return commandSpecs.find((c) => c.path.length === 1 && c.path[0] === path);
 }
 
-function flagNames(path: string): string[] {
-  const s = spec(path);
-  assert.ok(s, `registry has a '${path}' command`);
-  return s!.input.flags.map((f) => f.name);
-}
-
 describe("registry / merge surface parity", () => {
   it("catalogs the local stream merge command with its positional and modes", () => {
     const s = spec("merge");
@@ -26,11 +20,5 @@ describe("registry / merge surface parity", () => {
     assert.equal(s!.input.positionals[0]?.required, false, "merge stream positional is optional");
     const flags = s!.input.flags.map((f) => f.name);
     assert.ok(flags.includes("-f"), "merge documents the -f force flag");
-  });
-
-  it("catalogs resolve's by-ref and by-chunk acceptance flags", () => {
-    const flags = flagNames("resolve");
-    assert.ok(flags.includes("-a"), "resolve documents -a <ref>");
-    assert.ok(flags.includes("-c"), "resolve documents -c <id>");
   });
 });

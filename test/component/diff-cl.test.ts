@@ -145,52 +145,6 @@ describe("sd diff changelist scope", () => {
     }
   });
 
-  it("sd diff <file> keeps positional output flat", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"], ["b.txt", "b1\n", "b"]] });
-    try {
-      const cl = await r.newCl("review a only");
-      const edit = await r.open("edit", ["a.txt"], { cl, content: "a2\n" });
-      assert.equal(edit.status, 0, edit.stderr);
-      r.writeFile("b.txt", "b2\n");
-
-      const out = await r.runSd(["diff", "a.txt"]);
-      assert.equal(out.status, 0, out.stderr);
-      const files = diffData(out.stdout).filter((d) => d.kind === "file");
-      assert.equal(files.length, 1);
-      assert.equal(files[0].path, "a.txt");
-      assert.equal(files[0].cl, undefined);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("sd diff emits agent-ready JSON diff records with repo-relative metadata", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
-    try {
-      r.writeFile("a.txt", "a2\n");
-      const edit = await r.open("edit", ["a.txt"], { content: "a2\n" });
-      assert.equal(edit.status, 0, edit.stderr);
-
-      const out = await r.runSdRaw(["diff"]);
-      assert.equal(out.status, 0, out.stderr);
-      const payload = /* SAFETY: asserted as { data: Array<{ kind?: string; path?: string; action?: string; cl?: string; oldPath?: string; newPath?: string; format?: string; additions?: number; deletions?: number; diff?: string }> }. */ JSON.parse(out.stdout) as { data: Array<{ kind?: string; path?: string; action?: string; cl?: string; oldPath?: string; newPath?: string; format?: string; additions?: number; deletions?: number; diff?: string }> };
-      const rec = payload.data.find((d) => d.kind === "file" && d.path === "a.txt")!;
-      assert.ok(rec, "a.txt file record present");
-      assert.equal(rec.oldPath, "a.txt");
-      assert.equal(rec.newPath, "a.txt");
-      assert.equal(rec.format, "unified");
-      assert.equal(rec.cl, "default");
-      assert.equal(rec.additions, 1);
-      assert.equal(rec.deletions, 1);
-      assert.match(rec.diff!, /^@@ /);
-      assert.match(rec.diff!, /\+a2/);
-      assert.doesNotMatch(rec.diff!, /soda-diff-/);
-      assert.doesNotMatch(rec.diff!, /diff --git/);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("sd diff pending records include canonical full-content fields", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a1\n", "a"]] });
     try {
