@@ -9,6 +9,7 @@ const MOCK_CALL_ORDER_MESSAGE =
   "Do not assert mock call order or call counts. Assert observable behavior.";
 const PRIVATE_IMPORT_MESSAGE =
   "Do not import private internals from tests. Use the public interface.";
+const COMPLEXITY_CEILING_MESSAGE = "Maximum allowed is 80";
 
 describe("oxlint soda-anti-slop", () => {
   it("fails intentional fixtures with the soda-anti-slop change-detector messages", () => {
@@ -27,5 +28,7 @@ describe("oxlint soda-anti-slop", () => {
       output,
       new RegExp(PRIVATE_IMPORT_MESSAGE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
     );
+    assert.match(output, /complexity of 81/);
+    assert.match(output, new RegExp(COMPLEXITY_CEILING_MESSAGE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   });
 });

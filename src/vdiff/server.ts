@@ -150,284 +150,225 @@ export async function startVdiffServer(
     });
   }
 
-  const server = http.createServer(async (req, res) => {
+  let stopWatchdog = (): void => {};
+
+  async function handleShutdown(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "POST") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    writeNoContent(res);
+    res.once("finish", () => {
+      setImmediate(() => {
+        stopWatchdog();
+        void close(server, { force: true }).then(() => options?.onIdleClose?.());
+      });
+    });
+  }
+
+  async function handlePerf(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (!perfEnabled) {
+      writeText(res, 404, "not found");
+      return;
+    }
+    if (req.method === "GET") {
+      if (perf) {
+        perf.startSpan("server:/perf");
+      }
+      try {
+        const events = perf?.toJSON().events ?? [];
+        writeJson(res, 200, { ok: true, data: events.map((event) => exposePerfEventSource(event)) });
+      } finally {
+        if (perf) {
+          perf.endSpan("server:/perf");
+        }
+      }
+      return;
+    }
+    if (req.method !== "POST") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    if (perf) {
+      perf.startSpan("server:/perf");
+    }
     try {
-      const authority = (isRuntimeString(req.headers.host) && req.headers.host.length > 0) ? req.headers.host : host;
-      const requestUrl = new URL(req.url ?? "/", `http://${authority}`);
-      if (requestUrl.pathname === "/healthz") {
-        writeJson(res, 200, { ok: true });
-        return;
-      }
-      const isKnownPath =
-        requestUrl.pathname === "/" ||
-        requestUrl.pathname === "/data" ||
-        requestUrl.pathname === "/live" ||
-        requestUrl.pathname === "/file" ||
-        requestUrl.pathname === "/action" ||
-        requestUrl.pathname === "/blame" ||
-        requestUrl.pathname === "/sources" ||
-        requestUrl.pathname === "/source" ||
-        requestUrl.pathname === "/layout" ||
-        requestUrl.pathname === "/shutdown" ||
-        requestUrl.pathname === "/keepalive" ||
-        (perfEnabled && requestUrl.pathname === "/perf");
-      if (!isKnownPath) {
-        writeText(res, 404, "not found");
-        return;
-      }
-      if (requestUrl.searchParams.get("token") !== token) {
-        writeText(res, 403, "forbidden");
-        return;
-      }
-      if (requestUrl.pathname === "/shutdown") {
-        if (req.method !== "POST") {
-          writeText(res, 405, "method not allowed");
-          return;
+      const body = await readJson(req);
+      const incoming: JsonObject | undefined = body && isObjectOrNull(body) && !Array.isArray(body)
+        ? (/* SAFETY: asserted as JsonObject. */ body as JsonObject)
+        : undefined;
+      const events = Array.isArray(incoming?.events) ? incoming.events : [];
+      for (const entry of events) {
+        if (isRuntimeString(entry)) {
+          perf?.recordEvent(entry, { source: "client" });
+          continue;
         }
-        writeNoContent(res);
-        res.once("finish", () => {
-          setImmediate(() => {
-            stopWatchdog();
-            void close(server, { force: true }).then(() => options?.onIdleClose?.());
-          });
-        });
-        return;
-      }
-      markActivity();
-      if (requestUrl.pathname === "/keepalive") {
-        writeNoContent(res);
-        return;
-      }
-      if (requestUrl.pathname === "/perf") {
-        if (!perfEnabled) {
-          writeText(res, 404, "not found");
-          return;
-        }
-        if (req.method === "GET") {
-          if (perf) {
-            perf.startSpan("server:/perf");
+        if (entry && isObjectOrNull(entry) && !Array.isArray(entry)) {
+          const event = /* SAFETY: asserted as JsonObject. */ entry as JsonObject;
+          const name = isRuntimeString(event.name) ? event.name : undefined;
+          if (!name) {
+            continue;
           }
-          try {
-            const events = perf?.toJSON().events ?? [];
-            writeJson(res, 200, { ok: true, data: events.map((event) => exposePerfEventSource(event)) });
-          } finally {
-            if (perf) {
-              perf.endSpan("server:/perf");
-            }
-          }
-          return;
+          const source = isRuntimeString(event.source) ? event.source : "client";
+          const payload = event.payload;
+          perf?.recordEvent(name, withClientSource(payload, source));
         }
-        if (req.method !== "POST") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        if (perf) {
-          perf.startSpan("server:/perf");
-        }
-        try {
-          const body = await readJson(req);
-          const incoming: JsonObject | undefined = body && isObjectOrNull(body) && !Array.isArray(body)
-            ? (/* SAFETY: asserted as JsonObject. */ body as JsonObject)
-            : undefined;
-          const events = Array.isArray(incoming?.events) ? incoming.events : [];
-          for (const entry of events) {
-            if (isRuntimeString(entry)) {
-              perf?.recordEvent(entry, { source: "client" });
-              continue;
-            }
-            if (entry && isObjectOrNull(entry) && !Array.isArray(entry)) {
-              const event = /* SAFETY: asserted as JsonObject. */ entry as JsonObject;
-              const name = isRuntimeString(event.name) ? event.name : undefined;
-              if (!name) {
-                continue;
-              }
-              const source = isRuntimeString(event.source) ? event.source : "client";
-              const payload = event.payload;
-              perf?.recordEvent(name, withClientSource(payload, source));
-            }
-          }
-          writeJson(res, 200, { ok: true });
-        } finally {
-          if (perf) {
-            perf.endSpan("server:/perf");
-          }
-        }
+      }
+      writeJson(res, 200, { ok: true });
+    } finally {
+      if (perf) {
+        perf.endSpan("server:/perf");
+      }
+    }
+  }
+
+  async function handleActionRoute(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "POST") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    if (!handleAction) {
+      writeJson(res, 400, { ok: false, error: "vdiff actions are unavailable for captured diff input" });
+      return;
+    }
+    const records = await handleAction(await readJson(req));
+    writeJson(res, 200, { ok: true, data: records });
+  }
+
+  async function handleData(res: http.ServerResponse): Promise<void> {
+    if (perf) {
+      perf.startSpan("server:/data");
+    }
+    try {
+      writeJson(res, 200, {
+        ok: true,
+        data: await getRecords(),
+        liveRevision,
+        watching: Boolean(fsWatch),
+      });
+    } finally {
+      if (perf) {
+        perf.endSpan("server:/data");
+      }
+    }
+  }
+
+  async function handleFile(requestUrl: URL, res: http.ServerResponse): Promise<void> {
+    if (!options?.getFile) {
+      writeJson(res, 400, { ok: false, error: "vdiff per-file content is unavailable for this input" });
+      return;
+    }
+    const path = requestUrl.searchParams.get("path") ?? "";
+    const cl = requestUrl.searchParams.get("cl") ?? "default";
+    if (perf) {
+      perf.startSpan("server:/file");
+    }
+    try {
+      writeJson(res, 200, { ok: true, data: await options.getFile(path, cl) });
+    } finally {
+      if (perf) {
+        perf.endSpan("server:/file");
+      }
+    }
+  }
+
+  async function handleBlame(req: http.IncomingMessage, requestUrl: URL, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "GET") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    if (!options?.getBlame) {
+      writeJson(res, 400, { ok: false, error: "vdiff blame is unavailable for this input" });
+      return;
+    }
+    const path = requestUrl.searchParams.get("path") ?? "";
+    const cl = requestUrl.searchParams.get("cl") ?? "default";
+    const rawSide = requestUrl.searchParams.get("side") ?? "target";
+    const side = normalizeBlameSide(rawSide);
+    if (!side) {
+      writeJson(res, 400, { ok: false, error: `unsupported blame side: ${rawSide}` });
+      return;
+    }
+    if (perf) {
+      perf.startSpan("server:/blame");
+    }
+    try {
+      writeJson(res, 200, { ok: true, data: await options.getBlame(path, cl, side) });
+    } finally {
+      if (perf) {
+        perf.endSpan("server:/blame");
+      }
+    }
+  }
+
+  async function handleSources(res: http.ServerResponse): Promise<void> {
+    if (!options?.getSources) {
+      writeJson(res, 400, { ok: false, error: "vdiff sources are unavailable for this input" });
+      return;
+    }
+    writeJson(res, 200, { ok: true, data: await options.getSources() });
+  }
+
+  async function handleSource(requestUrl: URL, res: http.ServerResponse): Promise<void> {
+    if (!options?.getSource || !options?.getSources) {
+      writeJson(res, 400, { ok: false, error: "vdiff sources are unavailable for this input" });
+      return;
+    }
+    const id = requestUrl.searchParams.get("id") ?? "";
+    // Validate against the advertised list so a client-supplied id can never
+    // reach the diff machinery as an arbitrary ref.
+    const known = await options.getSources();
+    if (!known.some((source) => source.id === id)) {
+      writeJson(res, 200, { ok: false, error: `unknown source id: ${id}` });
+      return;
+    }
+    if (perf) {
+      perf.startSpan("server:/source");
+    }
+    try {
+      const data = await options.getSource(id);
+      if (!data) {
+        writeJson(res, 200, { ok: false, error: `no diff available for source: ${id}` });
         return;
       }
-      if (requestUrl.pathname === "/action") {
-        if (req.method !== "POST") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        if (!handleAction) {
-          writeJson(res, 400, { ok: false, error: "vdiff actions are unavailable for captured diff input" });
-          return;
-        }
-        const records = await handleAction(await readJson(req));
-        writeJson(res, 200, { ok: true, data: records });
-        return;
+      writeJson(res, 200, { ok: true, data });
+    } finally {
+      if (perf) {
+        perf.endSpan("server:/source");
       }
-      if (requestUrl.pathname === "/live") {
-        // Cheap revision probe for Live poll. Does not recompute the bundle.
-        writeJson(res, 200, {
-          ok: true,
-          liveRevision,
-          watching: Boolean(fsWatch),
-        });
-        return;
+    }
+  }
+
+  async function handleLayout(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeText(res, 405, "method not allowed");
+      return;
+    }
+    if (!options?.layoutDir) {
+      if (req.method === "POST") {
+        await readJson(req).catch(() => undefined);
       }
-      if (requestUrl.pathname === "/data") {
-        if (perf) {
-          perf.startSpan("server:/data");
-        }
-        try {
-          writeJson(res, 200, {
-            ok: true,
-            data: await getRecords(),
-            liveRevision,
-            watching: Boolean(fsWatch),
-          });
-        } finally {
-          if (perf) {
-            perf.endSpan("server:/data");
-          }
-        }
-        return;
-      }
-      if (requestUrl.pathname === "/file") {
-        if (!options?.getFile) {
-          writeJson(res, 400, { ok: false, error: "vdiff per-file content is unavailable for this input" });
-          return;
-        }
-        const path = requestUrl.searchParams.get("path") ?? "";
-        const cl = requestUrl.searchParams.get("cl") ?? "default";
-        if (perf) {
-          perf.startSpan("server:/file");
-        }
-        try {
-          writeJson(res, 200, { ok: true, data: await options.getFile(path, cl) });
-        } finally {
-          if (perf) {
-            perf.endSpan("server:/file");
-          }
-        }
-        return;
-      }
-      if (requestUrl.pathname === "/blame") {
-        if (req.method !== "GET") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        if (!options?.getBlame) {
-          writeJson(res, 400, { ok: false, error: "vdiff blame is unavailable for this input" });
-          return;
-        }
-        const path = requestUrl.searchParams.get("path") ?? "";
-        const cl = requestUrl.searchParams.get("cl") ?? "default";
-        const rawSide = requestUrl.searchParams.get("side") ?? "target";
-        const side = normalizeBlameSide(rawSide);
-        if (!side) {
-          writeJson(res, 400, { ok: false, error: `unsupported blame side: ${rawSide}` });
-          return;
-        }
-        if (perf) {
-          perf.startSpan("server:/blame");
-        }
-        try {
-          writeJson(res, 200, { ok: true, data: await options.getBlame(path, cl, side) });
-        } finally {
-          if (perf) {
-            perf.endSpan("server:/blame");
-          }
-        }
-        return;
-      }
-      if (requestUrl.pathname === "/sources") {
-        if (!options?.getSources) {
-          writeJson(res, 400, { ok: false, error: "vdiff sources are unavailable for this input" });
-          return;
-        }
-        writeJson(res, 200, { ok: true, data: await options.getSources() });
-        return;
-      }
-      if (requestUrl.pathname === "/source") {
-        if (!options?.getSource || !options?.getSources) {
-          writeJson(res, 400, { ok: false, error: "vdiff sources are unavailable for this input" });
-          return;
-        }
-        const id = requestUrl.searchParams.get("id") ?? "";
-        // Validate against the advertised list so a client-supplied id can never
-        // reach the diff machinery as an arbitrary ref.
-        const known = await options.getSources();
-        if (!known.some((source) => source.id === id)) {
-          writeJson(res, 200, { ok: false, error: `unknown source id: ${id}` });
-          return;
-        }
-        if (perf) {
-          perf.startSpan("server:/source");
-        }
-        try {
-          const data = await options.getSource(id);
-          if (!data) {
-            writeJson(res, 200, { ok: false, error: `no diff available for source: ${id}` });
-            return;
-          }
-          writeJson(res, 200, { ok: true, data });
-        } finally {
-          if (perf) {
-            perf.endSpan("server:/source");
-          }
-        }
-        return;
-      }
-      if (requestUrl.pathname === "/layout") {
-        if (req.method !== "GET" && req.method !== "POST") {
-          writeText(res, 405, "method not allowed");
-          return;
-        }
-        if (!options?.layoutDir) {
-          if (req.method === "POST") {
-            await readJson(req).catch(() => undefined);
-          }
-          writeJson(res, 200, { ok: true, data: { ...DEFAULT_LAYOUT } });
-          return;
-        }
-        if (req.method === "POST") {
-          const body = await readJson(req);
-          const partial: JsonObject = body && isObjectOrNull(body) && !Array.isArray(body)
-            ? (/* SAFETY: asserted as JsonObject. */ body as JsonObject)
-            : {};
-          writeJson(res, 200, { ok: true, data: writeVdiffLayout(options.layoutDir, partial) });
-          return;
-        }
-        writeJson(res, 200, { ok: true, data: readVdiffLayout(options.layoutDir) });
-        return;
-      }
-      if (options?.shellFirst) {
-        // Empty shell: the client fetches /data after first paint. The diff is
-        // computed on that request, off the window-open critical path.
-        if (perf) {
-          perf.startSpan("server:root");
-        }
-        try {
-          writeHtml(res, renderVdiffHtml([], undefined, {
-            perfEnabled: perfEnabled,
-            historyMode: Boolean(options?.historyMode),
-            live: true,
-            liveDefault: Boolean(options?.liveDefault),
-          }));
-        } finally {
-          if (perf) {
-            perf.endSpan("server:root");
-          }
-        }
-        return;
-      }
+      writeJson(res, 200, { ok: true, data: { ...DEFAULT_LAYOUT } });
+      return;
+    }
+    if (req.method === "POST") {
+      const body = await readJson(req);
+      const partial: JsonObject = body && isObjectOrNull(body) && !Array.isArray(body)
+        ? (/* SAFETY: asserted as JsonObject. */ body as JsonObject)
+        : {};
+      writeJson(res, 200, { ok: true, data: writeVdiffLayout(options.layoutDir, partial) });
+      return;
+    }
+    writeJson(res, 200, { ok: true, data: readVdiffLayout(options.layoutDir) });
+  }
+
+  async function handleRoot(res: http.ServerResponse): Promise<void> {
+    if (options?.shellFirst) {
       if (perf) {
         perf.startSpan("server:root");
       }
       try {
-        writeHtml(res, renderVdiffHtml(await getRecords(), undefined, {
+        writeHtml(res, renderVdiffHtml([], undefined, {
           perfEnabled: perfEnabled,
           historyMode: Boolean(options?.historyMode),
           live: true,
@@ -438,6 +379,132 @@ export async function startVdiffServer(
           perf.endSpan("server:root");
         }
       }
+      return;
+    }
+    if (perf) {
+      perf.startSpan("server:root");
+    }
+    try {
+      writeHtml(res, renderVdiffHtml(await getRecords(), undefined, {
+        perfEnabled: perfEnabled,
+        historyMode: Boolean(options?.historyMode),
+        live: true,
+        liveDefault: Boolean(options?.liveDefault),
+      }));
+    } finally {
+      if (perf) {
+        perf.endSpan("server:root");
+      }
+    }
+  }
+
+  function isKnownVdiffPath(pathname: string): boolean {
+    if (pathname === "/") {
+      return true;
+    }
+    if (pathname === "/data") {
+      return true;
+    }
+    if (pathname === "/live") {
+      return true;
+    }
+    if (pathname === "/file") {
+      return true;
+    }
+    if (pathname === "/action") {
+      return true;
+    }
+    if (pathname === "/blame") {
+      return true;
+    }
+    if (pathname === "/sources") {
+      return true;
+    }
+    if (pathname === "/source") {
+      return true;
+    }
+    if (pathname === "/layout") {
+      return true;
+    }
+    if (pathname === "/shutdown") {
+      return true;
+    }
+    if (pathname === "/keepalive") {
+      return true;
+    }
+    return perfEnabled && pathname === "/perf";
+  }
+
+  async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const authority = (isRuntimeString(req.headers.host) && req.headers.host.length > 0) ? req.headers.host : host;
+    const requestUrl = new URL(req.url ?? "/", `http://${authority}`);
+    if (requestUrl.pathname === "/healthz") {
+      writeJson(res, 200, { ok: true });
+      return;
+    }
+    if (!isKnownVdiffPath(requestUrl.pathname)) {
+      writeText(res, 404, "not found");
+      return;
+    }
+    if (requestUrl.searchParams.get("token") !== token) {
+      writeText(res, 403, "forbidden");
+      return;
+    }
+    if (requestUrl.pathname === "/shutdown") {
+      await handleShutdown(req, res);
+      return;
+    }
+    markActivity();
+    if (requestUrl.pathname === "/keepalive") {
+      writeNoContent(res);
+      return;
+    }
+    if (requestUrl.pathname === "/perf") {
+      await handlePerf(req, res);
+      return;
+    }
+    if (requestUrl.pathname === "/action") {
+      await handleActionRoute(req, res);
+      return;
+    }
+    if (requestUrl.pathname === "/live") {
+      writeJson(res, 200, {
+        ok: true,
+        liveRevision,
+        watching: Boolean(fsWatch),
+      });
+      return;
+    }
+    if (requestUrl.pathname === "/data") {
+      await handleData(res);
+      return;
+    }
+    if (requestUrl.pathname === "/file") {
+      await handleFile(requestUrl, res);
+      return;
+    }
+    if (requestUrl.pathname === "/blame") {
+      await handleBlame(req, requestUrl, res);
+      return;
+    }
+    if (requestUrl.pathname === "/sources") {
+      await handleSources(res);
+      return;
+    }
+    if (requestUrl.pathname === "/source") {
+      await handleSource(requestUrl, res);
+      return;
+    }
+    if (requestUrl.pathname === "/layout") {
+      await handleLayout(req, res);
+      return;
+    }
+    await handleRoot(res);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      await handleRequest(req, res);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       writeJson(res, 500, { ok: false, error: message });
@@ -446,7 +513,7 @@ export async function startVdiffServer(
 
   const port = await listen(server, host);
 
-  const stopWatchdog = (): void => {
+  stopWatchdog = (): void => {
     if (watchdog) {
       clearInterval(watchdog);
       watchdog = undefined;

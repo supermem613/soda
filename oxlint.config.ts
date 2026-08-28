@@ -10,6 +10,9 @@ const syntaxBans = {
 const coreLint = {
   curly: ["error", "all"],
   "no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
+  // Measured 2026-08-28: max 106 on src/vdiff/server.ts createServer callback, 91 on buildDiffResultSet.
+  // Ceiling 80 after those two splits. hunk#861 used 80 as a ratchet, not a copy of their max.
+  complexity: ["error", { max: 80 }],
 } as const;
 
 const antiSlopError = {

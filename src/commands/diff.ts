@@ -128,6 +128,86 @@ export async function buildStreamPreviewFileRecords(
   return renderedClDiffToRecord(rendered, true);
 }
 
+async function buildFromRangeDiffResultSet(
+  ctx: SdContext,
+  files: string[],
+  from: string,
+  to: string | undefined,
+  bundle: boolean,
+  opts: RenderClDiffOptions,
+): Promise<ResultSet> {
+  const rs = new ResultSet("diff");
+  const fromSha = pal.history.revParse(from, ctx.repoRoot);
+  if (!fromSha) {
+    throw new SodaError({ sdMessage: `soda: -i revision ${from} is unknown.` });
+  }
+  const toRef = to ?? "HEAD";
+  const toSha = pal.history.revParse(toRef, ctx.repoRoot);
+  if (!toSha) {
+    throw new SodaError({ sdMessage: `soda: -t revision ${toRef} is unknown.` });
+  }
+  const diffTargets = await buildRevRangeDiffTargets(ctx, fromSha, toSha);
+  const selected = selectRangeTargetsByPathspec(diffTargets, files, ctx);
+  if (bundle) {
+    rs.addRecord(
+      [
+        { tag: "kind", value: "meta" },
+        { tag: "head", value: toSha },
+        { tag: "from", value: fromSha },
+        { tag: "to", value: toSha },
+        { tag: "previewKind", value: "revrange" },
+        { tag: "readOnly", value: true },
+      ],
+      `range ${fromSha}..${toSha}`,
+    );
+  }
+  const readOnlyTargets = selected.map((target) => ({ ...target, readOnly: true }));
+  for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
+    const recordFields = recordToResultFields(renderedClDiffToRecord(rendered, bundle));
+    rs.addRecord(recordFields, rendered.display);
+  }
+  return rs;
+}
+
+async function buildStreamPreviewDiffResultSet(
+  ctx: SdContext,
+  stream: string,
+  bundle: boolean,
+  opts: RenderClDiffOptions,
+): Promise<ResultSet> {
+  const rs = new ResultSet("diff");
+  const finishStreamPreview = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview") : undefined;
+  try {
+    const streamPreview = await buildStreamPreviewDiffTargets(ctx, stream, opts.perf);
+    if (bundle) {
+      const head = streamPreview.head ?? readHeadDirect(ctx.repoRoot).sha ?? "";
+      rs.addRecord(
+        [
+          { tag: "kind", value: "meta" },
+          { tag: "head", value: head },
+          { tag: "previewKind", value: "stream" },
+          { tag: "previewStream", value: streamPreview.streamName },
+          { tag: "readOnly", value: true },
+        ],
+        `head ${head}`,
+      );
+    }
+    const finishRenderTargets = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview:render-targets") : undefined;
+    try {
+      const readOnlyTargets = streamPreview.diffTargets.map((target) => ({ ...target, readOnly: true }));
+      for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
+        const recordFields = recordToResultFields(renderedClDiffToRecord(rendered, bundle));
+        rs.addRecord(recordFields, rendered.display);
+      }
+      return rs;
+    } finally {
+      finishRenderTargets?.();
+    }
+  } finally {
+    finishStreamPreview?.();
+  }
+}
+
 export async function buildDiffResultSet(
   ctx: SdContext,
   files: string[],
@@ -164,70 +244,11 @@ export async function buildDiffResultSet(
   };
 
   if (cmdOpts.from !== undefined) {
-    const fromSha = pal.history.revParse(cmdOpts.from, ctx.repoRoot);
-    if (!fromSha) {
-      throw new SodaError({ sdMessage: `soda: -i revision ${cmdOpts.from} is unknown.` });
-    }
-    const toRef = cmdOpts.to ?? "HEAD";
-    const toSha = pal.history.revParse(toRef, ctx.repoRoot);
-    if (!toSha) {
-      throw new SodaError({ sdMessage: `soda: -t revision ${toRef} is unknown.` });
-    }
-    const diffTargets = await buildRevRangeDiffTargets(ctx, fromSha, toSha);
-    const selected = selectRangeTargetsByPathspec(diffTargets, files, ctx);
-    if (bundle) {
-      rs.addRecord(
-        [
-          { tag: "kind", value: "meta" },
-          { tag: "head", value: toSha },
-          { tag: "from", value: fromSha },
-          { tag: "to", value: toSha },
-          { tag: "previewKind", value: "revrange" },
-          { tag: "readOnly", value: true },
-        ],
-        `range ${fromSha}..${toSha}`,
-      );
-    }
-    const readOnlyTargets = selected.map((target) => ({ ...target, readOnly: true }));
-    for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
-      const recordFields = recordToResultFields(renderedClDiffToRecord(rendered, bundle));
-      rs.addRecord(recordFields, rendered.display);
-    }
-    return rs;
+    return buildFromRangeDiffResultSet(ctx, files, cmdOpts.from, cmdOpts.to, bundle, opts);
   }
 
   if (cmdOpts.stream) {
-    const finishStreamPreview = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview") : undefined;
-    try {
-      const streamPreview = await buildStreamPreviewDiffTargets(ctx, cmdOpts.stream, opts.perf);
-      if (bundle) {
-        const head = streamPreview.head ?? readHeadDirect(ctx.repoRoot).sha ?? "";
-        rs.addRecord(
-          [
-            { tag: "kind", value: "meta" },
-            { tag: "head", value: head },
-            { tag: "previewKind", value: "stream" },
-            { tag: "previewStream", value: streamPreview.streamName },
-            { tag: "readOnly", value: true },
-          ],
-          `head ${head}`,
-        );
-      }
-      const finishRenderTargets = opts.perf ? startPerfMilestone(opts.perf, "vdiff:stream-preview:render-targets") : undefined;
-      try {
-        const readOnlyTargets = streamPreview.diffTargets.map((target) => ({ ...target, readOnly: true }));
-        for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
-          const recordFields = recordToResultFields(renderedClDiffToRecord(rendered, bundle));
-          rs.addRecord(recordFields, rendered.display);
-        }
-        return rs;
-      } finally {
-        finishRenderTargets?.();
-      }
-
-    } finally {
-      finishStreamPreview?.();
-    }
+    return buildStreamPreviewDiffResultSet(ctx, cmdOpts.stream, bundle, opts);
   }
 
   if (cmdOpts.c) {
