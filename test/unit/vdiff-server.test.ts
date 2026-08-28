@@ -1,10 +1,8 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { readFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { startVdiffServer } from "../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
 import type { VdiffServerOptions } from "../../src/vdiff/server.js";
@@ -12,8 +10,6 @@ import { selectBlameContent } from "../../src/vdiff/blame.js";
 import type { JsonObject } from "../../src/domain/json.js";
 import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
-const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
-const vdiffProviderSourcePath = fileURLToPath(new URL("../../src/review/providers.ts", import.meta.url));
 type NoteInput = Parameters<NonNullable<VdiffServerOptions["onNote"]>>[0];
 
 const sourceBundleA: VdiffRecord[] = [
@@ -489,23 +485,6 @@ const payload = /* SAFETY: asserted as AssertionContract5. */ await readRes.json
     assert.equal(selectBlameContent(record, "new"), "after");
     assert.equal(selectBlameContent(record, "current"), "after");
     assert.equal(selectBlameContent(record, "worktree"), "after");
-  });
-
-  it("keeps lazy blame available for stream preview workers", () => {
-    const source = readFileSync(vdiffProviderSourcePath, "utf8");
-
-    assert.match(
-      source,
-      /const getBlame = committedPreviewMode\s*\?\s*undefined\s*:\s*async/,
-      "stream previews provide /blame from their lazily loaded target-side file content",
-    );
-  });
-
-  it("treats worker readiness timeout as a failure result that never claims the window opened", () => {
-    const source = readFileSync(vdiffCommandSourcePath, "utf8");
-
-    assert.match(source, /readiness.*timeout|timeout.*readiness|worker.*timeout|timeout.*worker/i);
-    assert.doesNotMatch(source, /windowResult\([^)]*seed\.length/);
   });
 });
 

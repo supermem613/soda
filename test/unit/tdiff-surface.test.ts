@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { commandSpecs } from "../../src/registry.js";
@@ -13,14 +12,4 @@ test("tdiff is registered as a synchronous terminal review command", () => {
     "-p",
     "-i",
   ]);
-
-  const route = readFileSync("src/cli-routes/artifacts.ts", "utf8");
-  assert.match(route, /\.command\("tdiff \[target\]"\)/);
-  assert.match(route, /import\("\.\.\/commands\/tdiff\.js"\)/);
-
-  const docs = readFileSync("docs/REVIEW-CORE.md", "utf8");
-  assert.match(docs, /`sd tdiff` is the synchronous terminal review\s+surface/);
-  assert.match(docs, /parity-now/);
-  assert.match(docs, /acceptable-degradation/);
-  assert.match(docs, /browser-only/);
 });

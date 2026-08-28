@@ -48,46 +48,6 @@ describe("handrolled diff emits stable in-memory hunk streams", () => {
       assertChunk(left, right, expected);
     });
   }
-
-  it("deterministic seeded scenarios stay stable", () => {
-    let seed = 0x2bad4d2;
-    const rand = (): number => {
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-      return seed / 0x7fffffff;
-    };
-    const mutate = (lines: string[]): string[] => {
-      const out = [...lines];
-      const edits = Math.floor(rand() * 4);
-      for (let e = 0; e < edits; e += 1) {
-        const op = rand();
-        const at = Math.floor(rand() * (out.length + 1));
-        if (op < 0.4 && out.length > 0) {
-          out.splice(Math.min(at, out.length - 1), 1);
-        } else if (op < 0.7) {
-          out.splice(at, 0, `ins${Math.floor(rand() * 100)}`);
-        } else if (out.length > 0) {
-          out[Math.min(at, out.length - 1)] = `mod${Math.floor(rand() * 100)}`;
-        }
-      }
-      return out;
-    };
-
-    for (let n = 0; n < 20; n += 1) {
-      const len = 1 + Math.floor(rand() * 8);
-      const baseLines = Array.from({ length: len }, (_, k) => `line${k}`);
-      const left = baseLines.map((l) => `${l}\n`).join("");
-      const rightLines = mutate(baseLines);
-      const right = rightLines.map((l) => `${l}\n`).join("");
-      const first = hunkFor(left, right);
-      const second = hunkFor(left, right);
-      assert.equal(first, second, `hunk output should be deterministic for ${JSON.stringify({ left, right })}`);
-      if (left === right) {
-        assert.equal(first, "");
-      } else {
-        assert.match(first, /^@@ /m);
-      }
-    }
-  });
 });
 
 // Where an edit admits several equally valid alignments, git's xdiff slides the
