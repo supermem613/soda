@@ -1221,42 +1221,6 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("emits conflicts as a nested array when refreshing a divergent sidequest", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
-    const root = mkRoot();
-    try {
-      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
-      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
-
-      // The sidequest and the origin change the SAME line, so refresh conflicts.
-      fs.writeFileSync(path.join(sqPath, "app.txt"), "sidequest\n");
-      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest edit"])).status, 0, "submit in sidequest");
-      fs.writeFileSync(path.join(r.cwd, "app.txt"), "origin\n");
-      assert.equal((await r.runSd(["submit", "-d", "origin edit"])).status, 0, "origin advances on the same line");
-
-      const finish = await r.runSd(["sidequest", "finish", "feat"]);
-      assert.notEqual(finish.status, 0, "finish refuses before touching origin when refresh is required");
-
-      const refresh = await r.runSd(["sidequest", "refresh", "feat"]);
-      assert.equal(refresh.status, 0, "a conflicted refresh records conflicts, it does not hard-fail");
-      const d = /* SAFETY: asserted as { status: string; conflicts?: Array<{ path?: string }> }. */ JSON.parse(refresh.stdout).data[0] as { status: string; conflicts?: Array<{ path?: string }> };
-      assert.equal(d.status, "conflicted", "status is conflicted");
-      // OUTPUT.md s6: nest the conflict list, do not emit a kind-discriminated flat stream.
-      assert.ok(Array.isArray(d.conflicts), "conflicts is a nested array");
-      assert.ok(d.conflicts!.some((c) => c.path === "app.txt"), "the conflicted path is listed in the array");
-
-      // The sidequest survives as active; resolve inside the sidequest, then continue.
-      const listed = /* SAFETY: asserted as { data: Array<{ name?: string; state?: string }> }. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; state?: string }> };
-      const entry = listed.data.find((x) => x.name === "feat");
-      assert.ok(entry, "the sidequest is still registered after a conflicted refresh");
-      assert.equal(entry!.state, "active", "the sidequest stays active");
-    } finally {
-      r.destroy();
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it("refreshes a sidequest cleanly after origin advancement and updates its baseSha", async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
@@ -1294,7 +1258,7 @@ describe("sd sidequest — native worktree lifecycle", () => {
     }
   });
 
-  it("reports conflicts for a refresh and leaves the stream/base unchanged", async () => {
+  it("conflicted refresh reports nested conflicts, leaves stream/base unchanged, and blocks finish", async () => {
     const r = new TestRepo({ seed: [["app.txt", "base\n", "c1"]] });
     const root = mkRoot();
     try {
@@ -1310,10 +1274,15 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const beforeTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
       const beforeBase = readSidequestRegistryEntry(r, "feat").baseSha;
 
+      const finish = await r.runSd(["sidequest", "finish", "feat"]);
+      assert.notEqual(finish.status, 0, "finish refuses before touching origin when refresh is required");
+
       const refresh = await r.runSd(["sidequest", "refresh", "feat"]);
-      assert.equal(refresh.status, 0, `refresh failed: ${refresh.stderr || refresh.stdout}`);
+      assert.equal(refresh.status, 0, "a conflicted refresh records conflicts, it does not hard-fail");
       const conflicted = /* SAFETY: asserted as { status?: string; conflicts?: Array<{ path?: string }> }. */ JSON.parse(refresh.stdout).data[0] as { status?: string; conflicts?: Array<{ path?: string }> };
       assert.equal(conflicted.status, "conflicted", "conflicting refresh reports conflicted");
+      // OUTPUT.md s6: nest the conflict list, do not emit a kind-discriminated flat stream.
+      assert.ok(Array.isArray(conflicted.conflicts), "conflicts is a nested array");
       assert.deepEqual(conflicted.conflicts, [{ path: "app.txt" }], "conflicting refresh reports the conflicted path");
 
       const afterTip = r.runGit(["rev-parse", "refs/sd/streams/feat"]).stdout.trim();
@@ -1322,6 +1291,11 @@ describe("sd sidequest — native worktree lifecycle", () => {
       assert.equal(entry.baseSha, beforeBase, "conflicting refresh leaves baseSha unchanged");
       assert.equal(fs.existsSync(path.join(r.cwd, ".git", "rebase-merge")), false, "conflicting refresh aborts rebase state");
       assert.equal(fs.existsSync(path.join(r.cwd, ".git", "rebase-apply")), false, "conflicting refresh removes rebase-apply state");
+
+      const listed = /* SAFETY: asserted as { data: Array<{ name?: string; state?: string }> }. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string; state?: string }> };
+      const listedEntry = listed.data.find((x) => x.name === "feat");
+      assert.ok(listedEntry, "the sidequest is still registered after a conflicted refresh");
+      assert.equal(listedEntry!.state, "active", "the sidequest stays active");
     } finally {
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });

@@ -13,6 +13,7 @@
 //   - unborn/detached HEAD
 //   - CAS failure path: pending stays retryable
 //   - cleanup path-specificity: concurrent same-CL add survives
+//   - no chunk ownership: worktree bytes land on HEAD verbatim
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
@@ -417,6 +418,32 @@ describe("submit / cleanup", () => {
       const files = openedFiles(opened);
       assert.equal(files.some((f) => f.path === "a.txt"), false, "a.txt should be gone after submit");
       assert.equal(files.some((f) => f.path === "b.txt"), false, "b.txt should be gone after submit");
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
+describe("submit / no chunk ownership", () => {
+  it("commits worktree bytes when opened files have no chunk ownership", async () => {
+    const seed: Array<[string, string, string]> = [];
+    for (let i = 0; i < 6; i += 1) {
+      seed.push([`f${i}.txt`, `f${i} base line 1\nf${i} base line 2\n`, `base ${i}`]);
+    }
+    const r = new TestRepo({ seed });
+    try {
+      const edited = ["f0.txt", "f1.txt", "f2.txt", "f3.txt", "f4.txt", "f5.txt"];
+      const editedContent = "edited line A\nedited line B\n";
+      const open = await r.open("edit", edited, { content: editedContent });
+      assert.equal(open.status, 0, open.stderr || open.stdout);
+
+      const submit = await r.runSd(["submit", "-d", "no ownership"]);
+      assert.equal(submit.status, 0, submit.stderr || submit.stdout);
+
+      for (const f of edited) {
+        const body = r.runGit(["cat-file", "-p", `HEAD:${f}`]).stdout.toString();
+        assert.equal(body, editedContent, `committed content wrong for ${f}`);
+      }
     } finally {
       r.destroy();
     }

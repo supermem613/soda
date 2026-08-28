@@ -150,6 +150,16 @@ export async function prepareCompiledTests(root = process.cwd(), { log } = {}) {
       const tsBuildInfo = path.join(root, "test-results", "vscode-extension.tsbuildinfo");
       mkdirSync(path.dirname(tsBuildInfo), { recursive: true });
       const { spawnSync } = await import("node:child_process");
+      const syncCheck = spawnSync(
+        process.execPath,
+        [path.join(root, "scripts", "sync-vscode-core.mjs"), "--check"],
+        { cwd: root, encoding: "utf8" },
+      );
+      if (syncCheck.status !== 0) {
+        throw new Error(
+          `prepare-tests vscode generated-core check failed:\n${syncCheck.stdout || ""}\n${syncCheck.stderr || ""}`,
+        );
+      }
       const warm = spawnSync(
         process.execPath,
         [tscJs, "-p", path.join(root, "extensions", "vscode"), "--incremental", "--tsBuildInfoFile", tsBuildInfo, "--pretty", "false"],
