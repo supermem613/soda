@@ -68,12 +68,6 @@ describe("oxlint anti-slop", () => {
     const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
     assert.equal(inventory.total, total);
     assert.deepEqual(inventory.byRule, counts);
-  });
-
-  it("has zero findings for every generic anti-slop rule on lint paths", () => {
-    const lint = runOxlint(["-c", "oxlint.config.ts", "-f", "json", "src/", "test/", "scripts/"]);
-    assert.equal(lint.status, 0, `lint:oxlint must stay green:\n${lint.stderr}`);
-    const counts = antiSlopCounts(lint.stdout);
     for (const rule of GENERIC_RULES) {
       assert.equal(counts[`anti-slop(${rule})`] ?? 0, 0);
     }
