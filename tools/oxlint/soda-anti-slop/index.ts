@@ -4,6 +4,8 @@ const MOCK_CALL_ORDER_MESSAGE =
   "Do not assert mock call order or call counts. Assert observable behavior.";
 const PRIVATE_IMPORT_MESSAGE =
   "Do not import private internals from tests. Use the public interface.";
+const VACUOUS_THROWS_MESSAGE =
+  "Do not call assert.throws with no expected error. Name the error, regex, or predicate.";
 
 const MOCK_CALL_PROPS = new Set(["calls", "callCount", "invocationCallOrder"]);
 const MOCK_CALL_CALLEES = new Set([
@@ -58,6 +60,9 @@ function importedName(specifier: unknown): string | undefined {
   return identName(imported);
 }
 
+// Flagged: mock.calls, mock.callCount, mock.invocationCallOrder, and toHaveBeenCalled* matchers.
+// Accepted: assertions on observable results, including assert.equal.
+// Boundary: computed members and mock objects not named mock are not detected.
 const noMockCallOrder = defineRule({
   create(context) {
     return {
@@ -82,6 +87,9 @@ const noMockCallOrder = defineRule({
   },
 });
 
+// Flagged: import paths whose basename starts with _, contains /internal/ or .internal, or imported names starting with _.
+// Accepted: public named imports from public modules.
+// Boundary: require() and import() are not detected.
 const noPrivateTestImport = defineRule({
   create(context) {
     return {
@@ -104,10 +112,36 @@ const noPrivateTestImport = defineRule({
   },
 });
 
+// Flagged: assert.throws(fn) with one argument.
+// Accepted: assert.throws(fn, errorClass | regex | predicate | object).
+// Boundary: a free imported throws() binding is not detected. This is a shape check. It cannot prove the matcher is specific.
+const noVacuousThrows = defineRule({
+  create(context) {
+    return {
+      CallExpression(node) {
+        const args = (node as { arguments?: unknown[] }).arguments ?? [];
+        if (args.length !== 1) {
+          return;
+        }
+        const callee = (node as { callee?: unknown }).callee;
+        if (memberPropertyName(callee) !== "throws") {
+          return;
+        }
+        const object = (callee as { object?: unknown }).object;
+        if (identName(object) !== "assert") {
+          return;
+        }
+        context.report({ node, message: VACUOUS_THROWS_MESSAGE });
+      },
+    };
+  },
+});
+
 export default definePlugin({
   meta: { name: "soda-anti-slop" },
   rules: {
     "no-mock-call-order": noMockCallOrder,
     "no-private-test-import": noPrivateTestImport,
+    "no-vacuous-throws": noVacuousThrows,
   },
 });

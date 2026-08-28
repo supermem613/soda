@@ -47,7 +47,7 @@ test("atomicWriteFileSync preserves the target and cleans temp after a permanent
       throw fsError("EINVAL");
     }) as typeof backend.renameSync;
 
-    assert.throws(() => atomicWriteFileSync(target, "new"));
+    assert.throws(() => atomicWriteFileSync(target, "new"), { code: "EINVAL" });
     assert.equal(fs.readFileSync(target, "utf8"), "old");
     assert.deepEqual(tempResidue(root), []);
   } finally {
