@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { resetLocalConfigCache } from "../../src/git/configCache.js";
 import { TestRepo } from "./harness.js";
 
 function combineOutput(result: { stdout: string; stderr: string }): string {
@@ -58,6 +59,46 @@ describe("git interlock uninit CAS restore", () => {
       assert.equal(hooksItem?.status, "retained");
       assert.match(hooksItem?.reason ?? "", /diverged/i);
     } finally {
+      repo.destroy();
+    }
+  });
+
+  it("restores an auto-adopted prior hooks path on uninit without hooks integrate", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "initial"]] });
+    try {
+      const priorHooksPath = ".user-hooks";
+      assert.equal(repo.runGit(["config", "--local", "core.hooksPath", priorHooksPath]).status, 0);
+
+      const init = await repo.runSd(["init"]);
+      assert.equal(init.status, 0, combineOutput(init));
+
+      const uninit = await repo.runSd(["uninit"]);
+      assert.equal(uninit.status, 0, combineOutput(uninit));
+      assert.equal(getLocalHooksPath(repo), priorHooksPath);
+    } finally {
+      repo.destroy();
+    }
+  });
+
+  it("retains a stolen hooks path when uninit runs before auto-reconcile", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "initial"]] });
+    try {
+      const priorHooksPath = ".user-hooks";
+      assert.equal(repo.runGit(["config", "--local", "core.hooksPath", priorHooksPath]).status, 0);
+
+      const init = await repo.runSd(["init"]);
+      assert.equal(init.status, 0, combineOutput(init));
+      assert.equal(repo.runGit(["config", "--local", "core.hooksPath", ".husky"]).status, 0);
+      resetLocalConfigCache();
+
+      const uninit = await repo.runSd(["uninit"]);
+      assert.equal(uninit.status, 0, combineOutput(uninit));
+      assert.equal(getLocalHooksPath(repo), ".husky");
+      const hooksItem = uninitItems(uninit.stdout).find((item) => item.kind === "core.hooksPath");
+      assert.equal(hooksItem?.status, "retained");
+      assert.match(hooksItem?.reason ?? "", /diverged/i);
+    } finally {
+      resetLocalConfigCache();
       repo.destroy();
     }
   });
