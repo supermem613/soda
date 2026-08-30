@@ -87,8 +87,6 @@ function resolveShExecutable(): string {
 function runBlockedAndDelegated(opts: {
   hookPath: string;
   cwd: string;
-  priorHookPath: string;
-  defaultPriorPath: string;
   priorLogPath: string;
   stubGitBin: string;
 }): CommandResult {
@@ -105,7 +103,6 @@ function runBlockedAndDelegated(opts: {
     "if [ -f " + shQuote(opts.priorLogPath) + " ]; then printf 'blocked_prior=1" + nl + "'; else printf 'blocked_prior=0" + nl + "'; fi",
     // Arm 2: product trusted path sets SODA_GIT_INTERLOCK_ALLOW (no git spawn).
     "export SODA_GIT_INTERLOCK_ALLOW=1",
-    "cp " + shQuote(opts.priorHookPath) + " " + shQuote(opts.defaultPriorPath),
     "printf 'allowed-payload' | " + shQuote(opts.hookPath) + " gamma delta",
     "delegated_status=$?",
     "printf 'delegated=%s" + nl + "' \"$delegated_status\"",
@@ -120,41 +117,41 @@ function runBlockedAndDelegated(opts: {
   return realRunCheck(resolveShExecutable(), ["-c", script], opts.cwd, undefined, env);
 }
 
-test("managed hook body blocks raw git and delegates when allowed", () => {
+test("managed hook body blocks raw git and execs the original hook path in place", () => {
   const tempDir = mkdtempSync(path.join(tmpdir(), "git-interlock-dispatch-"));
   const hookPath = createHookScript(tempDir);
-  const defaultPriorPath = path.join(tempDir, "pre-commit.old");
   const repoRoot = path.join(tempDir, "repo");
+  const huskyDir = path.join(tempDir, "husky");
   const priorLogPath = path.join(tempDir, "prior.log");
   const stdinPath = path.join(tempDir, "stdin.txt");
 
   try {
     mkdirSync(repoRoot, { recursive: true });
+    mkdirSync(huskyDir, { recursive: true });
 
     // Product body contracts stay structural (no third sh recursion arm).
     const body = hookBody("commit", "sd submit");
     assert.match(body, /soda\.gitInterlock\.allow/);
-    assert.match(body, /prior_hook_path="\$hook_path\.old"/);
+    assert.match(body, /prior\.path/);
     assert.match(body, /guard_path="\$hook_dir\/\.dispatching-\$\(basename "\$hook_path"\)"/);
     assert.match(body, /managed hook recursion detected/);
     assert.match(body, /raw git commit blocked in this sd-powered repo/);
     assert.match(body, /Use "sd submit" instead\./);
     assert.match(body, /\.developer-disabled|\.disabled/);
 
-    const priorHookPath = createStubPriorHook(tempDir, hookPath, {
+    const originalHookPath = createStubPriorHook(tempDir, hookPath, {
       recurse: false,
       exitCode: 7,
       logPath: priorLogPath,
       stdinPath,
-      name: "prior-delegate.sh",
+      name: path.join("husky", "pre-commit"),
     });
+    writeFileSync(path.join(tempDir, "prior.path"), `${shPath(huskyDir)}\n`, "utf8");
 
     const stubGitBin = createStubGitBin(tempDir);
     const report = runBlockedAndDelegated({
       hookPath,
       cwd: repoRoot,
-      priorHookPath,
-      defaultPriorPath,
       priorLogPath,
       stubGitBin,
     });
@@ -169,10 +166,11 @@ test("managed hook body blocks raw git and delegates when allowed", () => {
     assert.equal(kv.blocked, "1", "raw git should be blocked, got " + kv.blocked + "\n" + report.stdout);
     assert.equal(kv.blocked_prior, "0", "expected no prior hook delegation while blocked");
 
-    assert.equal(kv.delegated, "7", "allowed hook should delegate and preserve exit status, got " + kv.delegated + "\n" + report.stdout);
+    assert.equal(kv.delegated, "7", "allowed hook should exec the original path and preserve exit status, got " + kv.delegated + "\n" + report.stdout);
     const delegatedLog = readFileSync(priorLogPath, "utf8").trim().split("\n");
     assert.equal(delegatedLog.length, 3, delegatedLog.join("\n"));
-    assert.equal(delegatedLog[0], shPath(defaultPriorPath), delegatedLog.join("\n"));
+    // $0 must be the original hook path so Husky dirname $0 stays .husky.
+    assert.equal(delegatedLog[0], shPath(originalHookPath), delegatedLog.join("\n"));
     assert.deepEqual(delegatedLog.slice(1), ["gamma", "delta"], delegatedLog.join("\n"));
     assert.equal(readFileSync(stdinPath, "utf8"), "allowed-payload");
   } finally {

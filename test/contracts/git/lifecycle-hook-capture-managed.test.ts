@@ -24,6 +24,7 @@ function writeHook(hooksDir: string, hookName: string, body: string): void {
 async function createIntegratedRepoWithHooks(): Promise<{
   r: RealSdRepo;
   managedHooksDir: string;
+  ownHooksDir: string;
   preCommitBody: string;
   referenceTransactionBody: string;
   prePushBody: string;
@@ -75,6 +76,7 @@ async function createIntegratedRepoWithHooks(): Promise<{
     return {
       r,
       managedHooksDir,
+      ownHooksDir,
       preCommitBody,
       referenceTransactionBody,
       prePushBody,
@@ -94,6 +96,7 @@ describe("lifecycle hook capture and managed set", () => {
     const {
       r,
       managedHooksDir,
+      ownHooksDir,
       preCommitBody,
       referenceTransactionBody,
       prePushBody,
@@ -101,19 +104,11 @@ describe("lifecycle hook capture and managed set", () => {
       postCheckoutBody,
     } = await createIntegratedRepoWithHooks();
     try {
-      assert.equal(fs.readFileSync(path.join(managedHooksDir, "pre-commit.old"), "utf8"), preCommitBody);
-      assert.equal(
-        fs.readFileSync(path.join(managedHooksDir, "reference-transaction.old"), "utf8"),
-        referenceTransactionBody,
-      );
-      assert.equal(fs.readFileSync(path.join(managedHooksDir, "pre-push.old"), "utf8"), prePushBody);
-
-      const postMergeCapturedPath = path.join(managedHooksDir, "post-merge.old");
-      const postCheckoutCapturedPath = path.join(managedHooksDir, "post-checkout.old");
-      assert.ok(fs.existsSync(postMergeCapturedPath), "expected post-merge.old capture");
-      assert.equal(fs.readFileSync(postMergeCapturedPath, "utf8"), postMergeBody);
-      assert.ok(fs.existsSync(postCheckoutCapturedPath), "expected post-checkout.old capture");
-      assert.equal(fs.readFileSync(postCheckoutCapturedPath, "utf8"), postCheckoutBody);
+      assert.equal(fs.readFileSync(path.join(ownHooksDir, "pre-commit"), "utf8"), preCommitBody);
+      assert.equal(fs.readFileSync(path.join(ownHooksDir, "reference-transaction"), "utf8"), referenceTransactionBody);
+      assert.equal(fs.readFileSync(path.join(ownHooksDir, "pre-push"), "utf8"), prePushBody);
+      assert.equal(fs.readFileSync(path.join(ownHooksDir, "post-merge"), "utf8"), postMergeBody);
+      assert.equal(fs.readFileSync(path.join(ownHooksDir, "post-checkout"), "utf8"), postCheckoutBody);
 
       const inspection = inspectGitInterlock(r.cwd);
       const expectedManagedHooks = ["pre-commit", "reference-transaction", "pre-push"] as const;
@@ -130,7 +125,7 @@ describe("lifecycle hook capture and managed set", () => {
 
       const managedHookDispatchersOnDisk = fs
         .readdirSync(managedHooksDir)
-        .filter((entry) => !entry.endsWith(".old"))
+        .filter((entry) => entry !== "prior.path")
         .sort();
       assert.deepEqual(
         managedHookDispatchersOnDisk,

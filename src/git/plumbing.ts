@@ -3,7 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 import { isRuntimeString } from "../domain/runtime-type.js";
 
 import { fs } from "../platform/hostFs.js";
-import { ensureCapturedPriorHooks, requireGitBackend, runGitRaw, runGitRawAsync, runGitStreamAsync } from "../platform/proc.js";
+import { requireGitBackend, runGitRaw, runGitRawAsync, runGitStreamAsync } from "../platform/proc.js";
 import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
@@ -755,8 +755,6 @@ export function statusPorcelainV1ZViaFs(cwd: string): GitResult | null {
   if (backend.hasRepo?.(cwd) === true) {
     return null;
   }
-  // FS path skips realGitRun; still capture prior hooks for interlock.
-  ensureCapturedPriorHooks(cwd);
   let headSha: string | null;
   try {
     headSha = readHeadDirect(cwd).sha;
@@ -875,7 +873,6 @@ export function statusBranchV2ZViaFs(cwd: string): GitResult | null {
   if (backend.hasRepo?.(cwd) === true) {
     return null;
   }
-  ensureCapturedPriorHooks(cwd);
   type HeadValueContract = { sha: string | null; ref: string | null };
 let head: HeadValueContract;
   try {

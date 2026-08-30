@@ -1,4 +1,5 @@
 import path from "node:path";
+import { inspectGitInterlock, installGitInterlock } from "./git/interlock.js";
 import { findRepoRoot, repoWorkspaceDir, ensureSdExcluded, ensureRepoLayout } from "./workspace/paths.js";
 import { worktreeName, readHeadDirect, mainGitDir } from "./git/head.js";
 import { readMeta } from "./workspace/repoMeta.js";
@@ -77,6 +78,13 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
     // creates the workspace nor mints identity.
     ensureSdExcluded(repoRoot);
     ensureRepoLayout(workspaceDir, wtName);
+  }
+
+  // Husky prepare and git -c can steal core.hooksPath between sd invocations.
+  // Re-point on every workspace entry, including read commands.
+  const interlock = inspectGitInterlock(repoRoot);
+  if (!interlock.healthy && !interlock.developerDisabled) {
+    installGitInterlock(repoRoot);
   }
 
   const head = readHeadDirect(repoRoot);

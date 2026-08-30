@@ -1,6 +1,7 @@
 import path from "node:path";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
+import { resetLocalConfigCache } from "../../src/git/configCache.js";
 import { fs } from "../../src/platform/hostFs.js";
 import { TestRepo } from "./harness.js";
 
@@ -53,7 +54,7 @@ describe("git interlock doctor", () => {
     }
   });
 
-  it("reports and preserves a user-owned core.hooksPath", async () => {
+  it("adopts a user-owned core.hooksPath during sd init so doctor stays healthy", async () => {
     const repo = new TestRepo();
     try {
       await initRepo(repo);
@@ -64,19 +65,36 @@ describe("git interlock doctor", () => {
       const init = await repo.runSd(["init"]);
       assert.equal(init.status, 0, combineOutput(init));
 
-      const unhealthy = await repo.runSd(["doctor"]);
-      assert.equal(unhealthy.status, 1, `doctor should fail when hooksPath is user-owned: ${combineOutput(unhealthy)}`);
-      const unhealthyRecord = findInterlock(doctorData(unhealthy.stdout));
-      assert.equal(unhealthyRecord.ok, false);
-      assert.equal(unhealthyRecord.issueKind, "user-owned-hooks-path");
-      const remediationText = [unhealthyRecord.detail, unhealthyRecord.hint, unhealthyRecord.action].filter((entry): entry is string => Boolean(entry)).join(" ");
-      assert.match(remediationText, /sd hooks integrate/i, "doctor should include an sd hooks integrate remediation hint");
+      const managedHooksDir = path.join(repo.workspaceRepoDir(), "git-hooks").replace(/\\/g, "/");
+      assert.equal(repo.runGit(["config", "--get", "core.hooksPath"]).stdout.trim().replace(/\\/g, "/"), managedHooksDir);
 
-      const fixed = await repo.runSd(["doctor", "fix"]);
-      assert.equal(fixed.status, 1, `doctor fix should not overwrite a user-owned hooksPath: ${combineOutput(fixed)}`);
-      assert.equal(repo.runGit(["config", "--get", "core.hooksPath"]).stdout.trim(), customHooksDir);
-      assert.equal(fs.existsSync(path.join(customHooksDir, "reference-transaction")), false);
+      const healthy = await repo.runSd(["doctor"]);
+      assert.equal(healthy.status, 0, `doctor should pass after init adopts the prior hooks path: ${combineOutput(healthy)}`);
     } finally {
+      repo.destroy();
+    }
+  });
+
+  it("reports stolen hooksPath contention and names auto-reconcile as the fix", async () => {
+    const repo = new TestRepo();
+    try {
+      await initRepo(repo);
+      const init = await repo.runSd(["init"]);
+      assert.equal(init.status, 0, combineOutput(init));
+
+      const stolenHooksDir = repo.abs(".husky");
+      assert.equal(repo.runGit(["config", "core.hooksPath", stolenHooksDir]).status, 0);
+      resetLocalConfigCache();
+
+      const unhealthy = await repo.runSd(["doctor"]);
+      assert.equal(unhealthy.status, 1, `doctor should fail when hooksPath is stolen: ${combineOutput(unhealthy)}`);
+      const record = findInterlock(doctorData(unhealthy.stdout));
+      assert.equal(record.ok, false);
+      assert.equal(record.issueKind, "user-owned-hooks-path");
+      const remediation = [record.detail, record.hint, record.action].filter((entry): entry is string => Boolean(entry)).join(" ");
+      assert.match(remediation, /next sd command/);
+    } finally {
+      resetLocalConfigCache();
       repo.destroy();
     }
   });
