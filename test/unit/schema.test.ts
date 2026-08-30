@@ -139,29 +139,13 @@ describe("schema", () => {
     assert.ok(hasOmittedPathExample, "clone schema should include an example that invokes clone without an explicit path");
   });
 
-  it("does not advertise removed reopen command", () => {
+  it("does not advertise removed commands", () => {
     const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
     const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
-    assert.equal(seen.has("reopen"), false);
-  });
-
-  it("does not advertise the removed goto command", () => {
-    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
-    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
-    assert.equal(seen.has("goto"), false);
-  });
-
-  it("does not advertise the removed prompt command", () => {
-    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
-    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
-    assert.equal(seen.has("prompt"), false);
-  });
-
-  it("does not advertise removed branch or switch commands", () => {
-    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
-    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
-    assert.equal(seen.has("branch"), false);
-    assert.equal(seen.has("switch"), false);
+    // One lock: schema command paths omit retired verbs. The rows are names only.
+    for (const name of ["reopen", "goto", "prompt", "branch", "switch"]) {
+      assert.equal(seen.has(name), false, `${name} must stay off the schema`);
+    }
   });
 
   it("requires help metadata for every generated command entry", () => {

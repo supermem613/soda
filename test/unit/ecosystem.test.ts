@@ -15,165 +15,179 @@ function withTempDir(fn: (tmpDir: string) => void) {
 }
 
 describe('detectSetupPlan', () => {
-  it('returns null for an empty directory', () => {
-    withTempDir((tmpDir) => {
-      assert.equal(detectSetupPlan(tmpDir), null);
-    });
-  });
-
-  it('defaults to npm when package.json exists without lockfiles', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo' }));
-      assert.deepStrictEqual(detectSetupPlan(tmpDir), {
-        manager: 'npm',
-        installArgs: ['install', '--no-audit', '--no-fund'],
-        hintOnly: false,
-        viaCorepack: false,
-        reason: 'package.json only',
+  it('selects a setup plan from the fixture files', () => {
+    // One lock: detectSetupPlan(tmpDir) returns the manager plan. Rows are fixtures.
+    const rows: Array<{
+      name: string;
+      files: Array<[string, string]>;
+      expected: ReturnType<typeof detectSetupPlan>;
+    }> = [
+      { name: 'empty directory', files: [], expected: null },
+      {
+        name: 'package.json only',
+        files: [['package.json', JSON.stringify({ name: 'demo' })]],
+        expected: {
+          manager: 'npm',
+          installArgs: ['install', '--no-audit', '--no-fund'],
+          hintOnly: false,
+          viaCorepack: false,
+          reason: 'package.json only',
+        },
+      },
+      {
+        name: 'package-lock.json',
+        files: [
+          ['package.json', JSON.stringify({ name: 'demo' })],
+          ['package-lock.json', '{}'],
+        ],
+        expected: {
+          manager: 'npm',
+          installArgs: ['ci', '--no-audit', '--no-fund'],
+          hintOnly: false,
+          viaCorepack: false,
+          reason: 'package-lock.json',
+        },
+      },
+      {
+        name: 'npm-shrinkwrap.json',
+        files: [
+          ['package.json', JSON.stringify({ name: 'demo' })],
+          ['npm-shrinkwrap.json', '{}'],
+        ],
+        expected: {
+          manager: 'npm',
+          installArgs: ['ci', '--no-audit', '--no-fund'],
+          hintOnly: false,
+          viaCorepack: false,
+          reason: 'package-lock.json',
+        },
+      },
+      {
+        name: 'pnpm-lock.yaml',
+        files: [
+          ['package.json', JSON.stringify({ name: 'demo' })],
+          ['pnpm-lock.yaml', 'lockfileVersion: 9.0'],
+        ],
+        expected: {
+          manager: 'pnpm',
+          installArgs: ['install', '--frozen-lockfile'],
+          hintOnly: false,
+          viaCorepack: false,
+          reason: 'pnpm-lock.yaml',
+        },
+      },
+      {
+        name: 'yarn.lock',
+        files: [
+          ['package.json', JSON.stringify({ name: 'demo' })],
+          ['yarn.lock', ''],
+        ],
+        expected: {
+          manager: 'yarn',
+          installArgs: ['install', '--immutable'],
+          hintOnly: false,
+          viaCorepack: false,
+          reason: 'yarn.lock',
+        },
+      },
+      {
+        name: 'rush.json',
+        files: [['rush.json', '{}']],
+        expected: {
+          manager: 'rush',
+          installArgs: ['install'],
+          hintOnly: true,
+          viaCorepack: false,
+          reason: "Rush monorepo detected; run 'rush install' or 'rush update' manually (too heavy to auto-run).",
+        },
+      },
+      {
+        name: 'packageManager yarn',
+        files: [['package.json', JSON.stringify({ packageManager: 'yarn@4.1.0' })]],
+        expected: {
+          manager: 'yarn',
+          installArgs: ['install', '--immutable'],
+          hintOnly: false,
+          viaCorepack: true,
+          reason: 'packageManager field: yarn',
+        },
+      },
+      {
+        name: 'packageManager pnpm',
+        files: [['package.json', JSON.stringify({ packageManager: 'pnpm@9.0.0' })]],
+        expected: {
+          manager: 'pnpm',
+          installArgs: ['install', '--frozen-lockfile'],
+          hintOnly: false,
+          viaCorepack: true,
+          reason: 'packageManager field: pnpm',
+        },
+      },
+      {
+        name: 'malformed package.json with yarn.lock',
+        files: [
+          ['package.json', '{not valid json'],
+          ['yarn.lock', ''],
+        ],
+        expected: {
+          manager: 'yarn',
+          installArgs: ['install', '--immutable'],
+          hintOnly: false,
+          viaCorepack: false,
+          reason: 'yarn.lock',
+        },
+      },
+    ];
+    for (const row of rows) {
+      withTempDir((tmpDir) => {
+        for (const [name, contents] of row.files) {
+          fs.writeFileSync(path.join(tmpDir, name), contents);
+        }
+        assert.deepStrictEqual(detectSetupPlan(tmpDir), row.expected, row.name);
       });
-    });
-  });
-
-  it('prefers npm ci when package-lock.json exists', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo' }));
-      fs.writeFileSync(path.join(tmpDir, 'package-lock.json'), '{}');
-      assert.deepStrictEqual(detectSetupPlan(tmpDir), {
-        manager: 'npm',
-        installArgs: ['ci', '--no-audit', '--no-fund'],
-        hintOnly: false,
-        viaCorepack: false,
-        reason: 'package-lock.json',
-      });
-    });
-  });
-
-  it('prefers npm ci when npm-shrinkwrap.json exists', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo' }));
-      fs.writeFileSync(path.join(tmpDir, 'npm-shrinkwrap.json'), '{}');
-      assert.deepStrictEqual(detectSetupPlan(tmpDir), {
-        manager: 'npm',
-        installArgs: ['ci', '--no-audit', '--no-fund'],
-        hintOnly: false,
-        viaCorepack: false,
-        reason: 'package-lock.json',
-      });
-    });
-  });
-
-  it('prefers pnpm when pnpm-lock.yaml exists', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo' }));
-      fs.writeFileSync(path.join(tmpDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0');
-      assert.deepStrictEqual(detectSetupPlan(tmpDir), {
-        manager: 'pnpm',
-        installArgs: ['install', '--frozen-lockfile'],
-        hintOnly: false,
-        viaCorepack: false,
-        reason: 'pnpm-lock.yaml',
-      });
-    });
-  });
-
-  it('prefers yarn when yarn.lock exists', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo' }));
-      fs.writeFileSync(path.join(tmpDir, 'yarn.lock'), '');
-      assert.deepStrictEqual(detectSetupPlan(tmpDir), {
-        manager: 'yarn',
-        installArgs: ['install', '--immutable'],
-        hintOnly: false,
-        viaCorepack: false,
-        reason: 'yarn.lock',
-      });
-    });
-  });
-
-  it('detects rush monorepos before reading package.json', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'rush.json'), '{}');
-      assert.deepStrictEqual(detectSetupPlan(tmpDir), {
-        manager: 'rush',
-        installArgs: ['install'],
-        hintOnly: true,
-        viaCorepack: false,
-        reason: "Rush monorepo detected; run 'rush install' or 'rush update' manually (too heavy to auto-run).",
-      });
-    });
-  });
-
-  it('uses packageManager field for yarn via corepack when no yarn.lock exists', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ packageManager: 'yarn@4.1.0' }));
-      assert.deepStrictEqual(detectSetupPlan(tmpDir), {
-        manager: 'yarn',
-        installArgs: ['install', '--immutable'],
-        hintOnly: false,
-        viaCorepack: true,
-        reason: 'packageManager field: yarn',
-      });
-    });
-  });
-
-  it('uses packageManager field for pnpm via corepack', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ packageManager: 'pnpm@9.0.0' }));
-      assert.deepStrictEqual(detectSetupPlan(tmpDir), {
-        manager: 'pnpm',
-        installArgs: ['install', '--frozen-lockfile'],
-        hintOnly: false,
-        viaCorepack: true,
-        reason: 'packageManager field: pnpm',
-      });
-    });
-  });
-
-  it('falls back to yarn lockfile when package.json is malformed', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), '{not valid json');
-      fs.writeFileSync(path.join(tmpDir, 'yarn.lock'), '');
-      assert.deepStrictEqual(detectSetupPlan(tmpDir), {
-        manager: 'yarn',
-        installArgs: ['install', '--immutable'],
-        hintOnly: false,
-        viaCorepack: false,
-        reason: 'yarn.lock',
-      });
-    });
+    }
   });
 });
 
 describe('detectCheckPlan', () => {
-  it('returns a check plan for a real test script', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }));
-      assert.deepStrictEqual(detectCheckPlan(tmpDir), {
-        manager: 'npm',
-        runArgs: ['run', 'test'],
-        reason: 'scripts.test',
+  it('selects a check plan from the fixture files', () => {
+    // One lock: detectCheckPlan(tmpDir) returns the check plan or null. Rows are fixtures.
+    const rows: Array<{
+      name: string;
+      files: Array<[string, string]>;
+      expected: ReturnType<typeof detectCheckPlan>;
+    }> = [
+      {
+        name: 'real test script',
+        files: [['package.json', JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } })]],
+        expected: {
+          manager: 'npm',
+          runArgs: ['run', 'test'],
+          reason: 'scripts.test',
+        },
+      },
+      {
+        name: 'npm stub test script',
+        files: [['package.json', JSON.stringify({ name: 'demo', scripts: { test: 'echo "Error: no test specified" && exit 1' } })]],
+        expected: null,
+      },
+      { name: 'missing package.json', files: [], expected: null },
+      {
+        name: 'rush before test scripts',
+        files: [
+          ['rush.json', '{}'],
+          ['package.json', JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } })],
+        ],
+        expected: null,
+      },
+    ];
+    for (const row of rows) {
+      withTempDir((tmpDir) => {
+        for (const [name, contents] of row.files) {
+          fs.writeFileSync(path.join(tmpDir, name), contents);
+        }
+        assert.deepStrictEqual(detectCheckPlan(tmpDir), row.expected, row.name);
       });
-    });
-  });
-
-  it('returns null for the npm stub test script', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'echo "Error: no test specified" && exit 1' } }));
-      assert.equal(detectCheckPlan(tmpDir), null);
-    });
-  });
-
-  it('returns null when package.json is missing', () => {
-    withTempDir((tmpDir) => {
-      assert.equal(detectCheckPlan(tmpDir), null);
-    });
-  });
-
-  it('returns null for rush repos before reading test scripts', () => {
-    withTempDir((tmpDir) => {
-      fs.writeFileSync(path.join(tmpDir, 'rush.json'), '{}');
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }));
-      assert.equal(detectCheckPlan(tmpDir), null);
-    });
+    }
   });
 });
