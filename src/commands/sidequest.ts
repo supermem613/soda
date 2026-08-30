@@ -179,7 +179,9 @@ export function registerSidequest(globals: SdGlobalOpts) {
       }
       const targetRepoRoot = preMigrationTargetRepoRoot
         ?? (name ? readGlobalSidequests(gctx.homeDir).sidequests[name]?.repoRoot : undefined);
-      const disabled = targetRepoRoot
+      // Missing origin .git must not call repoWorkspaceDir/mainGitDir. Those
+      // stat origin/.git and turn a husk abandon into soda: internal error.
+      const disabled = targetRepoRoot && fs.existsSync(path.join(targetRepoRoot, ".git"))
         ? !sidequestsEnabledForRepo({ repoRoot: targetRepoRoot, homeDir: gctx.homeDir })
         : false;
       switch (verb) {

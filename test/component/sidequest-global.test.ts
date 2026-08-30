@@ -172,6 +172,35 @@ const listed = /* SAFETY: asserted as AssertionContract3. */ JSON.parse(list.std
     }
   });
 
+  it("abandons a sidequest whose origin git dir is gone without an internal error", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    const elsewhere = nonRepoDir();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const sqPath = JSON.parse(start.stdout).data.find((d: { name?: string }) => d.name === "feat").path;
+
+      // Live bug: origin .git and the worktree are already gone, but the global
+      // registry still names them. Abandon must drop the entry, not crash in
+      // mainGitDir's uncaught stat of origin/.git.
+      fs.rmSync(path.join(r.cwd, ".git"), { recursive: true, force: true });
+      fs.rmSync(sqPath, { recursive: true, force: true });
+
+      const abandon = await r.runSdIn(elsewhere, ["sidequest", "abandon", "feat", "-f"]);
+      assert.equal(abandon.status, 0, `abandon with missing origin failed: ${abandon.stderr || abandon.stdout}`);
+      assert.doesNotMatch(abandon.stderr, /internal error/);
+      type AssertionContractMissingOrigin = { ok: boolean; data: Array<{ status: string; name: string }> };
+      const payload = /* SAFETY: asserted as AssertionContractMissingOrigin. */ JSON.parse(abandon.stdout) as AssertionContractMissingOrigin;
+      assert.ok(payload.ok, "abandon emits an ok envelope when the origin git dir is gone");
+      assert.equal(payload.data[0].status, "abandoned", "abandon reports abandoned after dropping a missing-origin husk");
+      assert.equal(payload.data[0].name, "feat");
+      assert.equal(readGlobalSidequests(r.home).sidequests["feat"], undefined, "the registry no longer lists the abandoned sidequest");
+    } finally {
+      r.destroy();
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
   it("rejects a sidequest name already in use anywhere (global uniqueness)", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
