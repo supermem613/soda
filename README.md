@@ -156,18 +156,20 @@ contract is documented in [`docs/DIFF.md`](./docs/DIFF.md).
 Everything `soda` needs that git cannot express lives in a single gitignored
 `.sd/` directory next to `.git`. On first use, `soda` also points
 `core.hooksPath` at `.sd/git-hooks` so raw `git commit` and `git push` fail with
-agent-readable guidance to use `sd submit` or `sd push`. Read-only Git
+agent-readable guidance to use `sd submit` or `sd push`. Later `sd` commands
+that build context re-point that slot if another manager stole it. Read-only Git
 inspection still works. `sd doctor` compares the managed sidecar metadata with the
 live Git repo state for the repo path, origin URL, first commit, stream identity,
-and hook path. It cross-references each per-worktree ledger with live stream
+and hook path. A stolen `core.hooksPath` is reported as contention and restored
+on the next sd command. It cross-references each per-worktree ledger with live stream
 bindings and Git worktrees, flags orphaned worktree ledger issues, and retains
 ledgers with pending changelist files for manual inspection. `sd doctor fix`
 removes reclaimable orphan ledgers so `sd status`, `sd push`, and the managed
 hooks stay aligned.
 `sd uninit` removes the managed hook config and the repo `.sd/` workspace.
 
-Your repo's own **lifecycle hooks still run**. soda captures the repo's
-`post-merge` and `post-checkout` bodies and invokes them itself, exactly once, at
+Your repo's own **lifecycle hooks still run**. soda reads the repo's
+`post-merge` and `post-checkout` bodies in place and invokes them itself, exactly once, at
 the user-facing verb boundary: `post-merge` after `sd pull` or `sd sync`
 fast-forwards, and `post-checkout` after `sd stream create <name>` or `sd stream switch <name>` moves the worktree.
 The argument vector is parity with Git: `sd` passes the same argument vector to
@@ -266,9 +268,8 @@ adopted repo.
 | `sd init` | Adopt the current git repo: mint the repo identity, install the git interlock, and create the `.sd` workspace. soda initializes git in place with `--initial-branch=main`, so both `.git` and `.sd` stay inside the repo. Idempotent — a no-op success on an already-adopted repo. |
 | `sd clone <url> [dir]` | Clone a repo with git, then adopt it as the final step so the fresh clone is immediately soda-ready. Omit `dir` to use the remote's humanish repository name (for example, `dreaming` for `https://github.com/supermem613/dreaming`). |
 | `sd connect <url> [dir]` | Attach soda to an existing local repo (recording its origin), then adopt it. |
-| `sd doctor [fix]` | Diagnose the workspace; `fix` repairs or adopts a git-only repo through the same primitive. |
-| `sd hooks integrate` | Configure the current repo to use soda-managed git hooks integration. |
-| `sd hooks status` | Report whether the current repo has soda-managed git hooks integration enabled. |
+| `sd doctor [fix]` | Diagnose the workspace; `fix` repairs or adopts a git-only repo through the same primitive. Stolen `core.hooksPath` is restored on the next sd command, not by doctor. |
+| `sd hooks status` | Report live managed-hooks state. Contention uses summary `hooks-path-contention`. Does not auto-reconcile. |
 
 ### Changelists & chunks
 
@@ -437,9 +438,12 @@ touches the shared `.gitignore`.
 The git history itself is untouched: soda writes no commits or trailers until
 you run `sd submit`. It does install managed local hooks under `.sd/git-hooks`
 and sets `core.hooksPath` to protect the daily loop from raw `git commit` and
-`git push`. Run `sd uninit` to remove that hook config and the repo `.sd/`
-workspace cleanly. Deleting `.sd/` by hand also removes the hooks, but Git does
-not warn about the stale `core.hooksPath`; use `sd uninit` for the clean path.
+`git push`. Original hook files stay in place. The next `sd` command that builds
+context re-points a stolen slot. Run `sd uninit` to remove that hook config and
+the repo `.sd/` workspace cleanly; it restores the prior hooks path when the live
+generation still matches, otherwise it retains the current path. Deleting `.sd/`
+by hand also removes the hooks, but Git does not warn about the stale
+`core.hooksPath`; use `sd uninit` for the clean path.
 (Caveat: `git clean -fdx` / `-X` removes ignored files and would delete `.sd/`;
 plain `git clean -fd` is safe.)
 

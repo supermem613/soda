@@ -13,9 +13,14 @@ bypass when `sd` has no command for the job.
 
 sd-powered repos install managed local hooks under `.sd/git-hooks` so raw
 `git commit` and `git push` fail with guidance to use `sd submit` or `sd push`.
-`sd doctor fix` restores missing managed hooks. `sd uninit` is the clean
-public off-ramp: it removes the managed hook config and the repo `.sd/`
-workspace so the checkout returns to plain Git.
+Adoption is automatic: the next `sd` command that builds context re-points
+`core.hooksPath` if another manager stole the slot. `sd status`, `sd doctor`,
+and `sd hooks status` do not auto-reconcile; doctor names the next sd command
+for stolen-path contention (`hooks-path-contention`). `sd doctor fix` restores
+missing managed hook files. `sd uninit` is the clean public off-ramp: it restores
+the prior hooks path when the live generation still matches, otherwise retains
+the current path, and removes the repo `.sd/` workspace so the checkout returns
+to plain Git.
 
 The `.sd/` workspace is created by exactly one mechanism — the establishing verbs
 `sd init`, `sd clone`, and `sd connect` (or `sd doctor fix`), which all route

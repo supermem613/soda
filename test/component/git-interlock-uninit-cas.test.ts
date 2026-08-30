@@ -63,7 +63,7 @@ describe("git interlock uninit CAS restore", () => {
     }
   });
 
-  it("restores an auto-adopted prior hooks path on uninit without hooks integrate", async () => {
+  it("restores an auto-adopted prior hooks path on uninit", async () => {
     const repo = new TestRepo({ seed: [["README.md", "base\n", "initial"]] });
     try {
       const priorHooksPath = ".user-hooks";
