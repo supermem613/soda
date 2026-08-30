@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 
 import { installGitInterlock } from "../../src/git/interlock.js";
 import { readInterlockMeta } from "../../src/git/interlockMeta.js";
+import { fs } from "../../src/platform/hostFs.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
 
@@ -37,6 +38,8 @@ describe("git interlock install adoption", () => {
       assert.ok(recordedMeta, "adoption should write git interlock metadata");
       assert.equal(recordedMeta?.priorHooksPath, priorHooksPath, "adoption should record the prior path verbatim");
       assert.equal(getLocalConfigValue(repo, "core.hooksPath"), managedHooksDir);
+      const priorPathPointer = fs.readFileSync(path.join(repoWorkspaceDir(repo.cwd), "git-hooks", "prior.path"), "utf8").trim();
+      assert.equal(priorPathPointer, path.resolve(repo.cwd, priorHooksPath).replace(/\\/g, "/"));
     } finally {
       repo.destroy();
     }

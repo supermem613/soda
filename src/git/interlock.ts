@@ -105,13 +105,23 @@ function writeManagedHook(hooksDir: string, hookName: string, body: string): voi
   fs.chmodSync(hookPath, 0o755);
 }
 
+function writePriorPathPointer(hooksDir: string, resolvedHooksPath: string): void {
+  const text = `${resolvedHooksPath.replace(/\\/g, "/")}\n`;
+  fs.writeFileSync(path.join(hooksDir, "prior.path"), text, "utf8");
+}
+
 export function hookBody(blockedVerb: string, guidance: string): string {
   return [
     "#!/bin/sh",
     "",
     "hook_dir=$(CDPATH= cd -- \"$(dirname \"$0\")\" && pwd)",
     "hook_path=$0",
-    "prior_hook_path=\"$hook_path.old\"",
+    "prior_dir_file=\"$hook_dir/prior.path\"",
+    "prior_hook_path=",
+    "if [ -f \"$prior_dir_file\" ]; then",
+    "  IFS= read -r prior_dir < \"$prior_dir_file\" || true",
+    "  prior_hook_path=\"$prior_dir/$(basename \"$hook_path\")\"",
+    "fi",
     "guard_path=\"$hook_dir/.dispatching-$(basename \"$hook_path\")\"",
     "",
     "if [ -f \"$guard_path\" ]; then",
@@ -122,7 +132,7 @@ export function hookBody(blockedVerb: string, guidance: string): string {
     // Prefer the soda-injected env slot (zero git spawn). Fall back to git config
     // for developer allow markers written only into the repo config.
     "if [ \"${SODA_GIT_INTERLOCK_ALLOW-}\" = \"1\" ] || [ \"$(git config --bool --get soda.gitInterlock.allow 2>/dev/null)\" = \"true\" ]; then",
-    "  if [ -f \"$prior_hook_path\" ]; then",
+    "  if [ -n \"$prior_hook_path\" ] && [ -f \"$prior_hook_path\" ]; then",
     "    : > \"$guard_path\"",
     "    \"$prior_hook_path\" \"$@\"",
     "    status=$?",
@@ -385,6 +395,7 @@ export function installGitInterlock(repoRoot: string, options?: GitInterlockInst
         restorationToken: record.restorationToken,
         currentConfig: managedValue,
       });
+      writePriorPathPointer(hooksDir, record.resolvedHooksPath);
     }
     if (!writeLocalConfigValue(resolvedRepoRoot, "core.hooksPath", managedValue)) {
       runGitRaw(["config", "core.hooksPath", managedValue], { cwd: resolvedRepoRoot });
