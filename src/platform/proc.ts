@@ -365,11 +365,11 @@ function clearDisabledGitHooksDir(dir: string): void {
   }
 }
 
-// Raw user git keeps the managed guards; trusted git points `-c core.hooksPath`
-// at the recorded original hooks dir so prior managers run in place. Soda still
-// runs post-merge/post-checkout via runLifecycleHook. The path is the
-// provenance record, so no `git config` spawn is needed. The git-hooks-path
-// span still records one resolution per trusted git op.
+// Raw user git keeps the managed guards. Trusted soda git uses the empty
+// hooks dir so git does not fire post-merge/post-checkout. Soda runs those
+// via runLifecycleHook against the original path from provenance. The
+// git-hooks-path span still records one resolution per trusted git op, and
+// no `git config` spawn is needed.
 function readConfiguredGitHooksPath(cwd: string): string | null {
   const perf = getActivePerf();
   perf?.startSpan("git-hooks-path");
@@ -378,8 +378,8 @@ function readConfiguredGitHooksPath(cwd: string): string | null {
       return null;
     }
 
-    const interlockMeta = readInterlockMeta(repoWorkspaceDir(cwd));
-    return interlockMeta ? interlockMeta.resolvedHooksPath.replace(/\\/g, "/") : null;
+    readInterlockMeta(repoWorkspaceDir(cwd));
+    return null;
   } finally {
     perf?.endSpan("git-hooks-path");
   }
@@ -405,10 +405,9 @@ export function resolveRepoHooksPath(cwd: string): string {
 
 /**
  * The `-c` prefix that makes a real git invocation use soda's trusted-git route:
- * raw user git keeps managed guards, while trusted git uses the recorded
- * original hooks path so prior managers run in place. Soda still runs
- * post-merge/post-checkout via runLifecycleHook. Non-integrated repos keep
- * the empty-hooks bypass.
+ * raw user git keeps managed guards, while trusted soda git uses the empty
+ * hooks dir. Soda runs post-merge/post-checkout via runLifecycleHook against
+ * the original path. Non-integrated repos keep the same empty-hooks bypass.
  */
 function trustedGitArgs(configuredHooksPath: string | null): string[] {
   const hooksPath = configuredHooksPath ?? disabledGitHooksPath();

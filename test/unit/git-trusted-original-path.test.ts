@@ -9,7 +9,7 @@ import { realGitRun } from "../../src/platform/proc.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 
 describe("trusted git original hooks path", () => {
-  it("points trusted git -c core.hooksPath at the recorded original hooks dir", () => {
+  it("points trusted git -c core.hooksPath at the empty soda hooks dir", () => {
     const repo = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-trusted-orig-")));
     try {
       nodeFs.mkdirSync(path.join(repo, ".git"), { recursive: true });
@@ -24,10 +24,10 @@ describe("trusted git original hooks path", () => {
       writeInterlockMeta(repoWorkspaceDir(repo), record, "");
 
       const observed = realGitRun(["config", "--get", "core.hooksPath"], { cwd: repo }).stdout.toString("utf8").trim();
-      assert.equal(
+      assert.match(
         observed.replace(/\\/g, "/"),
-        record.resolvedHooksPath.replace(/\\/g, "/"),
-        "trusted git -c must point at the recorded original hooks path",
+        /soda-no-git-hooks$/,
+        "trusted git -c must use the empty soda hooks dir so git does not double-fire lifecycle hooks",
       );
     } finally {
       nodeFs.rmSync(repo, { recursive: true, force: true });
