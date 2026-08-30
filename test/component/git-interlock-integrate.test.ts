@@ -45,16 +45,22 @@ describe("git interlock install adoption", () => {
     }
   });
 
-  it("leaves an existing user-owned hooks path untouched by default", () => {
+  it("adopts a pre-existing hooks path by default without an integrate flag", () => {
     const repo = new TestRepo();
     try {
       const priorHooksPath = ".user-hooks";
       repo.runGit(["config", "--local", "core.hooksPath", priorHooksPath]);
 
       const inspection = installGitInterlock(repo.cwd);
+      const managedHooksDir = path.join(repoWorkspaceDir(repo.cwd), "git-hooks").replace(/\\/g, "/");
+      const recordedMeta = readInterlockMeta(repoWorkspaceDir(repo.cwd));
 
-      assert.equal(inspection.configuredHooksPath, priorHooksPath);
-      assert.equal(getLocalConfigValue(repo, "core.hooksPath"), priorHooksPath);
+      assert.equal(inspection.configuredHooksPath, managedHooksDir);
+      assert.ok(recordedMeta, "default install should write git interlock metadata");
+      assert.equal(recordedMeta?.priorHooksPath, priorHooksPath, "default install should record the prior path verbatim");
+      assert.equal(getLocalConfigValue(repo, "core.hooksPath"), managedHooksDir);
+      const priorPathPointer = fs.readFileSync(path.join(repoWorkspaceDir(repo.cwd), "git-hooks", "prior.path"), "utf8").trim();
+      assert.equal(priorPathPointer, path.resolve(repo.cwd, priorHooksPath).replace(/\\/g, "/"));
     } finally {
       repo.destroy();
     }

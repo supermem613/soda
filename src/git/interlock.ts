@@ -356,7 +356,7 @@ export function uninstallGitInterlock(repoRoot: string): GitInterlockUninstallRe
   return { repoRoot: resolvedRepoRoot, hooksDir, items };
 }
 
-export function installGitInterlock(repoRoot: string, options?: GitInterlockInstallOptions): GitInterlockInspection {
+export function installGitInterlock(repoRoot: string, _options?: GitInterlockInstallOptions): GitInterlockInspection {
   const resolvedRepoRoot = path.resolve(repoRoot);
   const hooksDir = managedHooksDir(resolvedRepoRoot);
   ensureDir(hooksDir);
@@ -370,32 +370,41 @@ export function installGitInterlock(repoRoot: string, options?: GitInterlockInst
 
   const configuredHooksPath = inspectConfiguredHooksPath(resolvedRepoRoot);
   const isManaged = configuredHooksPath ? isSodaManagedHooksPath(configuredHooksPath, resolvedRepoRoot) : false;
-  const shouldAdoptPriorHooks = Boolean(options?.adoptPriorHooks && configuredHooksPath && !isManaged);
+  const shouldAdoptPriorHooks = Boolean(configuredHooksPath && !isManaged);
   let effectiveHooksPath = configuredHooksPath;
-  // The managed core.hooksPath is written only when unset. It is never rewritten when already managed. The follow-up inspection reuses the known value so install issues a single config read on an already managed repo.
+  // The managed core.hooksPath is written when unset or when another manager
+  // stole the slot. It is never rewritten when already managed. The follow-up
+  // inspection reuses the known value so install issues a single config read on
+  // an already managed repo.
   if (!configuredHooksPath || shouldAdoptPriorHooks) {
     const managedValue = gitConfigHooksPath(hooksDir);
     if (shouldAdoptPriorHooks) {
-      const capturedAt = new Date().toISOString();
-      const record = buildGitInterlockProvenanceRecord({
-        repoRoot: resolvedRepoRoot,
-        priorHooksPath: configuredHooksPath!,
-        scope: "install-adopt-prior-hooks",
-        generation: 1,
-        capturedAt,
-        currentConfig: managedValue,
-      });
-      recordGitInterlockProvenance({
-        repoRoot: resolvedRepoRoot,
-        workspaceDir: repoWorkspaceDir(resolvedRepoRoot),
-        priorHooksPath: configuredHooksPath!,
-        scope: "install-adopt-prior-hooks",
-        generation: 1,
-        capturedAt,
-        restorationToken: record.restorationToken,
-        currentConfig: managedValue,
-      });
-      writePriorPathPointer(hooksDir, record.resolvedHooksPath);
+      const workspaceDir = repoWorkspaceDir(resolvedRepoRoot);
+      const existing = readGitInterlockProvenance({ repoRoot: resolvedRepoRoot, workspaceDir });
+      if (existing) {
+        writePriorPathPointer(hooksDir, existing.resolvedHooksPath);
+      } else {
+        const capturedAt = new Date().toISOString();
+        const record = buildGitInterlockProvenanceRecord({
+          repoRoot: resolvedRepoRoot,
+          priorHooksPath: configuredHooksPath!,
+          scope: "install-adopt-prior-hooks",
+          generation: 1,
+          capturedAt,
+          currentConfig: managedValue,
+        });
+        recordGitInterlockProvenance({
+          repoRoot: resolvedRepoRoot,
+          workspaceDir,
+          priorHooksPath: configuredHooksPath!,
+          scope: "install-adopt-prior-hooks",
+          generation: 1,
+          capturedAt,
+          restorationToken: record.restorationToken,
+          currentConfig: managedValue,
+        });
+        writePriorPathPointer(hooksDir, record.resolvedHooksPath);
+      }
     }
     if (!writeLocalConfigValue(resolvedRepoRoot, "core.hooksPath", managedValue)) {
       runGitRaw(["config", "core.hooksPath", managedValue], { cwd: resolvedRepoRoot });
