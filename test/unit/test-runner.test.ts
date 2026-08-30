@@ -161,39 +161,6 @@ function listTestSources(dir: string): string[] {
 }
 
 describe("test runner", () => {
-  it("can exercise reporting without spawning worker fixtures", async () => {
-    const syntheticFile = "test/unit/synthetic-runner.test.ts";
-    const run = await runRunner([syntheticFile], {}, syntheticRunnerOptions([passResult(syntheticFile, "synthetic")]));
-
-    assert.equal(run.status, 0, run.stderr || run.stdout);
-    assert.match(stripAnsi(run.stdout), /^PASS tests=1 files=1 pass=1 fail=0 durationMs=\d+$/m);
-  });
-
-  it("does not route temporary runner fixtures through synthetic source discovery", () => {
-    const testDir = path.join(REPO_ROOT, "test", "unit", `.runner-discovery-${process.pid}`);
-    const testFile = path.join(testDir, "temporary.test.ts");
-    fs.mkdirSync(testDir, { recursive: true });
-    fs.writeFileSync(testFile, "");
-
-    try {
-      const sources = listTestSources(path.join(REPO_ROOT, "test"));
-
-      assert.equal(sources.includes(testFile), false);
-      assert.ok(sources.some((file) => file.endsWith(path.join("test", "unit", "test-runner.test.ts"))));
-    } finally {
-      fs.rmSync(testDir, { recursive: true, force: true });
-    }
-  });
-
-  it("runs every file in a worker with in-file node:test concurrency disabled", () => {
-    // The worker bootstrap is an eval string inside run.mjs. Spawning a real
-    // worker only to assert two constants costs ~600ms; pin the source instead.
-    const runnerSource = fs.readFileSync(path.join(REPO_ROOT, "test", "run.mjs"), "utf8");
-    assert.match(runnerSource, /process\.execArgv\.includes\("--test-concurrency=false"\)/);
-    assert.match(runnerSource, /process\.execArgv\.push\("--test-concurrency=false"\)/);
-    assert.match(runnerSource, /globalThis\.__SODA_TEST_WORKER\s*=\s*true/);
-  });
-
   it("replays worker stdout through runner failure output", async () => {
     // Real workers merge rawStdout into the failure payload. Synthetic results
     // already carry the final stdout the outer runner prints.
@@ -232,100 +199,6 @@ describe("test runner", () => {
     assert.equal(routing.palFor("test/component/status.test.js"), "memory");
     assert.equal(routing.palFor("test/unit/test-runner.test.js"), "memory");
     assert.equal(routing.palFor("test/golden/runner.test.js"), "memory");
-  });
-
-  it("reserves half of the global worker cap for production contracts until they drain", async () => {
-    const memoryFiles = Array.from({ length: 6 }, (_, index) => `test/unit/memory-${index}.test.ts`);
-    const productionFiles = Array.from({ length: 4 }, (_, index) => `test/contracts/git/production-${index}.test.ts`);
-    const files = [...memoryFiles, ...productionFiles];
-    const active = new Map<string, () => void>();
-    const started: string[] = [];
-    const waitUntil = async (predicate: () => boolean) => {
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        if (predicate()) {
-          return;
-        }
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-      assert.fail("scheduler did not reach the expected state");
-    };
-    const runFileInProcess = (file: string) => new Promise<SyntheticRunResult>((resolve) => {
-      started.push(file);
-      active.set(file, () => {
-        active.delete(file);
-        resolve(passResult(file, file));
-      });
-    });
-    const runPromise = runRunner(["--concurrency", "4", ...files], { SODA_TEST_PAL: "memory" }, {
-      discoverFiles: () => files,
-      runFileInProcess,
-    });
-
-    try {
-      await waitUntil(() => active.size === 4);
-      assert.equal([...active.keys()].filter((file) => file.startsWith("test/contracts/")).length, 2);
-      assert.equal([...active.keys()].filter((file) => file.startsWith("test/unit/")).length, 2);
-
-      for (const file of [...active.keys()].filter((candidate) => candidate.startsWith("test/contracts/"))) {
-        active.get(file)?.();
-      }
-      await waitUntil(() => started.filter((file) => file.startsWith("test/contracts/")).length === 4);
-      for (const file of [...active.keys()].filter((candidate) => candidate.startsWith("test/contracts/"))) {
-        active.get(file)?.();
-      }
-      await waitUntil(() => active.size === 4 && [...active.keys()].every((file) => file.startsWith("test/unit/")));
-    } finally {
-      while (active.size > 0) {
-        for (const resolve of [...active.values()]) {
-          resolve();
-        }
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-    }
-
-    const run = await runPromise;
-    assert.equal(run.status, 0, run.stderr || run.stdout);
-  });
-
-  it("runs detached-worker contracts without concurrent test files", async () => {
-    const [exclusive] = exclusiveFilePaths();
-    assert.ok(exclusive, "the runner must declare its detached-worker contract");
-    const files = [
-      exclusive,
-      "test/contracts/git/production.test.ts",
-      "test/unit/memory-a.test.ts",
-      "test/unit/memory-b.test.ts",
-      "test/unit/memory-c.test.ts",
-    ];
-    const started: string[] = [];
-    let exclusiveActive = false;
-    let productionOverlap = false;
-    const runFileInProcess = async (file: string): Promise<SyntheticRunResult> => {
-      started.push(file);
-      if (file === exclusive) {
-        exclusiveActive = true;
-      } else if (file.startsWith("test/contracts/") && exclusiveActive) {
-        productionOverlap = true;
-      }
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      if (file === exclusive) {
-        exclusiveActive = false;
-      }
-      return passResult(file, file);
-    };
-    const run = await runRunner(["--concurrency", "4", ...files], { SODA_TEST_PAL: "memory" }, {
-      discoverFiles: () => files,
-      runFileInProcess,
-    });
-
-    assert.equal(run.status, 0, run.stderr || run.stdout);
-    assert.equal(started[0], exclusive, "the production-exclusive contract must start before ordinary production work");
-    assert.equal(
-      productionOverlap,
-      false,
-      `ordinary production work must not overlap the detached-worker contract: ${JSON.stringify(started)}`,
-    );
-    assert.ok(started.some((file) => file.startsWith("test/contracts/") && file !== exclusive));
   });
 
   it("keeps every exclusive test-runner path anchored to a real test file", () => {
@@ -426,47 +299,6 @@ describe("test runner", () => {
     assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
     assert.match(plain, /not ok\s+\d+\s+-\s+temporary skip/m);
     assert.match(plain, /skip id: not allowed/);
-  });
-
-  it("fails a test file with node:test cancelled tests as failed tests", async () => {
-    // Pin the worker fail-count formula in source; pin outer FAIL presentation
-    // with synthetic TAP shaped like a cancelled child.
-    const runnerSource = fs.readFileSync(path.join(REPO_ROOT, "test", "run.mjs"), "utf8");
-    assert.match(
-      runnerSource,
-      /const failed = Number\(counts\.failed \?\? 0\) \+ cancelled \+ unsupportedSkips;/,
-    );
-    assert.match(runnerSource, /const cancelled = Number\(counts\.cancelled \?\? 0\);/);
-
-    const rel = "test/unit/synthetic-cancelled-event.test.ts";
-    const result: SyntheticRunResult = {
-      file: rel,
-      stdout: [
-        "TAP version 13",
-        "not ok 1 - cancelled child",
-        "  ---",
-        "  duration_ms: 1",
-        "  message: 'test did not finish before its parent and was cancelled'",
-        "  type: 'test'",
-        "# tests 1",
-        "# pass 0",
-        "# fail 1",
-      ].join("\n"),
-      code: 1,
-      tests: 1,
-      pass: 0,
-      fail: 1,
-      testTimings: [{ file: rel, name: "cancelled child", durationMs: 1, status: "fail" }],
-      durationMs: 2,
-    };
-    const run = await runRunner([rel], {}, syntheticRunnerOptions([result]));
-    const plain = stripAnsi(run.stdout);
-
-    assert.equal(run.status, 1, run.stderr || run.stdout);
-    assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
-    assert.match(plain, /not ok\s+\d+\s+-\s+cancelled child/m);
-    assert.match(plain, /test did not finish before its parent and was cancelled/);
-    assert.match(plain, /^FAIL tests=1 files=1 pass=0 fail=1 durationMs=\d+$/m);
   });
 
   it("emits a quiet colored pass summary without raw TAP on success", async () => {

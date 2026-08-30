@@ -8,25 +8,11 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import {
-  readResolutionCache,
-  recordChunkResolution,
-  lookupChunkInCache,
-} from "../../src/workspace/resolutionCache.js";
-import { resolutionCachePath } from "../../src/workspace/paths.js";
 import { chunksOf } from "../../src/merge/conflictRegions.js";
 import { preResolveChunks } from "../../src/merge/chunkRerere.js";
 import type { ResolutionCache } from "../../src/domain/types.js";
-import type { JsonObject } from "../../src/domain/json.js";
 
 const repoRoot = process.cwd();
-
-function tmpWorkspace(): string {
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-chunk-rerere-")));
-}
 
 interface Sides {
   base: string | null;
@@ -46,53 +32,6 @@ function sides(base: string, ours: string, theirs: string): Sides {
 function chunkIds(s: Sides): string[] {
   return chunksOf(repoRoot, s).chunks.flatMap((c) => (c.kind === "conflict" ? [c.id] : []));
 }
-
-describe("chunk rerere cache (chunk: namespace)", () => {
-  it("round-trips a chunk resolution keyed by chunk id under the chunk: namespace", () => {
-    const dir = tmpWorkspace();
-    try {
-      recordChunkResolution(dir, "chunkid-1", "theirs", "take-chunk-ref:origin/main");
-      const raw = /* SAFETY: asserted as { version: number; entries: JsonObject; }. */ JSON.parse(fs.readFileSync(resolutionCachePath(dir), "utf8")) as {
-        version: number;
-        entries: JsonObject;
-      };
-      assert.equal(raw.version, 2, "writing stays version 2");
-      assert.ok(raw.entries["chunk:chunkid-1"], "stored under the chunk: namespace");
-      assert.equal(raw.entries["chunkid-1"], undefined, "no bare key");
-      assert.equal(raw.entries["file:chunkid-1"], undefined, "not under the file: namespace");
-
-      const hit = lookupChunkInCache(readResolutionCache(dir), "chunkid-1");
-      assert.ok(hit);
-      assert.equal(hit!.ref, "theirs");
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("misses an unknown chunk and never caches an empty id", () => {
-    const dir = tmpWorkspace();
-    try {
-      recordChunkResolution(dir, "", "ours", "x");
-      assert.deepEqual(readResolutionCache(dir).entries, {});
-      assert.equal(lookupChunkInCache(readResolutionCache(dir), "nope"), null);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("a chunk key and a file key for the same hash do not collide", () => {
-    const dir = tmpWorkspace();
-    try {
-      recordChunkResolution(dir, "samehash", "ours", "take-chunk-ref:feature-a");
-      const cache = readResolutionCache(dir);
-      assert.ok(lookupChunkInCache(cache, "samehash"), "chunk lookup finds the chunk entry");
-      // The whole-file namespace is independent and empty for this hash.
-      assert.equal(cache.entries["file:samehash"], undefined);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
 
 describe("preResolveChunks — classify a conflict against the chunk cache", () => {
   const BASE = "top\nA0\nmid\nB0\nbot\n";

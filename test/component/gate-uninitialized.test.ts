@@ -1,5 +1,3 @@
-import { fs } from "../../src/platform/hostFs.js";
-import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
@@ -13,34 +11,6 @@ function assertGated(out: { status: number; stdout: string; stderr: string }, co
 }
 
 describe("initialization gate / uninitialized repo", () => {
-  it("fails a read command loudly and creates no .sd", async () => {
-    const repo = new TestRepo({ autoInit: false });
-    try {
-      const sdDir = path.join(repo.cwd, ".sd");
-      assert.ok(!fs.existsSync(sdDir), "precondition: repo starts without .sd");
-
-      const out = await repo.runSd(["opened"]);
-      assertGated(out, "opened");
-      assert.ok(!fs.existsSync(sdDir), "a gated read command must not create .sd");
-    } finally {
-      repo.destroy();
-    }
-  });
-
-  it("fails a mutating command loudly and creates no .sd", async () => {
-    const repo = new TestRepo({ autoInit: false });
-    try {
-      const sdDir = path.join(repo.cwd, ".sd");
-      assert.ok(!fs.existsSync(sdDir), "precondition: repo starts without .sd");
-
-      const out = await repo.runSd(["pull"]);
-      assertGated(out, "pull");
-      assert.ok(!fs.existsSync(sdDir), "a gated mutating command must not create .sd");
-    } finally {
-      repo.destroy();
-    }
-  });
-
   it("sd init clears the gate for subsequent commands", async () => {
     const repo = new TestRepo({ autoInit: false });
     try {

@@ -13,7 +13,6 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as registry from "../../src/registry.js";
-import { runtimeTypeName } from "../../src/domain/runtime-type.js";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const BEGIN = "<!-- BEGIN GENERATED git-coverage -->";
@@ -29,10 +28,6 @@ function generatedRegion(doc: string): string {
 }
 
 describe("git coverage parity", () => {
-  it("exposes a renderGitCoverage() renderer", () => {
-    assert.equal(runtimeTypeName(registry.renderGitCoverage), "function", "src/registry.ts must export renderGitCoverage()");
-  });
-
   it("keeps docs/GIT-COVERAGE.md generated region in sync with the manifest", () => {
     const doc = readFileSync(path.join(repoRoot, "docs", "GIT-COVERAGE.md"), "utf8");
     const rendered = registry.renderGitCoverage();

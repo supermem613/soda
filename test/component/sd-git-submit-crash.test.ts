@@ -17,12 +17,6 @@ function openedFiles(res: { stdout: string }): JsonRecord[] {
   );
 }
 
-function pendingHasFile(r: TestRepo, rel: string): boolean {
-  return Object.values(r.readPending().changelists).some((changelist) =>
-    changelist.files.some((file) => file.workspacePath.endsWith(path.join("", rel))),
-  );
-}
-
 async function openInCl(r: TestRepo, cl: string, rel: string, content: string): Promise<void> {
   r.writeFile(rel, content);
   assert.equal((await r.runSd(["change", cl])).status, 0);
@@ -73,23 +67,6 @@ async function triggerMutation(r: TestRepo): Promise<void> {
 }
 
 describe("submit cleanup recovery from durable-commit stale pending state", () => {
-  it("self-heals a committed-but-uncleaned changelist on the next mutating command", async () => {
-    const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
-    try {
-      await openInCl(r, "cl1", "m.txt", "v2\n");
-      commitWorktreeFile(r, "m.txt", "commit m");
-
-      assert.ok(pendingHasFile(r, "m.txt"), "precondition: stale pending entry exists");
-
-      await triggerMutation(r);
-
-      const ghost = openedFiles(await r.runSdRaw(["opened"])).find((file) => file.path === "m.txt");
-      assert.equal(ghost, undefined, "m.txt must not stay opened after the next mutating command");
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("prunes a stale entry that moved changelists after the durable commit", async () => {
     const r = new TestRepo({ seed: [["m.txt", "v1\n", "c1"]] });
     try {

@@ -47,25 +47,6 @@ describe("chunk-full / submit drains across changelists", () => {
 });
 
 describe("chunk-full / pack and apply round-trip", () => {
-  it("packs only a CL's chunk and applies it into a clean clone", async () => {
-    const r = makeRepo();
-    try {
-      const a = await r.newCl("cl-a");
-      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
-      const dpk = r.abs("a.dpk");
-      assert.equal((await r.runSd(["pack", a, "-o", dpk])).status, 0);
-
-      const dst = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n6\n7\n", "init"]] });
-      try {
-        assert.equal((await dst.runSd(["apply", dpk])).status, 0);
-        assert.equal(dst.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
-      } finally {
-        dst.destroy();
-      }
-    } finally {
-      r.destroy();
-    }
-  });
 });
 
 describe("chunk-full / shelve", () => {

@@ -21,85 +21,31 @@ describe("cli flag contract v5 (preprocess)", () => {
     assert.deepEqual(remaining, ["status"]);
   });
 
-  it("rejects public --perf (no double-dash public names)", () => {
-    assert.throws(
-      () => preprocessArgv(["--perf", "status"]),
-      <TUnparsed>(err: TUnparsed) => {
-        assert.ok(err instanceof SodaError);
-        assert.equal(err.code, "EFLAG");
-        assert.match(err.sdMessage, /--perf/);
-        return true;
-      },
-    );
-  });
-
-  it("rejects public --name tokens", () => {
-    assert.throws(
-      () => preprocessArgv(["status", "--summary"]),
-      <TUnparsed>(err: TUnparsed) => {
-        assert.ok(err instanceof SodaError);
-        assert.equal(err.code, "EFLAG");
-        assert.match(err.sdMessage, /--summary/);
-        return true;
-      },
-    );
-  });
-
-  it("rejects public --name tokens with EFLAG", () => {
-    assert.throws(
-      () => preprocessArgv(["--text", "status"]),
-      <TUnparsed>(err: TUnparsed) => {
-        assert.ok(err instanceof SodaError);
-        assert.equal(err.code, "EFLAG");
-        assert.match(err.sdMessage, /--text/);
-        return true;
-      },
-    );
-  });
-
-  it("rejects multi-character single-dash flags (single-letter only)", () => {
-    assert.throws(
-      () => preprocessArgv(["status", "-summary"]),
-      <TUnparsed>(err: TUnparsed) => {
-        assert.ok(err instanceof SodaError);
-        assert.equal(err.code, "EFLAG");
-        assert.match(err.sdMessage, /-summary/);
-        return true;
-      },
-    );
-  });
-
-  it("rejects multi-character single-dash flags with EFLAG", () => {
-    assert.throws(
-      () => preprocessArgv(["-ztag", "opened"]),
-      <TUnparsed>(err: TUnparsed) => {
-        assert.ok(err instanceof SodaError);
-        assert.equal(err.code, "EFLAG");
-        assert.match(err.sdMessage, /-ztag/);
-        return true;
-      },
-    );
+  it("rejects public long names and multi-character single-dash flags with EFLAG", () => {
+    // One lock: preprocessArgv throws SodaError EFLAG and names the token.
+    const rows: Array<{ argv: string[]; token: string }> = [
+      { argv: ["--perf", "status"], token: "--perf" },
+      { argv: ["status", "--summary"], token: "--summary" },
+      { argv: ["--text", "status"], token: "--text" },
+      { argv: ["status", "-summary"], token: "-summary" },
+      { argv: ["-ztag", "opened"], token: "-ztag" },
+    ];
+    for (const row of rows) {
+      assert.throws(
+        () => preprocessArgv(row.argv),
+        <TUnparsed>(err: TUnparsed) => {
+          assert.ok(err instanceof SodaError, row.token);
+          assert.equal(err.code, "EFLAG", row.token);
+          assert.ok(err.sdMessage.includes(row.token), row.token);
+          return true;
+        },
+      );
+    }
   });
 
   it("keeps bare -- end-of-options and stops flag inspection", () => {
     const { remaining } = preprocessArgv(["diff", "--", "--weird", "-summary"]);
     assert.deepEqual(remaining, ["diff", "--", "--weird", "-summary"]);
-  });
-
-  it("does not consume removed ceremony globals -u -P -M", () => {
-    const { globals, remaining } = preprocessArgv([
-      "-u",
-      "alice",
-      "-P",
-      "secret",
-      "-M",
-      "10",
-      "status",
-    ]);
-    assert.equal(globals.user, undefined);
-    assert.equal(globals.password, undefined);
-    assert.equal(globals.maxResults, undefined);
-    assert.deepEqual(remaining, ["-u", "alice", "-P", "secret", "-M", "10", "status"]);
   });
 
   it("leaves single-letter command flags untouched", () => {

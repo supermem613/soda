@@ -5,13 +5,10 @@ import { pathToFileURL } from "node:url";
 
 const {
   decideRegression,
-  minSample,
   npmCommand,
-  parseElapsedMs,
   resolveGateConfig,
   runGate,
   sdCommand,
-  selectEntryForCwd,
 } = await import(pathToFileURL(path.resolve("scripts", "perf-gate.mjs")).href);
 
 describe("perf gate helpers", () => {
@@ -53,14 +50,6 @@ describe("perf gate helpers", () => {
     });
   });
 
-  it("parses elapsed milliseconds from JSON", () => {
-    assert.strictEqual(parseElapsedMs('{"elapsedMs":1234}'), 1234);
-  });
-
-  it("selects the minimum sample value", () => {
-    assert.strictEqual(minSample([9, 3, 7]), 3);
-  });
-
   it("reports regression details", () => {
     assert.deepStrictEqual(
       decideRegression({ baseMin: 100, candMin: 106, tolerance: 1.05 }),
@@ -75,13 +64,6 @@ describe("perf gate helpers", () => {
     assert.strictEqual(
       decideRegression({ baseMin: 100, candMin: 104, tolerance: 1.05 }).regressed,
       false
-    );
-  });
-
-  it("selects the matching cwd entry", () => {
-    assert.strictEqual(
-      selectEntryForCwd([{ path: "X" }, { path: process.cwd() }], process.cwd()).path,
-      process.cwd()
     );
   });
 

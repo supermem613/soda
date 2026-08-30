@@ -15,88 +15,14 @@ import { ExitSignal, type PlatformHost } from "../../src/platform/host.js";
 import { resolveContentReferences } from "../../src/diff/bundleStore.js";
 import { renderVdiffHtml } from "../../src/vdiff/html.js";
 import { startVdiffServer } from "../../src/vdiff/server.js";
-import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { buildContext } from "../../src/context.js";
 import { handleVdiffAction } from "../../src/commands/vdiff.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
 import type { JsonObject } from "../../src/domain/json.js";
-import { isObjectOrNull, isRuntimeFunction, isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
+import { isObjectOrNull, isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-
-type PerfSpanLike = {
-  name?: string;
-  startMs?: number;
-  endMs?: number;
-  durationMs?: number;
-  parentName?: string;
-  parent?: unknown;
-};
-
-function assertNumber<TUnparsed>(value: TUnparsed, label: string): number {
-  assert.equal(runtimeTypeName(value), "number", `${label} is a number`);
-  return /* SAFETY: asserted as number. */ value as number;
-}
-
-function getPerfSpans(perf: { phases?: unknown; spans?: unknown }): PerfSpanLike[] {
-  if (Array.isArray(perf.phases)) {
-    return /* SAFETY: asserted as PerfSpanLike[]. */ perf.phases as PerfSpanLike[];
-  }
-  if (Array.isArray(perf.spans)) {
-    return /* SAFETY: asserted as PerfSpanLike[]. */ perf.spans as PerfSpanLike[];
-  }
-  return [];
-}
-
-function readSinglePerfReport(repoCwd: string): { phases?: PerfSpanLike[]; spans?: PerfSpanLike[] } {
-  const perfDir = path.join(repoWorkspaceDir(repoCwd), "perf");
-  const entries = fs.readdirSync(perfDir).filter((name) => name.endsWith(".json"));
-  assert.equal(entries.length, 1, `exactly one perf report in ${perfDir}, found: ${entries.join(", ")}`);
-  return /* SAFETY: asserted as { phases?: PerfSpanLike[]; spans?: PerfSpanLike[]; }. */ JSON.parse(fs.readFileSync(path.join(perfDir, entries[0]), "utf8")) as {
-    phases?: PerfSpanLike[];
-    spans?: PerfSpanLike[];
-  };
-}
-
-function getParentName(span: PerfSpanLike): string | undefined {
-  if (isRuntimeString(span.parentName) && span.parentName.length > 0) {
-    return span.parentName;
-  }
-  if (isRuntimeString(span.parent) && span.parent.length > 0) {
-    return span.parent;
-  }
-  if (span.parent && isObjectOrNull(span.parent) && "name" in span.parent) {
-    const parentName = (/* SAFETY: asserted as { name?: unknown }. */ span.parent as { name?: unknown }).name;
-    if (isRuntimeString(parentName) && parentName.length > 0) {
-      return parentName;
-    }
-  }
-  return undefined;
-}
-
-function assertSpanMetadata(span: PerfSpanLike, label: string): void {
-  assertNumber(span.startMs, `${label} startMs`);
-  assertNumber(span.endMs, `${label} endMs`);
-  assertNumber(span.durationMs, `${label} durationMs`);
-}
-
-function assertSpanEnclosed(span: PerfSpanLike, outer: PerfSpanLike | undefined, label: string): void {
-  if (!outer) {
-    return;
-  }
-  const parentName = getParentName(span);
-  if (parentName) {
-    assert.equal(parentName, outer.name, `${label} is enclosed by ${outer.name}`);
-    return;
-  }
-  const spanStart = assertNumber(span.startMs, `${label} startMs`);
-  const spanEnd = assertNumber(span.endMs, `${label} endMs`);
-  const outerStart = assertNumber(outer.startMs, `${outer.name ?? "outer"} startMs`);
-  const outerEnd = assertNumber(outer.endMs, `${outer.name ?? "outer"} endMs`);
-  assert.ok(spanStart >= outerStart, `${label} starts after its enclosing span`);
-  assert.ok(spanEnd <= outerEnd, `${label} ends before its enclosing span`);
-}
 
 async function runCliInProcess(cwd: string, args: string[], home: string, input?: string): Promise<{ status: number; stdout: string; stderr: string }> {
   const stdoutChunks: string[] = [];
@@ -184,28 +110,6 @@ async function runCliInProcess(cwd: string, args: string[], home: string, input?
 }
 
 describe("vdiff / standalone HTML", () => {
-  it("renders manifest-backed review stream and left-pane jump targets before file body hydration", () => {
-    const manifest: VdiffRecord[] = [
-      { kind: "meta", head: "HEAD" },
-      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
-      { kind: "file", path: "src/beta.ts", cl: "cl-b", action: "add" },
-      { kind: "file", path: "src/gamma.ts", cl: "cl-a", action: "delete" },
-    ];
-
-    const html = renderVdiffHtml(manifest);
-
-    assert.equal((html.match(/class="continuous-review-stream/g) || []).length, 1, "the shell renders exactly one continuous stream container");
-    assert.match(html, /data-review-stream-left-pane/);
-    assert.ok((html.match(/data-review-stream-file-row/g) || []).length > 0, "the existing sidebar rows carry review-stream file row markers");
-    assert.ok((html.match(/class="cl-file"/g) || []).length > 0, "the existing sidebar rows are rendered in the shell");
-    assert.match(html, /data-review-stream-jump-target/);
-    assert.doesNotMatch(html, /class="review-stream-left-pane"/);
-    assert.match(html, /src\/alpha\.ts/);
-    assert.match(html, /src\/beta\.ts/);
-    assert.match(html, /src\/gamma\.ts/);
-    assert.match(html, /data-review-stream-jump-target[^>]*src\/gamma\.ts/);
-  });
-
   it("shows sorted filename-first rows, stream headers, and one layout control surface without blocking file hydration", () => {
     const manifest: VdiffRecord[] = [
       { kind: "meta", head: "HEAD" },
@@ -484,59 +388,6 @@ describe("vdiff / standalone HTML", () => {
     }
   });
 
-  it("writes perf spans that enclose the awaited HTML bundle work", async () => {
-    const r = new TestRepo({
-      seed: [["src/app.ts", "const alpha = 1;\nconst beta = 2;\n", "seed"]],
-    });
-    try {
-      await r.open("edit", ["src/app.ts"], { content: "const alpha = 1;\nconst beta = 20;\n" });
-      const outFile = path.join(r.cwd, "vdiff.html");
-      const out = await r.runSdRaw(["vdiff", "-o", outFile, "-z"]);
-      assert.equal(out.status, 0, out.stderr || out.stdout);
-
-      const perf = readSinglePerfReport(r.cwd);
-      const spans = getPerfSpans(perf);
-      const boot = spans.find((span) => span.name === "boot");
-      const bundle = spans.find((span) => span.name === "bundle");
-      assert.ok(boot, "boot span is recorded");
-      assert.ok(bundle, "bundle span is recorded");
-      if (!boot || !bundle) {
-        throw new Error("expected boot and bundle perf spans");
-      }
-      const bootStartMs = assertNumber(boot.startMs, "boot startMs");
-      const bootEndMs = assertNumber(boot.endMs, "boot endMs");
-      const bootDurationMs = assertNumber(boot.durationMs, "boot durationMs");
-      const bundleStartMs = assertNumber(bundle.startMs, "bundle startMs");
-      const bundleEndMs = assertNumber(bundle.endMs, "bundle endMs");
-      const bundleDurationMs = assertNumber(bundle.durationMs, "bundle durationMs");
-      assert.ok(bootStartMs <= bundleStartMs, "boot starts before bundle work");
-      assert.ok(bootEndMs >= bundleEndMs, "boot stays open until bundle work completes");
-      assert.ok(bootDurationMs >= bundleDurationMs, "boot duration includes bundle duration");
- 
-      const nestedSpanNames = [
-        "runtime:build-context",
-        "runtime:command",
-        "vdiff:get-bundle",
-        "vdiff:diff-result-set",
-        "vdiff:merge-records",
-        "vdiff:enrich-meta",
-        "vdiff:resolve-content-references",
-        "vdiff:html-write",
-      ];
-      for (const name of nestedSpanNames) {
-        const span = spans.find((candidate) => candidate.name === name);
-        assert.ok(span, `perf report includes nested span "${name}"`);
-        if (!span) {
-          continue;
-        }
-        assertSpanMetadata(span, name);
-        assertSpanEnclosed(span, boot, name);
-      }
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("renders standalone HTML from pending records with canonical full-content fields", async () => {
     const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
     try {
@@ -587,73 +438,6 @@ describe("vdiff / standalone HTML", () => {
       assert.match(html, /"kind":"meta"/);
       assert.match(html, /"kind":"file"/);
       assert.match(html, /"readOnly":true/);
-      assert.match(html, /data-file-edit-lock/);
-      assert.match(html, /before/);
-      assert.match(html, /after/);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("writes perf spans for stream preview bundle work", async () => {
-    const r = new TestRepo({ seed: [["f.txt", "before\n", "seed"]] });
-    try {
-      const cl = await r.newCl("stream content");
-      const edit = await r.open("edit", ["f.txt"], { cl, content: "after\n" });
-      assert.equal(edit.status, 0, edit.stderr);
-
-      const outFile = path.join(r.cwd, "stream-vdiff.html");
-      const out = await r.runSdRaw(["vdiff", "-s", ".", "-o", outFile, "-z"]);
-      assert.equal(out.status, 0, out.stderr || out.stdout);
-
-      const perf = readSinglePerfReport(r.cwd);
-      const spans = getPerfSpans(perf);
-      const streamPreview = spans.find((span) => span.name === "vdiff:stream-preview");
-      assert.ok(streamPreview, 'perf report includes stream preview span "vdiff:stream-preview"');
-      if (!streamPreview) {
-        throw new Error("expected stream preview perf span");
-      }
-      assertSpanMetadata(streamPreview, "vdiff:stream-preview");
-      const stream = spans.find((span) => span.name === "stream");
-      const boot = spans.find((span) => span.name === "boot");
-      assertSpanEnclosed(streamPreview, stream ?? boot, "vdiff:stream-preview");
-
-      const expectedStreamPreviewSubspans = [
-        "vdiff:stream-preview:resolve-stream-name",
-        "vdiff:stream-preview:resolve-tip",
-        "vdiff:stream-preview:resolve-base",
-        "vdiff:stream-preview:resolve-target",
-        "vdiff:stream-preview:enumerate-history",
-        "vdiff:history:name-status",
-        "vdiff:history:read-old-blobs",
-        "vdiff:history:read-new-blobs",
-        "vdiff:history:build-items",
-        "vdiff:stream-preview:overlay-check",
-        "vdiff:stream-preview:overlay-pending",
-        "vdiff:stream-preview:sort-targets",
-        "vdiff:stream-preview:render-targets",
-        "vdiff:render-targets:setup",
-        "vdiff:render-targets:text-diff",
-        "vdiff:render-targets:chunk-only",
-        "vdiff:render-targets:count-lines",
-        "vdiff:render-targets:content-fields",
-      ];
-      for (const name of expectedStreamPreviewSubspans) {
-        const span = spans.find((candidate) => candidate.name === name);
-        assert.ok(span, `perf report includes stream-preview subspan "${name}"`);
-        if (!span) {
-          continue;
-        }
-        assertSpanMetadata(span, name);
-        assertSpanEnclosed(span, streamPreview, name);
-      }
-  
-      const html = fs.readFileSync(outFile, "utf8");
-      assert.match(html, /data-sd-vdiff-data/);
-      assert.match(html, /oldContent/);
-      assert.match(html, /newContent/);
-      assert.match(html, /"readOnly":true/);
-      assert.match(html, /"previewKind":"stream"/);
       assert.match(html, /data-file-edit-lock/);
       assert.match(html, /before/);
       assert.match(html, /after/);

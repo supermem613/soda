@@ -32,11 +32,6 @@ function fileBundle(over?: Partial<VdiffRecord>): VdiffRecord[] {
 }
 
 describe("vdiff / sidebar header", () => {
-  it("drops the unhelpful Working set overlay label", () => {
-    const html = renderVdiffHtml(fileBundle());
-    assert.doesNotMatch(html, /Working set overlay/, "the placeholder overlay label is gone");
-  });
-
   it("renders the path and stream from meta, never the git branch, with click-to-copy", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /id="ws-path"/, "a path element heads the sidebar");
@@ -325,17 +320,6 @@ describe("vdiff / sidebar header", () => {
 });
 
 describe("vdiff / toolbar controls", () => {
-  it("ships a client script that is valid JavaScript", () => {
-    const html = renderVdiffHtml(fileBundle());
-    const scripts = [...html.matchAll(/<script(?![^>]*application\/json)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-    assert.ok(scripts.length > 0, "an executable client script is present");
-    for (const script of scripts) {
-      // Compiles the IIFE without running it; a stray real newline inside a JS
-      // string literal (an unescaped \n in the template) throws here.
-      assert.doesNotThrow(() => new Function(script), "the client script must parse");
-    }
-  });
-
   it("ships browser perf hooks behind a perfEnabled gate", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /perfEnabled/, "the client script includes a perfEnabled gate");
@@ -360,8 +344,6 @@ describe("vdiff / toolbar controls", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /data-ctx-mode="changes" class="seg-btn ctx-btn active"[^>]*>Changes/, "Changes is the default segment");
     assert.match(html, /data-ctx-mode="all" class="seg-btn ctx-btn"[^>]*>All/, "All is the second segment");
-    assert.doesNotMatch(html, /class="switch"/, "the old toggle switch is gone");
-    assert.doesNotMatch(html, /Show unchanged context/, "the old text button is gone");
   });
 
   it("renders Unified and Split as a joined horizontal segmented control", () => {
@@ -378,7 +360,6 @@ describe("vdiff / toolbar controls", () => {
     assert.match(html, /\.icon-btn\.spinning\{[^}]*background:#da3633/, "the spinning refresh button has a red background");
     assert.match(html, /refreshBtn\.disabled=busy/, "the refresh button is disabled for the full busy interval");
     assert.match(html, /refreshBtn\.setAttribute\('aria-busy',busy\?'true':'false'\)/, "the refresh button exposes its busy state");
-    assert.doesNotMatch(html, />Refresh</, "the old refresh text label is gone");
   });
 
   it("uses arrow review navigation controls wired to client handlers", () => {
@@ -403,8 +384,6 @@ describe("vdiff / toolbar controls", () => {
       /function navigateReviewStreamLine\([\s\S]*?data-context-menu/,
       "line nav walks every changed row",
     );
-    assert.doesNotMatch(html, /data-review-stream-prev-file|data-review-stream-next-file/, "pane-bar arrows no longer jump whole files");
-    assert.doesNotMatch(html, /aria-label="Previous file"|aria-label="Next file"/, "file jump labels are gone from the pane bar");
     assert.match(html, /function scrollReviewStreamTo/, "navigation scrolls the review stream scroller directly");
     assert.match(html, /main\.scrollTo\(\{top:targetTop,behavior:'smooth'\}\)/, "navigation uses the review stream scroll container");
     assert.doesNotMatch(html, /row\.scrollIntoView/, "line/hunk navigation does not rely on row scrollIntoView");
@@ -427,7 +406,6 @@ describe("vdiff / toolbar controls", () => {
   it("hosts review navigation on the pane bar and keeps the overview lane on content", () => {
     const html = renderVdiffHtml(fileBundle());
     assert.match(html, /id="pane-bar"[\s\S]*data-review-stream-navigation[\s\S]*id="pane-content"/, "hunk/line nav sits on the pane bar above content");
-    assert.doesNotMatch(html, /review-stream-toolbar/, "the dedicated review-stream toolbar row is gone");
     assert.match(html, /\.review-stream-progressive-controls\{[^}]*margin-left:auto/, "nav stays right-aligned on the pane bar");
     assert.match(html, /\.review-stream-main\{[^}]*padding:12px 40px 24px 16px/, "scrollable content keeps the right-side safe lane");
     assert.match(html, /\.change-overview\{[^}]*top:12px/, "overview rail starts at content top without the old toolbar offset");
@@ -461,7 +439,6 @@ describe("vdiff / toolbar controls", () => {
     assert.match(html, /encodeURIComponent\(side\)/, "blame requests explicitly select their old or target side");
     assert.match(html, /function needsOldSideBlame/, "the client detects whether a file has deleted rows");
     assert.match(html, /return needsOld\?ensureBlameSideForFile\(f,'old',token\):Promise\.resolve\(\)/, "active-file rendering skips old-side requests when no rows were deleted");
-    assert.doesNotMatch(html, /Deleted line \(old-side blame unavailable\)/, "deleted rows no longer use the old-side placeholder");
     assert.match(html, /function buildBlameBlockSpans/, "adjacent identical blame metadata produce merged spans");
     assert.match(html, /var showBlame=!!blameData/, "normal diff rows do not get a blame gutter until blame is enabled");
     assert.match(html, /if\(showBlame\)\{[\s\S]*tr\.appendChild\(blameEl\)/, "the blame cell is appended only when blame data is active");

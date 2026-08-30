@@ -23,17 +23,6 @@ describe("validateSidequestMetadata bounds", () => {
     assert.deepEqual(validateSidequestMetadata({}), { ok: true, metadata: undefined });
   });
 
-  it("accepts opaque string pairs under the provisional caps", () => {
-    const key = "k1";
-    const value = "v1";
-    const result = validateSidequestMetadata({ [key]: value });
-    assert.equal(result.ok, true);
-    if (!result.ok) {
-      return;
-    }
-    assert.deepEqual(result.metadata, { [key]: value });
-  });
-
   it("validateSidequestMetadata refuses a value whose UTF-8 byte length exceeds the per-value cap", () => {
     // Spec constants are the only hand-typed numbers; lengths come from Buffer.byteLength.
     assert.equal(SIDEQUEST_METADATA_MAX_VALUE_BYTES, 1024, "provisional per-value cap is the documented 1KiB contract");

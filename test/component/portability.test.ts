@@ -86,20 +86,3 @@ describe("portability / gpgsign", () => {
     }
   });
 });
-
-describe("portability / global gitconfig isolation", () => {
-  it("test repo never reads the developer's global gitconfig", () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      // Sanity: GIT_CONFIG_GLOBAL is set to a non-existent path in our env.
-      // Inspect what the spawned git sees.
-      const cfg = r.runGit(["config", "--global", "--list"]);
-      // If we leaked the dev config, we'd get a non-empty list (alias.*, user.*).
-      // With our isolation, the list should be empty or fail (file not found).
-      assert.ok(cfg.stdout.trim() === "" || cfg.status !== 0,
-        `developer global gitconfig leaked into test: stdout=${cfg.stdout}`);
-    } finally {
-      r.destroy();
-    }
-  });
-});

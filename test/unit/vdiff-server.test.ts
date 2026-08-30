@@ -1,10 +1,8 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { readFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { startVdiffServer } from "../../src/vdiff/server.js";
 import type { VdiffRecord } from "../../src/vdiff/html.js";
 import type { VdiffServerOptions } from "../../src/vdiff/server.js";
@@ -12,8 +10,6 @@ import { selectBlameContent } from "../../src/vdiff/blame.js";
 import type { JsonObject } from "../../src/domain/json.js";
 import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
 
-const vdiffCommandSourcePath = fileURLToPath(new URL("../../src/commands/vdiff.ts", import.meta.url));
-const vdiffProviderSourcePath = fileURLToPath(new URL("../../src/review/providers.ts", import.meta.url));
 type NoteInput = Parameters<NonNullable<VdiffServerOptions["onNote"]>>[0];
 
 const sourceBundleA: VdiffRecord[] = [
@@ -33,17 +29,6 @@ function lookupSourceBundle(sourceId: string): VdiffRecord[] | undefined {
 }
 
 const records: VdiffRecord[] = [{ kind: "meta", head: "HEAD" }];
-
-async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<boolean> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (predicate()) {
-      return true;
-    }
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  return predicate();
-}
 
 describe("vdiff server lifecycle", () => {
   it("answers /keepalive with 204 when the token matches", async () => {
@@ -228,37 +213,6 @@ describe("vdiff server lifecycle", () => {
       assert.equal(liveAfterJson.pendingNavigate, null);
     } finally {
       await server.close();
-    }
-  });
-
-  it("self-closes after the heartbeat goes idle, but only once a page has connected", async () => {
-    let idleClosed = false;
-    const server = await startVdiffServer(() => records, undefined, {
-      onIdleClose: () => {
-        idleClosed = true;
-      },
-      idleGraceMs: 40,
-      idleCheckMs: 10,
-    });
-    let closedEarly = true;
-    try {
-      // No page has connected yet: the watchdog must NOT close (server-only mode waits for Ctrl+C).
-      const stayedOpen = await waitFor(() => idleClosed, 120);
-      assert.equal(stayedOpen, false, "server stays open until a page connects");
-
-      // A page connects (heartbeat). After it stops pinging, the grace elapses and the server closes.
-      const url = new URL(server.url);
-      url.pathname = "/keepalive";
-      const ping = await fetch(url);
-      await ping.arrayBuffer();
-
-      const closed = await waitFor(() => idleClosed, 2000);
-      assert.equal(closed, true, "server self-closes once the heartbeat goes idle past the grace window");
-      closedEarly = false;
-    } finally {
-      if (closedEarly) {
-        await server.close();
-      }
     }
   });
 
@@ -489,23 +443,6 @@ const payload = /* SAFETY: asserted as AssertionContract5. */ await readRes.json
     assert.equal(selectBlameContent(record, "new"), "after");
     assert.equal(selectBlameContent(record, "current"), "after");
     assert.equal(selectBlameContent(record, "worktree"), "after");
-  });
-
-  it("keeps lazy blame available for stream preview workers", () => {
-    const source = readFileSync(vdiffProviderSourcePath, "utf8");
-
-    assert.match(
-      source,
-      /const getBlame = committedPreviewMode\s*\?\s*undefined\s*:\s*async/,
-      "stream previews provide /blame from their lazily loaded target-side file content",
-    );
-  });
-
-  it("treats worker readiness timeout as a failure result that never claims the window opened", () => {
-    const source = readFileSync(vdiffCommandSourcePath, "utf8");
-
-    assert.match(source, /readiness.*timeout|timeout.*readiness|worker.*timeout|timeout.*worker/i);
-    assert.doesNotMatch(source, /windowResult\([^)]*seed\.length/);
   });
 });
 

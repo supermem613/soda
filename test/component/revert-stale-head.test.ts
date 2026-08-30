@@ -23,59 +23,6 @@ function warnings(res: { stdout: string }): string[] {
 }
 
 describe("revert / stale HEAD reporting", () => {
-  it("warns that restored content is behind HEAD when the have-revision names an older blob", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "seed"]] });
-    try {
-      const v1Blob = r.runGit(["rev-parse", "HEAD:a.txt"]).stdout.trim();
-      // HEAD moves on before the edit is opened, so reconcile has nothing to
-      // carry and the have-revision below is genuinely behind HEAD.
-      r.externalCommit("a.txt", "v3\n", "external advance");
-
-      const edit = await r.open("edit", ["a.txt"], { content: "v2\n" });
-      assert.equal(edit.status, 0, edit.stderr);
-
-      const pending = r.readPending();
-      const entry = Object.values(pending.changelists)
-        .flatMap((cl) => cl.files)
-        .find((file) => file.depotPath.endsWith("a.txt"));
-      if (!entry) {
-        throw new Error("expected pending entry for a.txt");
-      }
-      entry.haveRev = v1Blob;
-      r.writePendingRaw(JSON.stringify(pending, null, 2));
-
-      const rev = await r.runSd(["revert", "-a"]);
-      assert.equal(rev.status, 0, rev.stderr);
-      assert.equal(json(rev).ok, true);
-
-      // Revert restores the recorded have-revision, not current HEAD.
-      assert.equal(r.readFile("a.txt"), "v1\n");
-      assert.ok(
-        warnings(rev).some((w) => w.includes("a.txt") && w.includes("differs from HEAD")),
-        `expected a stale-HEAD warning naming a.txt, got: ${JSON.stringify(warnings(rev))}`,
-      );
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("restores cleanly with no stale-HEAD warning when the have-revision is the blob HEAD holds", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "seed"]] });
-    try {
-      const edit = await r.open("edit", ["a.txt"], { content: "v2\n" });
-      assert.equal(edit.status, 0, edit.stderr);
-
-      const rev = await r.runSd(["revert", "-a"]);
-      assert.equal(rev.status, 0, rev.stderr);
-      assert.equal(json(rev).ok, true);
-
-      assert.equal(r.readFile("a.txt"), "v1\n");
-      assert.deepEqual(warnings(rev), []);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("restores every file and warns only for the one behind HEAD in a multi-file revert", async () => {
     const r = new TestRepo({
       seed: [

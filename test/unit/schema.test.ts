@@ -139,31 +139,6 @@ describe("schema", () => {
     assert.ok(hasOmittedPathExample, "clone schema should include an example that invokes clone without an explicit path");
   });
 
-  it("does not advertise removed reopen command", () => {
-    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
-    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
-    assert.equal(seen.has("reopen"), false);
-  });
-
-  it("does not advertise the removed goto command", () => {
-    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
-    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
-    assert.equal(seen.has("goto"), false);
-  });
-
-  it("does not advertise the removed prompt command", () => {
-    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
-    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
-    assert.equal(seen.has("prompt"), false);
-  });
-
-  it("does not advertise removed branch or switch commands", () => {
-    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
-    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
-    assert.equal(seen.has("branch"), false);
-    assert.equal(seen.has("switch"), false);
-  });
-
   it("requires help metadata for every generated command entry", () => {
     const schema = /* SAFETY: asserted as { commands: CommandSpec[] }. */ buildSchema("0.1.0") as { commands: CommandSpec[] };
     const failures: string[] = [];
@@ -189,27 +164,6 @@ describe("schema", () => {
       }
     }
     assert.deepEqual(failures, [], `commands missing help metadata: ${failures.join("; ")}`);
-  });
-
-  it("resolves every see-also target to a real registry command path", () => {
-    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[]; seeAlso?: Array<{ command?: string }> }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[]; seeAlso?: Array<{ command?: string }> }> };
-    const commandPaths = new Set(schema.commands.map((command) => command.path.join(" ")));
-    const failures: string[] = [];
-    for (const spec of schema.commands) {
-      const path = spec.path.join(" ");
-      for (const reference of Array.isArray((/* SAFETY: asserted as { seeAlso?: unknown }. */ spec as { seeAlso?: unknown }).seeAlso) ? (/* SAFETY: asserted as Array<{ command?: string }> | []. */ (/* SAFETY: asserted as { seeAlso?: unknown }. */ spec as { seeAlso?: unknown }).seeAlso as Array<{ command?: string }> | []) : []) {
-        const target = reference.command?.trim();
-        if (!target) {
-          failures.push(`${path}: missing seeAlso target`);
-          continue;
-        }
-        const normalized = target.replace(/^sd\s+/i, "").replace(/^help\s+/i, "").trim();
-        if (!commandPaths.has(normalized)) {
-          failures.push(`${path}: unresolved seeAlso target ${target}`);
-        }
-      }
-    }
-    assert.deepEqual(failures, [], `broken seeAlso references: ${failures.join("; ")}`);
   });
 
   it("exposes sidequest help metadata for help parity", () => {

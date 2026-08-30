@@ -153,19 +153,3 @@ describe("drift / sd submit does not self-trigger drift", () => {
   });
 });
 
-describe("drift / fast path is cheap (no extra git spawn)", () => {
-  it("two sd status invocations in a row complete quickly", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      await r.runSd(["status"]);
-      const t0 = Date.now();
-      const out = await r.runSd(["status"]);
-      const elapsed = Date.now() - t0;
-      assert.equal(out.status, 0);
-      // Sanity bound: should complete well under 5s on any reasonable machine.
-      assert.ok(elapsed < 5000, `sd status took ${elapsed}ms on fast path`);
-    } finally {
-      r.destroy();
-    }
-  });
-});

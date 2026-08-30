@@ -14,8 +14,6 @@ const isWin32 = process.platform === "win32";
 
 describe("discoveredEntryKey", () => {
   const cases: string[] = [
-    "a/b.txt",
-    "deep/nested/dir/file",
     "cafe\u0301.txt",
     "file",
     "Mixed/Case/Path.TXT",

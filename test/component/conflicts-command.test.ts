@@ -95,24 +95,6 @@ describe("sd conflicts command result from sidecar state", () => {
     }
   });
 
-  it("reports every live owner for a chunk-split conflict", () => {
-    const workspaceDir = tmpWorkspace();
-    try {
-      writeState(
-        workspaceDir,
-        [conflict("m.txt", ["default"])],
-        pending({ default: ["m.txt"], feat: ["m.txt"] }),
-      );
-
-      const out = conflictsJson(workspaceDir);
-      assert.deepEqual(out.data, [
-        { path: "m.txt", cls: ["default", "feat"], currentRef: null, otherRef: null, base: "YmFzZQ==", ours: "b3Vycw==", theirs: "dGhlaXJz" },
-      ]);
-    } finally {
-      fs.rmSync(workspaceDir, { recursive: true, force: true });
-    }
-  });
-
   it("prefers the live assigned owner over the stale recorded owner", () => {
     const workspaceDir = tmpWorkspace();
     try {

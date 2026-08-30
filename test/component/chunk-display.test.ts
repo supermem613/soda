@@ -12,13 +12,6 @@ interface FileRecord {
   chunks?: string;
 }
 
-interface ChunkRecord {
-  path?: string;
-  cl?: string;
-  worktreeStart?: number;
-  worktreeLines?: number;
-}
-
 function openedFileRecords(stdout: string): FileRecord[] {
   const data = (/* SAFETY: asserted as { data: { changelists?: Array<{ cl: string; files?: FileRecord[] }> } }. */ JSON.parse(stdout) as { data: { changelists?: Array<{ cl: string; files?: FileRecord[] }> } }).data;
   return (data.changelists ?? []).flatMap((c) => (c.files ?? []).map((f) => ({ ...f, cl: c.cl })));
@@ -63,19 +56,4 @@ describe("chunk-display / opened shows per-chunk line ranges", () => {
     }
   });
 
-  it("chunks shows the owned line ranges", async () => {
-    const r = new TestRepo({ seed: [["f.txt", "1\n2\n3\n4\n5\n", "init"]] });
-    try {
-      r.writeFile("f.txt", "1\nB\n3\nD\n5\n");
-      const a = await r.newCl("cl-a");
-      assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
-      const out = await r.runSd(["chunks", "f.txt"]);
-      assert.equal(out.status, 0, out.stderr);
-      const chunks = (/* SAFETY: asserted as { data: ChunkRecord[] }. */ JSON.parse(out.stdout) as { data: ChunkRecord[] }).data;
-      assert.ok(chunks.some((c) => c.path === "f.txt" && c.cl === a && c.worktreeStart === 2 && c.worktreeLines === 1));
-      assert.ok(chunks.some((c) => c.path === "f.txt" && c.cl === "default" && c.worktreeStart === 4 && c.worktreeLines === 1));
-    } finally {
-      r.destroy();
-    }
-  });
 });

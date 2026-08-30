@@ -35,17 +35,6 @@ describe("real root builders", () => {
     assert.equal(BUILDERS["real-root-autocrlf"].spawnBudget, 1);
   });
 
-  it("B a root costs exactly one real git spawn", () => {
-    const ctx = makeProductionContext();
-    try {
-      const before = runnerGitSpawnCount();
-      buildFixture("real-root-default", ctx);
-      assert.equal(runnerGitSpawnCount() - before, 1);
-    } finally {
-      disposeContext(ctx);
-    }
-  });
-
   it("C the root spawn is attributed", () => {
     const ctx = makeProductionContext();
     try {

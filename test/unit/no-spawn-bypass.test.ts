@@ -12,10 +12,8 @@ const PRODUCTION_PROCESS_SEAM = "src/platform/proc.ts";
 const GUARD_FILE = "test/unit/no-spawn-bypass.test.ts";
 
 const ALLOW = new Set([
-  "test/unit/oxlint-anti-slop.test.ts",
-  "test/unit/oxlint-soda-bans.test.ts",
   "test/unit/oxlint-soda-anti-slop.test.ts",
-  "test/unit/package-scripts.test.ts",
+  "test/unit/oxlint-soda-bans.test.ts",
 ]);
 
 const FORBIDDEN = [

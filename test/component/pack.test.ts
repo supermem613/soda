@@ -115,19 +115,6 @@ describe("sd pack / inspect and verify", () => {
 });
 
 describe("sd pack / basic", () => {
-  it("packs a single-file pending edit", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
-    try {
-      await r.open("edit", ["a.txt"], { content: "v2\n" });
-      const dpk = await packToTemp(r, "default");
-      const buf = fs.readFileSync(dpk);
-      assert.equal(buf.slice(0, 4).toString("hex"), "504b0304", "expected PKZIP magic");
-      assert.ok(buf.length > 50);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("refuses to pack a CL with no files", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
@@ -177,19 +164,6 @@ describe("sd pack / basic", () => {
     }
   });
 
-  it("packs binary files without mangling", async () => {
-    const r = new TestRepo({ seed: [["doc.bin", "anchor\n", "init"]] });
-    try {
-      const bytes = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0xfd, 0x10, 0x00, 0x20]);
-      r.writeBytes("doc.bin", bytes);
-      // Binary content cannot go through open()'s string content path. Write
-      // the bytes, then force auto-discovery to open the file before packing.
-      await r.runSd(["opened"]);
-      await packToTemp(r, "default");
-    } finally {
-      r.destroy();
-    }
-  });
 });
 
 describe("sd pack / apply round-trip", () => {

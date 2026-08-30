@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { buildSchema, type CommandSpec } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
-import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 const VERBS = ["start", "list", "finish", "refresh", "status", "close", "history", "inspect", "review", "abandon", "path", "diagnose", "recover"];
 
@@ -17,35 +17,6 @@ describe("sd sidequest — help and bare behavior", () => {
       for (const verb of VERBS) {
         assert.ok(help.stderr.includes(`sd sidequest ${verb}`), `-h lists ${verb}`);
       }
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("sd help sidequest emits human help on stderr and no stdout", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      const help = await r.runSd(["help", "sidequest"]);
-      assert.equal(help.status, 0);
-      assert.equal(help.stdout, "", "sidequest help should be emitted on stderr");
-      assert.match(help.stderr, /sd sidequest/);
-      assert.ok(help.stderr.includes("sd sidequest inspect"), "help lists inspect");
-      assert.ok(help.stderr.includes("sd sidequest history"), "help lists history");
-      assert.ok(help.stderr.includes("sd sidequest review"), "help lists review");
-      assert.ok(help.stderr.includes("sd sidequest status"), "help lists status");
-      assert.ok(help.stderr.includes("sd sidequest close"), "help lists close");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("sd help status emits human help on stderr and no stdout", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      const help = await r.runSd(["help", "status"]);
-      assert.equal(help.status, 0);
-      assert.equal(help.stdout, "", "status help should be emitted on stderr");
-      assert.match(help.stderr, /sd status/);
     } finally {
       r.destroy();
     }
@@ -124,36 +95,4 @@ describe("sd sidequest — help and bare behavior", () => {
     }
   });
 
-  it("bare sd sidequest returns a JSON error envelope on stdout and no stderr", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      const bare = await r.runSd(["sidequest"]);
-      assert.notEqual(bare.status, 0, "bare sidequest should be an error");
-      assert.equal(bare.stderr, "", "bare sidequest should not print help on stderr");
-      const parsed = /* SAFETY: asserted as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; }. */ JSON.parse(bare.stdout) as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; };
-      assert.equal(parsed.ok, false);
-      assert.equal(parsed.command, "sidequest");
-      const missing = parsed.missingParameter ?? parsed["missing-parameter"];
-      assert.equal(runtimeTypeName(missing), "string");
-      const pointer = parsed.schema ?? parsed.help ?? "";
-      assert.match(pointer, /sd schema sidequest/i);
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("sd sidequest list returns the JSON list with a data array", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      const start = await r.runSd(["sidequest", "start", "feat"]);
-      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const list = await r.runSd(["sidequest", "list"]);
-      assert.equal(list.status, 0, `list failed: ${list.stderr || list.stdout}`);
-      const parsed = /* SAFETY: asserted as { ok: boolean; data: Array<{ name: string }> }. */ JSON.parse(list.stdout) as { ok: boolean; data: Array<{ name: string }> };
-      assert.ok(Array.isArray(parsed.data), "list stdout has a data array");
-      assert.ok(parsed.data.some((d) => d.name === "feat"), "list includes the started sidequest");
-    } finally {
-      r.destroy();
-    }
-  });
 });

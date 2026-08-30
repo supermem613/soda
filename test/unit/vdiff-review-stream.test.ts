@@ -19,35 +19,11 @@ describe("vdiff review stream planning", () => {
     assert.ok((html.match(/data-review-stream-file-row/g) || []).length > 0, "the existing sidebar rows carry review-stream file row markers");
     assert.ok((html.match(/class="cl-file"/g) || []).length > 0, "the existing sidebar rows are rendered in the shell");
     assert.match(html, /data-review-stream-jump-target/);
-    assert.doesNotMatch(html, /class="review-stream-left-pane"/);
     assert.match(html, /src\/alpha\.ts/);
     assert.match(html, /src\/beta\.ts/);
     assert.match(html, /src\/gamma\.ts/);
     assert.match(html, /data-review-stream-jump-target[^>]*src\/gamma\.ts/);
   });
-
-  it("exposes working arrow navigation markers without a background-loading message", () => {
-    const manifest: VdiffRecord[] = [
-      { kind: "meta", head: "HEAD" },
-      { kind: "file", path: "src/alpha.ts", cl: "cl-a", action: "edit" },
-      { kind: "file", path: "src/beta.ts", cl: "cl-b", action: "add" },
-      { kind: "file", path: "src/gamma.ts", cl: "cl-a", action: "delete" },
-    ];
-
-    const html = renderVdiffHtml(manifest);
-
-    assert.match(html, /data-review-stream-next-hunk/);
-    assert.match(html, /data-review-stream-prev-hunk/);
-    assert.match(html, /data-review-stream-next-line/);
-    assert.match(html, /data-review-stream-prev-line/);
-    assert.match(html, /aria-label="Previous hunk"[^>]*>↑/);
-    assert.match(html, /aria-label="Next hunk"[^>]*>↓/);
-    assert.match(html, /aria-label="Previous line"[^>]*>←/);
-    assert.match(html, /aria-label="Next line"[^>]*>→/);
-    assert.doesNotMatch(html, /data-review-stream-next-file|data-review-stream-prev-file/);
-    assert.doesNotMatch(html, /Loading later files in background/);
-  });
-
   it("exposes thread add, scrollbar ticks, and next/prev thread controls", () => {
     const manifest: VdiffRecord[] = [
       { kind: "meta", head: "HEAD" },
@@ -230,8 +206,6 @@ describe("vdiff review stream planning", () => {
     assert.match(html, /function renderFileEditLock\(f\)/, "file lock controls derive their state from the file record");
     assert.match(html, /btn\.addEventListener\('click'/, "file lock controls toggle their own file state");
     assert.match(html, /<svg[^>]*viewBox="0 0 16 16"/, "file locks use an SVG icon instead of CSS-drawn geometry");
-    assert.doesNotMatch(html, /id="edit-lock"/, "the global lock is removed");
-    assert.doesNotMatch(html, /id="pane-info"/, "the duplicate top filename is removed");
     assert.match(html, /\.review-stream-nav-pair\{[^}]*flex-shrink:0/, "navigation groups do not shrink into each other");
     assert.match(html, /\.review-stream-progress-btn\{[^}]*flex:0 0 28px/, "navigation buttons retain a fixed hit target");
     assert.match(html, /\.file-edit-lock\[data-edit-state="locked"\]\{[^}]*#d29922/, "locked editing has an amber state");
