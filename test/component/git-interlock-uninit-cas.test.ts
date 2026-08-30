@@ -26,14 +26,16 @@ describe("git interlock uninit CAS restore", () => {
 
       const priorHooksPath = ".user-hooks";
       assert.equal(repo.runGit(["config", "--local", "core.hooksPath", priorHooksPath]).status, 0);
+      resetLocalConfigCache();
 
-      const integrate = await repo.runSd(["hooks", "integrate", "-y"]);
-      assert.equal(integrate.status, 0, combineOutput(integrate));
+      const opened = await repo.runSd(["opened"]);
+      assert.equal(opened.status, 0, combineOutput(opened));
 
       const uninit = await repo.runSd(["uninit"]);
       assert.equal(uninit.status, 0, combineOutput(uninit));
       assert.equal(getLocalHooksPath(repo), priorHooksPath);
     } finally {
+      resetLocalConfigCache();
       repo.destroy();
     }
   });
@@ -47,10 +49,12 @@ describe("git interlock uninit CAS restore", () => {
       const priorHooksPath = ".user-hooks";
       const divergedHooksPath = ".diverged-hooks";
       assert.equal(repo.runGit(["config", "--local", "core.hooksPath", priorHooksPath]).status, 0);
+      resetLocalConfigCache();
 
-      const integrate = await repo.runSd(["hooks", "integrate", "-y"]);
-      assert.equal(integrate.status, 0, combineOutput(integrate));
+      const opened = await repo.runSd(["opened"]);
+      assert.equal(opened.status, 0, combineOutput(opened));
       assert.equal(repo.runGit(["config", "--local", "core.hooksPath", divergedHooksPath]).status, 0);
+      resetLocalConfigCache();
 
       const uninit = await repo.runSd(["uninit"]);
       assert.equal(uninit.status, 0, combineOutput(uninit));
@@ -59,6 +63,7 @@ describe("git interlock uninit CAS restore", () => {
       assert.equal(hooksItem?.status, "retained");
       assert.match(hooksItem?.reason ?? "", /diverged/i);
     } finally {
+      resetLocalConfigCache();
       repo.destroy();
     }
   });
