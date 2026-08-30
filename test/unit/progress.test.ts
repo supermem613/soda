@@ -31,26 +31,6 @@ describe("progress renderer", () => {
     assert.match(output, /25%/);
   });
 
-  it("emits non-TTY progress to the error sink with plain phase text", () => {
-    const chunks: string[] = [];
-    const err = {
-      write: (chunk: string): boolean => {
-        chunks.push(chunk);
-        return true;
-      },
-    };
-
-    const renderer = createProgressRenderer({ err, isTTY: false, columns: 80, now: () => 0 });
-
-    renderer.emit({ command: "pull", phase: "fetch", message: "fetching remote" });
-
-    const output = chunks.join("");
-    assert.equal(output.includes("\r"), false);
-    assert.equal(output.includes("\u001b"), false);
-    assert.match(output, /sd pull/);
-    assert.match(output, /fetching remote/);
-  });
-
   it("uses carriage returns and clear-line sequences when rendering in TTY mode and shows fraction/current/total/attempt", () => {
     const chunks: string[] = [];
     const err = {

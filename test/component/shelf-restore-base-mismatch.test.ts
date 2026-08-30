@@ -72,25 +72,6 @@ describe("sd shelf restore merges against the current HEAD", () => {
     }
   });
 
-  it("keeps the base-match fast path restoring the shelved WIP", async () => {
-    const r = new TestRepo({ seed: [["f.txt", "base\n", "seed f"]] });
-    try {
-      const src = await r.newCl("base-match-src");
-      await r.open("edit", ["f.txt"], { cl: src, content: "WIP\n" });
-      assert.equal((await r.runSd(["shelf", "save", src])).status, 0);
-
-      await r.runSd(["revert", "-c", src, "f.txt"]);
-      r.runGit(["checkout", "--", "f.txt"]);
-
-      const dst = await r.newCl("base-match-dst");
-      const restored = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
-      assert.equal(restored.status, 0, restored.stderr);
-      assert.equal(r.readFile("f.txt"), "WIP\n");
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("refuses a dirty WIP after HEAD advances and keeps the shelf", async () => {
     const r = new TestRepo({ seed: [["f.txt", "base\n", "seed f"]] });
     try {

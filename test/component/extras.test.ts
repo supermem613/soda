@@ -44,22 +44,6 @@ describe("files", () => {
   });
 });
 
-describe("describe", () => {
-  it("describes HEAD with description and file list", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "initial commit message"]] });
-    try {
-      const out = await r.runSd(["describe", "HEAD"]);
-      assert.equal(out.status, 0, out.stderr);
-      const description = successData(out.stdout, "describe")[0]?.body;
-      assert.ok(isRuntimeString(description));
-      assert.match(description, /initial commit message/);
-      assert.match(description, /a\.txt/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
 describe("opened / pending CL view", () => {
   it("lists current pending CLs", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });

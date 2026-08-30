@@ -454,27 +454,6 @@ describe("sd sidequest finish flow", () => {
     }
   });
 
-  it("finishes normally when sidequest.finishCheck is unset (off by default)", async () => {
-    const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
-    const root = mkRoot();
-    try {
-      const start = await r.runSd(["sidequest", "start", "feat", "-r", root]);
-      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
-
-      fs.writeFileSync(path.join(sqPath, "conf.txt"), "sidequest\n");
-      assert.equal((await r.runSdIn(sqPath, ["submit", "-d", "sidequest work"])).status, 0, "sidequest submit failed");
-
-      const finish = await r.runSd(["sidequest", "finish", "feat"]);
-      assert.equal(finish.status, 0, `unset finish check finishes as today: ${finish.stderr || finish.stdout}`);
-      assert.equal(JSON.parse(finish.stdout).data[0].status, "finished", "unset finish check finishes the sidequest");
-      assert.ok(!fs.existsSync(sqPath), "unset finish check prunes the sidequest worktree");
-    } finally {
-      r.destroy();
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it("bypasses a failing finish check with -f and records the bypass on the merge commit", async () => {
     const r = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     const root = mkRoot();

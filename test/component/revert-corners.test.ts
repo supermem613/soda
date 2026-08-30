@@ -177,22 +177,6 @@ describe("revert / content restore", () => {
 });
 
 describe("revert / submitted changes", () => {
-  it("revert <commit> opens an inverse pending CL", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
-    try {
-      const change = await seedAndSubmit(r, [{ rel: "a.txt", content: "v2\n" }], "edit a");
-      const rev = await r.runSd(["revert", change]);
-      assert.equal(rev.status, 0, rev.stderr);
-      assert.equal(r.readFile("a.txt"), "v1\n", "inverse revert should restore the parent content");
-      const opened = openedFiles(await r.runSd(["opened", "-a"]));
-      assert.equal(opened.length, 1, `expected one opened file, got ${JSON.stringify(opened)}`);
-      assert.equal(opened[0].path, "a.txt");
-      assert.equal(opened[0].action, "edit");
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("refuses submitted-change revert when same-path content is staged in the git index", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
     try {

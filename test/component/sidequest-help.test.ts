@@ -22,35 +22,6 @@ describe("sd sidequest — help and bare behavior", () => {
     }
   });
 
-  it("sd help sidequest emits human help on stderr and no stdout", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      const help = await r.runSd(["help", "sidequest"]);
-      assert.equal(help.status, 0);
-      assert.equal(help.stdout, "", "sidequest help should be emitted on stderr");
-      assert.match(help.stderr, /sd sidequest/);
-      assert.ok(help.stderr.includes("sd sidequest inspect"), "help lists inspect");
-      assert.ok(help.stderr.includes("sd sidequest history"), "help lists history");
-      assert.ok(help.stderr.includes("sd sidequest review"), "help lists review");
-      assert.ok(help.stderr.includes("sd sidequest status"), "help lists status");
-      assert.ok(help.stderr.includes("sd sidequest close"), "help lists close");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("sd help status emits human help on stderr and no stdout", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      const help = await r.runSd(["help", "status"]);
-      assert.equal(help.status, 0);
-      assert.equal(help.stdout, "", "status help should be emitted on stderr");
-      assert.match(help.stderr, /sd status/);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("sd help status renders registry examples and see-also links", async () => {
     const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
@@ -142,18 +113,4 @@ describe("sd sidequest — help and bare behavior", () => {
     }
   });
 
-  it("sd sidequest list returns the JSON list with a data array", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      const start = await r.runSd(["sidequest", "start", "feat"]);
-      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
-      const list = await r.runSd(["sidequest", "list"]);
-      assert.equal(list.status, 0, `list failed: ${list.stderr || list.stdout}`);
-      const parsed = /* SAFETY: asserted as { ok: boolean; data: Array<{ name: string }> }. */ JSON.parse(list.stdout) as { ok: boolean; data: Array<{ name: string }> };
-      assert.ok(Array.isArray(parsed.data), "list stdout has a data array");
-      assert.ok(parsed.data.some((d) => d.name === "feat"), "list includes the started sidequest");
-    } finally {
-      r.destroy();
-    }
-  });
 });

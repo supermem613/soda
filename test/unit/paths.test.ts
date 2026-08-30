@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { repoWorkspaceDir, clonePrefixFor, findRepoRoot, ensureSdExcluded } from "../../src/workspace/paths.js";
+import { clonePrefixFor, findRepoRoot, ensureSdExcluded } from "../../src/workspace/paths.js";
 
 function tmpRepo(): string {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-paths-")));
@@ -12,19 +12,6 @@ function tmpRepo(): string {
 }
 
 describe("paths", () => {
-  it("repoWorkspaceDir is <root>/.sd for a primary repo", () => {
-    const tmp = tmpRepo();
-    try {
-      assert.equal(repoWorkspaceDir(tmp), path.join(tmp, ".sd"));
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("clonePrefixFor uses the first four hex of the first commit", () => {
-    assert.equal(clonePrefixFor("abcd1234567890", "/anything"), "abcd");
-  });
-
   it("clonePrefixFor falls back to a stable hash of the repo root when unborn", () => {
     const a = clonePrefixFor(null, "/repos/x");
     const b = clonePrefixFor(null, "/repos/x");

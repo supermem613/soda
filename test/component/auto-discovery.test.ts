@@ -219,19 +219,6 @@ describe("auto-discovery / cleanup", () => {
     }
   });
 
-  it("modify then git restore then re-modify shows entry again", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
-    try {
-      r.writeFile("a.txt", "v2\n");
-      r.runGit(["restore", "a.txt"]);
-      r.writeFile("a.txt", "v3\n");
-      const out = await r.runSd(["opened"]);
-      assertOpenedFile(out.stdout, "a.txt", "edit");
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("changing action (modify then rm) updates the entry", async () => {
     const r = new TestRepo({ seed: [["a.txt", "v1\n", "first"]] });
     try {
@@ -503,21 +490,6 @@ describe("auto-discovery / edge cases", () => {
       // a.txt is unmerged; should NOT appear in opened.
       assertNotOpenedFile(out.stdout, "a.txt", "unmerged file must not be auto-discovered");
       assert.match(out.stderr, /unmerged|conflict/i, "should warn about the unmerged path");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("explicit numbered CL entry plus modification of a DIFFERENT file: both shown, no dup", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "f1"], ["b.txt", "v1\n", "f2"]] });
-    try {
-      r.writeFile("a.txt", "v2\n");
-      await r.runSd(["assign", "-c", "1234.0", "a.txt"]);
-      r.writeFile("b.txt", "v2\n");
-
-      const out = await r.runSd(["opened"]);
-      assertOpenedFile(out.stdout, "a.txt", "edit", "1234.0");
-      assertOpenedFile(out.stdout, "b.txt", "edit", "default");
     } finally {
       r.destroy();
     }

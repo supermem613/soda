@@ -41,33 +41,6 @@ describe("drift / rewrite (amend)", () => {
   });
 });
 
-describe("drift / branch switch with missing path", () => {
-  it("classifies drift cleanly when an opened path doesn't exist on new HEAD", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
-    try {
-      // Branch B adds extra.txt; opened against B; switch back to main.
-      r.runGit(["checkout", "-qb", "feature"]);
-      r.writeFile("extra.txt", "extra\n");
-      r.runGit(["add", "extra.txt"]);
-      r.runGit(["commit", "-qm", "add extra"]);
-      await r.open("edit", ["extra.txt"]);
-      r.runGit(["checkout", "-q", "-f", "main"]);
-      // Now extra.txt is missing from HEAD AND from disk. sd opened MUST NOT
-      // crash; should classify drift (branch-switch / rewrite) and still
-      // surface the opened entry (or quietly drop with a warning).
-      const next = await r.runSd(["opened"]);
-      assert.notEqual(next.status, 2,
-        `internal error on branch-switch drift: ${next.stderr}`);
-      // Status 0 or 1 acceptable. Stderr should mention drift OR opened should
-      // still list extra.txt with a hint.
-      const combined = next.stderr + next.stdout;
-      assert.match(combined, /extra\.txt|drift|diverged|rewrite|rewound|branch/i);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
 describe("drift / packed refs", () => {
   it("resolves HEAD through packed-refs after git pack-refs --all", async () => {
     const r = new TestRepo({

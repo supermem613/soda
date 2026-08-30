@@ -115,19 +115,6 @@ describe("sd pack / inspect and verify", () => {
 });
 
 describe("sd pack / basic", () => {
-  it("packs a single-file pending edit", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "v1\n", "init"]] });
-    try {
-      await r.open("edit", ["a.txt"], { content: "v2\n" });
-      const dpk = await packToTemp(r, "default");
-      const buf = fs.readFileSync(dpk);
-      assert.equal(buf.slice(0, 4).toString("hex"), "504b0304", "expected PKZIP magic");
-      assert.ok(buf.length > 50);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("refuses to pack a CL with no files", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {

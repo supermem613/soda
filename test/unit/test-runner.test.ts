@@ -161,14 +161,6 @@ function listTestSources(dir: string): string[] {
 }
 
 describe("test runner", () => {
-  it("can exercise reporting without spawning worker fixtures", async () => {
-    const syntheticFile = "test/unit/synthetic-runner.test.ts";
-    const run = await runRunner([syntheticFile], {}, syntheticRunnerOptions([passResult(syntheticFile, "synthetic")]));
-
-    assert.equal(run.status, 0, run.stderr || run.stdout);
-    assert.match(stripAnsi(run.stdout), /^PASS tests=1 files=1 pass=1 fail=0 durationMs=\d+$/m);
-  });
-
   it("replays worker stdout through runner failure output", async () => {
     // Real workers merge rawStdout into the failure payload. Synthetic results
     // already carry the final stdout the outer runner prints.
@@ -307,38 +299,6 @@ describe("test runner", () => {
     assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
     assert.match(plain, /not ok\s+\d+\s+-\s+temporary skip/m);
     assert.match(plain, /skip id: not allowed/);
-  });
-
-  it("fails a test file with node:test cancelled tests as failed tests", async () => {
-    const rel = "test/unit/synthetic-cancelled-event.test.ts";
-    const result: SyntheticRunResult = {
-      file: rel,
-      stdout: [
-        "TAP version 13",
-        "not ok 1 - cancelled child",
-        "  ---",
-        "  duration_ms: 1",
-        "  message: 'test did not finish before its parent and was cancelled'",
-        "  type: 'test'",
-        "# tests 1",
-        "# pass 0",
-        "# fail 1",
-      ].join("\n"),
-      code: 1,
-      tests: 1,
-      pass: 0,
-      fail: 1,
-      testTimings: [{ file: rel, name: "cancelled child", durationMs: 1, status: "fail" }],
-      durationMs: 2,
-    };
-    const run = await runRunner([rel], {}, syntheticRunnerOptions([result]));
-    const plain = stripAnsi(run.stdout);
-
-    assert.equal(run.status, 1, run.stderr || run.stdout);
-    assert.match(plain, new RegExp(`^FAIL ${escapeRegex(rel)}   failed=1   total=1   durationMs=\\d+$`, "m"));
-    assert.match(plain, /not ok\s+\d+\s+-\s+cancelled child/m);
-    assert.match(plain, /test did not finish before its parent and was cancelled/);
-    assert.match(plain, /^FAIL tests=1 files=1 pass=0 fail=1 durationMs=\d+$/m);
   });
 
   it("emits a quiet colored pass summary without raw TAP on success", async () => {

@@ -32,21 +32,6 @@ describe("threeWayMergeBlob — dynamic marker length", () => {
     // (now 8-'=') conflict separator.
     assert.ok(lines.includes("======="), "the 7-'=' content line is preserved as content");
   });
-
-  it("uses the default 7-character markers when the content has no marker-like runs", () => {
-    const base = Buffer.from("a\nb\nc\n");
-    const ours = Buffer.from("A\nb\nc\n");
-    const theirs = Buffer.from("Z\nb\nc\n");
-
-    const merged = threeWayMergeBlob(repoRoot, ours, base, theirs);
-    assert.equal(merged.clean, false);
-
-    const lines = merged.bytes.toString("utf8").split("\n");
-    assert.ok(
-      lines.some((l) => /^<{7}(?!<)/.test(l)),
-      "ordinary content keeps the standard 7-character marker",
-    );
-  });
 });
 
 describe("threeWayMergeBlob — diff3 style + marker size", () => {

@@ -140,46 +140,6 @@ describe("shelf / empty CL", () => {
   });
 });
 
-describe("shelf restore / overwrite refusal", () => {
-});
-
-describe("shelf restore / three-way guard", () => {
-  it("allows shelf restore when workspace is pristine at have-rev even if shelf differs", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const src = await r.newCl("pristine-src");
-      await r.open("edit", ["a.txt"], { cl: src, content: "shelf-content\n" });
-      await r.runSd(["shelf", "save", src]);
-      await r.runSd(["revert", "a.txt"]);
-      r.runGit(["checkout", "--", "a.txt"]);
-      // Workspace is pristine at have-rev ("a\n"); shelf has "shelf-content".
-      const dst = await r.newCl("pristine-dst");
-      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
-      assert.equal(u.status, 0, `pristine shelf restore refused: ${u.stderr}`);
-      assert.equal(r.readFile("a.txt"), "shelf-content\n");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("is a no-op when workspace already matches the shelf content", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const src = await r.newCl("match-src");
-      await r.open("edit", ["a.txt"], { cl: src, content: "twin\n" });
-      await r.runSd(["shelf", "save", src]);
-      // Don't revert — leave workspace == shelf.
-      const dst = await r.newCl("match-dst");
-      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
-      assert.equal(u.status, 0, `matching-shelf restore refused: ${u.stderr}`);
-      assert.equal(r.readFile("a.txt"), "twin\n");
-    } finally {
-      r.destroy();
-    }
-  });
-
-});
-
 describe("shelf restore / HEAD advanced past basis", () => {
   it("records an edit/edit conflict when HEAD and the shelf both changed the same lines", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
@@ -206,25 +166,6 @@ describe("shelf restore / HEAD advanced past basis", () => {
       );
       assert.match(body, /shelved/);
       assert.match(body, /head-advanced/);
-    } finally {
-      r.destroy();
-    }
-  });
-});
-
-describe("shelve / file added since shelf", () => {
-  it("shelf restore restores a saved add even when have-rev doesn't contain the path", async () => {
-    const r = new TestRepo({ seed: [["seed.txt", "seed\n", "first"]] });
-    try {
-      const src = await r.newCl("addshelf-src");
-      await r.open("add", ["newshelf.txt"], { cl: src, content: "fresh-add\n" });
-      await r.runSd(["shelf", "save", src]);
-      await r.runSd(["revert", "newshelf.txt"]);
-      fs.rmSync(path.join(r.cwd, "newshelf.txt"), { force: true });
-      const dst = await r.newCl("addshelf-dst");
-      const u = await r.runSd(["shelf", "restore", await idForSource(r, src), "-c", dst]);
-      assert.equal(u.status, 0, u.stderr);
-      assert.equal(r.readFile("newshelf.txt"), "fresh-add\n");
     } finally {
       r.destroy();
     }

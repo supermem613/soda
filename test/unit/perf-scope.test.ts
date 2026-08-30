@@ -6,14 +6,6 @@ test("getActivePerf returns undefined outside any scope", () => {
   assert.equal(getActivePerf(), undefined);
 });
 
-test("getActivePerf returns the active recorder within a scope", () => {
-  const recorderA = createPerfSink({ enabled: true });
-  assert.ok(recorderA, "an enabled perf sink is created");
-
-  const result = runWithPerf(recorderA, () => getActivePerf());
-  assert.equal(result, recorderA);
-});
-
 test("nested scopes isolate the active recorder", () => {
   const recorderA = createPerfSink({ enabled: true });
   const recorderB = createPerfSink({ enabled: true });

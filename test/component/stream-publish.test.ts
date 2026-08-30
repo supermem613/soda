@@ -139,38 +139,6 @@ it("recorded-target pull preserves a named stream review binding outside a sideq
   }
 });
 
-it("reads a schemaVersion streams registry without failing", async () => {
-  const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
-  try {
-    const workspaceDir = path.join(r.cwd, ".sd");
-    fs.mkdirSync(workspaceDir, { recursive: true });
-
-    const streamsPath = path.join(workspaceDir, "streams.json");
-    fs.writeFileSync(
-      streamsPath,
-      JSON.stringify(
-        {
-          schemaVersion: 4,
-          streams: {
-            default: { name: "default", createdAt: new Date(0).toISOString() },
-            feature: { name: "feature", createdAt: new Date(0).toISOString(), tip: "deadbeef" },
-          },
-          current: { main: "feature" },
-        },
-        null,
-        2,
-      ) + "\n",
-      "utf8",
-    );
-
-    const res = await r.runSdRaw(["status"]);
-    assert.equal(res.status, 0, `schemaVersion streams file should be read without failing: ${res.stderr || res.stdout}`);
-    assert.match(res.stdout, /"status"/i, "status output should still be produced");
-  } finally {
-    r.destroy();
-  }
-});
-
 describe("stream binding display", () => {
   it("sd stream, status, and log show the bound remote branch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });

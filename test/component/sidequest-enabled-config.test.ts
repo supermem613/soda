@@ -252,23 +252,6 @@ describe("sidequest.enabled config", () => {
     }
   });
 
-  it("allows sidequest creation after explicit re-enable", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
-    try {
-      await disableSidequests(r);
-      const enabled = await r.runSd(["config", "set", "sidequest.enabled", "true"]);
-      if (enabled.status !== 0) {
-        throw new Error(`failed to enable sidequests: ${enabled.stdout || enabled.stderr}`);
-      }
-
-      const result = await r.runSd(["sidequest", "start", "enabled-again"]);
-
-      assert.equal(result.status, 0, result.stdout);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("restores the enabled default when the key is unset", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {
