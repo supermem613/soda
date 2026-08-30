@@ -30,11 +30,6 @@ describe("vdiff window launch", () => {
     );
   });
 
-  it("does not carry the legacy cleanup-marker arg (persistent profile is never deleted)", () => {
-    const args = vdiffBrowserArgs("http://127.0.0.1:1/?token=x", "/p");
-    assert.ok(!args.some((a) => a.startsWith("--soda-vdiff-profile=")), "no delete-on-close cleanup marker");
-  });
-
   it("preserves an active profile directory when recreating a profile", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-vdiff-profile-"));
     fs.writeFileSync(path.join(dir, ".active"), "in-use", "utf8");

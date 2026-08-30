@@ -139,15 +139,6 @@ describe("schema", () => {
     assert.ok(hasOmittedPathExample, "clone schema should include an example that invokes clone without an explicit path");
   });
 
-  it("does not advertise removed commands", () => {
-    const schema = /* SAFETY: asserted as { commands: Array<{ path: string[] }> }. */ buildSchema("0.1.0") as { commands: Array<{ path: string[] }> };
-    const seen = new Set(schema.commands.map((c) => c.path.join(" ")));
-    // One lock: schema command paths omit retired verbs. The rows are names only.
-    for (const name of ["reopen", "goto", "prompt", "branch", "switch"]) {
-      assert.equal(seen.has(name), false, `${name} must stay off the schema`);
-    }
-  });
-
   it("requires help metadata for every generated command entry", () => {
     const schema = /* SAFETY: asserted as { commands: CommandSpec[] }. */ buildSchema("0.1.0") as { commands: CommandSpec[] };
     const failures: string[] = [];

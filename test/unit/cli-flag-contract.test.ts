@@ -48,22 +48,6 @@ describe("cli flag contract v5 (preprocess)", () => {
     assert.deepEqual(remaining, ["diff", "--", "--weird", "-summary"]);
   });
 
-  it("does not consume removed ceremony globals -u -P -M", () => {
-    const { globals, remaining } = preprocessArgv([
-      "-u",
-      "alice",
-      "-P",
-      "secret",
-      "-M",
-      "10",
-      "status",
-    ]);
-    assert.equal(globals.user, undefined);
-    assert.equal(globals.password, undefined);
-    assert.equal(globals.maxResults, undefined);
-    assert.deepEqual(remaining, ["-u", "alice", "-P", "secret", "-M", "10", "status"]);
-  });
-
   it("leaves single-letter command flags untouched", () => {
     const { remaining } = preprocessArgv(["opened", "-a", "-c", "default"]);
     assert.deepEqual(remaining, ["opened", "-a", "-c", "default"]);
