@@ -377,7 +377,7 @@ const opts = /* SAFETY: asserted as AssertionContract. */ extractCommandOpts(arg
     return /* SAFETY: asserted as CommandAction. */ registerHelp(globals, program) as CommandAction;
   }));
   program
-    .command("label <name>")
+    .command("label [name]")
     .description("Create, annotate, or delete a label (git tag)");
   program
     .command("labels [pattern]")

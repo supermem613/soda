@@ -8,7 +8,7 @@ Arguments
 - path: Optional subtree to scope to. Only opened files under this path are listed, and only that subtree is walked. Directories with more than 1024 opened files collapse to a single { dir, count } summary; drill in with `sd opened <dir>`.
 
 Flags
-- -c: Filter CL.
+- -c <cl>: Filter CL.
 - -a: All CLs.
 
 Examples

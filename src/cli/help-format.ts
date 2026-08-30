@@ -179,6 +179,34 @@ function findCommandSpec(commandName: string): CommandSpec | undefined {
   return commandSpecs.find((spec) => spec.path.join(" ") === commandName);
 }
 
+function helpArguments(spec?: CommandSpec): HelpArgumentSpec[] {
+  if (spec?.arguments && spec.arguments.length > 0) {
+    return spec.arguments;
+  }
+  return (spec?.input.positionals ?? []).map((positional) => ({
+    name: positional.name,
+    summary: positional.required ? "Required." : "Optional.",
+  }));
+}
+
+function helpChildren(commandName: string): CommandSpec[] {
+  return commandSpecs.filter((spec) => spec.path.length > 1 && spec.path[0] === commandName);
+}
+
+function formatSubcommand(spec: CommandSpec): string[] {
+  const name = spec.path.slice(1).join(" ");
+  const argumentsSpec = helpArguments(spec);
+  const positionals = spec.input.positionals;
+  const usageArguments = argumentsSpec.map((argument, index) =>
+    positionals[index]?.required ? `<${argument.name}>` : `[${argument.name}]`);
+  const usage = [name, ...usageArguments].join(" ");
+  const lines = [`- ${usage}: ${spec.summary}`];
+  for (const flag of spec.input.flags) {
+    lines.push(`  ${formatFlag({ name: flag.name, value: flag.value, summary: flag.summary })}`);
+  }
+  return lines;
+}
+
 function resolveCommandSummary(command: Command, spec?: CommandSpec): string {
   return spec?.description ?? spec?.summary ?? command.description();
 }
@@ -229,7 +257,7 @@ export function renderCommandHelp(commandName: string, output?: HelpOutputForm):
   const resolvedOutput = resolveHelpOutputForm(output);
   const spec = findCommandSpec(commandName);
   const lines: string[] = [];
-  const argumentsSpec = spec?.arguments ?? [];
+  const argumentsSpec = helpArguments(spec);
   const positionals = spec?.input?.positionals ?? [];
   const usageArguments = argumentsSpec.map((argument, index) =>
     positionals[index]?.required ? `<${argument.name}>` : `[${argument.name}]`);
@@ -260,6 +288,15 @@ export function renderCommandHelp(commandName: string, output?: HelpOutputForm):
     lines.push(...flags.map((flag) => formatFlag({ name: flag.name, value: flag.value, summary: flag.summary })));
   } else {
     lines.push("None.");
+  }
+
+  const children = helpChildren(commandName);
+  if (children.length > 0) {
+    lines.push("");
+    lines.push(styleSection("Subcommands", resolvedOutput));
+    for (const child of children) {
+      lines.push(...formatSubcommand(child));
+    }
   }
 
   const labeledExamples = spec?.labeledExamples ?? [];

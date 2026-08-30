@@ -1,11 +1,11 @@
 Usage:
-  sd redo
+  sd redo <eventId>
 
 Description
 Redo a specific operation undone by sd undo by event ID.
 
 Arguments
-None.
+- eventId: Journal event ID previously undone by `sd undo`.
 
 Flags
 - -n: Preview the targeted redo event without restoring state.

@@ -8,8 +8,8 @@ Arguments
 None.
 
 Flags
-- -c: CL to submit.
-- -d: Description override.
+- -c <cl>: CL to submit.
+- -d <description>: Description override.
 
 Examples
 - Run: sd submit -d 'fix'
