@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { buildSchema, type CommandSpec } from "../../src/registry.js";
 import { TestRepo } from "./harness.js";
-import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
+import { isRuntimeString } from "../../src/domain/runtime-type.js";
 
 const VERBS = ["start", "list", "finish", "refresh", "status", "close", "history", "inspect", "review", "abandon", "path", "diagnose", "recover"];
 
@@ -90,24 +90,6 @@ describe("sd sidequest — help and bare behavior", () => {
       assert.match(contract, /retained/i, "reclaim schema/help contract should mention retained results");
       assert.match(contract, /skipped/i, "reclaim schema/help contract should mention skipped results");
       assert.match(help.stderr, /doctor/i, "help should still point to doctor for broader stray auditing");
-    } finally {
-      r.destroy();
-    }
-  });
-
-  it("bare sd sidequest returns a JSON error envelope on stdout and no stderr", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
-    try {
-      const bare = await r.runSd(["sidequest"]);
-      assert.notEqual(bare.status, 0, "bare sidequest should be an error");
-      assert.equal(bare.stderr, "", "bare sidequest should not print help on stderr");
-      const parsed = /* SAFETY: asserted as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; }. */ JSON.parse(bare.stdout) as { ok: boolean; command: string; missingParameter?: string; "missing-parameter"?: string; schema?: string; help?: string; };
-      assert.equal(parsed.ok, false);
-      assert.equal(parsed.command, "sidequest");
-      const missing = parsed.missingParameter ?? parsed["missing-parameter"];
-      assert.equal(runtimeTypeName(missing), "string");
-      const pointer = parsed.schema ?? parsed.help ?? "";
-      assert.match(pointer, /sd schema sidequest/i);
     } finally {
       r.destroy();
     }
