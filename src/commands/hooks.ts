@@ -80,12 +80,14 @@ export function registerHooksIntegrate(globals: SdGlobalOpts) {
 
       const inspection = inspectGitInterlock(repoRoot);
       const currentHooksPath = toNormalizedHooksPath(inspection.configuredHooksPath ?? localConfigValue(repoRoot, "core.hooksPath"));
+      const contention = inspection.status === "user-owned-hooks-path";
       return structured("hooks integrate", {
         action: "preview",
         repoRoot,
         currentHooksPath,
         managedHooksDir: inspection.hooksDir,
-        summary: inspection.isManaged ? "managed-route" : "current-route",
+        summary: inspection.isManaged ? "managed-route" : contention ? "hooks-path-contention" : "current-route",
+        contention,
         current: {
           configuredHooksPath: currentHooksPath,
           isManaged: inspection.isManaged,
@@ -113,6 +115,7 @@ export function registerHooksStatus(globals: SdGlobalOpts) {
       resetLocalConfigCache();
       const inspection = inspectGitInterlock(repoRoot);
       const integrated = inspection.healthy && inspection.isManaged;
+      const contention = inspection.status === "user-owned-hooks-path";
       return structured("hooks status", {
         action: "status",
         repoRoot,
@@ -124,7 +127,8 @@ export function registerHooksStatus(globals: SdGlobalOpts) {
         status: inspection.status,
         integrated,
         protected: integrated,
-        summary: integrated ? "integrated/protected" : "needs-attention",
+        contention,
+        summary: integrated ? "integrated/protected" : contention ? "hooks-path-contention" : "needs-attention",
         missingHooks: inspection.missingHooks,
         staleHooks: inspection.staleHooks,
         developerDisabled: inspection.developerDisabled,

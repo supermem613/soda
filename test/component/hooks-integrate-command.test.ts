@@ -3,6 +3,7 @@ import path from "node:path";
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 
+import { resetLocalConfigCache } from "../../src/git/configCache.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
 
@@ -48,6 +49,30 @@ describe("sd hooks integrate/status workflow", () => {
       assert.equal(rollback.status, 0, combineOutput(rollback));
       assert.equal(getLocalConfigValue(repo, "core.hooksPath"), priorHooksPath);
     } finally {
+      repo.destroy();
+    }
+  });
+
+  it("reports hooks-path contention on status and integrate preview", async () => {
+    const repo = new TestRepo({ seed: [["README.md", "base\n", "initial"]] });
+    try {
+      const init = await repo.runSd(["init"]);
+      assert.equal(init.status, 0, combineOutput(init));
+
+      const stolenHooksDir = repo.abs(".husky");
+      assert.equal(repo.runGit(["config", "core.hooksPath", stolenHooksDir]).status, 0);
+      resetLocalConfigCache();
+
+      const status = await repo.runSd(["hooks", "status"]);
+      assert.equal(status.status, 0, combineOutput(status));
+      assert.match(combineOutput(status), /hooks-path-contention/);
+
+      const preview = await repo.runSd(["hooks", "integrate", "-n"]);
+      assert.equal(preview.status, 0, combineOutput(preview));
+      assert.match(combineOutput(preview), /hooks-path-contention/);
+      assert.equal(getLocalConfigValue(repo, "core.hooksPath"), stolenHooksDir);
+    } finally {
+      resetLocalConfigCache();
       repo.destroy();
     }
   });

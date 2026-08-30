@@ -46,9 +46,9 @@ The integration writes a small provenance sidecar in the repo workspace to remem
 
 `sd doctor` checks the live Git config against the managed hooks and the repo workspace.
 
-- If the repo is unprotected, `sd doctor` reports that state and points to `sd hooks integrate` to re-establish the managed path.
+- If the repo is unprotected, `sd doctor` reports that state and names auto-reconcile on the next sd command as the fix. `sd hooks integrate` is not required.
 - If a developer intentionally disables the managed hook set, `sd doctor` reports that separately and points to the re-enable flow instead of claiming the repo is healthy.
-- In other words, doctor is a diagnostic pass. It can fix safe drift, but it does not silently overwrite a user-owned hooks path when the repo is not explicitly re-integrated.
+- In other words, doctor is a diagnostic pass. It can fix safe drift. A stolen `core.hooksPath` is reported as contention and restored on the next sd command.
 
 ## `sd uninit` restore and retain behavior
 
