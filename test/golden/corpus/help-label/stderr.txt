@@ -1,14 +1,17 @@
 Usage:
-  sd label
+  sd label [name]
 
 Description
 Create or delete a label (git tag).
 
 Arguments
-None.
+- name: Label name to create at HEAD. Required unless using `sd label delete`.
 
 Flags
-- -d: Annotated message.
+- -d <msg>: Annotated message.
+
+Subcommands
+- delete <name>: Delete a label (git tag).
 
 Examples
 - Run: sd label release-2024-q1

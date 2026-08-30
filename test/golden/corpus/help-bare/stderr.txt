@@ -125,7 +125,7 @@ Commands:
   - history [options]
     Consolidated code history: streams plus a bounded submitted tail.
 
-  - label [options] <name>
+  - label [options] [name]
     Create or delete a label (git tag).
 
   - labels [options] [pattern]

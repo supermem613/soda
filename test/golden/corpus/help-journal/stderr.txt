@@ -1,19 +1,19 @@
 Usage:
-  sd journal
+  sd journal [op|eventId]
 
 Description
 Inspect, export, or import the local journal operation history.
 
 Arguments
-None.
+- op|eventId: Journal verb (list, undoable, redoable, export, import) or a specific event ID. Omit for list.
 
 Flags
-- -m: Maximum operations for list/undoable/redoable (default: 50).
-- -s: Filter records at or after an ISO timestamp.
-- -c: Filter by command name.
-- -t: Filter by end status: ok or error.
-- -o: Export the journal archive.
-- -i: Import the journal archive.
+- -m <n>: Maximum operations for list/undoable/redoable (default: 50).
+- -s <iso>: Filter records at or after an ISO timestamp.
+- -c <name>: Filter by command name.
+- -t <ok|error>: Filter by end status: ok or error.
+- -o <file>: Export the journal archive.
+- -i <file>: Import the journal archive.
 
 Examples
 - Run: sd journal

@@ -1,16 +1,19 @@
 Usage:
-  sd change
+  sd change [cl]
 
 Description
 Create, delete, or protect/unprotect a named pending CL.
 
 Arguments
-None.
+- cl: Pending changelist to create or address. Omit to use the default CL with -b/-a.
 
 Flags
-- -b: Mark a pending CL as protected from submit.
-- -a: Remove submit protection from a pending CL.
-- -d: Optional reason for submit protection.
+- -b <cl>: Mark a pending CL as protected from submit.
+- -a <cl>: Remove submit protection from a pending CL.
+- -d <reason>: Optional reason for submit protection.
+
+Subcommands
+- delete <cl>: Delete the specified pending changelist.
 
 Examples
 - Run: sd change fix-auth (create named CL)

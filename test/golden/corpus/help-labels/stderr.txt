@@ -1,11 +1,11 @@
 Usage:
-  sd labels
+  sd labels [pattern]
 
 Description
 List labels (git tags).
 
 Arguments
-None.
+- pattern: Optional substring or glob to filter listed labels.
 
 Flags
 None.

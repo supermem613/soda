@@ -8,8 +8,8 @@ Arguments
 - files: Opened file paths or selectors (., dir/..., *, ?). A bare directory is rejected; use dir/... to select the opened files under it.
 
 Flags
-- -c: Target changelist.
-- -d: Set or update the target changelist description when files are assigned.
+- -c <cl>: Target changelist.
+- -d <description>: Set or update the target changelist description when files are assigned.
 
 Examples
 - Run: sd assign -c 1234.5 src/main.ts

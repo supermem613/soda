@@ -1,17 +1,17 @@
 Usage:
-  sd pack
+  sd pack [change]
 
 Description
 Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.
 
 Arguments
-None.
+- change: Changelist to pack. Omit for the non-empty default CL, else the sole non-empty pending CL.
 
 Flags
-- -o: Output .dpk path (default: <cl>.dpk).
-- -p: Pack captured sd diff JSON output.
-- -i: Inspect a .dpk archive.
-- -v: Verify a .dpk archive.
+- -o <file>: Output .dpk path (default: <cl>.dpk).
+- -p <file>: Pack captured sd diff JSON output.
+- -i <file>: Inspect a .dpk archive.
+- -v <file>: Verify a .dpk archive.
 
 Examples
 - Run: sd pack
