@@ -9,7 +9,7 @@ import { buildGitInterlockProvenanceRecord, writeInterlockMeta } from "../../../
 import { createPerfSink, runWithPerf } from "../../../src/platform/perf.js";
 import { runGitRaw } from "../../../src/platform/proc.js";
 import { removeTempDir } from "../../support/temp.js";
-import { gitInterlockHooksDir, gitInterlockTrustedHooksDir, repoWorkspaceDir } from "../../../src/workspace/paths.js";
+import { gitInterlockHooksDir, repoWorkspaceDir } from "../../../src/workspace/paths.js";
 import { materializePlainSeed } from "./plain-seed.js";
 
 // A trusted git operation must resolve the trusted hooks path exactly once.
@@ -41,10 +41,10 @@ describe("trusted git resolves the hooks path once per operation", () => {
   });
 
   // Integrated repos no longer spawn `git config` to learn core.hooksPath for
-  // trusted calls. The trusted path is the workspace git-hooks-trusted dir when
-  // interlock metadata is present. Pin zero config subprocesses across many ops
-  // and assert the trusted dir is materialized.
-  it("uses the trusted hooks dir without spawning git config for an integrated repo", () => {
+  // trusted calls. Pin zero config subprocesses across many ops. The original
+  // hooks path pin lives in test/unit/git-trusted-original-path.test.ts so this
+  // file stays inside the contract spawn ledger.
+  it("uses interlock metadata without spawning git config for an integrated repo", () => {
     const repo = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), "soda-hooks-shared-")));
     try {
       materializePlainSeed(repo);
@@ -86,10 +86,6 @@ describe("trusted git resolves the hooks path once per operation", () => {
         configSubprocesses,
         0,
         "trusted git must not spawn git config to resolve hooks path once interlock metadata exists",
-      );
-      assert.ok(
-        nodeFs.existsSync(gitInterlockTrustedHooksDir(workspaceDir)),
-        "capturePriorHooks must materialize the trusted hooks directory",
       );
     } finally {
       removeTempDir(repo);
