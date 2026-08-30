@@ -11,6 +11,7 @@ import {
   isFileDiffRecord,
   isMaterializedFileRecord,
   isSchemaSummary,
+  isSodaIneligibleWorkspaceError,
   parseSdEnvelope,
   sodaActionDecoration,
   type FileDiffRecord,
@@ -136,5 +137,22 @@ describe("vscode core", () => {
     }], "src/app.ts", 11);
     assert.ok(chunk);
     assert.equal(chunkSpec("src/app.ts", chunk), "src/app.ts:10-12");
+  });
+
+  it("classifies missing git and soda workspaces as ineligible", () => {
+    assert.equal(
+      isSodaIneligibleWorkspaceError(
+        "c:\\Users\\marcusm\\.copilot - not in a git repository.\nRun sd from inside a git repository (or one of its subdirectories).",
+      ),
+      true,
+    );
+    assert.equal(
+      isSodaIneligibleWorkspaceError("C:/src/app - not a soda workspace."),
+      true,
+    );
+    assert.equal(
+      isSodaIneligibleWorkspaceError("soda: missing.txt is not opened"),
+      false,
+    );
   });
 });

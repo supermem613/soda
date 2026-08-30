@@ -1,11 +1,15 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-08-13",
+  "measuredOn": "2026-08-30",
   "laneSpawns": 30,
   "files": {
     "test/contracts/git/diff-noindex-parity.test.ts": {
       "spawns": 3,
       "pin": "three live canaries (heading-cap, binary, directory); unit goldens own bulk"
+    },
+    "test/contracts/git/hooks-path-resolution.test.ts": {
+      "spawns": 3,
+      "pin": "trusted hooks dir; single-op + multi-op integrated pins; no DUP multi sample"
     },
     "test/contracts/diff/gitattributes-drivers.test.ts": {
       "spawns": 2,
@@ -15,10 +19,6 @@
       "spawns": 2,
       "pin": "real sparse-cone skip-worktree; dirty+commit -am; no show name-only DUP"
     },
-    "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
-      "spawns": 1,
-      "pin": "checkout hooks; FS plant stream + tip; one residual stream switch"
-    },
     "test/contracts/materialize/finish-blob-guarantee.test.ts": {
       "spawns": 2,
       "pin": "finish blob; FS plant active sidequest + tip tree; PRODUCT finish only"
@@ -27,17 +27,9 @@
       "spawns": 2,
       "pin": "lifecycle hooks; one PRODUCT pull; zero-git bare + FS stream bind"
     },
-    "test/contracts/git/hooks-path-resolution.test.ts": {
-      "spawns": 3,
-      "pin": "trusted hooks dir; single-op + multi-op integrated pins; no DUP multi sample"
-    },
     "test/contracts/reconcile/phantom-dirty-fast-forward.test.ts": {
       "spawns": 2,
       "pin": "heal phantoms before merge --ff-only; FS stream bind; residual pull (2 git ops)"
-    },
-    "test/contracts/memorypal/eol-filter-parity.test.ts": {
-      "spawns": 1,
-      "pin": "MemoryPal calibration; FS seed; residual cat-file clean; fixture attrs+smudge"
     },
     "test/contracts/git/interlock-uninit-contract.test.ts": {
       "spawns": 2,
@@ -50,6 +42,14 @@
     "test/contracts/git/interlock-hook-path-contract.test.ts": {
       "spawns": 2,
       "pin": "real core.hooksPath interlock resolution | FS hooksPath SETUP"
+    },
+    "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
+      "spawns": 1,
+      "pin": "checkout hooks; FS plant stream + tip; one residual stream switch"
+    },
+    "test/contracts/memorypal/eol-filter-parity.test.ts": {
+      "spawns": 1,
+      "pin": "MemoryPal calibration; FS seed; residual cat-file clean; fixture attrs+smudge"
     },
     "test/contracts/revert/large-blob-restore-contract.test.ts": {
       "spawns": 1,

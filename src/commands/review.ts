@@ -443,7 +443,7 @@ function parseStateFilter(value: string | undefined): ReviewTaskState | ReviewTa
     if (!isReviewTaskState(part)) {
       throw new SodaError({
         sdMessage: `soda: invalid inbox state '${part}'.`,
-        hint: "Use active, resolved, abandoned, waiting, claimed, idle (comma-separated).",
+        hint: "Use active, resolved, abandoned, waiting, claimed, idle, replied (comma-separated).",
       });
     }
     states.push(part);

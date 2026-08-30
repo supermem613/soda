@@ -106,7 +106,8 @@ Commands:
     with `sd push <branch>`.
 
   - uninit [options]
-    Remove soda-managed git interlock state and the repo workspace.
+    Remove soda-managed git interlock state and the repo workspace. Restores prior core.hooksPath
+    when the live generation still matches; otherwise retains the current path.
 
   == History and files ==
   - annotate [options] <path>
@@ -124,7 +125,7 @@ Commands:
   - history [options]
     Consolidated code history: streams plus a bounded submitted tail.
 
-  - label [options] <name>
+  - label [options] [name]
     Create or delete a label (git tag).
 
   - labels [options] [pattern]
@@ -217,6 +218,6 @@ Commands:
     Developer-only commands.
 
   - hooks [options] [command]
-    Manage sd-managed git hooks integration.
+    Inspect soda-managed git hooks state. Adoption is automatic on the next sd command.
 
 Run 'sd help <command>' for details on a command.

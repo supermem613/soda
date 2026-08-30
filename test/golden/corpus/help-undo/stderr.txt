@@ -1,11 +1,11 @@
 Usage:
-  sd undo
+  sd undo <eventId>
 
 Description
 Undo a specific undoable sd operation in this workspace by event ID.
 
 Arguments
-None.
+- eventId: Undoable journal event ID to restore from.
 
 Flags
 - -n: Preview the targeted undo event without restoring state.

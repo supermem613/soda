@@ -13,6 +13,7 @@ import {
   isFileDiffRecord,
   isMaterializedFileRecord,
   isSchemaSummary,
+  isSodaIneligibleWorkspaceError,
   isStatusSnapshot,
   parseSdEnvelope,
   sodaActionDecoration,
@@ -412,6 +413,7 @@ class SodaRepository implements vscode.Disposable {
   private readonly pendingChangelists = new Set<string>();
   private issue: CapabilityIssue | undefined;
   private loading = false;
+  private inactive = false;
   private sourceControl: vscode.SourceControl | undefined;
   private statusBar: vscode.StatusBarItem | undefined;
   private disposed = false;
@@ -479,7 +481,7 @@ class SodaRepository implements vscode.Disposable {
   }
 
   async refresh(): Promise<void> {
-    if (!this.sourceControl || this.disposed) {
+    if (!this.sourceControl || this.disposed || this.inactive) {
       return;
     }
 
@@ -494,6 +496,7 @@ class SodaRepository implements vscode.Disposable {
       const issue = await this.checkCapabilities();
       if (issue) {
         this.loading = false;
+        this.stopIfIneligible(issue.message);
         this.reportIssue(issue);
         return;
       }
@@ -520,8 +523,17 @@ class SodaRepository implements vscode.Disposable {
     } catch (error) {
       this.loading = false;
       this.onDidRefresh();
-      this.output.appendLine(errorToMessage(error));
-      void vscode.window.showErrorMessage(`soda refresh failed: ${errorToMessage(error)}`);
+      const message = errorToMessage(error);
+      this.output.appendLine(message);
+      if (this.stopIfIneligible(message)) {
+        this.reportIssue({
+          reason: "setup",
+          message,
+          recovery: "Open a soda git workspace to use the soda SCM provider.",
+        });
+        return;
+      }
+      void vscode.window.showErrorMessage(`soda refresh failed: ${message}`);
     }
   }
 
@@ -729,9 +741,17 @@ class SodaRepository implements vscode.Disposable {
           recovery: "If sd works in your terminal, set soda.sdPath to the full sd executable path in VS Code settings, then run soda: Refresh. VS Code's extension host may not inherit your terminal PATH.",
         };
       }
+      const message = errorToMessage(error);
+      if (isSodaIneligibleWorkspaceError(message)) {
+        return {
+          reason: "setup",
+          message,
+          recovery: "Open a soda git workspace to use the soda SCM provider.",
+        };
+      }
       return {
         reason: "malformed",
-        message: `Cannot read sd capability schema: ${errorToMessage(error)}`,
+        message: `Cannot read sd capability schema: ${message}`,
         recovery: "Check the soda output channel for details, then run soda: Refresh.",
       };
     }
@@ -857,6 +877,15 @@ class SodaRepository implements vscode.Disposable {
     }
   }
 
+  private stopIfIneligible(message: string): boolean {
+    if (!isSodaIneligibleWorkspaceError(message)) {
+      return false;
+    }
+    this.inactive = true;
+    this.output.appendLine(`Stopping soda for ${this.folder.name}: not a soda repository.`);
+    return true;
+  }
+
   private reportIssue(issue: CapabilityIssue): void {
     const changed = !this.issue ||
       this.issue.reason !== issue.reason ||
@@ -909,6 +938,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Attach SCM chrome and register tree providers before the first status
   // snapshot so VS Code never shows the missing-provider empty state while loading.
   for (const [index, folder] of folders.entries()) {
+    if (!findRepositoryRoot(folder.uri.fsPath)) {
+      output.appendLine(`Skipping soda for ${folder.name} at ${folder.uri.fsPath}: not a git repository.`);
+      continue;
+    }
     const repository = new SodaRepository(`repo${index}`, folder, output, documents, () => treeRefresh.fire());
     repositories.push(repository);
     context.subscriptions.push(repository);

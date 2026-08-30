@@ -23,6 +23,6 @@ describe("depotPath", () => {
   });
 
   it("throws on path outside repo", () => {
-    assert.throws(() => workspaceToDepot("/elsewhere/bad.ts", repoRoot));
+    assert.throws(() => workspaceToDepot("/elsewhere/bad.ts", repoRoot), /path is not under repo root/);
   });
 });

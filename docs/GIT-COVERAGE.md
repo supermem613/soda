@@ -15,13 +15,15 @@ the safe metadata drift that would otherwise make `sd push` disagree with
 `sd status`. Run `sd uninit` to remove the managed hooks and repo `.sd/`
 workspace when you want the checkout to return to plain Git.
 
-The hooks relationship is a coexistence model rather than a hard replacement. When
-`sd hooks integrate` is used, it installs a managed dispatcher in the repo
-workspace and points `core.hooksPath` at that dispatcher. Existing hooks can
-still be reached through the dispatcher when the repo explicitly allows that
-path to run. See [`docs/GIT-INTERLOCK.md`](./GIT-INTERLOCK.md) for the full
-workflow, preview/install/status/rollback behavior, and the restore/retain
-policy around `sd uninit`.
+The hooks relationship is a coexistence model rather than a hard replacement.
+soda installs a managed dispatcher under `.sd/git-hooks` and points
+`core.hooksPath` at that dispatcher. Original hook files stay in place. The
+dispatcher records their directory and runs them when a trusted soda Git call
+allows it. Adoption is automatic on the next `sd` command that builds context.
+A stolen `core.hooksPath` stays visible on `sd doctor` and `sd hooks status`
+(`hooks-path-contention`) until that next command re-points it. See
+[`docs/GIT-INTERLOCK.md`](./GIT-INTERLOCK.md) for coexistence, doctor copy,
+and the restore/retain policy around `sd uninit`.
 
 ## Legend
 

@@ -1,17 +1,17 @@
 Usage:
-  sd apply
+  sd apply <file>
 
 Description
 Apply a .dpk archive into a new pending changelist.
 
 Arguments
-None.
+- file: .dpk archive to apply into a pending changelist.
 
 Flags
 - -f: Bypass base-revision mismatch and overwrite working files.
-- -c: Apply into existing/named pending CL (default: mint new).
+- -c <cl>: Apply into existing/named pending CL (default: mint new).
 - -n: Preview the apply plan without changing the workspace.
-- -d: Describe the planned apply actions; requires -n.
+- -d <text>: Describe the planned apply actions; requires -n.
 
 Examples
 - Run: sd apply my.dpk

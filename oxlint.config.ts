@@ -94,6 +94,7 @@ export default defineConfig({
       rules: {
         "soda-anti-slop/no-mock-call-order": "error",
         "soda-anti-slop/no-private-test-import": "error",
+        "soda-anti-slop/no-vacuous-throws": "error",
       },
     },
     {

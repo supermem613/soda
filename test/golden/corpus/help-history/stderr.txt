@@ -8,7 +8,7 @@ Arguments
 None.
 
 Flags
-- -m: Max submitted changes.
+- -m <count>: Max submitted changes.
 
 Examples
 - Run: sd history

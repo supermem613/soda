@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fs } from "./hostFs.js";
 import { readInterlockMeta } from "../git/interlockMeta.js";
-import { gitInterlockHooksDir, gitInterlockTrustedHooksDir, repoWorkspaceDir } from "../workspace/paths.js";
+import { repoWorkspaceDir } from "../workspace/paths.js";
 import { getActivePerf } from "./perf.js";
 import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
@@ -365,12 +365,18 @@ function clearDisabledGitHooksDir(dir: string): void {
   }
 }
 
-// Raw user git keeps the managed guards; trusted git uses the prior-only trusted
-// dir so ref-mutating verbs skip the no-op guard sh.exe tax. Soda still runs
-// post-merge/post-checkout via runLifecycleHook. The path is pure filesystem
-// from interlock meta + workspace layout, so no `git config` spawn is needed.
+// Raw user git keeps the managed guards. Trusted soda git points `-c
+// core.hooksPath` at the recorded original hooks dir so prior managers run
+// in place, except for checkout/merge. Those verbs use the empty hooks dir
+// because soda already runs post-checkout/post-merge via runLifecycleHook.
+// The path is the provenance record, so no `git config` spawn is needed.
 // The git-hooks-path span still records one resolution per trusted git op.
-function readConfiguredGitHooksPath(cwd: string): string | null {
+function sodaOwnsLifecycleHook(args: string[]): boolean {
+  const verb = gitVerb(args);
+  return verb === "checkout" || verb === "merge";
+}
+
+function readConfiguredGitHooksPath(cwd: string, args: string[] = []): string | null {
   const perf = getActivePerf();
   perf?.startSpan("git-hooks-path");
   try {
@@ -379,7 +385,13 @@ function readConfiguredGitHooksPath(cwd: string): string | null {
     }
 
     const interlockMeta = readInterlockMeta(repoWorkspaceDir(cwd));
-    return interlockMeta ? gitInterlockTrustedHooksDir(repoWorkspaceDir(cwd)).replace(/\\/g, "/") : null;
+    if (!interlockMeta) {
+      return null;
+    }
+    if (sodaOwnsLifecycleHook(args)) {
+      return null;
+    }
+    return interlockMeta.resolvedHooksPath.replace(/\\/g, "/");
   } finally {
     perf?.endSpan("git-hooks-path");
   }
@@ -405,10 +417,9 @@ export function resolveRepoHooksPath(cwd: string): string {
 
 /**
  * The `-c` prefix that makes a real git invocation use soda's trusted-git route:
- * raw user git keeps managed guards, while trusted git uses the prior-only
- * trusted dir so ref-mutating verbs skip the no-op guard sh.exe tax. Soda still
- * runs post-merge/post-checkout via runLifecycleHook. Non-integrated repos keep
- * the empty-hooks bypass.
+ * raw user git keeps managed guards, while trusted git uses the recorded
+ * original hooks path so prior managers run in place. Checkout and merge keep
+ * the empty-hooks bypass because soda runs those lifecycle hooks itself.
  */
 function trustedGitArgs(configuredHooksPath: string | null): string[] {
   const hooksPath = configuredHooksPath ?? disabledGitHooksPath();
@@ -432,88 +443,9 @@ function trustedGitEnvFor(configuredHooksPath: string | null, env?: NodeJS.Proce
   return resolvedEnv;
 }
 
-const capturedPriorHooksWorkspaces = new Set<string>();
-const TRUSTED_DELEGATED_HOOKS = ["pre-commit", "pre-push"] as const;
-
-/**
- * Capture prior repo hooks into the managed `.old` / trusted dirs.
- * Real git spawns do this automatically. PRODUCT FS paths that skip a spawn
- * must call this so interlock capture still runs on the first repo touch.
- */
-export function ensureCapturedPriorHooks(cwd: string): void {
-  capturePriorHooks(cwd);
-}
-
-function capturePriorHooks(cwd: string): void {
-  if (!fs.existsSync(path.join(cwd, ".git"))) {
-    return;
-  }
-
-  const workspaceDir = repoWorkspaceDir(cwd);
-  const perf = getActivePerf();
-  perf?.startSpan("capture-prior-hooks");
-  try {
-    if (capturedPriorHooksWorkspaces.has(workspaceDir)) {
-      return;
-    }
-
-    const interlockMeta = readInterlockMeta(workspaceDir);
-    if (!interlockMeta) {
-      return;
-    }
-
-    capturedPriorHooksWorkspaces.add(workspaceDir);
-
-    const hooksDir = gitInterlockHooksDir(workspaceDir);
-    fs.mkdirSync(hooksDir, { recursive: true });
-    for (const hookName of ["pre-commit", "reference-transaction", "pre-push", "post-merge", "post-checkout"]) {
-      const priorHookPath = path.join(interlockMeta.resolvedHooksPath, hookName);
-      if (!fs.existsSync(priorHookPath)) {
-        continue;
-      }
-      const delegatedHookPath = path.join(hooksDir, `${hookName}.old`);
-      const body = fs.readFileSync(priorHookPath, "utf8");
-      if (fs.existsSync(delegatedHookPath)) {
-        const existing = fs.readFileSync(delegatedHookPath, "utf8");
-        if (existing === body) {
-          continue;
-        }
-      }
-      fs.writeFileSync(delegatedHookPath, body, "utf8");
-      fs.chmodSync(delegatedHookPath, 0o755);
-    }
-
-    const trustedHooksDir = gitInterlockTrustedHooksDir(workspaceDir);
-    fs.mkdirSync(trustedHooksDir, { recursive: true });
-    for (const entry of fs.readdirSync(trustedHooksDir)) {
-      if (!TRUSTED_DELEGATED_HOOKS.some((hookName) => hookName === entry)) {
-        fs.rmSync(path.join(trustedHooksDir, entry), { recursive: true, force: true });
-      }
-    }
-    for (const hookName of TRUSTED_DELEGATED_HOOKS) {
-      const priorHookPath = path.join(interlockMeta.resolvedHooksPath, hookName);
-      const delegatedHookPath = path.join(trustedHooksDir, hookName);
-      if (!fs.existsSync(priorHookPath)) {
-        fs.rmSync(delegatedHookPath, { force: true });
-        continue;
-      }
-      const body = fs.readFileSync(priorHookPath, "utf8");
-      if (fs.existsSync(delegatedHookPath) && fs.readFileSync(delegatedHookPath, "utf8") === body) {
-        continue;
-      }
-      fs.writeFileSync(delegatedHookPath, body, "utf8");
-      fs.chmodSync(delegatedHookPath, 0o755);
-    }
-  } finally {
-    perf?.endSpan("capture-prior-hooks");
-  }
-}
-
-
 /** Run git as a real subprocess. This is RealGitBackend's run implementation. */
 export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
-  capturePriorHooks(opts.cwd);
-  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd);
+  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd, args);
   const r = spawnSync("git", [...trustedGitArgs(configuredHooksPath), ...args], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: trustedGitEnvFor(configuredHooksPath, opts.env),
@@ -532,8 +464,7 @@ export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
 
 /** Run git as a real subprocess without blocking the Node event loop. */
 export async function realGitRunAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
-  capturePriorHooks(opts.cwd);
-  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd);
+  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd, args);
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...trustedGitArgs(configuredHooksPath), ...args], {
       cwd: opts.cwd,
@@ -577,8 +508,7 @@ export async function realGitRunStreamAsync(
   opts: ProcRunOpts,
   onChunk: (chunk: Buffer) => void,
 ): Promise<GitStreamResult> {
-  capturePriorHooks(opts.cwd);
-  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd);
+  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd, args);
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...trustedGitArgs(configuredHooksPath), ...args], {
       cwd: opts.cwd,

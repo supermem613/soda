@@ -172,26 +172,11 @@ const opts = /* SAFETY: asserted as AssertionContract. */ extractCommandOpts(arg
   program.addCommand(dev);
 
   const hooks = new Command("hooks");
-  hooks.description("Manage sd-managed git hooks integration");
-
-  hooks
-    .command("integrate")
-    .description("Preview or install managed git hooks integration")
-    .addOption(createRouteOption("-n", "Report current and managed hooks routing without mutating core.hooksPath", "preview"))
-    .addOption(createRouteOption("-y", "Install managed hooks and adopt the prior core.hooksPath", "yes"))
-    .addOption(createRouteOption("-r", "Restore the captured prior core.hooksPath", "rollback"))
-    .action(lazyAction(async () => {
-      const { registerHooksIntegrate } = await import("./commands/hooks.js");
-      return (...args: unknown[]) => {
-        type AssertionContract2 = { preview?: boolean; yes?: boolean; rollback?: boolean };
-const opts = /* SAFETY: asserted as AssertionContract2. */ extractCommandOpts(args) as AssertionContract2;
-        return registerHooksIntegrate(globals)({ preview: opts.preview === true, yes: opts.yes === true, rollback: opts.rollback === true });
-      };
-    }));
+  hooks.description("Inspect soda-managed git hooks state. Adoption is automatic on the next sd command.");
 
   hooks
     .command("status")
-    .description("Report the current git hooks integration state")
+    .description("Report live managed-hooks state without auto-reconcile")
     .action(lazyAction(async () => {
       const { registerHooksStatus } = await import("./commands/hooks.js");
       return registerHooksStatus(globals);
@@ -392,7 +377,7 @@ const opts = /* SAFETY: asserted as AssertionContract2. */ extractCommandOpts(ar
     return /* SAFETY: asserted as CommandAction. */ registerHelp(globals, program) as CommandAction;
   }));
   program
-    .command("label <name>")
+    .command("label [name]")
     .description("Create, annotate, or delete a label (git tag)");
   program
     .command("labels [pattern]")

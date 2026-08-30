@@ -79,6 +79,55 @@ describe("registry-generated rich help", () => {
     assert.match(help, /Arguments[\s\S]*\bremote\b[\s\S]*\bpath\b/);
   });
 
+  it("renders chunk required positional usage and arguments", () => {
+    const help = renderCommandHelp("chunk", { isTTY: false });
+
+    assert.match(help, /sd chunk <spec>/);
+    assert.match(help, /Arguments[\s\S]*- spec:/);
+  });
+
+  it("renders opened string flag value placeholders", () => {
+    const help = renderCommandHelp("opened", { isTTY: false });
+
+    assert.match(help, /-c <cl>/);
+  });
+
+  it("lists stream subcommands and compact flags", () => {
+    const help = renderCommandHelp("stream", { isTTY: false });
+
+    assert.match(help, /Subcommands/);
+    assert.match(help, /create <name>/);
+    assert.match(help, /switch <name>/);
+    assert.match(help, /delete <name>/);
+    assert.match(help, /compact/);
+    assert.match(help, /-d <text>/);
+    assert.match(help, /-b <rev>/);
+  });
+
+  it("lists shelf restore flags on parent help", () => {
+    const help = renderCommandHelp("shelf", { isTTY: false });
+
+    assert.match(help, /Subcommands/);
+    assert.match(help, /restore \[id\]/);
+    assert.match(help, /-c <cl>/);
+  });
+
+  it("lists dev git-interlock disable flags on parent help", () => {
+    const help = renderCommandHelp("dev", { isTTY: false });
+
+    assert.match(help, /Subcommands/);
+    assert.match(help, /git-interlock disable/);
+    assert.match(help, /-d <reason>/);
+  });
+
+  it("lists label delete as a subcommand with optional name", () => {
+    const help = renderCommandHelp("label", { isTTY: false });
+
+    assert.match(help, /sd label \[name\]/);
+    assert.match(help, /Subcommands/);
+    assert.match(help, /delete <name>/);
+  });
+
   it("renders the vdiff target grammar and disambiguation rules", () => {
     const help = renderCommandHelp("vdiff", { isTTY: false });
 
