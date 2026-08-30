@@ -365,12 +365,18 @@ function clearDisabledGitHooksDir(dir: string): void {
   }
 }
 
-// Raw user git keeps the managed guards. Trusted soda git uses the empty
-// hooks dir so git does not fire post-merge/post-checkout. Soda runs those
-// via runLifecycleHook against the original path from provenance. The
-// git-hooks-path span still records one resolution per trusted git op, and
-// no `git config` spawn is needed.
-function readConfiguredGitHooksPath(cwd: string): string | null {
+// Raw user git keeps the managed guards. Trusted soda git points `-c
+// core.hooksPath` at the recorded original hooks dir so prior managers run
+// in place, except for checkout/merge. Those verbs use the empty hooks dir
+// because soda already runs post-checkout/post-merge via runLifecycleHook.
+// The path is the provenance record, so no `git config` spawn is needed.
+// The git-hooks-path span still records one resolution per trusted git op.
+function sodaOwnsLifecycleHook(args: string[]): boolean {
+  const verb = gitVerb(args);
+  return verb === "checkout" || verb === "merge";
+}
+
+function readConfiguredGitHooksPath(cwd: string, args: string[] = []): string | null {
   const perf = getActivePerf();
   perf?.startSpan("git-hooks-path");
   try {
@@ -378,8 +384,14 @@ function readConfiguredGitHooksPath(cwd: string): string | null {
       return null;
     }
 
-    readInterlockMeta(repoWorkspaceDir(cwd));
-    return null;
+    const interlockMeta = readInterlockMeta(repoWorkspaceDir(cwd));
+    if (!interlockMeta) {
+      return null;
+    }
+    if (sodaOwnsLifecycleHook(args)) {
+      return null;
+    }
+    return interlockMeta.resolvedHooksPath.replace(/\\/g, "/");
   } finally {
     perf?.endSpan("git-hooks-path");
   }
@@ -405,9 +417,9 @@ export function resolveRepoHooksPath(cwd: string): string {
 
 /**
  * The `-c` prefix that makes a real git invocation use soda's trusted-git route:
- * raw user git keeps managed guards, while trusted soda git uses the empty
- * hooks dir. Soda runs post-merge/post-checkout via runLifecycleHook against
- * the original path. Non-integrated repos keep the same empty-hooks bypass.
+ * raw user git keeps managed guards, while trusted git uses the recorded
+ * original hooks path so prior managers run in place. Checkout and merge keep
+ * the empty-hooks bypass because soda runs those lifecycle hooks itself.
  */
 function trustedGitArgs(configuredHooksPath: string | null): string[] {
   const hooksPath = configuredHooksPath ?? disabledGitHooksPath();
@@ -433,7 +445,7 @@ function trustedGitEnvFor(configuredHooksPath: string | null, env?: NodeJS.Proce
 
 /** Run git as a real subprocess. This is RealGitBackend's run implementation. */
 export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
-  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd);
+  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd, args);
   const r = spawnSync("git", [...trustedGitArgs(configuredHooksPath), ...args], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: trustedGitEnvFor(configuredHooksPath, opts.env),
@@ -452,7 +464,7 @@ export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
 
 /** Run git as a real subprocess without blocking the Node event loop. */
 export async function realGitRunAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
-  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd);
+  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd, args);
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...trustedGitArgs(configuredHooksPath), ...args], {
       cwd: opts.cwd,
@@ -496,7 +508,7 @@ export async function realGitRunStreamAsync(
   opts: ProcRunOpts,
   onChunk: (chunk: Buffer) => void,
 ): Promise<GitStreamResult> {
-  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd);
+  const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd, args);
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...trustedGitArgs(configuredHooksPath), ...args], {
       cwd: opts.cwd,
