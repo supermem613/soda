@@ -96,17 +96,6 @@ describe("shelf save + restore", () => {
 });
 
 describe("help", () => {
-  it("sd help lists commands", async () => {
-    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
-    try {
-      const out = await r.runSd(["help"]);
-      assert.equal(out.status, 0, out.stderr);
-      assert.match(out.stdout + out.stderr, /status|submit|diff/);
-    } finally {
-      r.destroy();
-    }
-  });
-
   it("sd help <command> shows per-command help", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
     try {

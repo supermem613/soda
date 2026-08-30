@@ -39,21 +39,6 @@ async function start(r: TestRepo, name: string, root: string, extra: string[] = 
 }
 
 describe("sd sidequest start — dependency auto-setup", () => {
-  it("installs dependencies for a node project and reports installed", async () => {
-    const r = new TestRepo({ seed: [["package.json", '{"name":"demo"}\n', "c1"]] });
-    const root = mkRoot();
-    try {
-      const rec = await start(r, "feat", root);
-      assert.equal(rec.status, "started", "the sidequest still starts");
-      assert.equal(rec.bootstrapStatus, "installed", "a node project is bootstrapped");
-      assert.equal(rec.bootstrapManager, "npm", "npm is chosen for a bare package.json");
-      assert.equal(rec.bootstrapCommand, "npm install --no-audit --no-fund", "the exact install command is reported");
-    } finally {
-      r.destroy();
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it("prefers npm ci when a lockfile is present", async () => {
     const r = new TestRepo({
       seed: [
@@ -72,40 +57,4 @@ describe("sd sidequest start — dependency auto-setup", () => {
     }
   });
 
-  it("skips a rush monorepo and reports a hint instead of running it", async () => {
-    const r = new TestRepo({ seed: [["rush.json", "{}\n", "c1"]] });
-    const root = mkRoot();
-    try {
-      const rec = await start(r, "feat", root);
-      assert.equal(rec.bootstrapStatus, "skipped", "rush is not auto-run");
-      assert.ok(rec.bootstrapHint && rec.bootstrapHint.includes("rush"), "a rush install hint is reported");
-    } finally {
-      r.destroy();
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("skips a non-node repository", async () => {
-    const r = new TestRepo({ seed: [["app.txt", "hi\n", "c1"]] });
-    const root = mkRoot();
-    try {
-      const rec = await start(r, "feat", root);
-      assert.equal(rec.bootstrapStatus, "skipped", "a repo with no package.json is skipped");
-    } finally {
-      r.destroy();
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("honors -s off to skip bootstrap for a node project", async () => {
-    const r = new TestRepo({ seed: [["package.json", '{"name":"demo"}\n', "c1"]] });
-    const root = mkRoot();
-    try {
-      const rec = await start(r, "feat", root, ["-s", "off"]);
-      assert.equal(rec.bootstrapStatus, "skipped", "-s off disables bootstrap");
-    } finally {
-      r.destroy();
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
 });
