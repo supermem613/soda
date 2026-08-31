@@ -23,13 +23,15 @@ import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
  *   sd stream create <name>  — create and enter (fails if the stream exists)
  *   sd stream switch <name>  — enter an existing stream (fails if absent)
  *   sd stream delete <name>  — delete a non-current named stream
+ *   sd stream bind <remote>/<branch> — persist the current stream remote bind
+ *   sd stream unbind         — restore default remoteBranch to the attached branch
  *   sd stream compact [...]  — collapse unpushed history on the current stream
  *
  * Verb routing keeps literal stream names free (including create/switch/delete/compact).
  * A named stream lives as `refs/sd/streams/<name>` with detached HEAD. The `default`
  * stream re-attaches HEAD to the recorded base branch.
  */
-export type StreamVerb = "list" | "create" | "switch" | "delete" | "compact";
+export type StreamVerb = "list" | "create" | "switch" | "delete" | "bind" | "unbind" | "compact";
 
 export function registerStream(globals: SdGlobalOpts) {
   return async (
@@ -71,6 +73,8 @@ let cmdOpts: CmdOptsValueContract = {};
       || verbOrName === "create"
       || verbOrName === "switch"
       || verbOrName === "delete"
+      || verbOrName === "bind"
+      || verbOrName === "unbind"
       || verbOrName === "compact"
     ) {
       verb = verbOrName;
@@ -83,7 +87,7 @@ let cmdOpts: CmdOptsValueContract = {};
     } else {
       throw new SodaError({
         sdMessage: `soda: unknown 'sd stream' subcommand '${verbOrName}'.`,
-        hint: "Use: sd stream | sd stream create <name> | sd stream switch <name> | sd stream delete <name> | sd stream compact.",
+        hint: "Use: sd stream | sd stream create <name> | sd stream switch <name> | sd stream delete <name> | sd stream bind <remote>/<branch> | sd stream unbind | sd stream compact.",
       });
     }
 
@@ -107,6 +111,26 @@ let cmdOpts: CmdOptsValueContract = {};
         compactOpts.threshold = parsed;
       }
       return registerStreamCompact(globals)(compactOpts);
+    }
+
+    if (verb === "bind") {
+      if (!name) {
+        throw new SodaError({
+          sdMessage: "Usage: stream bind <remote>/<branch>",
+          hint: "Example: sd stream bind origin/main",
+        });
+      }
+      return runCommand("stream", globals, async (ctx) => bindCurrentStream(ctx, name));
+    }
+
+    if (verb === "unbind") {
+      if (name !== undefined) {
+        throw new SodaError({
+          sdMessage: "soda: stream unbind does not take a target.",
+          hint: "Run 'sd stream unbind' on the current stream.",
+        });
+      }
+      return runCommand("stream", globals, async (ctx) => unbindCurrentStream(ctx));
     }
 
     if (verb === "create" || verb === "switch") {
@@ -168,6 +192,98 @@ let cmdOpts: CmdOptsValueContract = {};
       return rs;
     });
   };
+}
+
+function parseRemoteBindTarget(target: string): { remote: string; remoteBranch: string } {
+  const slash = target.indexOf("/");
+  if (slash <= 0 || slash === target.length - 1) {
+    throw new SodaError({
+      sdMessage: "soda: bind target must be <remote>/<branch>.",
+      hint: "Example: sd stream bind origin/main",
+    });
+  }
+  return { remote: target.slice(0, slash), remoteBranch: target.slice(slash + 1) };
+}
+
+function attachedBranchName(repoRoot: string): string {
+  const head = readHeadDirect(repoRoot);
+  if (!head.ref?.startsWith("refs/heads/")) {
+    throw new SodaError({
+      sdMessage: "soda: stream unbind on the default stream requires an attached git branch.",
+      hint: "Check out a branch, then run 'sd stream unbind'.",
+    });
+  }
+  return head.ref.slice("refs/heads/".length);
+}
+
+async function ensureCurrentStreamName(
+  ctx: { workspaceDir: string; wtName: string },
+): Promise<string> {
+  let state = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  if (state.current[ctx.wtName] === undefined) {
+    state = await mutateStreams(ctx.workspaceDir, (s) => {
+      if (s.current[ctx.wtName] === undefined) {
+        s.current[ctx.wtName] = DEFAULT_STREAM;
+      }
+    });
+  }
+  return currentStream(state, ctx.wtName);
+}
+
+async function bindCurrentStream(
+  ctx: { repoRoot: string; workspaceDir: string; wtName: string },
+  target: string,
+): Promise<ResultSet> {
+  const { remote, remoteBranch } = parseRemoteBindTarget(target);
+  const streamName = await ensureCurrentStreamName(ctx);
+  await mutateStreams(ctx.workspaceDir, (s) => {
+    const existing = s.streams[streamName];
+    s.streams[streamName] = {
+      ...(existing ?? { name: streamName, createdAt: new Date().toISOString() }),
+      remote,
+      remoteBranch,
+    };
+  });
+
+  const rs = new ResultSet("stream");
+  rs.addRecord(
+    [
+      { tag: "name", value: streamName },
+      { tag: "action", value: "bound" },
+      { tag: "remote", value: remote },
+      { tag: "remoteBranch", value: remoteBranch },
+    ],
+    `Bound stream ${streamName} to ${remote}/${remoteBranch}.`,
+  );
+  return rs;
+}
+
+async function unbindCurrentStream(
+  ctx: { repoRoot: string; workspaceDir: string; wtName: string },
+): Promise<ResultSet> {
+  const streamName = await ensureCurrentStreamName(ctx);
+  const restoredBranch = streamName === DEFAULT_STREAM ? attachedBranchName(ctx.repoRoot) : undefined;
+  let remote = "origin";
+  await mutateStreams(ctx.workspaceDir, (s) => {
+    const existing = s.streams[streamName] ?? { name: streamName, createdAt: new Date().toISOString() };
+    remote = existing.remote ?? "origin";
+    existing.remoteBranch = restoredBranch;
+    s.streams[streamName] = existing;
+  });
+
+  const rs = new ResultSet("stream");
+  rs.addRecord(
+    [
+      { tag: "name", value: streamName },
+      { tag: "action", value: "unbound" },
+      { tag: "remote", value: remote },
+      ...(restoredBranch ? [{ tag: "remoteBranch", value: restoredBranch }] : []),
+    ],
+    streamName === DEFAULT_STREAM
+      ? `Restored default stream bind to ${remote}/${restoredBranch}.`
+      : `Cleared named stream ${streamName} remote bind.`,
+  );
+  return rs;
 }
 
 async function deleteStream(

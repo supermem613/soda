@@ -133,7 +133,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
 
   const streamCmd = program
     .command("stream")
-    .description("List streams, or manage them with create/switch/delete/compact")
+    .description("List streams, or manage them with create/switch/delete/bind/unbind/compact")
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);
@@ -164,6 +164,22 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);
       return /* SAFETY: asserted as CommandAction. */ ((name: string) => command("delete", name)) as CommandAction;
+    }));
+  streamCmd
+    .command("bind <target>")
+    .description("Persist the current stream remote bind without writing Git upstream")
+    .action(lazyAction(async () => {
+      const { registerStream } = await import("../commands/stream.js");
+      const command = registerStream(globals);
+      return /* SAFETY: asserted as CommandAction. */ ((target: string) => command("bind", target)) as CommandAction;
+    }));
+  streamCmd
+    .command("unbind")
+    .description("Restore the default stream remoteBranch to the attached git branch")
+    .action(lazyAction(async () => {
+      const { registerStream } = await import("../commands/stream.js");
+      const command = registerStream(globals);
+      return /* SAFETY: asserted as CommandAction. */ (() => command("unbind")) as CommandAction;
     }));
   streamCmd
     .command("compact")
