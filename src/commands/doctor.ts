@@ -2,6 +2,7 @@ import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { DEFAULT_STREAM, type SdGlobalOpts } from "../domain/types.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 import { formatResult } from "../formatters/index.js";
 import { writeJournalEnd } from "../runtime.js";
 import { auditBrokenSidequests, auditOrphanedWorktreeLedgers, auditProfileSd, auditRepoSd, type AuditIssue } from "../doctor/audit.js";
@@ -1940,6 +1941,16 @@ async function repairStreamIdentityDrift(workspaceDir: string, wtName: string, r
     changed = true;
   }
 
+  const parsedStreams = schemaInfo.parsed && isObjectOrNull(schemaInfo.parsed.streams) && schemaInfo.parsed.streams !== null && !Array.isArray(schemaInfo.parsed.streams)
+    ? schemaInfo.parsed.streams
+    : null;
+  if (state.streams[DEFAULT_STREAM] && (!parsedStreams || parsedStreams[DEFAULT_STREAM] === undefined)) {
+    changed = true;
+  }
+  if (state.streams[currentStreamName] && (!parsedStreams || parsedStreams[currentStreamName] === undefined)) {
+    changed = true;
+  }
+
   if (!state.streams[DEFAULT_STREAM]) {
     state.streams[DEFAULT_STREAM] = /* SAFETY: asserted as never. */ createStreamEntry(DEFAULT_STREAM) as never;
     changed = true;
@@ -1970,20 +1981,6 @@ async function repairStreamIdentityDrift(workspaceDir: string, wtName: string, r
       }
     } else if (currentDefaultBranch) {
       state.defaultBranch = undefined;
-      changed = true;
-    }
-  }
-
-  const streamEntry = /* SAFETY: asserted as { remoteBranch?: string | null } | undefined. */ state.streams[currentStreamName] as { remoteBranch?: string | null } | undefined;
-  if (streamEntry) {
-    const currentRemoteBranch = normalizeBranchRef(streamEntry.remoteBranch);
-    if (attachedBranch) {
-      if (!currentRemoteBranch || currentRemoteBranch !== attachedBranch) {
-        streamEntry.remoteBranch = attachedBranch;
-        changed = true;
-      }
-    } else if (currentRemoteBranch) {
-      streamEntry.remoteBranch = undefined;
       changed = true;
     }
   }
@@ -2037,7 +2034,6 @@ async function runStreamDiagnostics(globals: SdGlobalOpts, fix: boolean): Promis
     { kind: "missing-stream-entry", name: "streams-stream-entry" },
     { kind: "missing-default-binding", name: "streams-default-binding" },
     { kind: "branch-upstream-mismatch", name: "streams-branch-mismatch" },
-    { kind: "remote-upstream-mismatch", name: "streams-remote-upstream" },
     { kind: "detached-head", name: "streams-detached-head" },
     { kind: "named-stream-attached-head", name: "streams-named-attached-head" },
   ] as const;

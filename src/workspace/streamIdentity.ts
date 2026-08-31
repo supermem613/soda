@@ -15,10 +15,8 @@ function normalizeBranchRef(ref: string | null | undefined): string | null {
   return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
 }
 
-type StreamIdentityDiagnosticKind = StreamIdentityDiagnostic["kind"] | "remote-upstream-mismatch";
-
-function makeDiagnostic(kind: StreamIdentityDiagnosticKind, message: string): StreamIdentityDiagnostic {
-  return { kind: /* SAFETY: asserted as StreamIdentityDiagnostic["kind"]. */ kind as StreamIdentityDiagnostic["kind"], message };
+function makeDiagnostic(kind: StreamIdentityDiagnostic["kind"], message: string): StreamIdentityDiagnostic {
+  return { kind, message };
 }
 
 export function resolveStreamIdentity(repoRoot: string, workspaceDir: string, wtName?: string, options: ResolveStreamIdentityOptions = {}): StreamIdentityResolution {
@@ -56,14 +54,6 @@ export function resolveStreamIdentity(repoRoot: string, workspaceDir: string, wt
     }
   }
 
-  const currentStreamEntry = state.streams[currentStreamName];
-  if (currentStreamEntry && attachedBranchRef) {
-    const remoteBranch = normalizeBranchRef(currentStreamEntry.remoteBranch);
-    const attachedBranch = normalizeBranchRef(attachedBranchRef);
-    if (remoteBranch && attachedBranch && remoteBranch !== attachedBranch) {
-      diagnostics.push(makeDiagnostic("remote-upstream-mismatch", `stream ${currentStreamName} remote branch ${remoteBranch} diverges from attached branch ${attachedBranch}`));
-    }
-  }
   if (!isDefaultStream && attachedBranchRef) {
     const attachedBranch = normalizeBranchRef(attachedBranchRef);
     diagnostics.push(
