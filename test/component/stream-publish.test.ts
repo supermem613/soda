@@ -153,9 +153,10 @@ describe("stream binding display", () => {
       const rec = data.find((d) => d.name === "feature-x");
       assert.equal(rec?.remoteBranch, "feature-x", "stream listing shows the bound remote branch");
 
-      const branch = (/* SAFETY: asserted as { data: { summary: { remoteBranch?: string; upstream?: string } } }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as { data: { summary: { remoteBranch?: string; upstream?: string } } }).data.summary;
+      const branch = (/* SAFETY: asserted as { data: { summary: { remote?: string; remoteBranch?: string; upstream?: string } } }. */ JSON.parse((await r.runSdRaw(["status"])).stdout) as { data: { summary: { remote?: string; remoteBranch?: string; upstream?: string } } }).data.summary;
+      assert.equal(branch?.remote, "origin", "status shows the soda bind remote");
       assert.equal(branch?.remoteBranch, "feature-x", "status shows the bound branch");
-      assert.equal(branch?.upstream, "origin/feature-x", "status shows the binding as upstream");
+      assert.notEqual(branch?.upstream, "origin/feature-x", "upstream is Git @{u}, not the soda bind");
     } finally {
       r.destroy();
     }

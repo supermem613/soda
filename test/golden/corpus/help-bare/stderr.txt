@@ -80,7 +80,9 @@ Commands:
     exactly that target from the bound remote and preserves the stream binding. A fast-forward may
     report target-contained; a clean divergence finalizes immediately as a local two-parent merge
     and leaves no transaction-owned files opened. Only conflicts require resolve and continue.
-    Another branch or remote is rejected before any fetch.
+    Another branch or remote is rejected before any fetch. On the reserved default stream, omit
+    the branch: argumentless `sd pull` uses the soda bind, and `sd pull <branch>` refuses and
+    points at `sd stream bind`.
 
   - push [options] [branch]
     Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly
@@ -90,7 +92,8 @@ Commands:
     target; only a stream with no recorded target falls back to the repository default and records
     repo-default provenance. Push branch and remote arguments follow push binding/publication
     rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull
-    before fetch, not to push.
+    before fetch, not to push. On the reserved default stream, `sd push <branch>` refuses; bind
+    with `sd stream bind origin/<branch>` then run argumentless `sd push`.
 
   - rewind [options] <path@rev>
     Rewind tracked file selectors to a past revision (HEAD unmoved).
