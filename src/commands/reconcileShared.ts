@@ -359,7 +359,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
   if (opts.streamBranch) {
     throw new SodaError({
       sdMessage: `soda: 'sd ${label} <branch>' adopts a remote branch into a named stream; you are on the default stream.`,
-      hint: `Start a stream with 'sd stream create <name>' first, or run 'sd ${label}' to reconcile the current branch.`,
+      hint: `Bind a remote branch with 'sd stream bind origin/<branch>', then run 'sd ${label}'.`,
     });
   }
 

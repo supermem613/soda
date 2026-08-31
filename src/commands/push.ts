@@ -57,7 +57,7 @@ export function registerPush(globals: SdGlobalOpts) {
       if (branch !== undefined) {
         throw new SodaError({
           sdMessage: `soda: 'sd push <branch>' publishes a named stream to a remote branch; you are on the default stream.`,
-          hint: "Start a stream with 'sd stream create <name>' first, or run 'sd push' to publish the current branch.",
+          hint: "Bind a remote branch with 'sd stream bind origin/<branch>', then run 'sd push'.",
         });
       }
       if (!head.ref) {
