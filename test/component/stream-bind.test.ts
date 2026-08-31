@@ -98,12 +98,13 @@ describe("default stream remote bind", () => {
     }
   });
 
-  it("sd stream unbind restores remoteBranch to the attached local branch", async () => {
+  it("sd stream unbind on default resets remoteBranch from init.defaultBranch", async () => {
     const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
       attachLocalBranch(r, LOCAL_BRANCH);
-      assert.equal((await r.runSdRaw(["stream", "bind", `${BIND_REMOTE}/${BIND_BRANCH}`])).status, 0);
+      assert.equal(r.runGit(["config", "init.defaultBranch", BIND_BRANCH]).status, 0);
+      assert.equal((await r.runSdRaw(["stream", "bind", `${BIND_REMOTE}/${NESTED_BIND_BRANCH}`])).status, 0);
 
       const res = await r.runSdRaw(["stream", "unbind"]);
       assert.equal(res.status, 0, `unbind failed: ${res.stdout}${res.stderr}`);
@@ -113,8 +114,29 @@ describe("default stream remote bind", () => {
 
       const binding = readStreams(r).streams.default;
       assert.equal(binding?.remote, BIND_REMOTE);
-      assert.equal(binding?.remoteBranch, LOCAL_BRANCH);
+      assert.equal(binding?.remoteBranch, BIND_BRANCH);
       assert.equal(attachedBranch(r), LOCAL_BRANCH);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("sd stream unbind on default refuses when init.defaultBranch is missing", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
+    try {
+      withOrigin(r);
+      attachLocalBranch(r, LOCAL_BRANCH);
+      assert.equal((await r.runSdRaw(["stream", "bind", `${BIND_REMOTE}/${NESTED_BIND_BRANCH}`])).status, 0);
+
+      const res = await r.runSdRaw(["stream", "unbind"]);
+      assert.notEqual(res.status, 0);
+      const payload = envelope(res.stdout);
+      assert.equal(payload.ok, false);
+      assert.match(payload.error ?? "", /init\.defaultBranch/);
+      assert.match(payload.hint ?? "", /sd stream bind/);
+
+      const binding = readStreams(r).streams.default;
+      assert.equal(binding?.remoteBranch, NESTED_BIND_BRANCH);
     } finally {
       r.destroy();
     }

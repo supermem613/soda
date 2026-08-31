@@ -175,7 +175,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     }));
   streamCmd
     .command("unbind")
-    .description("Restore the default stream remoteBranch to the attached git branch")
+    .description("Reset the default stream remoteBranch from git init.defaultBranch")
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);

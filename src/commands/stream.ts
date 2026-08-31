@@ -3,6 +3,7 @@ import { runCommand } from "../runtime.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { readPending, mutateState } from "../workspace/pending.js";
 import { readHeadDirect } from "../git/head.js";
+import { bootstrapConfigEntry } from "../git/configCache.js";
 import { pal } from "../git/pal.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_STREAM, isValidPendingClName } from "../domain/types.js";
@@ -24,7 +25,7 @@ import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
  *   sd stream switch <name>  — enter an existing stream (fails if absent)
  *   sd stream delete <name>  — delete a non-current named stream
  *   sd stream bind <remote>/<branch> — persist the current stream remote bind
- *   sd stream unbind         — restore default remoteBranch to the attached branch
+ *   sd stream unbind         — on default, reset remoteBranch from init.defaultBranch
  *   sd stream compact [...]  — collapse unpushed history on the current stream
  *
  * Verb routing keeps literal stream names free (including create/switch/delete/compact).
@@ -210,15 +211,16 @@ function parseRemoteBindTarget(target: string): RemoteBindTarget {
   return { remote: target.slice(0, slash), remoteBranch: target.slice(slash + 1) };
 }
 
-function attachedBranchName(repoRoot: string): string {
-  const head = readHeadDirect(repoRoot);
-  if (!head.ref?.startsWith("refs/heads/")) {
+function gitInitDefaultBranch(repoRoot: string): string {
+  const entry = bootstrapConfigEntry(repoRoot, "init.defaultBranch");
+  const value = entry?.value.trim() ?? "";
+  if (value.length === 0) {
     throw new SodaError({
-      sdMessage: "soda: stream unbind on the default stream requires an attached git branch.",
-      hint: "Check out a branch, then run 'sd stream unbind'.",
+      sdMessage: "soda: stream unbind on the default stream requires git config init.defaultBranch.",
+      hint: "Set init.defaultBranch, or bind explicitly: sd stream bind origin/<branch>.",
     });
   }
-  return head.ref.slice("refs/heads/".length);
+  return value;
 }
 
 async function ensureCurrentStreamName(
@@ -267,7 +269,7 @@ async function unbindCurrentStream(
   ctx: { repoRoot: string; workspaceDir: string; wtName: string },
 ): Promise<ResultSet> {
   const streamName = await ensureCurrentStreamName(ctx);
-  const restoredBranch = streamName === DEFAULT_STREAM ? attachedBranchName(ctx.repoRoot) : undefined;
+  const restoredBranch = streamName === DEFAULT_STREAM ? gitInitDefaultBranch(ctx.repoRoot) : undefined;
   let remote = "origin";
   await mutateStreams(ctx.workspaceDir, (s) => {
     const existing = s.streams[streamName] ?? { name: streamName, createdAt: new Date().toISOString() };
