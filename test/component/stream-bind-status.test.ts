@@ -35,7 +35,7 @@ function attachLocalBranch(r: TestRepo, name: string): void {
 }
 
 function envelope(stdout: string): { ok?: boolean; data?: { summary?: StatusSummary } } {
-  return JSON.parse(stdout) as { ok?: boolean; data?: { summary?: StatusSummary } };
+  return /* SAFETY: asserted as a soda status envelope. Tests read data.summary identities. */ JSON.parse(stdout) as { ok?: boolean; data?: { summary?: StatusSummary } };
 }
 
 describe("default stream status identities", () => {

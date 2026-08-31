@@ -28,7 +28,7 @@ function attachLocalBranch(r: TestRepo, name: string): void {
 }
 
 function envelope(stdout: string): { ok?: boolean; error?: string; hint?: string; data?: Array<{ branch?: string; upstream?: string }> } {
-  return JSON.parse(stdout) as { ok?: boolean; error?: string; hint?: string; data?: Array<{ branch?: string; upstream?: string }> };
+  return /* SAFETY: asserted as a soda JSON envelope. Tests read ok, hint, and data branch fields. */ JSON.parse(stdout) as { ok?: boolean; error?: string; hint?: string; data?: Array<{ branch?: string; upstream?: string }> };
 }
 
 describe("default stream branchless transfer", () => {

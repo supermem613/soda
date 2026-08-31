@@ -36,7 +36,7 @@ function streamsPath(r: TestRepo): string {
 }
 
 function readStreams(r: TestRepo): StreamFile {
-  return JSON.parse(fs.readFileSync(streamsPath(r), "utf8")) as StreamFile;
+  return /* SAFETY: asserted as StreamFile. This file is soda streams.json from the test repo. */ JSON.parse(fs.readFileSync(streamsPath(r), "utf8")) as StreamFile;
 }
 
 function attachLocalBranch(r: TestRepo, name: string): void {
@@ -56,7 +56,7 @@ function gitUpstream(r: TestRepo): string {
 }
 
 function envelope(stdout: string): { ok?: boolean; command?: string; error?: string; hint?: string; data?: unknown } {
-  return JSON.parse(stdout) as { ok?: boolean; command?: string; error?: string; hint?: string; data?: unknown };
+  return /* SAFETY: asserted as a soda JSON envelope. Tests read ok, error, and hint fields. */ JSON.parse(stdout) as { ok?: boolean; command?: string; error?: string; hint?: string; data?: unknown };
 }
 
 describe("default stream remote bind", () => {

@@ -194,7 +194,12 @@ let cmdOpts: CmdOptsValueContract = {};
   };
 }
 
-function parseRemoteBindTarget(target: string): { remote: string; remoteBranch: string } {
+interface RemoteBindTarget {
+  remote: string;
+  remoteBranch: string;
+}
+
+function parseRemoteBindTarget(target: string): RemoteBindTarget {
   const slash = target.indexOf("/");
   if (slash <= 0 || slash === target.length - 1) {
     throw new SodaError({
