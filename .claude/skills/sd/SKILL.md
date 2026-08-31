@@ -203,7 +203,7 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git switch <b>` / `git checkout <b>` (switch line of work) | `sd stream switch <name>` (fails if the stream is absent); reach for raw git only for genuine git-branch interop |
 | `git branch -d <b>` (delete a line of work) | `sd stream delete <name>` |
 | `git branch -u origin/<branch>` (set upstream) | `sd stream bind origin/<branch>` (soda bind; does not write Git `@{u}`) |
-| `git branch --unset-upstream` | `sd stream unbind` (on `default`, restores `remoteBranch` to the attached git branch) |
+| `git branch --unset-upstream` | `sd stream unbind` (on `default`, sets `remoteBranch` from git `init.defaultBranch`) |
 | `git pull` (catch up / reconcile) | `sd pull` |
 | `git fetch` (update remote-tracking refs only) | `sd pull -e` |
 | `git push` (publish) | `sd push` |
@@ -231,8 +231,9 @@ read three identities: `branch` is the attached git branch, `remote`/`remoteBran
 is the soda bind, and `upstream` is Git `@{u}`. Do not pass a branch to
 `sd push` or `sd pull` on `default`; those positionals refuse. Persist the soda
 bind with `sd stream bind origin/<branch>` (first slash splits remote from
-branch), then run argumentless `sd pull` then `sd push`. `sd stream unbind`
-restores `remoteBranch` to the attached git branch. `sd doctor` does not retarget
+branch), then run argumentless `sd pull` then `sd push`. `sd stream unbind` on
+`default` sets `remoteBranch` from git `init.defaultBranch` and keeps `remote`.
+It refuses when that config key is missing. `sd doctor` does not retarget
 a valid mismatched bind. For PR target reconciliation, read the target from the
 recorded PR target metadata and name that stream explicitly; `main` is only a
 common example, not a universal target. Never infer a PR target from a checkout
