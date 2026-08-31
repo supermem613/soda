@@ -360,7 +360,7 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     .filter(([, ch]) => readStatusBlockMetadata(ch).blockedOperations.some((operation) => operation.toLowerCase() === "submit"))
     .map(([cl]) => cl)
     .sort((left, right) => left.localeCompare(right));
-  const upstream = binding?.remoteBranch ? `${binding.remote ?? "origin"}/${binding.remoteBranch}` : gitState.upstream;
+  const upstream = gitState.upstream;
   const prView = binding?.pr
     ? {
       sourceRef: binding.pr.sourceRef ?? "",
@@ -384,6 +384,7 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     conflicts: carried.map((conflict) => [conflict.path, conflict.cls]),
     caseCollisions: caseCollisions.map((c) => [c.path, c.dirtyPath]),
     stream,
+    remote: binding?.remote ?? "",
     remoteBranch: binding?.remoteBranch ?? "",
     prSourceRef: binding?.pr?.sourceRef ?? "",
     prTargetRef: binding?.pr?.targetRef ?? "",
@@ -413,6 +414,7 @@ async function buildStatus(globals: SdGlobalOpts, options?: { summary?: boolean 
     identity: identity.identity,
     streamIdentity: identity.identity,
     attachedRef: identity.attachedRef,
+    remote: binding?.remote ?? "",
     remoteBranch: binding?.remoteBranch ?? "",
     head: head.sha ?? "",
     upstream,
@@ -519,6 +521,7 @@ async function buildGitOnlyStatus(repoRoot: string, wtName: string, homeDir?: st
     identity: DEFAULT_STREAM,
     streamIdentity: DEFAULT_STREAM,
     attachedRef,
+    remote: "",
     remoteBranch: "",
     head: head.sha ?? "",
     upstream: gitState.upstream,

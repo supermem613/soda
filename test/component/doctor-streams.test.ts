@@ -170,7 +170,7 @@ describe("sd doctor stream diagnostics", () => {
     }
   });
 
-  it("reports and repairs a remote/upstream mismatch", async () => {
+  it("keeps a valid remote bind that differs from the attached branch", async () => {
     const repo = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
     try {
       const fixture = streamsStateFixture();
@@ -183,19 +183,20 @@ describe("sd doctor stream diagnostics", () => {
       writeStreamsState(repo, fixture);
 
       const read = await repo.runSd(["doctor"]);
-      assert.equal(read.status, 1, read.stdout);
+      assert.equal(read.status, 0, read.stdout);
       const records = parseDoctorStreamData(read.stdout);
       const remoteMismatch = findRecord(records, "streams-remote-upstream");
-      assert.ok(remoteMismatch, "doctor reports a remote/upstream mismatch");
-      assert.equal(remoteMismatch!.ok, false);
-      const afterRead = /* SAFETY: asserted as { streams: Record<string, { remoteBranch?: string }> }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, { remoteBranch?: string }> };
-      assert.equal(afterRead.streams.default.remoteBranch, "feature", "plain doctor reports remote branch mismatch without repairing it");
+      assert.equal(remoteMismatch, undefined, "a valid soda bind mismatch is not a doctor defect");
+      const afterRead = /* SAFETY: asserted as { streams: Record<string, { remote?: string; remoteBranch?: string }> }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, { remote?: string; remoteBranch?: string }> };
+      assert.equal(afterRead.streams.default.remote, "origin");
+      assert.equal(afterRead.streams.default.remoteBranch, "feature");
 
       const fixed = await repo.runSd(["doctor", "fix"]);
       assert.equal(fixed.status, 0, fixed.stdout);
 
-      const persisted = /* SAFETY: asserted as { streams: Record<string, { remoteBranch?: string }> }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, { remoteBranch?: string }> };
-      assert.equal(persisted.streams.default.remoteBranch, "main");
+      const persisted = /* SAFETY: asserted as { streams: Record<string, { remote?: string; remoteBranch?: string }> }. */ JSON.parse(fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8")) as { streams: Record<string, { remote?: string; remoteBranch?: string }> };
+      assert.equal(persisted.streams.default.remote, "origin");
+      assert.equal(persisted.streams.default.remoteBranch, "feature", "doctor fix must not rewrite a valid soda remote bind");
     } finally {
       repo.destroy();
     }

@@ -9,6 +9,7 @@
     "identity": "default",
     "streamIdentity": "default",
     "attachedRef": "master",
+    "remote": "",
     "remoteBranch": "",
     "head": "<head>",
     "upstream": "",

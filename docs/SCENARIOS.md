@@ -122,8 +122,8 @@ defer the finalize to `sd continue`.
 the reserved `default` stream is the base stream and the branch is only the
 binding detail for that stream. I open work, edit, submit, and keep several
 independent lines going — without naming, creating, or switching a branch. A
-branch name only appears when I publish (push) or when I explicitly ask to check
-one out.
+remote branch name appears when I bind with `sd stream bind` or, on a named
+stream, when I publish.
 
 **Why it's hard.** In git the branch *is* the workspace; parallel lines force
 branch ceremony, and a wrong checkout strands work. soda's surface needs to be
