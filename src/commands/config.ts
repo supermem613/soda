@@ -27,6 +27,7 @@ interface ConfigOptions {
 export function registerConfig(globals: SdGlobalOpts) {
   return async (op: string | undefined, args: string[], opts: ConfigOptions) => {
     const capture = beginBlackboxCapture("config", globals);
+    globals.journalEventId = capture?.eventId;
     const io = globals.host ?? productionHost;
     try {
       const rs = await runConfig(globals, op, args, opts);
