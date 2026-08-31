@@ -21,14 +21,22 @@ worktree. `sd stream switch default` returns to the base stream.
 ## Stream-first command behavior
 
 - `sd status` and `sd history` always report the current stream identity first.
+  On `default`, `sd status` shows three identities: `branch` (attached git
+  branch), `remote`/`remoteBranch` (soda bind), and `upstream` (Git `@{u}`).
 - `sd push` and `sd pull` operate from the current stream context. On the
-  reserved `default` stream, that means the default stream's branch binding.
+  reserved `default` stream they stay argumentless and use the soda remote bind.
+  Change that bind with `sd stream bind <remote>/<branch>` (first slash splits
+  remote from branch). `sd stream unbind` restores `remoteBranch` to the attached
+  git branch and keeps `remote`. Neither writes Git `@{u}`. `sd push <branch>`
+  and `sd pull <branch>` on `default` refuse and point at bind.
+- `sd doctor` does not treat a valid soda bind that differs from the attached
+  branch as a defect, and `sd doctor fix` does not rewrite it.
 - `sd sync` reconciles and publishes the current stream. On the attached
-  `default` stream it reconciles and publishes that branch. A bound named stream
+  `default` stream it uses the soda bind, not a positional branch name. A bound named stream
   uses ordinary `sd sync` from any worktree, including the main worktree, to pull
   its stored source branch and push it back; PR-backed sidequests use the same
   path. An unbound named stream still refuses: bind it with `sd push <branch>`
-  first.
+  first. On `default`, bind with `sd stream bind` instead.
 - `sd stream switch default` switches the workspace back to the base stream and
   re-attaches HEAD to that stream's backing branch.
 
@@ -276,14 +284,14 @@ because different verbs own different name-spaces:
 
 - A **stream** is a *local* line of work (`refs/sd/streams/*`). It is named only
   by `sd stream create <name>` / `sd stream switch <name>` and shown in `sd history`. It never refers to anything remote.
-- A **remote branch** is `origin/*`. It is named *only* as the argument to
-  `sd push <branch>` / `sd pull <branch>`, where the argument is **always** a
-  remote branch.
+- A **remote branch** is `origin/*`. On a named stream it is named as the
+  argument to `sd push <branch>` / `sd pull <branch>`. On `default` it is named
+  only by `sd stream bind <remote>/<branch>`.
 - The **binding** is the bridge between the two: stream `feature` ⇄
   `origin/teammate-work`. The names may differ; the binding remembers the link.
 
 So `sd stream create foo` / `sd stream switch foo` is the local stream foo; `sd pull foo` is the remote branch
-foo; the current stream is the implicit context for push/pull.
+foo on a named stream; the current stream is the implicit context for push/pull.
 
 ### Commands (dynamic + symmetric)
 
@@ -291,11 +299,22 @@ foo; the current stream is the implicit context for push/pull.
 | --- | --- |
 | `sd push <branch> [-t <target>]` | publish the current stream to `<branch>` — create it if new, fast-forward if your tip is ahead, else **refuse** and point you to `sd pull <branch>` (push never reconciles). Records `<branch>` as the binding and records explicit or repository-default target provenance. A *different* branch later **retargets**. |
 | `sd push` | publish to the already-bound branch. Binding **unchanged**. Refuses (with guidance) if the stream is unbound. |
-| `sd pull <branch>` | integrate `<branch>` into the **current** stream, and bind/retarget to it. |
+| `sd pull <branch>` | on a named stream: integrate `<branch>` into the **current** stream, and bind/retarget to it. On `default`: refuse and point at `sd stream bind`. |
 | `sd pull` | integrate the already-bound branch into the current stream. |
+| `sd stream bind <remote>/<branch>` | persist the current stream soda bind. First slash splits remote from branch. Does not write Git `@{u}`. |
+| `sd stream unbind` | on `default`, restore `remoteBranch` to the attached git branch and keep `remote`. |
 
-On the `default` stream (an attached branch), `sd push`/`sd pull` are unchanged:
-they operate on the real branch through the same reconcile engine.
+On the `default` stream, bind is the only writer. Recovery from a wrong remote
+name is bind, then bare pull, then bare push:
+
+```bash
+sd stream bind origin/main
+sd pull
+sd push
+```
+
+A missing remote branch is allowed at bind time so the first `sd push` can
+create it. Stale-remote refusal stays on the existing fast-forward push path.
 
 ### Adopting an existing remote branch, and merging lines of work
 
@@ -528,9 +547,12 @@ Key rules:
 | `sd conflicts` lists carried conflicts; `sd resolve <file>` clears one after reconciling | ✅ |
 | Named-CL chunk ownership survives the carry (re-binds by content signature) | ✅ |
 | Stream→branch binding stored in `streams.json` (remote/remoteBranch/lastPushedTip) | ✅ |
-| `sd push <branch>` binds + publishes a stream (creates the remote branch) | ✅ |
+| `sd stream bind` / `sd stream unbind` write the soda bind; they do not write Git `@{u}` | ✅ |
+| `sd status` shows attached branch, soda bind, and Git `@{u}` as three identities | ✅ |
+| `sd doctor` keeps a valid soda bind that differs from the attached branch | ✅ |
+| `sd push <branch>` binds + publishes a named stream (creates the remote branch) | ✅ |
 | `sd push` updates the bound branch (auto ff / `--force-with-lease`, refuses on remote-advance) | ✅ |
-| `sd pull <branch>` adopts/integrates a remote branch into the current stream (fast-forward); retargets | ✅ |
+| `sd pull <branch>` on a named stream adopts/integrates a remote branch; on `default` it refuses | ✅ |
 | `sd pull` stream/branch true-divergence union-merge (records a pending merge, finalize builds the 2-parent commit) | ✅ |
 | Bindings shown in `sd stream`, `sd status`, and the `sd history` smartlog | ✅ |
 | Local stream-to-stream merge (`sd merge <stream>`) — avoids the remote round-trip | ✅ |

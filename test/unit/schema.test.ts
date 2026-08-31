@@ -16,6 +16,8 @@ const REQUIRED_PATHS: string[] = [
   "pull",
   "push",
   "status",
+  "stream bind",
+  "stream unbind",
   // Workspace / metadata surface.
   "sync",
   "change",

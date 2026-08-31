@@ -202,6 +202,8 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git switch -c <b>` (create line of work) | `sd stream create <name>` (fails if the stream already exists) |
 | `git switch <b>` / `git checkout <b>` (switch line of work) | `sd stream switch <name>` (fails if the stream is absent); reach for raw git only for genuine git-branch interop |
 | `git branch -d <b>` (delete a line of work) | `sd stream delete <name>` |
+| `git branch -u origin/<branch>` (set upstream) | `sd stream bind origin/<branch>` (soda bind; does not write Git `@{u}`) |
+| `git branch --unset-upstream` | `sd stream unbind` (on `default`, restores `remoteBranch` to the attached git branch) |
 | `git pull` (catch up / reconcile) | `sd pull` |
 | `git fetch` (update remote-tracking refs only) | `sd pull -e` |
 | `git push` (publish) | `sd push` |
@@ -224,10 +226,17 @@ layering unrelated attempts into `default` after a verified state exists.
 
 `sd pull`, `sd push`, and `sd sync` operate on the current soda stream. The
 push/pull pair is stream-bound, not checkout-bound. Before using one, run `sd status`
-and confirm that the current stream is the intended bound stream. For PR target
-reconciliation, read the target from the recorded PR target metadata and name
-that stream explicitly; `main` is only a common example, not a universal target.
-Never infer a PR target from a checkout path or branch name.
+and confirm that the current stream is the intended bound stream. On `default`,
+read three identities: `branch` is the attached git branch, `remote`/`remoteBranch`
+is the soda bind, and `upstream` is Git `@{u}`. Do not pass a branch to
+`sd push` or `sd pull` on `default`; those positionals refuse. Persist the soda
+bind with `sd stream bind origin/<branch>` (first slash splits remote from
+branch), then run argumentless `sd pull` then `sd push`. `sd stream unbind`
+restores `remoteBranch` to the attached git branch. `sd doctor` does not retarget
+a valid mismatched bind. For PR target reconciliation, read the target from the
+recorded PR target metadata and name that stream explicitly; `main` is only a
+common example, not a universal target. Never infer a PR target from a checkout
+path or branch name. Named streams still use `sd push <branch>` to bind.
 
 Local sidequests use `sd sidequest refresh` and `sd sidequest finish`; they do not use
 generic pull or push. For a bound or published sidequest that needs PR target
