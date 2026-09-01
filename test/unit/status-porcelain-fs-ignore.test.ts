@@ -36,8 +36,8 @@ test("FS porcelain omits gitignored untracked files", () => {
 
     const v1 = statusPorcelainV1ZViaFs(repoRoot);
     const v2 = statusBranchV2ZViaFs(repoRoot);
-    assert.notEqual(v1, null);
-    assert.notEqual(v2, null);
+    assert.ok(v1);
+    assert.ok(v2);
 
     assert.ok(v1.stdout.includes("?? keep-me.txt"));
     assert.ok(v2.stdout.includes("? keep-me.txt"));
