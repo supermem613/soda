@@ -7,6 +7,7 @@ import { requireGitBackend, runGitRaw, runGitRawAsync, runGitStreamAsync } from 
 import { bootstrapConfigEntry, localConfigValue } from "./configCache.js";
 import { parseCaseCollisions, type CaseCollision, type CaseVariant } from "./caseCollision.js";
 import { mainGitDir, readHeadDirect, resolveRefViaFs } from "./head.js";
+import { createGitIgnoreMatcher, type GitIgnoreMatcher } from "./ignore.js";
 import { readIndexPathBlobs } from "./indexRead.js";
 import { buildTree } from "../merge/mergeCommits.js";
 import { writeFullIndexViaFs } from "./indexWrite.js";
@@ -767,6 +768,12 @@ export function statusPorcelainV1ZViaFs(cwd: string): GitResult | null {
   } catch {
     return null;
   }
+  let ignoreMatcher: GitIgnoreMatcher;
+  try {
+    ignoreMatcher = createGitIgnoreMatcher(cwd, gitDir);
+  } catch {
+    return null;
+  }
   const headBlobs =
     headSha && CONCRETE_OBJECT_ID.test(headSha) ? listCommitBlobPaths(gitDir, headSha) : new Map<string, string>();
   if (headBlobs === null) {
@@ -838,11 +845,14 @@ export function statusPorcelainV1ZViaFs(cwd: string): GitResult | null {
       const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
       const child = path.join(dirAbs, ent.name);
       if (ent.isDirectory()) {
+        if (ignoreMatcher.isIgnored(rel, true)) {
+          continue;
+        }
         if (!walk(child, rel)) {
           return false;
         }
       } else if (ent.isFile()) {
-        if (!indexMap.has(rel)) {
+        if (!indexMap.has(rel) && !ignoreMatcher.isIgnored(rel, false)) {
           untracked.push(rel);
         }
       }
@@ -883,6 +893,12 @@ let head: HeadValueContract;
   let gitDir: string;
   try {
     gitDir = mainGitDir(cwd);
+  } catch {
+    return null;
+  }
+  let ignoreMatcher: GitIgnoreMatcher;
+  try {
+    ignoreMatcher = createGitIgnoreMatcher(cwd, gitDir);
   } catch {
     return null;
   }
@@ -975,11 +991,14 @@ let head: HeadValueContract;
       const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
       const child = path.join(dirAbs, ent.name);
       if (ent.isDirectory()) {
+        if (ignoreMatcher.isIgnored(rel, true)) {
+          continue;
+        }
         if (!walk(child, rel)) {
           return false;
         }
       } else if (ent.isFile()) {
-        if (!indexMap.has(rel)) {
+        if (!indexMap.has(rel) && !ignoreMatcher.isIgnored(rel, false)) {
           untracked.push(rel);
         }
       }
