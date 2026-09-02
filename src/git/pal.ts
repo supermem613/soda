@@ -85,7 +85,7 @@ import {
   blameRevPath,
 } from './ops.js';
 
-import { selfUpdate, selfBuild, launchBrowserWindow, initRepository, cloneRepository, connectRepository } from '../platform/proc.js';
+import { initRepository, cloneRepository, connectRepository } from '../platform/proc.js';
 
 export const pal = {
   objects: {
@@ -199,11 +199,6 @@ export const pal = {
     init: initRepository,
     clone: cloneRepository,
     connect: connectRepository,
-  },
-  system: {
-    selfUpdate,
-    selfBuild,
-    launchBrowserWindow,
   },
 };
 
