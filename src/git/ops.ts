@@ -570,6 +570,26 @@ export function logFormat(args: string[], cwd: string): GitResult {
   return git(["log", ...args], { cwd });
 }
 
+export function fileLogPickaxe(params: {
+  cwd: string;
+  repoRelPath: string;
+  text: string;
+  max: number;
+  follow: boolean;
+}): GitResult {
+  const args = [
+    `-${params.max}`,
+    "--pretty=format:%H%x09%s%x09%ad",
+    "--date=iso-strict",
+    "-S",
+    params.text,
+    ...(params.follow ? ["--follow"] : []),
+    "--",
+    params.repoRelPath,
+  ];
+  return logFormat(args, params.cwd);
+}
+
 export function revListParents(sha: string, cwd: string): GitResult {
   return git(["rev-list", "--parents", "-n", "1", sha], { cwd });
 }
