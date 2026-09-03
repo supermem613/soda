@@ -363,13 +363,48 @@ describe("stream / delete", () => {
     }
   });
 
-  it("refuses to delete the current stream", async () => {
+  it("switches to default before deleting the current stream", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
     try {
       await r.runSd(["stream", "create", "feature-x"]); // current
       const del = await r.runSd(["stream", "delete", "feature-x"]);
-      assert.notEqual(del.status, 0, "deleting the current stream must fail");
-      assert.match(del.stderr + del.stdout, /current|switch/i);
+      assert.equal(del.status, 0, del.stderr);
+
+      const payload = /* SAFETY: asserted as { data: Array<{ name?: string; action?: string }> }. */ JSON.parse(del.stdout) as {
+        data: Array<{ name?: string; action?: string }>;
+      };
+      assert.ok(payload.data.some((record) => record.name === "feature-x" && record.action === "deleted"));
+      assert.notEqual(
+        r.runGit(["rev-parse", "--verify", "refs/sd/streams/feature-x"]).status,
+        0,
+        "the current stream ref is gone",
+      );
+      const list = await streams(r);
+      assert.ok(!list.some((s) => s.name === "feature-x"), "the deleted stream is no longer listed");
+      assert.equal(list.find((s) => s.name === "default")?.current, true, "default is current after deletion");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("preserves the current stream when opened files block the internal switch", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      await r.runSd(["stream", "create", "feature-x"]);
+      await r.open("edit", ["a.txt"], { content: "stream tip\n" });
+      assert.equal((await r.runSd(["submit", "-d", "advance stream"])).status, 0);
+      await r.open("add", ["pending.txt"], { content: "pending\n" });
+
+      const del = await r.runSd(["stream", "delete", "feature-x"]);
+      assert.notEqual(del.status, 0, "opened files must block the internal switch");
+      assert.match(del.stderr + del.stdout, /opened|submit|revert/i);
+      assert.equal((await streams(r)).find((s) => s.name === "feature-x")?.current, true);
+      assert.equal(
+        r.runGit(["rev-parse", "--verify", "refs/sd/streams/feature-x"]).status,
+        0,
+        "the blocked delete preserves the stream ref",
+      );
+      assert.ok(r.exists("pending.txt"), "opened work is preserved");
     } finally {
       r.destroy();
     }
