@@ -70,6 +70,19 @@ Known keys:
 | `lifecycleHooks.enabled` | Whether `sd` runs the repo's own lifecycle hooks at a verb boundary: `post-merge` after `sd pull`/`sd sync` fast-forwards and `post-checkout` after `sd stream create <name>` or `sd stream switch <name>` moves the worktree. Default: `true`. Set to `false` to disable them for the repo; `-k` skips them for a single command. See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md). |
 | `grits.enabled` | Whether non-config commands load the optional `@supermem613/grits` package. Profile-only. Default: `false`. Workspace values are ignored, and workspace mutations are rejected. |
 
+For local dogfood, build, install, link, enable, and smoke-test the default
+`~/repos/grits` checkout with one command:
+
+```bash
+npm run dogfood:grits
+npm run dogfood:grits:off
+```
+
+Pass another grits checkout path after `--` when needed. The setup command uses
+a temporary package tarball and does not save grits to soda's package metadata.
+The off command disables the profile setting but keeps the local installation
+and Soda link available for quick re-enabling.
+
 Every `sd config` command emits the standard JSON envelope. Use `-g`
 to see whether a value came from built-in defaults, profile config, workspace
 config, or Git bootstrap.
