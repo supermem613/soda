@@ -20,6 +20,10 @@ Effective values resolve in this order:
 built-in defaults < profile < workspace < command-line override
 ```
 
+`grits.enabled` is a profile-only exception. Its built-in default is `false`,
+workspace values do not affect it, and workspace `set` or `unset` operations
+are rejected.
+
 When soda has no value for `user.name`, `user.email`, or `pack.client`, it can
 bootstrap from Git's `user.name`, `user.email`, and legacy `soda.client` keys.
 That Git read is compatibility only; once a value exists in soda config, soda
@@ -37,6 +41,7 @@ sd config set sidequest.enabled false
 sd config set sidequest.setup off
 sd config set sidequest.sparse src,docs
 sd config set journal.undo.maxEntries 100
+sd config set grits.enabled true -p
 sd config unset pack.client
 sd config path
 sd config migrate -p
@@ -63,6 +68,7 @@ Known keys:
 | `journal.undo.maxBytes` | Maximum measured bytes across retained undo snapshots before oldest-first eviction. Default: `1073741824` (1 GiB). |
 | `journal.undo.minEntries` | Minimum newest undo operations preserved even when count or byte limits are exceeded. Default: `10`. |
 | `lifecycleHooks.enabled` | Whether `sd` runs the repo's own lifecycle hooks at a verb boundary: `post-merge` after `sd pull`/`sd sync` fast-forwards and `post-checkout` after `sd stream create <name>` or `sd stream switch <name>` moves the worktree. Default: `true`. Set to `false` to disable them for the repo; `-k` skips them for a single command. See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md). |
+| `grits.enabled` | Whether non-config commands load the optional `@supermem613/grits` package. Profile-only. Default: `false`. Workspace values are ignored, and workspace mutations are rejected. |
 
 Every `sd config` command emits the standard JSON envelope. Use `-g`
 to see whether a value came from built-in defaults, profile config, workspace

@@ -50,6 +50,31 @@ test("enabled grits imports the allowlisted package specifier", async () => {
   assert.equal(result, loaded);
 });
 
+test("enabled grits preserves package initialization failures", async () => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-grits-loader-"));
+  const profileDir = path.join(homeDir, ".sd");
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(profileDir, "config.json"),
+    `${JSON.stringify({ version: 1, grits: { enabled: "true" } }, null, 2)}\n`,
+    "utf8",
+  );
+  const initializationFailure = Object.assign(
+    new Error("Cannot find package 'grits-transitive-dependency' imported from grits"),
+    { code: "ERR_MODULE_NOT_FOUND" },
+  );
+
+  await assert.rejects(
+    loadConfiguredGrits({
+      homeDir,
+      importModule: async () => {
+        throw initializationFailure;
+      },
+    }),
+    (err) => err === initializationFailure,
+  );
+});
+
 test("the config command can disable grits when the package is unavailable", async () => {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-grits-loader-"));
   const profileDir = path.join(homeDir, ".sd");

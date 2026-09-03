@@ -12,6 +12,16 @@ export interface GritsLoaderOptions {
   importModule?: (specifier: string) => Promise<GritsModule>;
 }
 
+function isMissingGritsPackage(cause: unknown): boolean {
+  return cause instanceof Error &&
+    "code" in cause &&
+    cause.code === "ERR_MODULE_NOT_FOUND" &&
+    (
+      cause.message.includes(`Cannot find package '${GRITS_PACKAGE_SPECIFIER}'`) ||
+      cause.message.includes(`Cannot find package "${GRITS_PACKAGE_SPECIFIER}"`)
+    );
+}
+
 export async function loadConfiguredGrits(opts: GritsLoaderOptions): Promise<GritsModule | null> {
   const enabled = new ConfigResolver({ homeDir: opts.homeDir }).resolve("grits.enabled")?.value === "true";
   if (!enabled) {
@@ -25,6 +35,9 @@ export async function loadConfiguredGrits(opts: GritsLoaderOptions): Promise<Gri
         import(specifier) as Promise<GritsModule>);
     return await importModule(GRITS_PACKAGE_SPECIFIER);
   } catch (cause) {
+    if (!isMissingGritsPackage(cause)) {
+      throw cause;
+    }
     throw new SodaError({
       sdMessage: `soda: grits is enabled but ${GRITS_PACKAGE_SPECIFIER} could not be loaded.`,
       hint: `Install ${GRITS_PACKAGE_SPECIFIER} or set grits.enabled false in the profile config.`,
