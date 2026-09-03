@@ -24,14 +24,20 @@ async function filelogSearch(r: RealSdRepo, args: string[]): Promise<{
   };
 }
 
+function commitTrackedFile(r: RealSdRepo, rel: string, content: string, message: string): string {
+  r.writeFile(rel, content);
+  r.git(["commit", "-qam", message]);
+  return r.headSha();
+}
+
 describe("sd filelog pickaxe search", () => {
   it("returns only revisions where the literal occurrence count changes", async () => {
     const r = new RealSdRepo();
     try {
       r.commit("a.txt", "plain\n", "initial");
-      r.commit("a.txt", "plain\nneedle\n", "add needle");
-      r.commit("a.txt", "needle\nplain\n", "move needle without changing count");
-      r.commit("a.txt", "plain\n", "remove needle");
+      commitTrackedFile(r, "a.txt", "plain\nneedle\n", "add needle");
+      commitTrackedFile(r, "a.txt", "needle\nplain\n", "move needle without changing count");
+      commitTrackedFile(r, "a.txt", "plain\n", "remove needle");
       await r.adopt();
 
       const { status, payload } = await filelogSearch(r, ["a.txt"]);
@@ -50,11 +56,11 @@ describe("sd filelog pickaxe search", () => {
     const r = new RealSdRepo();
     try {
       r.commit("old.txt", "plain\n", "initial");
-      r.commit("old.txt", "plain\nneedle\n", "add needle before rename");
+      commitTrackedFile(r, "old.txt", "plain\nneedle\n", "add needle before rename");
       r.git(["mv", "old.txt", "new.txt"]);
       r.git(["commit", "-qm", "rename file"]);
-      r.commit("new.txt", "needle\nplain\n", "move needle without changing count");
-      r.commit("new.txt", "plain\n", "remove needle after rename");
+      commitTrackedFile(r, "new.txt", "needle\nplain\n", "move needle without changing count");
+      commitTrackedFile(r, "new.txt", "plain\n", "remove needle after rename");
       await r.adopt();
 
       const { status, payload } = await filelogSearch(r, ["-m", "1", "new.txt"]);
@@ -74,8 +80,8 @@ describe("sd filelog pickaxe search", () => {
     try {
       r.commit("a.txt", "plain\n", "initial a");
       r.commit("b.txt", "plain\n", "initial b");
-      r.commit("a.txt", "needle\n", "add needle to a");
-      r.commit("b.txt", "needle\n", "add needle to b");
+      commitTrackedFile(r, "a.txt", "needle\n", "add needle to a");
+      commitTrackedFile(r, "b.txt", "needle\n", "add needle to b");
       await r.adopt();
 
       const { status, payload } = await filelogSearch(r, ["a.txt"]);
