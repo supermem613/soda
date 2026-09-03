@@ -2497,6 +2497,12 @@ export class MemGitBackend {
           128,
         );
       }
+      if (a === "-L" || a.startsWith("-L")) {
+        return fail(
+          "memgit: 'log -L' is not supported by the in-memory PAL. Unsupported MemoryPal git operations require explicit contract or production-backend coverage, not silent flag fallback.\n",
+          128,
+        );
+      }
       if (a === "-n" || a === "--max-count") {
         limit = parseInt(args[i + 1] ?? "0", 10);
         i += 1;

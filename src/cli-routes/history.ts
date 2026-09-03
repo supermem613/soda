@@ -64,6 +64,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     .description("Show revision history for file(s)")
     .option("-m <count>", "max revisions per file")
     .option("-s <text>", "show revisions where the literal text occurrence count changes")
+    .option("-l <start,end>", "trace an evolving one-based inclusive line range")
     .action(lazyAction(async () => {
       const { registerFilelog } = await import("../commands/filelog.js");
       return /* SAFETY: asserted as CommandAction. */ registerFilelog(globals) as CommandAction;

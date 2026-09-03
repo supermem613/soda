@@ -1,11 +1,15 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-09-03",
-  "laneSpawns": 60,
+  "laneSpawns": 81,
   "files": {
     "test/contracts/git/filelog-pickaxe-contract.test.ts": {
       "spawns": 30,
       "pin": "three production Git pickaxe cases: count changes, rename-follow limit, and path scoping"
+    },
+    "test/contracts/git/filelog-line-history-contract.test.ts": {
+      "spawns": 21,
+      "pin": "two production Git line-history cases: moving-range limit/error plus merge and detected rename"
     },
     "test/contracts/git/diff-noindex-parity.test.ts": {
       "spawns": 3,
