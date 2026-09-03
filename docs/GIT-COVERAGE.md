@@ -70,6 +70,8 @@ the generator instead.
 | `git diff <a>..<b>` | Diff the committed delta across a revision range. | `sd diff -i <a> -t <b>` | ✅ full |
 | `git fetch` | Update remote-tracking refs without changing HEAD or the working tree. | `sd pull -e` | ✅ full |
 | `git log` | Read commit history for the current stream. | `sd history` | ✅ full |
+| `git log -L <start>,<end>:<path>` | Trace how an evolving line range changed across revisions. | `sd filelog -l <start>,<end> <path>` | ✅ full |
+| `git log -S <text> -- <path>` | Find file revisions where a literal text occurrence count changes. | `sd filelog -s <text> <path>` | ✅ full |
 | `git rev-parse --abbrev-ref HEAD` | Read the current branch name via data.summary.branch. | `sd status` | ✅ full |
 | `git rev-parse --show-toplevel` | Find the repository root path via data.summary.repoRoot. | `sd status` | ✅ full |
 | `git rev-parse <ref>` | Resolve any revision (branch, tag, HEAD~n, short sha) to a full commit sha. | `sd describe <rev>` | ✅ full |
@@ -200,6 +202,8 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git show <commit>` | `sd describe <cl>` | ✅ Full description and file list of a changelist. |
 | `git show <rev>:<path>` | `sd print <path>@<rev>` | ✅ Prints a path at any git revision (sha, branch, tag, `HEAD~N`, or `YYYY/MM/DD` date). Bare `sd print <path>` reads HEAD. |
 | `git log -- <path>` | `sd filelog <path>` | ✅ Per-file revision history. |
+| `git log -S <text> -- <path>` | `sd filelog -s <text> <path>` | ✅ Case-sensitive literal occurrence-count changes with filelog rename following. |
+| `git log -L <start>,<end>:<path>` | `sd filelog -l <start>,<end> <path>` | ✅ Native Git evolving-range history as structured commit metadata plus focused patches. |
 | `git ls-files` / `ls-tree` | `sd files <pattern>[@<rev>]` | ✅ Globs a tree by pattern (`...`, `*`, `?`); `@<rev>` lists at any revision instead of HEAD. |
 | `git blame` | `sd annotate` | ✅ Attributes each line to the commit that last changed it; `sd annotate <path>@<rev>` blames as of a revision. |
 | `git grep` | `git grep` | 🔁 raw git. |
@@ -417,4 +421,3 @@ file, so the worktree is never touched. Without `-f`, reverting a collision path
 fails loudly and names the `-f` command instead of dropping the entry silently.
 Bulk `sd revert -a` and `sd revert -c <cl>` never touch a collision, because
 dropping a committed entry is not a bulk working-tree revert.
-

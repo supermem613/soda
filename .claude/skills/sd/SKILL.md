@@ -212,6 +212,9 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git clean -fd` (remove untracked files) | `sd clean` (recovery `.dpk` written first; run `sd clean -n` to preview) |
 | `git clean -fdx` (also remove ignored files) | `sd clean -x` |
 | `git log` | `sd history` |
+| `git log -- <path>` | `sd filelog "<path>"` |
+| `git log -S <text> -- <path>` | `sd filelog -s "<text>" "<path>"` |
+| `git log -L <start>,<end>:<path>` | `sd filelog -l <start>,<end> "<path>"` |
 | `git blame <path>` / `git blame <rev> -- <path>` | `sd annotate "<path>"` / `sd annotate "<path>@<rev>"` |
 | `git rev-parse HEAD` | `sd status` (read `data.summary.head`) |
 | `git rev-parse --abbrev-ref HEAD` | `sd status` (read `data.summary.branch`) |
