@@ -44,6 +44,7 @@ describe("lifecycle hook config schema", () => {
       "user.name": "someone",
       "user.email": "someone@example.test",
       "pack.client": "CLIENT",
+      "grits.enabled": "false",
       "sidequest.enabled": "false",
       "sidequest.root": "/tmp/sq",
       "sidequest.setup": "off",
@@ -90,5 +91,5 @@ describe("lifecycle hook config schema", () => {
 });
 
 function sampleRoundTripValue(key: ConfigKey): string {
-  return key === "sidequest.enabled" ? "false" : "7";
+  return key === "grits.enabled" || key === "sidequest.enabled" ? "false" : "7";
 }

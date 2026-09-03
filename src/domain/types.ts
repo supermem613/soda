@@ -516,6 +516,7 @@ export type LegacySidequestEntry = Omit<SidequestEntry, "repoRoot">;
 
 import type { PlatformHost } from "../platform/host.js";
 import type { PerfRecorder } from "../platform/perf.js";
+import type { GritsModule } from "../grits/loader.js";
 import type { JournalLifecycleHook } from "../journal/types.js";
 
 export interface RepoMeta {
@@ -562,6 +563,7 @@ export interface SdGlobalOpts {
   verbose?: boolean;
   perf?: PerfRecorder;
   perfEnabled?: boolean;
+  gritsModule?: GritsModule;
   undoWorktreeRecorder?: UndoWorktreeRecorder;
 }
 

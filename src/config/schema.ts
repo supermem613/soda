@@ -11,6 +11,7 @@ export const CONFIG_KEYS = [
   "user.name",
   "user.email",
   "pack.client",
+  "grits.enabled",
   "sidequest.enabled",
   "sidequest.root",
   "sidequest.setup",
@@ -46,6 +47,9 @@ export interface SodaConfigFile {
   pack?: {
     client?: string;
   };
+  grits?: {
+    enabled?: string;
+  };
   sidequest?: {
     enabled?: string;
     root?: string;
@@ -79,6 +83,7 @@ export interface ConfigEntry {
 export const CONFIG_DEFAULTS = {
   "user.name": "soda",
   "pack.client": "SODA-CLIENT",
+  "grits.enabled": "false",
   "sidequest.enabled": "true",
   "sidequest.setup": "auto",
   "lifecycleHooks.enabled": "true",
@@ -104,6 +109,8 @@ export function configValue(config: SodaConfigFile, key: ConfigKey): string | un
       return config.user?.email;
     case "pack.client":
       return config.pack?.client;
+    case "grits.enabled":
+      return config.grits?.enabled;
     case "sidequest.enabled":
       return config.sidequest?.enabled;
     case "sidequest.root":
@@ -142,6 +149,9 @@ export function setConfigValue(config: SodaConfigFile, key: ConfigKey, value: st
       break;
     case "pack.client":
       next.pack = { ...(next.pack ?? {}), client: value };
+      break;
+    case "grits.enabled":
+      next.grits = { ...(next.grits ?? {}), enabled: value };
       break;
     case "sidequest.enabled":
       next.sidequest = { ...(next.sidequest ?? {}), enabled: value };
@@ -208,6 +218,11 @@ export function unsetConfigValue(config: SodaConfigFile, key: ConfigKey): SodaCo
     case "pack.client":
       if (next.pack) {
         delete next.pack.client;
+      }
+      break;
+    case "grits.enabled":
+      if (next.grits) {
+        delete next.grits.enabled;
       }
       break;
     case "sidequest.enabled":
@@ -282,7 +297,7 @@ export function parseConfigFile<TUnparsed>(raw: TUnparsed, sourcePath: string): 
     throw new Error(`config file ${sourcePath} has unsupported version ${String(raw.version)}.`);
   }
   const out: SodaConfigFile = { version: CONFIG_VERSION };
-  const allowedRoot = new Set(["version", "repoDefaults", "user", "pack", "sidequest", "journal", "lifecycleHooks"]);
+  const allowedRoot = new Set(["version", "repoDefaults", "user", "pack", "grits", "sidequest", "journal", "lifecycleHooks"]);
   for (const key of Object.keys(raw)) {
     if (!allowedRoot.has(key)) {
       throw new Error(`config file ${sourcePath} has unknown root key "${key}".`);
@@ -325,6 +340,21 @@ export function parseConfigFile<TUnparsed>(raw: TUnparsed, sourcePath: string): 
     out.pack = {};
     if (raw.pack.client !== undefined) {
       out.pack.client = parseString(raw.pack.client, sourcePath, "pack.client");
+    }
+  }
+  if (raw.grits !== undefined) {
+    if (!isRecord(raw.grits)) {
+      throw new Error(`config file ${sourcePath} field "grits" must be an object.`);
+    }
+    const allowedGrits = new Set(["enabled"]);
+    for (const key of Object.keys(raw.grits)) {
+      if (!allowedGrits.has(key)) {
+        throw new Error(`config file ${sourcePath} has unknown grits key "${key}".`);
+      }
+    }
+    out.grits = {};
+    if (raw.grits.enabled !== undefined) {
+      out.grits.enabled = parseBooleanString(raw.grits.enabled, sourcePath, "grits.enabled");
     }
   }
   if (raw.sidequest !== undefined) {
@@ -496,6 +526,9 @@ function pruneConfig(config: SodaConfigFile): SodaConfigFile {
   }
   if (next.pack && next.pack.client === undefined) {
     delete next.pack;
+  }
+  if (next.grits && next.grits.enabled === undefined) {
+    delete next.grits;
   }
   if (next.lifecycleHooks && next.lifecycleHooks.enabled === undefined) {
     delete next.lifecycleHooks;

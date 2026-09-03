@@ -9,6 +9,7 @@ import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { profileDir } from "../config/paths.js";
 import { SodaError } from "../errors.js";
 import { formatRawError } from "../formatters/index.js";
+import { loadConfiguredGrits } from "../grits/loader.js";
 
 /**
  * In-process entry that never calls process.exit so a test harness can run many
@@ -67,6 +68,12 @@ export async function runCli(
     const dispatch = classifyCliDispatch(argv);
     const globals = { ...dispatch.globals, ...overrides, host };
     const command = deriveCommandName(argv);
+    if (command !== "config") {
+      const gritsModule = await loadConfiguredGrits({ homeDir: host.homeDir() });
+      if (gritsModule !== null) {
+        globals.gritsModule = gritsModule;
+      }
+    }
 
     const workingDir = globals.workingDir ?? process.cwd();
     const repoRoot = tryFindRepoRoot(workingDir);
