@@ -155,7 +155,7 @@ describe("#1 sd merge <stream> — local stream merge", () => {
     }
   });
 
-  it("refuses to switch streams while a merge transaction is open", async () => {
+  it("refuses to switch or delete the current stream while a merge transaction is open", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
       await divergentStreams(r);
@@ -168,6 +168,15 @@ describe("#1 sd merge <stream> — local stream merge", () => {
 
       const toOther = await r.runSdRaw(["stream", "create", "feature-a"]);
       assert.notEqual(toOther.status, 0, "cannot switch to another stream mid-merge");
+
+      const deleteCurrent = await r.runSdRaw(["stream", "delete", "feature-b"]);
+      assert.notEqual(deleteCurrent.status, 0, "cannot delete the current stream mid-merge");
+      assert.match(JSON.parse(deleteCurrent.stdout).error, /merge|finalize|progress/i, "delete explains the merge gate");
+      assert.equal(
+        r.runGit(["rev-parse", "--verify", "refs/sd/streams/feature-b"]).status,
+        0,
+        "the blocked delete preserves the current stream ref",
+      );
 
       // After resolving and finalizing, switching works again.
       assert.equal((await r.runSdRaw(["resolve", "conf.txt", "-a", "feature-a"])).status, 0);

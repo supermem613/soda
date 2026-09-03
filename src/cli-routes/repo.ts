@@ -159,11 +159,12 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     }));
   streamCmd
     .command("delete <name>")
-    .description("Delete the named stream")
+    .description("Delete the named stream, switching to default first when needed")
+    .addOption(createNoHooksOption())
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);
-      return /* SAFETY: asserted as CommandAction. */ ((name: string) => command("delete", name)) as CommandAction;
+      return /* SAFETY: asserted as CommandAction. */ ((name: string, opts: { noHooks?: boolean } = {}) => command("delete", name, opts)) as CommandAction;
     }));
   streamCmd
     .command("bind <target>")

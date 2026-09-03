@@ -196,9 +196,11 @@ When a stream switch actually moves the worktree, soda runs the repo's own
 
 - It runs only when HEAD actually moved. Starting a new stream forks at the
   current commit, so nothing runs and `data.hooks` is `[]`.
-- It runs once per `sd stream create <name>` or `sd stream switch <name>`, not once per internal Git call. soda
-  routes its own Git through an empty `core.hooksPath`, so the hook fires at the
-  verb boundary rather than from inside soda's plumbing.
+- It runs once per `sd stream create <name>`, `sd stream switch <name>`, or
+  `sd stream delete <name>` that must leave the current named stream. It does
+  not run once per internal Git call. soda routes its own Git through an empty
+  `core.hooksPath`, so the hook fires at the verb boundary rather than from
+  inside soda's plumbing.
 - It receives Git's own argument contract, `<previous-HEAD> <new-HEAD> 1`. The
   trailing `1` marks a branch checkout rather than a file checkout, which is the
   argument a husky-style hook inspects to decide whether to act.
@@ -207,10 +209,11 @@ When a stream switch actually moves the worktree, soda runs the repo's own
 - A non-zero exit is a warning, not a failure. The switch already happened, so
   the command still exits 0 and reports the hook's exit code.
 
-Skip it for a single command with `sd stream switch <name> -k`.
+Skip it for a single command with `-k`.
 
 ```bash
 sd stream switch feature-x -k   # switch without running post-checkout
+sd stream delete feature-x -k   # return to default and delete without running post-checkout
 ```
 
 ---

@@ -455,6 +455,16 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const rebind = await r.runSdIn(sqPath, ["stream", "switch", "feat"]);
       assert.equal(rebind.status, 0, `re-running the bound stream failed: ${rebind.stderr || rebind.stdout}`);
 
+      const deleted = await r.runSdIn(sqPath, ["stream", "delete", "feat"]);
+      assert.notEqual(deleted.status, 0, "deleting the bound current stream inside the sidequest is refused");
+      const deleteError = /* SAFETY: asserted as string. */ JSON.parse(deleted.stdout).error as string;
+      assert.match(deleteError, /sidequest\s+feat/i, "the delete refusal names the sidequest");
+      assert.equal(
+        r.runGit(["rev-parse", "--verify", "--quiet", "refs/sd/streams/feat"]).status,
+        0,
+        "the blocked delete preserves the sidequest stream ref",
+      );
+
       const switched = await r.runSdIn(sqPath, ["stream", "create", "other"]);
       assert.notEqual(switched.status, 0, "creating or switching away from the bound stream inside the sidequest is refused");
       const err = /* SAFETY: asserted as string. */ JSON.parse(switched.stdout).error as string;

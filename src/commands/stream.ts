@@ -23,7 +23,7 @@ import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
  * Bare `sd stream` lists streams. Explicit verbs:
  *   sd stream create <name>  — create and enter (fails if the stream exists)
  *   sd stream switch <name>  — enter an existing stream (fails if absent)
- *   sd stream delete <name>  — delete a non-current named stream
+ *   sd stream delete <name>  — delete a named stream, returning to default when current
  *   sd stream bind <remote>/<branch> — persist the current stream remote bind
  *   sd stream unbind         — on default, reset remoteBranch from init.defaultBranch
  *   sd stream compact [...]  — collapse unpushed history on the current stream
@@ -141,16 +141,17 @@ let cmdOpts: CmdOptsValueContract = {};
       return runStreamSwitch(globals, name, !!cmdOpts.noHooks, verb);
     }
 
-    return runCommand("stream", globals, async (ctx) => {
-      if (verb === "delete") {
-        if (!name) {
-          throw new SodaError({ sdMessage: "Usage: stream delete <name>" });
-        }
-        if (!isValidPendingClName(name)) {
-          throw invalidPendingClName(name);
-        }
-        return deleteStream(ctx, name);
+    if (verb === "delete") {
+      if (!name) {
+        throw new SodaError({ sdMessage: "Usage: stream delete <name>" });
       }
+      if (!isValidPendingClName(name)) {
+        throw invalidPendingClName(name);
+      }
+      return runStreamDelete(globals, name, !!cmdOpts.noHooks);
+    }
+
+    return runCommand("stream", globals, async (ctx) => {
       let state = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
       if (state.current[ctx.wtName] === undefined) {
         state = await mutateStreams(ctx.workspaceDir, (s) => {
@@ -294,8 +295,10 @@ async function unbindCurrentStream(
 }
 
 async function deleteStream(
-  ctx: { repoRoot: string; workspaceDir: string; wtName: string },
+  ctx: { repoRoot: string; workspaceDir: string; wtName: string; homeDir: string },
   name: string,
+  hookEntries: LifecycleHookEntry[],
+  noHooks: boolean,
 ): Promise<ResultSet> {
   if (name === DEFAULT_STREAM) {
     throw new SodaError({ sdMessage: "soda: the default stream cannot be deleted." });
@@ -308,14 +311,11 @@ async function deleteStream(
       }
     });
   }
-  if (name === currentStream(state, ctx.wtName)) {
-    throw new SodaError({
-      sdMessage: `soda: cannot delete the current stream ${name}.`,
-      hint: "Switch away first: sd stream switch default.",
-    });
-  }
   if (!state.streams[name]) {
     throw new SodaError({ sdMessage: `soda: no such stream ${name}.` });
+  }
+  if (name === currentStream(state, ctx.wtName)) {
+    await switchStream(ctx, DEFAULT_STREAM, { noHooks, hookEntries, mode: "switch" });
   }
 
   // Remove the anchoring ref (best-effort: a missing ref is fine).
@@ -334,6 +334,31 @@ async function deleteStream(
     `Deleted stream ${name}.`,
   );
   return rs;
+}
+
+async function runStreamDelete(globals: SdGlobalOpts, name: string, noHooks: boolean): Promise<void> {
+  const hookEntries: LifecycleHookEntry[] = [];
+  globals.lifecycleHooks = hookEntries;
+  const previousHost = globals.host;
+  const capture = createCapturingHost(previousHost ?? productionHost);
+  globals.host = capture.host;
+  try {
+    await runCommand("stream", globals, async (ctx) =>
+      guardedMutation(ctx.workspaceDir, ctx.wtName, "deleting stream", () =>
+        deleteStream(ctx, name, hookEntries, noHooks),
+      ),
+    );
+  } catch (err) {
+    if (!(err instanceof ExitSignal)) {
+      throw err;
+    }
+  } finally {
+    globals.host = previousHost;
+  }
+
+  (previousHost ?? productionHost).out(
+    buildLifecycleEnvelopeFromBase("stream", capture.output(), hookEntries, globals.workingDir, "post-checkout"),
+  );
 }
 
 /**

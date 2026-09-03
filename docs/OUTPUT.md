@@ -180,7 +180,8 @@ outcome on `data.hooks`, an array of entries shaped:
 
 The argument vector contract is parity with Git: `sd` invokes `post-merge` with one argument, the squash flag `"0"`, and `post-checkout` with three arguments, the previous HEAD sha, the new HEAD sha, and `"1"` for a branch checkout, so a hook body that forwards `"$@"` behaves the same as it would under Git.
 
-`sd pull` and `sd sync` report `post-merge`; `sd stream create <name>` / `sd stream switch <name>` report
+`sd pull` and `sd sync` report `post-merge`; `sd stream create <name>`,
+`sd stream switch <name>`, and deletion of the current named stream report
 `post-checkout`. The array is empty when HEAD did not move, because the hook
 belongs to a real worktree change and nothing ran. `skipped` distinguishes the
 four reasons a hook did not run: `flag` for `-k`, `preview` for `-n`,
