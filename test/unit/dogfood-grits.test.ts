@@ -27,9 +27,9 @@ function findRepoRoot(start: string): string {
 const repoRoot = findRepoRoot(path.dirname(fileURLToPath(import.meta.url)));
 const scriptPath = path.join(repoRoot, "scripts", "dogfood-grits.mjs");
 
-test("dogfood:grits defaults to the profile repos/grits checkout", () => {
+test("dogfood:grits:on defaults to the profile repos/grits checkout", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-  assert.equal(manifest.scripts["dogfood:grits"], "node scripts/dogfood-grits.mjs");
+  assert.equal(manifest.scripts["dogfood:grits:on"], "node scripts/dogfood-grits.mjs");
   assert.equal(manifest.scripts["dogfood:grits:off"], "node scripts/dogfood-grits.mjs --off");
 
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-dogfood-grits-"));

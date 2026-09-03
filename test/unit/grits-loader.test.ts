@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { runCli } from "../../src/cli/runCli.js";
+import { SodaError } from "../../src/errors.js";
 import { GRITS_PACKAGE_SPECIFIER, loadConfiguredGrits } from "../../src/grits/loader.js";
 import { makeCaptureHost } from "../../src/platform/host.js";
 
@@ -17,13 +18,26 @@ test("enabled grits reports a recoverable error when the package is unavailable"
     `${JSON.stringify({ version: 1, grits: { enabled: "true" } }, null, 2)}\n`,
     "utf8",
   );
-  const cap = makeCaptureHost({ homeDir });
+  const missingPackage = Object.assign(
+    new Error(`Cannot find package '${GRITS_PACKAGE_SPECIFIER}' imported from soda`),
+    { code: "ERR_MODULE_NOT_FOUND" },
+  );
 
-  const code = await runCli(["schema", "-s"], cap.host);
-
-  assert.equal(code, 1);
-  assert.match(cap.stdout(), /soda: grits is enabled but @supermem613\/grits could not be loaded\./);
-  assert.match(cap.stdout(), /Install @supermem613\/grits or set grits\.enabled false in the profile config\./);
+  await assert.rejects(
+    loadConfiguredGrits({
+      homeDir,
+      importModule: async () => {
+        throw missingPackage;
+      },
+    }),
+    (err) => {
+      assert.ok(err instanceof SodaError);
+      assert.equal(err.sdMessage, `soda: grits is enabled but ${GRITS_PACKAGE_SPECIFIER} could not be loaded.`);
+      assert.equal(err.hint, `Install ${GRITS_PACKAGE_SPECIFIER} or set grits.enabled false in the profile config.`);
+      assert.equal(err.cause, missingPackage);
+      return true;
+    },
+  );
 });
 
 test("enabled grits imports the allowlisted package specifier", async () => {

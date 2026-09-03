@@ -74,7 +74,7 @@ For local dogfood, build, install, link, enable, and smoke-test the default
 `~/repos/grits` checkout with one command:
 
 ```bash
-npm run dogfood:grits
+npm run dogfood:grits:on
 npm run dogfood:grits:off
 ```
 

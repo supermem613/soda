@@ -87,7 +87,7 @@ function main(args) {
     return;
   }
   if (args.length > 1 || args[0]?.startsWith("-")) {
-    throw new Error("usage: npm run dogfood:grits -- [grits-checkout] or npm run dogfood:grits:off");
+    throw new Error("usage: npm run dogfood:grits:on -- [grits-checkout] or npm run dogfood:grits:off");
   }
   dogfood(path.resolve(args[0] ?? path.join(os.homedir(), "repos", "grits")));
 }
