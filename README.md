@@ -15,12 +15,11 @@ that fits it, and keeps git underneath as the storage and interop boundary
 and push are guarded so agents get a clear error that points them back to
 `sd submit` or `sd push`.
 
-`soda` is an independent, clean-room project written from scratch in TypeScript
-and released under MIT. It is **not** derived from, built on, or distributing
-any Microsoft-owned source. The working tree is a normal git repo: `soda` adds
-one ignored `.sd/` workspace directory and installs repo-local managed Git hooks
-for the raw-Git interlock. `sd uninit` removes the managed hooks and repo
-workspace when you want to return the checkout to plain Git.
+`soda` is written in TypeScript and released under MIT. The working tree is a
+normal git repo: `soda` adds one ignored `.sd/` workspace directory and installs
+repo-local managed Git hooks for the raw-Git interlock. `sd uninit` removes the
+managed hooks and repo workspace when you want to return the checkout to plain
+Git.
 
 ## What makes it different
 
@@ -378,7 +377,7 @@ flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 
 The DPK format is validated against 5598 real archives (100% parse rate,
 edit/add/delete actions interop end-to-end). See
-[`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md) for the clean-room spec.
+[`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md) for the archive contract.
 
 The `sd diff` / `sd chunks` JSON contract and the chunk reassignment model — the
 blueprint for the visual diff layer — are documented in
