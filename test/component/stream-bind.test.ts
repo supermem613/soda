@@ -98,7 +98,7 @@ describe("default stream remote bind", () => {
     }
   });
 
-  it("sd stream unbind on default restores the persisted repository default branch", async () => {
+  it("sd stream unbind on default restores and reattaches the repository default branch", async () => {
     const r = new TestRepo({ autoInit: false, seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
@@ -119,7 +119,7 @@ describe("default stream remote bind", () => {
       const binding = readStreams(r).streams.default;
       assert.equal(binding?.remote, BIND_REMOTE);
       assert.equal(binding?.remoteBranch, BIND_BRANCH);
-      assert.equal(attachedBranch(r), LOCAL_BRANCH);
+      assert.equal(attachedBranch(r), BIND_BRANCH);
     } finally {
       r.destroy();
     }
