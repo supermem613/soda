@@ -45,6 +45,48 @@ describe("establishing verbs / initializeOrAdopt", () => {
     }
   });
 
+  it("sd init preserves the repository default branch when adopting from a feature branch", async () => {
+    const repo = new TestRepo({
+      autoInit: false,
+      seed: [["seed.txt", "seed\n", "seed"]],
+    });
+
+    try {
+      const remote =
+        fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "soda-component-init-default-")))
+        + path.sep
+        + "remote.git";
+      fs.mkdirSync(remote, { recursive: true });
+      fs.writeFileSync(path.join(remote, "HEAD"), "ref: refs/heads/main\n");
+      assert.equal(repo.runGit(["remote", "add", "origin", remote]).status, 0);
+      assert.equal(repo.runGit(["push", "-q", "origin", "main"]).status, 0);
+      const remoteHead = path.join(repo.cwd, ".git", "refs", "remotes", "origin", "HEAD");
+      fs.mkdirSync(path.dirname(remoteHead), { recursive: true });
+      fs.writeFileSync(remoteHead, "ref: refs/remotes/origin/main\n");
+
+      const head = repo.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      assert.equal(repo.runGit(["update-ref", "refs/heads/feature", head]).status, 0);
+      assert.equal(repo.runGit(["checkout", "-q", "feature"]).status, 0);
+
+      const initOut = await repo.runSd(["init"]);
+      assertOkEnvelope(initOut, "init");
+
+      const streamOut = await repo.runSd(["stream", "switch", "default"]);
+      assertOkEnvelope(streamOut, "stream");
+
+      const streams = /* SAFETY: asserted as soda streams.json. */ JSON.parse(
+        fs.readFileSync(path.join(repo.workspaceRepoDir(), "streams.json"), "utf8"),
+      ) as { defaultBranch?: string };
+      assert.equal(
+        streams.defaultBranch,
+        "main",
+        "the default stream must keep the repository default branch",
+      );
+    } finally {
+      repo.destroy();
+    }
+  });
+
 
   it("keeps the git dir inside the repo when the directory already has files", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "soda-component-establishing-init-nonempty-"));
