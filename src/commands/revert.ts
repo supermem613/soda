@@ -22,6 +22,13 @@ import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js"
 import type { SdContext } from "../context.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 
+interface RevertPerfStats {
+  attemptedPaths: number;
+  reverted: number;
+  warnings: number;
+  errors: number;
+}
+
 /**
  * sd revert [-a] [-c <cl>] file... — discard pending changes.
  *
@@ -55,7 +62,23 @@ export function registerRevert(globals: SdGlobalOpts) {
     return runCommand(
       "revert",
       globals,
-      async (ctx) => dispatchRevert(ctx, files, cmdOpts),
+      async (ctx) => {
+        const perf = ctx.globals.perf;
+        if (!perf) {
+          return dispatchRevert(ctx, files, cmdOpts);
+        }
+        const phaseName = "revert:restore";
+        perf.startSpan(phaseName);
+        const stats: RevertPerfStats = { attemptedPaths: 0, reverted: 0, warnings: 0, errors: 0 };
+        try {
+          const result = await dispatchRevert(ctx, files, cmdOpts, stats);
+          perf.endSpan(phaseName, { outcome: "success", ...stats });
+          return result;
+        } catch (error) {
+          perf.endSpan(phaseName, { outcome: "error", ...stats });
+          throw error;
+        }
+      },
       knownTargets === null
         ? {}
         : {
@@ -108,10 +131,11 @@ async function dispatchRevert(
   ctx: SdContext,
   filesOrArgs: string[] | string,
   cmdOpts: { c?: string; a?: boolean; f?: boolean },
+  perfStats?: RevertPerfStats,
 ): Promise<ResultSet | StructuredResult> {
   const files = Array.isArray(filesOrArgs) ? filesOrArgs : [filesOrArgs];
   if (cmdOpts.a || cmdOpts.c) {
-    return revertOpenedFiles(ctx, files, cmdOpts);
+    return revertOpenedFiles(ctx, files, cmdOpts, perfStats);
   }
 
   // Case-collision resolution. A case-insensitive filesystem cannot hold two
@@ -122,7 +146,9 @@ async function dispatchRevert(
   if (files.length === 1) {
     const collisionResolve = maybeResolveCollision(ctx, files[0], cmdOpts);
     if (collisionResolve) {
-      return collisionResolve;
+      const result = await collisionResolve;
+      recordRevertPerfResult(perfStats, result);
+      return result;
     }
   }
 
@@ -143,13 +169,17 @@ async function dispatchRevert(
       });
     }
     if (resolvedCommit || pendingCl) {
-      return guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
+      const result = await guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
         revertSubmittedChange(ctx, target, { f: false }, "revert"),
       );
+      recordRevertPerfResult(perfStats, result);
+      return result;
     }
   }
 
-  return revertOpenedFiles(ctx, files, cmdOpts);
+  const result = await revertOpenedFiles(ctx, files, cmdOpts, perfStats);
+  recordRevertPerfResult(perfStats, result);
+  return result;
 }
 
 /** True when `token` is worth a commit peel (sha, HEAD, refs/, revwalk sugar). */
@@ -304,13 +334,23 @@ async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<R
  * pending entry and restore base bytes, and the next pull would resurrect the
  * reverted work from the stale journal.
  */
-export async function revertOpenedFiles(ctx: SdContext, files: string[], cmdOpts: { c?: string; a?: boolean }): Promise<ResultSet> {
+export async function revertOpenedFiles(
+  ctx: SdContext,
+  files: string[],
+  cmdOpts: { c?: string; a?: boolean },
+  perfStats?: RevertPerfStats,
+): Promise<ResultSet> {
   return guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
-    revertOpenedFilesInner(ctx, files, cmdOpts),
+    revertOpenedFilesInner(ctx, files, cmdOpts, perfStats),
   );
 }
 
-async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: { c?: string; a?: boolean }): Promise<ResultSet> {
+async function revertOpenedFilesInner(
+  ctx: SdContext,
+  files: string[],
+  cmdOpts: { c?: string; a?: boolean },
+  perfStats?: RevertPerfStats,
+): Promise<ResultSet> {
   const filterCl = cmdOpts.c;
   const all = !!cmdOpts.a;
 
@@ -382,6 +422,9 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
       const rel = path.relative(ctx.repoRoot, target.file.workspacePath).split(path.sep).join("/");
       ctx.globals.undoWorktreeRecorder?.record(rel);
     }
+    if (perfStats) {
+      perfStats.attemptedPaths = targets.length;
+    }
 
     // Resolve every target's HEAD blob in one spawn. Each restore otherwise
     // re-reads and re-hashes HEAD just to confirm the bytes it already wrote,
@@ -410,15 +453,27 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
       if (outcome.removeFromPending) {
         removeFromPending.add(`${t.cl}::${normalizePath(t.file.workspacePath)}`);
         successes.push(t);
+        if (perfStats) {
+          perfStats.reverted += 1;
+        }
       }
       if (outcome.warning) {
         warnings.push(`${t.file.depotPath}: ${outcome.warning}`);
+        if (perfStats) {
+          perfStats.warnings += 1;
+        }
       }
       if (outcome.error) {
         restoreErrors.push(`${t.file.depotPath}: ${outcome.error}`);
+        if (perfStats) {
+          perfStats.errors += 1;
+        }
       }
       if (outcome.staleHead) {
         warnings.push(`${t.file.depotPath}: restored content differs from HEAD; file may be assigned by auto-discovery`);
+        if (perfStats) {
+          perfStats.warnings += 1;
+        }
       }
     }
 
@@ -475,6 +530,29 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
     });
   }
   return rs;
+}
+
+function recordRevertPerfResult(perfStats: RevertPerfStats | undefined, result: ResultSet | StructuredResult): void {
+  if (!perfStats || !(result instanceof ResultSet) || perfStats.attemptedPaths > 0) {
+    return;
+  }
+  for (const record of result.records) {
+    let hasPath = false;
+    for (const field of record.fields) {
+      if (field.tag === "path") {
+        hasPath = true;
+      } else if (field.tag === "action" && field.value === "reverted") {
+        perfStats.reverted += 1;
+      } else if (field.tag === "warning") {
+        perfStats.warnings += 1;
+      } else if (field.tag === "error") {
+        perfStats.errors += 1;
+      }
+    }
+    if (hasPath) {
+      perfStats.attemptedPaths += 1;
+    }
+  }
 }
 
 interface RestoreOutcome {

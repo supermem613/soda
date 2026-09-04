@@ -29,6 +29,29 @@ import { activeSidequestFor, publishActiveSidequestFor } from "../sidequest/acti
 export function registerPush(globals: SdGlobalOpts) {
   return async (branch: string | undefined, cmdOpts: { r?: string; n?: boolean; target?: string }) => {
     return runCommand("push", globals, async (ctx) => {
+      const perf = ctx.globals.perf;
+      if (!perf) {
+        return runPush(ctx, branch, cmdOpts);
+      }
+      const phaseName = "push:publish";
+      perf.startSpan(phaseName);
+      try {
+        const result = await runPush(ctx, branch, cmdOpts);
+        perf.endSpan(phaseName, pushPerfPayload(result));
+        return result;
+      } catch (error) {
+        perf.endSpan(phaseName, { outcome: "error" });
+        throw error;
+      }
+    });
+  };
+}
+
+async function runPush(
+  ctx: SdContext,
+  branch: string | undefined,
+  cmdOpts: { r?: string; n?: boolean; target?: string },
+): Promise<ResultSet> {
       // On a named stream (detached HEAD at refs/sd/streams/<name>), push
       // publishes the stream tip to a bound remote BRANCH, not the current git
       // branch. The default stream uses its own binding metadata when present,
@@ -135,8 +158,51 @@ export function registerPush(globals: SdGlobalOpts) {
       } finally {
         renderer.done();
       }
-    });
+}
+
+function pushPerfPayload(result: ResultSet): {
+  outcome: "success";
+  resultRecords: number;
+  published: number;
+  ahead?: number;
+  behind?: number;
+} {
+  let published = 0;
+  let ahead: number | undefined;
+  let behind: number | undefined;
+  for (const record of result.records) {
+    let status: string | undefined;
+    for (const field of record.fields) {
+      if (field.tag === "status" && typeof field.value === "string") {
+        status = field.value;
+      } else if (field.tag === "ahead" && typeof field.value === "number") {
+        ahead = (ahead ?? 0) + field.value;
+      } else if (field.tag === "behind" && typeof field.value === "number") {
+        behind = (behind ?? 0) + field.value;
+      }
+    }
+    if (status === "published") {
+      published += 1;
+    }
+  }
+  const payload: {
+    outcome: "success";
+    resultRecords: number;
+    published: number;
+    ahead?: number;
+    behind?: number;
+  } = {
+    outcome: "success",
+    resultRecords: result.records.length,
+    published,
   };
+  if (ahead !== undefined) {
+    payload.ahead = ahead;
+  }
+  if (behind !== undefined) {
+    payload.behind = behind;
+  }
+  return payload;
 }
 
 /**

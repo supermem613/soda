@@ -214,10 +214,126 @@ export function buildLifecycleEnvelopeFromBase(command: string, baseEnvelope: st
 }
 
 export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
-  // The carry guard is the outermost lock for the whole reconcile: it is the only
-  // window the carry journal is live (written and deleted under it), so holding it
-  // here serializes pull against every guarded worktree/ref mutator.
-  return withCarryGuard(ctx.workspaceDir, ctx.wtName, () => runReconcileInner(ctx, opts));
+  const perf = ctx.globals.perf;
+  if (!perf) {
+    return withCarryGuard(ctx.workspaceDir, ctx.wtName, () => runReconcileInner(ctx, opts));
+  }
+  const phaseName = `${opts.label}:reconcile`;
+  perf.startSpan(phaseName);
+  try {
+    const result = await withCarryGuard(ctx.workspaceDir, ctx.wtName, () => runReconcileInner(ctx, opts));
+    perf.endSpan(phaseName, reconcilePerfPayload(result));
+    return result;
+  } catch (error) {
+    perf.endSpan(phaseName, { outcome: "error" });
+    throw error;
+  }
+}
+
+function reconcilePerfPayload(result: ResultSet): {
+  outcome: "success";
+  resultRecords: number;
+  ahead?: number;
+  behind?: number;
+  unionedPaths?: number;
+  integratedPaths?: number;
+  conflictPaths?: number;
+} {
+  const payload: {
+    outcome: "success";
+    resultRecords: number;
+    ahead?: number;
+    behind?: number;
+    unionedPaths?: number;
+    integratedPaths?: number;
+    conflictPaths?: number;
+  } = {
+    outcome: "success",
+    resultRecords: result.records.length,
+  };
+  let ahead = 0;
+  let behind = 0;
+  let explicitUnionedPaths = 0;
+  let explicitIntegratedPaths = 0;
+  let explicitConflictPaths = 0;
+  let scalarUnionedPaths = 0;
+  let scalarIntegratedPaths = 0;
+  let scalarConflictPaths = 0;
+  let hasAhead = false;
+  let hasBehind = false;
+  let hasExplicitUnionedPaths = false;
+  let hasExplicitIntegratedPaths = false;
+  let hasExplicitConflictPaths = false;
+  let hasScalarUnionedPaths = false;
+  let hasScalarIntegratedPaths = false;
+  let hasScalarConflictPaths = false;
+
+  for (const record of result.records) {
+    for (const field of record.fields) {
+      switch (field.tag) {
+        case "unionPath":
+          explicitUnionedPaths += 1;
+          hasExplicitUnionedPaths = true;
+          continue;
+        case "integratedPath":
+          explicitIntegratedPaths += 1;
+          hasExplicitIntegratedPaths = true;
+          continue;
+        case "conflictPath":
+          explicitConflictPaths += 1;
+          hasExplicitConflictPaths = true;
+          continue;
+      }
+      if (typeof field.value !== "number") {
+        continue;
+      }
+      switch (field.tag) {
+        case "ahead":
+          ahead += field.value;
+          hasAhead = true;
+          break;
+        case "behind":
+          behind += field.value;
+          hasBehind = true;
+          break;
+        case "unioned":
+          scalarUnionedPaths += field.value;
+          hasScalarUnionedPaths = true;
+          break;
+        case "integrated":
+          scalarIntegratedPaths += field.value;
+          hasScalarIntegratedPaths = true;
+          break;
+        case "conflicts":
+          scalarConflictPaths += field.value;
+          hasScalarConflictPaths = true;
+          break;
+      }
+    }
+  }
+
+  if (hasAhead) {
+    payload.ahead = ahead;
+  }
+  if (hasBehind) {
+    payload.behind = behind;
+  }
+  if (hasExplicitUnionedPaths) {
+    payload.unionedPaths = explicitUnionedPaths;
+  } else if (hasScalarUnionedPaths) {
+    payload.unionedPaths = scalarUnionedPaths;
+  }
+  if (hasExplicitIntegratedPaths) {
+    payload.integratedPaths = explicitIntegratedPaths;
+  } else if (hasScalarIntegratedPaths) {
+    payload.integratedPaths = scalarIntegratedPaths;
+  }
+  if (hasExplicitConflictPaths) {
+    payload.conflictPaths = explicitConflictPaths;
+  } else if (hasScalarConflictPaths) {
+    payload.conflictPaths = scalarConflictPaths;
+  }
+  return payload;
 }
 
 async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promise<ResultSet> {
