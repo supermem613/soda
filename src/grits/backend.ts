@@ -3,6 +3,7 @@ import type { GitBackend, GitStreamResult, ProcResult, ProcRunOpts } from "../pl
 import { realGritsSlotRun, requireGitBackend, setGitBackend } from "../platform/proc.js";
 import { gitConfigListFromFiles } from "./configList.js";
 import { dispatchGitArgs } from "./dispatch.js";
+import { gitLsFilesSFromIndex } from "./lsFiles.js";
 import type { GritsGit, GritsPalContext } from "./types.js";
 
 export type { GritsGit, GritsGitSlot, GritsPalContext } from "./types.js";
@@ -50,6 +51,9 @@ export class GritsGitBackend implements GitBackend {
     if (mapped.kind === "config-list") {
       return gitConfigListFromFiles(opts.cwd, mapped.localOnly);
     }
+    if (mapped.kind === "ls-files-s") {
+      return this.serveLsFilesS(args, opts);
+    }
     const served = this.runPalSync(mapped.slot, mapped.context, args, opts);
     return served ?? this.inner.run(args, opts);
   }
@@ -62,6 +66,9 @@ export class GritsGitBackend implements GitBackend {
     }
     if (mapped.kind === "config-list") {
       return gitConfigListFromFiles(opts.cwd, mapped.localOnly);
+    }
+    if (mapped.kind === "ls-files-s") {
+      return this.serveLsFilesS(args, opts);
     }
     const served = await this.runPal(mapped.slot, mapped.context, args);
     if (served) {
@@ -94,6 +101,13 @@ export class GritsGitBackend implements GitBackend {
       }
       return { status: listed.status, stderr: listed.stderr };
     }
+    if (mapped.kind === "ls-files-s") {
+      const listed = this.serveLsFilesS(args, opts);
+      if (listed.stdout.length > 0) {
+        onChunk(listed.stdout);
+      }
+      return { status: listed.status, stderr: listed.stderr };
+    }
     const served = await this.runPal(mapped.slot, mapped.context, args);
     if (served) {
       if (served.stdout.length > 0) {
@@ -113,6 +127,15 @@ export class GritsGitBackend implements GitBackend {
 
   runUserGit?(args: string[], opts: ProcRunOpts): ProcResult {
     return this.inner.runUserGit ? this.inner.runUserGit(args, opts) : this.inner.run(args, opts);
+  }
+
+  private serveLsFilesS(args: string[], opts: ProcRunOpts): ProcResult {
+    const listed = gitLsFilesSFromIndex(opts.cwd);
+    if (listed) {
+      return listed;
+    }
+    this.warn("soda: grits: ls-files -s: index unreadable\n");
+    return this.inner.run(args, opts);
   }
 
   private async runPal(

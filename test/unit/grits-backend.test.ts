@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -8,6 +8,20 @@ import { GritsGitBackend, type GritsGit } from "../../src/grits/backend.js";
 import type { GritsPalContext } from "../../src/grits/types.js";
 import { dispatchGitArgs } from "../../src/grits/dispatch.js";
 import type { GitBackend, ProcResult, ProcRunOpts } from "../../src/platform/proc.js";
+
+function buildDircV4Index(relPath: string, oid: Buffer): Buffer {
+  const header = Buffer.alloc(12);
+  header.write("DIRC", 0, 4, "ascii");
+  header.writeUInt32BE(4, 4);
+  header.writeUInt32BE(1, 8);
+  const fixed = Buffer.alloc(62);
+  fixed.writeUInt32BE(0o100644, 24);
+  oid.copy(fixed, 40);
+  fixed.writeUInt16BE(Math.min(relPath.length, 0x0fff), 60);
+  const name = Buffer.concat([Buffer.from([0]), Buffer.from(`${relPath}\0`, "utf8")]);
+  const checksum = Buffer.alloc(20);
+  return Buffer.concat([header, fixed, name, checksum]);
+}
 
 function fakeInner(calls: string[][]): GitBackend {
   const run = (args: string[], _opts: ProcRunOpts): ProcResult => {
@@ -55,6 +69,10 @@ describe("grits git dispatch", () => {
   it("maps config --list --show-origin -z to in-process config-list", () => {
     const mapped = dispatchGitArgs(["config", "--list", "--show-origin", "-z"], "/repo");
     assert.deepEqual(mapped, { kind: "config-list", localOnly: false });
+  });
+
+  it("maps ls-files -s to in-process index read", () => {
+    assert.deepEqual(dispatchGitArgs(["ls-files", "-s"], "/repo"), { kind: "ls-files-s" });
   });
 
   it("leaves range rev-list --count unmapped", () => {
@@ -123,6 +141,43 @@ describe("grits git backend", () => {
     assert.equal(result.stdout.toString("utf8"), "inner");
     assert.deepEqual(innerCalls, [["rev-list", "abc..def", "--count"]]);
     assert.deepEqual(warnings, ["soda: grits: no PAL slot for git rev-list abc..def --count\n"]);
+  });
+
+  it("reads ls-files -s from a version-4 linked worktree index without calling inner", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "sd-grits-ls-files-v4-"));
+    dirs.push(repoRoot);
+    const gitDir = mkdtempSync(join(tmpdir(), "sd-grits-ls-files-v4-gitdir-"));
+    dirs.push(gitDir);
+    writeFileSync(join(repoRoot, ".git"), `gitdir: ${gitDir}\n`, "utf8");
+    writeFileSync(join(gitDir, "index"), buildDircV4Index("src/a.ts", Buffer.alloc(20, 7)));
+    const innerCalls: string[][] = [];
+    const warnings: string[] = [];
+    const backend = new GritsGitBackend(fakeInner(innerCalls), {}, (line) => warnings.push(line));
+    const result = backend.run(["ls-files", "-s"], { cwd: repoRoot });
+
+    assert.equal(result.status, 0);
+    assert.match(result.stdout.toString("utf8"), /^100644 0707070707070707070707070707070707070707 0\tsrc\/a\.ts\n$/);
+    assert.deepEqual(innerCalls, []);
+    assert.deepEqual(warnings, []);
+  });
+
+  it("reads ls-files -s from a linked worktree index without calling inner", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "sd-grits-ls-files-"));
+    dirs.push(repoRoot);
+    const gitDir = mkdtempSync(join(tmpdir(), "sd-grits-ls-files-gitdir-"));
+    dirs.push(gitDir);
+    writeFileSync(join(repoRoot, ".git"), `gitdir: ${gitDir}\n`, "utf8");
+    const fixtureIndex = join(process.cwd(), "test", "fixtures", "case-collision-seed", "dot-git", "index");
+    copyFileSync(fixtureIndex, join(gitDir, "index"));
+    const innerCalls: string[][] = [];
+    const warnings: string[] = [];
+    const backend = new GritsGitBackend(fakeInner(innerCalls), {}, (line) => warnings.push(line));
+    const result = backend.run(["ls-files", "-s"], { cwd: repoRoot });
+
+    assert.equal(result.status, 0);
+    assert.match(result.stdout.toString("utf8"), /\t/);
+    assert.deepEqual(innerCalls, []);
+    assert.deepEqual(warnings, []);
   });
 
   it("reads config --list from files without calling inner", () => {

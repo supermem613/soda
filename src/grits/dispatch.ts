@@ -15,7 +15,11 @@ export type GritsConfigListCall = {
   localOnly: boolean;
 };
 
-export type GritsDispatch = GritsPalCall | GritsConfigListCall;
+export type GritsLsFilesSCall = {
+  kind: "ls-files-s";
+};
+
+export type GritsDispatch = GritsPalCall | GritsConfigListCall | GritsLsFilesSCall;
 
 function stripConfigOverrides(args: readonly string[]): string[] {
   const out: string[] = [];
@@ -91,6 +95,14 @@ function dispatchStatus(args: readonly string[], cwd: string): GritsDispatch | n
       return { kind: "pal", slot: "statusFull", context: repoContext(cwd) };
     }
     return { kind: "pal", slot: "statusPorcelain", context: repoContext(cwd) };
+  }
+  return null;
+}
+
+function dispatchLsFiles(args: readonly string[]): GritsDispatch | null {
+  const rest = args.slice(1);
+  if (rest.length === 1 && (rest[0] === "-s" || rest[0] === "--stage")) {
+    return { kind: "ls-files-s" };
   }
   return null;
 }
@@ -210,6 +222,8 @@ export function dispatchGitArgs(
       return dispatchStatus(stripped, cwd);
     case "config":
       return dispatchConfig(stripped, cwd);
+    case "ls-files":
+      return dispatchLsFiles(stripped);
     case "hash-object":
       return dispatchHashObject(stripped, cwd, stdin);
     case "rev-parse":
