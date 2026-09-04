@@ -65,9 +65,17 @@ not treat `@` specially.
 ```text
 sd filelog "<path>"            # { path, revisions: [ { cl, date, description } ] }
 sd filelog "<path>" -m 10
+sd filelog -s "<text>" "<path>" # revisions where the literal occurrence count changes
+sd filelog -l 20,35 "<path>"    # evolving line-range metadata and focused patches
 ```
 
 Replaces `git log -- <path>` / `git log --follow <path>` for the per-file view.
+`-s` is case-sensitive Git pickaxe behavior and preserves normal filelog rename
+following. `-l` accepts one literal tracked HEAD path and a one-based inclusive
+range. It returns `data.file` with the resolved `startCl`, requested range, and
+Git-ordered revisions carrying parent SHAs and an opaque focused `diff`.
+Line-history rename and merge traversal remains native Git behavior; Soda does
+not combine `-l` with `--follow`.
 
 ## Per-line attribution (blame)
 
@@ -108,6 +116,8 @@ current-vs-worktree comparison stays on `sd diff -- <path>`.
 | `git show <sha>` (full patch) | `sd diff -c <sha>` (includes unified diff) |
 | `git show <sha>:<path>` | `sd print "<path>@<sha>"` |
 | `git log -- <path>` | `sd filelog "<path>"` |
+| `git log -S <text> -- <path>` | `sd filelog -s "<text>" "<path>"` |
+| `git log -L <start>,<end>:<path>` | `sd filelog -l <start>,<end> "<path>"` |
 | `git blame <path>` / `git blame <rev> -- <path>` | `sd annotate "<path>"` / `sd annotate "<path>@<rev>"` |
 | `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff -i <a> -t <b>` |
 | `git rev-parse HEAD` | `sd status` → `data.summary.head` |

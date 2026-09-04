@@ -355,7 +355,7 @@ flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 | `sd annotate <path>[@<rev>]` | Return per-line blame records for a tracked file. |
 | `sd history [-m <n>]` | Stream-first history view for submitted changes and the current stream state. |
 | `sd journal [<query>]` | Inspect the local event journal and recovery metadata. |
-| `sd filelog <pathspec>` | Per-file revision history for one or more tracked file selectors. |
+| `sd filelog <pathspec> [-m <n>]` | Per-file revision history for one or more tracked file selectors. Add `-s <text>` for case-sensitive literal occurrence-count changes. Use `-l <start,end>` with one literal tracked file for evolving line-range patches. |
 | `sd revert <pathspec|change>` | Revert open files or a submitted change; pathspecs target files, while a submitted change id reverses an earlier change. |
 | `sd reword [<commit-ish>] -d <desc>` / `sd reword -c <cl> -d <desc>` | Rewrite the current commit message or a pending changelist description. |
 | `sd undo <eventId>` / `sd redo <eventId>` | Restore or reapply a specific undoable local soda operation. `-n` previews either action. |

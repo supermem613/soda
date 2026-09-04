@@ -26,6 +26,7 @@ import { readLoose, readRef, writeLoose } from "./objectdb.js";
 import { buildCommit, type CommitIdentity } from "./objects.js";
 import { requireGitBackend } from "../platform/proc.js";
 import { applyIndexInfoViaFs } from "./indexWrite.js";
+import { parseFileLineHistory, type FileLineHistoryRevision } from "./lineHistory.js";
 
 import { fs } from "../platform/hostFs.js";
 
@@ -568,6 +569,86 @@ export function show(args: string[], cwd: string): GitResult {
 
 export function logFormat(args: string[], cwd: string): GitResult {
   return git(["log", ...args], { cwd });
+}
+
+export function fileLogPickaxe(params: {
+  cwd: string;
+  repoRelPath: string;
+  text: string;
+  max: number;
+  follow: boolean;
+}): GitResult {
+  const args = [
+    `-${params.max}`,
+    "--pretty=format:%H%x09%s%x09%ad",
+    "--date=iso-strict",
+    "-S",
+    params.text,
+    ...(params.follow ? ["--follow"] : []),
+    "--",
+    params.repoRelPath,
+  ];
+  return logFormat(args, params.cwd);
+}
+
+export type FileLineHistoryResult =
+  | {
+      ok: true;
+      startCl: string;
+      revisions: FileLineHistoryRevision[];
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+    };
+
+export function fileLineHistory(params: {
+  cwd: string;
+  repoRelPath: string;
+  start: number;
+  end: number;
+  max: number;
+}): FileLineHistoryResult {
+  const head = revParse("HEAD", params.cwd);
+  if (!head) {
+    return {
+      ok: false,
+      status: 128,
+      error: "cannot resolve HEAD",
+    };
+  }
+
+  const result = logFormat([
+    `-${params.max}`,
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--format=%x00%H%x00%P%x00%aI%x00%s%x00",
+    `-L${params.start},${params.end}:${params.repoRelPath}`,
+  ], params.cwd);
+  if (result.status !== 0) {
+    return {
+      ok: false,
+      status: result.status,
+      error: (result.stderr || result.stdout || "unknown git line history error").trim(),
+    };
+  }
+
+  try {
+    return {
+      ok: true,
+      startCl: head,
+      revisions: parseFileLineHistory(result.stdout),
+    };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      status: 128,
+      error: `cannot parse git line history: ${detail}`,
+    };
+  }
 }
 
 export function revListParents(sha: string, cwd: string): GitResult {

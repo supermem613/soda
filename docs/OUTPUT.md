@@ -126,6 +126,7 @@ Examples in-tree:
 - `opened` → `{ changelists: [ { cl, description, files: [ { path, rev, action, type, chunks? } ], blockedOperations: string[], reason?, markedAt? } ], conflicts: [ { path, cls } ] }`
 - `status` → `{ summary: { ..., mainRepo: { root, name, repository, remoteUrl }, blockedSubmit: string[] }, files: [ ... ], conflicts: [ { path, cls } ] }`
 - `filelog` → `{ files: [ { path, revisions: [ { cl, date, description } ] } ] }`
+- `filelog -l` → `{ file: { path, startCl, range: { start, end }, revisions: [ { cl, parents, date, description, diff } ] } }`; `diff` is an opaque focused unified patch and can be empty for a merge commit.
 - `log` → `{ streams: [ { name, current, ahead, remote?, remoteBranch?, commits: [ { sha, subject } ] } ] }`
 - `doctor` → flat records `{ name, ok, detail, issueKind?, path?, action?, fixStatus? }`, one per check finding. Worktree-ledger records use `name: "worktree-ledger"` and `issueKind: "orphaned-worktree-ledger"`; `fixStatus` is `removed` when `sd doctor fix` reclaimed the ledger, `retained` when pending changelist files require manual inspection, and `failed` when cleanup could not complete. A `phantom-dirty` record (`{ issueKind: "phantom-dirty", path, fixStatus: "restored" }`) marks a working-tree file git flagged modified but byte-identical to HEAD after filters; `sd doctor fix` restores it from HEAD and reports `fixStatus: "restored"`. A `registered-temp-residue` record carries the exact residue path in `path`; plain `sd doctor` reports it without mutation, while `sd doctor fix` removes only registry-owned residue and reports `fixStatus: "removed"` or `fixStatus: "failed"`. A `case-collision` record (`{ issueKind: "case-collision", path, hint }`) marks a case-only path collision in the git index that a case-insensitive filesystem cannot materialize; `sd doctor` reports it read-only even under `fix`, because resolving it rewrites HEAD, and the record's `path` is the git-dirty variant with a hint to run `sd revert <path> -f`.
 
@@ -179,7 +180,8 @@ outcome on `data.hooks`, an array of entries shaped:
 
 The argument vector contract is parity with Git: `sd` invokes `post-merge` with one argument, the squash flag `"0"`, and `post-checkout` with three arguments, the previous HEAD sha, the new HEAD sha, and `"1"` for a branch checkout, so a hook body that forwards `"$@"` behaves the same as it would under Git.
 
-`sd pull` and `sd sync` report `post-merge`; `sd stream create <name>` / `sd stream switch <name>` report
+`sd pull` and `sd sync` report `post-merge`; `sd stream create <name>`,
+`sd stream switch <name>`, and deletion of the current named stream report
 `post-checkout`. The array is empty when HEAD did not move, because the hook
 belongs to a real worktree change and nothing ran. `skipped` distinguishes the
 four reasons a hook did not run: `flag` for `-k`, `preview` for `-n`,

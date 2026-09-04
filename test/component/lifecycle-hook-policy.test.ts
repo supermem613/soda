@@ -128,6 +128,25 @@ describe("lifecycle hook policy", () => {
     }
   });
 
+  it("reports the internal post-checkout hook when deleting the current stream", async () => {
+    const r = await newRepo();
+    try {
+      const markerPath = installOwnHook(r);
+      await seedMovingStream(r);
+
+      const deleted = await r.runSd(["stream", "delete", "alpha", "-k"]);
+      assert.equal(deleted.status, 0, deleted.stderr);
+
+      const entry = postCheckout(deleted);
+      assert.ok(entry, `expected a post-checkout entry, got: ${JSON.stringify(hookEntries(deleted))}`);
+      assert.equal(entry!.ran, false);
+      assert.equal(entry!.skipped, "flag");
+      assert.equal(markerLines(markerPath), 0, "the hook must not have run");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("reports no lifecycle hook at all for a non-moving stream switch", async () => {
     const r = await newRepo();
     try {
