@@ -7,13 +7,13 @@ import { guardedMutation } from "../workspace/carryJournal.js";
 import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, mutateState, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, resetIndexToRef } from "../git/plumbing.js";
+import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, resetIndexToRef, validateBlobObjectsBatch, type BlobObjectValidation } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { updateRefCas } from "../git/refs.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
-import { resolveHaveBlob, worktreeFormAsync, writeWorktreeBytes } from "../git/materialize.js";
+import { resolveHaveBlob, worktreeFormAsync, worktreeFormAsyncValidatedBlob, writeWorktreeBytes } from "../git/materialize.js";
 import { revertSubmittedChange } from "./revertChange.js";
 import { readHeadBlobAsync, readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
@@ -391,6 +391,10 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
       targets.map((t) => path.relative(ctx.repoRoot, t.file.workspacePath).split(path.sep).join("/")),
       ctx.repoRoot,
     );
+    const knownBlobIds = new Set(
+      [...headShaByRel.values()].filter((blobSha): blobSha is string => blobSha !== null),
+    );
+    const restorePlanByTarget = prepareRestoreBlobPlan(targets, state, ctx.repoRoot, knownBlobIds);
 
     for (const t of targets) {
       const assigns = state.chunkOwnership?.[t.file.depotPath] ?? [];
@@ -401,7 +405,7 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
           ? visibleToCl
             ? applyChunkRestore(t.file, t.cl, state, ctx.repoRoot)
             : applyChunkRestore(t.file, t.cl, state, ctx.repoRoot, t.cl)
-          : applyRestore(t.file, ctx.repoRoot, headShaByRel)
+          : applyRestore(t.file, ctx.repoRoot, headShaByRel, restorePlanByTarget.get(restoreTargetKey(t.cl, t.file)))
       );
       if (outcome.removeFromPending) {
         removeFromPending.add(`${t.cl}::${normalizePath(t.file.workspacePath)}`);
@@ -478,6 +482,85 @@ interface RestoreOutcome {
   warning?: string;
   error?: string;
   staleHead?: boolean;
+}
+
+interface RestoreBlobPlan {
+  repoRel: string;
+  blobSha?: string;
+  error?: string;
+}
+
+function restoreTargetKey(cl: string, file: OpenedFile): string {
+  return `${cl}::${normalizePath(file.workspacePath)}`;
+}
+
+function shouldPrepareRestoreBlob(file: OpenedFile, state: PendingState): boolean {
+  if ((file.action !== "edit" && file.action !== "delete") || !file.haveRev || file.haveRev === "0") {
+    return false;
+  }
+  return !(file.action === "edit" && file.type === "text" && (state.chunkOwnership?.[file.depotPath] ?? []).length > 0);
+}
+
+function validationError(repoRel: string, blobSha: string, validation: BlobObjectValidation): string | undefined {
+  switch (validation.status) {
+    case "blob":
+      return undefined;
+    case "invalid-id":
+      return `refusing to materialize ${repoRel} from ${blobSha}: not a blob id`;
+    case "non-blob":
+      return `refusing to materialize ${repoRel} from ${blobSha}: object type is ${validation.type}, not blob`;
+    case "missing":
+    case "unreadable":
+      return `refusing to materialize ${repoRel} from ${blobSha}: not a readable git object`;
+  }
+}
+
+function prepareRestoreBlobPlan(
+  targets: { cl: string; file: OpenedFile }[],
+  state: PendingState,
+  repoRoot: string,
+  knownBlobIds: Set<string>,
+): Map<string, RestoreBlobPlan> {
+  const plan = new Map<string, RestoreBlobPlan>();
+  const blobShas: string[] = [];
+
+  for (const target of targets) {
+    if (!shouldPrepareRestoreBlob(target.file, state)) {
+      continue;
+    }
+    const repoRel = path.relative(repoRoot, target.file.workspacePath).split(path.sep).join("/");
+    const key = restoreTargetKey(target.cl, target.file);
+    try {
+      const blobSha = resolveHaveBlob(target.file.haveRev!, repoRel, repoRoot);
+      plan.set(key, { repoRel, blobSha });
+      blobShas.push(blobSha);
+    } catch (err) {
+      plan.set(key, {
+        repoRel,
+        error: (err instanceof Error ? err : new Error(String(err))).message,
+      });
+    }
+  }
+
+  // The batched HEAD lookup already proved every returned oid is a blob. Do
+  // not ask cat-file to validate those same oids a second time.
+  const validations = validateBlobObjectsBatch(
+    blobShas.filter((blobSha) => !knownBlobIds.has(blobSha)),
+    repoRoot,
+  );
+  for (const [key, entry] of plan) {
+    if (!entry.blobSha) {
+      continue;
+    }
+    const validation = knownBlobIds.has(entry.blobSha)
+      ? { status: "blob" as const }
+      : validations.get(entry.blobSha) ?? { status: "unreadable" as const };
+    const error = validationError(entry.repoRel, entry.blobSha, validation);
+    if (error) {
+      plan.set(key, { repoRel: entry.repoRel, error });
+    }
+  }
+  return plan;
 }
 
 /**
@@ -598,6 +681,7 @@ async function applyRestore(
   file: OpenedFile,
   repoRoot: string,
   headShaByRel?: Map<string, string | null>,
+  restorePlan?: RestoreBlobPlan,
 ): Promise<RestoreOutcome> {
   switch (file.action) {
     case "edit": {
@@ -644,9 +728,15 @@ async function applyRestore(
       const editRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       let editBytes: Buffer;
       let editHaveSha: string;
+      if (!restorePlan || restorePlan.error || !restorePlan.blobSha) {
+        return {
+          removeFromPending: false,
+          error: `cannot restore from blob ${file.haveRev}: ${restorePlan?.error ?? "restore blob was not prevalidated"}`,
+        };
+      }
       try {
-        editHaveSha = resolveHaveBlob(file.haveRev, editRel, repoRoot);
-        editBytes = await worktreeFormAsync(repoRoot, editRel, { blobSha: editHaveSha });
+        editHaveSha = restorePlan.blobSha;
+        editBytes = await worktreeFormAsyncValidatedBlob(repoRoot, editRel, editHaveSha);
       } catch (err) {
         return {
           removeFromPending: false,
@@ -687,9 +777,15 @@ async function applyRestore(
       const deleteRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       let deleteBytes: Buffer;
       let deleteHaveSha: string;
+      if (!restorePlan || restorePlan.error || !restorePlan.blobSha) {
+        return {
+          removeFromPending: false,
+          error: `cannot restore from blob ${file.haveRev}: ${restorePlan?.error ?? "restore blob was not prevalidated"}`,
+        };
+      }
       try {
-        deleteHaveSha = resolveHaveBlob(file.haveRev, deleteRel, repoRoot);
-        deleteBytes = await worktreeFormAsync(repoRoot, deleteRel, { blobSha: deleteHaveSha });
+        deleteHaveSha = restorePlan.blobSha;
+        deleteBytes = await worktreeFormAsyncValidatedBlob(repoRoot, deleteRel, deleteHaveSha);
       } catch (err) {
         return {
           removeFromPending: false,

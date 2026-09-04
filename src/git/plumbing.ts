@@ -1522,6 +1522,65 @@ export function catBlob(sha: string, cwd: string): Buffer {
   return r.stdout;
 }
 
+export type BlobObjectValidation =
+  | { status: "blob" }
+  | { status: "missing" }
+  | { status: "non-blob"; type: string }
+  | { status: "invalid-id" }
+  | { status: "unreadable" };
+
+/**
+ * Validate many object ids with one `git cat-file --batch-check` spawn.
+ * Object ids are deduplicated before they reach git, while the result map
+ * retains the caller's ids so each restore path can keep its own error.
+ */
+export function validateBlobObjectsBatch(objectIds: string[], cwd: string): Map<string, BlobObjectValidation> {
+  const result = new Map<string, BlobObjectValidation>();
+  const unique: string[] = [];
+  const seen = new Set<string>();
+
+  for (const objectId of objectIds) {
+    if (!/^[0-9a-f]{40}$/.test(objectId) && !/^[0-9a-f]{64}$/.test(objectId)) {
+      result.set(objectId, { status: "invalid-id" });
+      continue;
+    }
+    if (!seen.has(objectId)) {
+      seen.add(objectId);
+      unique.push(objectId);
+    }
+  }
+
+  if (unique.length === 0) {
+    return result;
+  }
+
+  const checked = git(["cat-file", "--batch-check"], { cwd, stdin: `${unique.join("\n")}\n` });
+  if (checked.status !== 0) {
+    for (const objectId of unique) {
+      result.set(objectId, { status: "unreadable" });
+    }
+    return result;
+  }
+
+  const lines = checked.stdout.split(/\r?\n/);
+  for (let i = 0; i < unique.length; i += 1) {
+    const objectId = unique[i];
+    const line = lines[i] ?? "";
+    if (line === `${objectId} missing`) {
+      result.set(objectId, { status: "missing" });
+      continue;
+    }
+    const match = line.match(/^[0-9a-f]{40,64} (\S+) \d+$/);
+    if (!match) {
+      result.set(objectId, { status: "unreadable" });
+      continue;
+    }
+    const type = match[1];
+    result.set(objectId, type === "blob" ? { status: "blob" } : { status: "non-blob", type });
+  }
+  return result;
+}
+
 /** Blob size in bytes via `cat-file -s`. Never loads content. */
 export function blobSize(sha: string, cwd: string): number {
   if (CONCRETE_OBJECT_ID.test(sha)) {

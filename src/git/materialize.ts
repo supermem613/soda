@@ -86,6 +86,11 @@ export async function worktreeFormAsync(repoRoot: string, repoRel: string, src: 
   return catFileFilteredAsync(sha, repoRel, repoRoot);
 }
 
+/** Materialize a blob whose object type was validated by a batch caller. */
+export async function worktreeFormAsyncValidatedBlob(repoRoot: string, repoRel: string, blobSha: string): Promise<Buffer> {
+  return catFileFilteredAsync(blobSha, repoRel, repoRoot);
+}
+
 /**
  * Write committed content to the worktree in git's checkout form for repoRel,
  * so soda-written files are byte-identical to a native `git checkout`. Writing
