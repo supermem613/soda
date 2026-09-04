@@ -287,6 +287,25 @@ describe("revert / submitted changes", () => {
 });
 
 describe("revert / flags", () => {
+  it("reports captured restore progress without changing the JSON success envelope", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"], ["b.txt", "b\n", "c2"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "A\n" });
+      await r.open("edit", ["b.txt"], { content: "B\n" });
+
+      const rev = await r.runSd(["revert", "-a"]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(json(rev).ok, true);
+      assert.equal(json(rev).command, "revert");
+      assert.match(rev.stderr, /sd revert restore.*0%.*0\/2/);
+      assert.match(rev.stderr, /sd revert restore.*100%.*2\/2/);
+      assert.equal(r.readFile("a.txt"), "a\n");
+      assert.equal(r.readFile("b.txt"), "b\n");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("revert -a reverts all opened files", async () => {
     const r = new TestRepo({
       seed: [

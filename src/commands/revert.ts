@@ -21,12 +21,73 @@ import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { createProgressRenderer, type ProgressRenderer } from "../cli/progress.js";
 
 interface RevertPerfStats {
   attemptedPaths: number;
   reverted: number;
   warnings: number;
   errors: number;
+}
+
+// The user selected a 30-second cadence for long multi-path restores.
+const REVERT_PROGRESS_INTERVAL_MS = 30_000;
+
+export type RevertProgressOutcome = "success" | "warning" | "error";
+
+export interface RevertProgressReporter {
+  start(total: number): void;
+  pathCompleted(outcome: RevertProgressOutcome): void;
+  finish(): void;
+}
+
+export function createRevertProgressReporter(options: {
+  renderer: ProgressRenderer;
+  now?: () => number;
+}): RevertProgressReporter {
+  const now = options.now ?? (() => Date.now());
+  let started = false;
+  let current = 0;
+  let total = 0;
+  let lastEmittedAt = 0;
+
+  function emit(message: string): void {
+    options.renderer.emit({
+      command: "revert",
+      phase: "restore",
+      message,
+      current,
+      total,
+      fraction: total === 0 ? 0 : current / total,
+    });
+  }
+
+  return {
+    start(startTotal: number): void {
+      total = startTotal;
+      current = 0;
+      lastEmittedAt = now();
+      started = true;
+      emit("restore started");
+    },
+    pathCompleted(outcome: RevertProgressOutcome): void {
+      if (!started) {
+        throw new Error("revert progress must start before recording a path");
+      }
+      current += 1;
+      if (now() - lastEmittedAt >= REVERT_PROGRESS_INTERVAL_MS) {
+        lastEmittedAt = now();
+        emit(`restore ${outcome}`);
+      }
+    },
+    finish(): void {
+      if (!started) {
+        return;
+      }
+      emit(current === total ? "restore complete" : "restore incomplete");
+      started = false;
+    },
+  };
 }
 
 /**
@@ -63,20 +124,30 @@ export function registerRevert(globals: SdGlobalOpts) {
       "revert",
       globals,
       async (ctx) => {
-        const perf = ctx.globals.perf;
-        if (!perf) {
-          return dispatchRevert(ctx, files, cmdOpts);
-        }
-        const phaseName = "revert:restore";
-        perf.startSpan(phaseName);
-        const stats: RevertPerfStats = { attemptedPaths: 0, reverted: 0, warnings: 0, errors: 0 };
+        const progressRenderer = createProgressRenderer({
+          err: ctx.globals.host ? { write: (chunk: string) => ctx.globals.host!.err(chunk) } : undefined,
+          isTTY: process.stderr.isTTY === true,
+          spinnerFrames: [""],
+        });
+        const progress = createRevertProgressReporter({ renderer: progressRenderer });
         try {
-          const result = await dispatchRevert(ctx, files, cmdOpts, stats);
-          perf.endSpan(phaseName, { outcome: "success", ...stats });
-          return result;
-        } catch (error) {
-          perf.endSpan(phaseName, { outcome: "error", ...stats });
-          throw error;
+          const perf = ctx.globals.perf;
+          if (!perf) {
+            return dispatchRevert(ctx, files, cmdOpts, undefined, progress);
+          }
+          const phaseName = "revert:restore";
+          perf.startSpan(phaseName);
+          const stats: RevertPerfStats = { attemptedPaths: 0, reverted: 0, warnings: 0, errors: 0 };
+          try {
+            const result = await dispatchRevert(ctx, files, cmdOpts, stats, progress);
+            perf.endSpan(phaseName, { outcome: "success", ...stats });
+            return result;
+          } catch (error) {
+            perf.endSpan(phaseName, { outcome: "error", ...stats });
+            throw error;
+          }
+        } finally {
+          progressRenderer.done();
         }
       },
       knownTargets === null
@@ -132,10 +203,11 @@ async function dispatchRevert(
   filesOrArgs: string[] | string,
   cmdOpts: { c?: string; a?: boolean; f?: boolean },
   perfStats?: RevertPerfStats,
+  progress?: RevertProgressReporter,
 ): Promise<ResultSet | StructuredResult> {
   const files = Array.isArray(filesOrArgs) ? filesOrArgs : [filesOrArgs];
   if (cmdOpts.a || cmdOpts.c) {
-    return revertOpenedFiles(ctx, files, cmdOpts, perfStats);
+    return revertOpenedFiles(ctx, files, cmdOpts, perfStats, progress);
   }
 
   // Case-collision resolution. A case-insensitive filesystem cannot hold two
@@ -177,7 +249,7 @@ async function dispatchRevert(
     }
   }
 
-  const result = await revertOpenedFiles(ctx, files, cmdOpts, perfStats);
+  const result = await revertOpenedFiles(ctx, files, cmdOpts, perfStats, progress);
   recordRevertPerfResult(perfStats, result);
   return result;
 }
@@ -339,10 +411,15 @@ export async function revertOpenedFiles(
   files: string[],
   cmdOpts: { c?: string; a?: boolean },
   perfStats?: RevertPerfStats,
+  progress?: RevertProgressReporter,
 ): Promise<ResultSet> {
-  return guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
-    revertOpenedFilesInner(ctx, files, cmdOpts, perfStats),
-  );
+  try {
+    return await guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
+      revertOpenedFilesInner(ctx, files, cmdOpts, perfStats, progress),
+    );
+  } finally {
+    progress?.finish();
+  }
 }
 
 async function revertOpenedFilesInner(
@@ -350,6 +427,7 @@ async function revertOpenedFilesInner(
   files: string[],
   cmdOpts: { c?: string; a?: boolean },
   perfStats?: RevertPerfStats,
+  progress?: RevertProgressReporter,
 ): Promise<ResultSet> {
   const filterCl = cmdOpts.c;
   const all = !!cmdOpts.a;
@@ -425,6 +503,8 @@ async function revertOpenedFilesInner(
     if (perfStats) {
       perfStats.attemptedPaths = targets.length;
     }
+    const activeProgress = progress && targets.length > 1 ? progress : undefined;
+    activeProgress?.start(targets.length);
 
     // Resolve every target's HEAD blob in one spawn. Each restore otherwise
     // re-reads and re-hashes HEAD just to confirm the bytes it already wrote,
@@ -475,6 +555,9 @@ async function revertOpenedFilesInner(
           perfStats.warnings += 1;
         }
       }
+      activeProgress?.pathCompleted(
+        outcome.error ? "error" : outcome.warning || outcome.staleHead ? "warning" : "success",
+      );
     }
 
     for (const [cl, ch] of Object.entries(state.changelists)) {
