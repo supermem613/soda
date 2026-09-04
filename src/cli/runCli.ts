@@ -10,6 +10,7 @@ import { profileDir } from "../config/paths.js";
 import { SodaError } from "../errors.js";
 import { formatRawError } from "../formatters/index.js";
 import { loadConfiguredGrits } from "../grits/loader.js";
+import { setGitSpawnWarn } from "../platform/proc.js";
 
 /**
  * In-process entry that never calls process.exit so a test harness can run many
@@ -72,10 +73,12 @@ export async function runCli(
       const gritsModule = await loadConfiguredGrits({ homeDir: host.homeDir() });
       if (gritsModule !== null) {
         globals.gritsModule = gritsModule;
+        setGitSpawnWarn((line) => host.err(line));
       }
     }
 
-    const workingDir = globals.workingDir ?? process.cwd();
+    try {
+      const workingDir = globals.workingDir ?? process.cwd();
     const repoRoot = tryFindRepoRoot(workingDir);
     let recorder: PerfRecorder | undefined;
     if (resolvePerfEnabled(globals, repoRoot)) {
@@ -117,6 +120,9 @@ export async function runCli(
 
     maybeWriteJournalSentinel(command, globals, host);
     return host.exitCode();
+    } finally {
+      setGitSpawnWarn(null);
+    }
   } catch (err) {
     if (err instanceof ExitSignal) {
       return err.code;
