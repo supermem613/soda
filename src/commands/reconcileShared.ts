@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { resolveRepoHooksPath } from "../platform/proc.js";
 import { ResultSet, type ResultField } from "../domain/ResultSet.js";
+import { isRuntimeNumber } from "../domain/runtime-type.js";
 import { SodaError } from "../errors.js";
 import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
@@ -230,7 +231,7 @@ export async function runReconcile(ctx: SdContext, opts: ReconcileRunOpts): Prom
   }
 }
 
-function reconcilePerfPayload(result: ResultSet): {
+interface ReconcilePerfPayload {
   outcome: "success";
   resultRecords: number;
   ahead?: number;
@@ -238,16 +239,10 @@ function reconcilePerfPayload(result: ResultSet): {
   unionedPaths?: number;
   integratedPaths?: number;
   conflictPaths?: number;
-} {
-  const payload: {
-    outcome: "success";
-    resultRecords: number;
-    ahead?: number;
-    behind?: number;
-    unionedPaths?: number;
-    integratedPaths?: number;
-    conflictPaths?: number;
-  } = {
+}
+
+function reconcilePerfPayload(result: ResultSet): ReconcilePerfPayload {
+  const payload: ReconcilePerfPayload = {
     outcome: "success",
     resultRecords: result.records.length,
   };
@@ -284,7 +279,7 @@ function reconcilePerfPayload(result: ResultSet): {
           hasExplicitConflictPaths = true;
           continue;
       }
-      if (typeof field.value !== "number") {
+      if (!isRuntimeNumber(field.value)) {
         continue;
       }
       switch (field.tag) {

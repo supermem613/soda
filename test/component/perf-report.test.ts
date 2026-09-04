@@ -5,7 +5,7 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
-import { isRuntimeString } from "../../src/domain/runtime-type.js";
+import { isRuntimeNumber, isRuntimeString } from "../../src/domain/runtime-type.js";
 import type { JsonObject } from "../../src/domain/json.js";
 
 interface PerfPhase {
@@ -46,7 +46,7 @@ function assertJsonResult(result: { status: number; stdout: string; stderr: stri
 function assertOptionalNumeric(payload: JsonObject, keys: string[]): void {
   for (const key of keys) {
     if (key in payload) {
-      assert.equal(typeof payload[key], "number", `${key} must be numeric`);
+      assert.ok(isRuntimeNumber(payload[key]), `${key} must be numeric`);
     }
   }
 }

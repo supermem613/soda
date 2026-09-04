@@ -1,5 +1,6 @@
 import { createProgressRenderer } from "../cli/progress.js";
 import { ResultSet } from "../domain/ResultSet.js";
+import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 import { runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
 import { readHeadDirect } from "../git/head.js";
@@ -160,24 +161,26 @@ async function runPush(
       }
 }
 
-function pushPerfPayload(result: ResultSet): {
+interface PushPerfPayload {
   outcome: "success";
   resultRecords: number;
   published: number;
   ahead?: number;
   behind?: number;
-} {
+}
+
+function pushPerfPayload(result: ResultSet): PushPerfPayload {
   let published = 0;
   let ahead: number | undefined;
   let behind: number | undefined;
   for (const record of result.records) {
     let status: string | undefined;
     for (const field of record.fields) {
-      if (field.tag === "status" && typeof field.value === "string") {
+      if (field.tag === "status" && isRuntimeString(field.value)) {
         status = field.value;
-      } else if (field.tag === "ahead" && typeof field.value === "number") {
+      } else if (field.tag === "ahead" && isRuntimeNumber(field.value)) {
         ahead = (ahead ?? 0) + field.value;
-      } else if (field.tag === "behind" && typeof field.value === "number") {
+      } else if (field.tag === "behind" && isRuntimeNumber(field.value)) {
         behind = (behind ?? 0) + field.value;
       }
     }
@@ -185,13 +188,7 @@ function pushPerfPayload(result: ResultSet): {
       published += 1;
     }
   }
-  const payload: {
-    outcome: "success";
-    resultRecords: number;
-    published: number;
-    ahead?: number;
-    behind?: number;
-  } = {
+  const payload: PushPerfPayload = {
     outcome: "success",
     resultRecords: result.records.length,
     published,

@@ -88,7 +88,7 @@ export function runWithExclusiveProcessPerf<T>(
           clearExclusiveProcessPerf();
           return value;
         },
-        (error: unknown) => {
+        (error) => {
           clearExclusiveProcessPerf();
           throw error;
         },
