@@ -25,7 +25,7 @@ import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
  *   sd stream switch <name>  — enter an existing stream (fails if absent)
  *   sd stream delete <name>  — delete a named stream, returning to default when current
  *   sd stream bind <remote>/<branch> — persist the current stream remote bind
- *   sd stream unbind         — on default, reset remoteBranch from init.defaultBranch
+ *   sd stream unbind         — on default, restore the recorded repository default branch
  *   sd stream compact [...]  — collapse unpushed history on the current stream
  *
  * Verb routing keeps literal stream names free (including create/switch/delete/compact).
@@ -270,7 +270,11 @@ async function unbindCurrentStream(
   ctx: { repoRoot: string; workspaceDir: string; wtName: string },
 ): Promise<ResultSet> {
   const streamName = await ensureCurrentStreamName(ctx);
-  const restoredBranch = streamName === DEFAULT_STREAM ? gitInitDefaultBranch(ctx.repoRoot) : undefined;
+  const state = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+  const restoredBranch =
+    streamName === DEFAULT_STREAM
+      ? state.defaultBranch ?? gitInitDefaultBranch(ctx.repoRoot)
+      : undefined;
   let remote = "origin";
   await mutateStreams(ctx.workspaceDir, (s) => {
     const existing = s.streams[streamName] ?? { name: streamName, createdAt: new Date().toISOString() };
