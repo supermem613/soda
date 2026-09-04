@@ -8,5 +8,5 @@ import { installRealGitBackend } from "./platform/realGitBackend.js";
 // any command runs so production never depends on a silent real-git fallback.
 installRealGitBackend();
 
-const code = await runCli(process.argv.slice(2), productionHost);
+const code = await runCli(process.argv.slice(2), productionHost, {}, { exclusiveProcess: true });
 process.exitCode = code;

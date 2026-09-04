@@ -1,5 +1,5 @@
 import { isRuntimeNumber } from "../domain/runtime-type.js";
-export type ProgressPhase = "fetch" | "classify" | "merge" | "push" | "retry" | "worktree" | "scan" | "cleanup" | "install" | "build";
+export type ProgressPhase = "fetch" | "classify" | "merge" | "push" | "retry" | "worktree" | "scan" | "cleanup" | "install" | "build" | "restore";
 
 export interface ProgressEvent {
   command: string;

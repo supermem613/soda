@@ -30,6 +30,11 @@ import type { SdContext } from "../context.js";
 import type { MergeTransaction } from "../domain/types.js";
 import { isRuntimeString } from "../domain/runtime-type.js";
 
+interface SubmitPerfStats {
+  submittedFiles: number;
+  alreadySubmitted: boolean;
+}
+
 /**
  * sd submit [-c <cl>] [-d <description>] — commit opened files to git.
  *
@@ -55,19 +60,43 @@ import { isRuntimeString } from "../domain/runtime-type.js";
  */
 export function registerSubmit(globals: SdGlobalOpts) {
   return async (cmdOpts: { c?: string; d?: string }) => {
-    return runCommand("submit", globals, async (ctx) => submitChangelist(ctx, cmdOpts));
+    return runCommand("submit", globals, async (ctx) => {
+      const perf = ctx.globals.perf;
+      if (!perf) {
+        return submitChangelist(ctx, cmdOpts);
+      }
+      const phaseName = "submit:commit";
+      perf.startSpan(phaseName);
+      const stats: SubmitPerfStats = { submittedFiles: 0, alreadySubmitted: false };
+      try {
+        const result = await submitChangelist(ctx, cmdOpts, stats);
+        perf.endSpan(phaseName, { outcome: "success", ...stats });
+        return result;
+      } catch (error) {
+        perf.endSpan(phaseName, { outcome: "error", ...stats });
+        throw error;
+      }
+    });
   };
 }
 
-export async function submitChangelist(ctx: SdContext, cmdOpts: { c?: string; d?: string }): Promise<ResultSet> {
+export async function submitChangelist(
+  ctx: SdContext,
+  cmdOpts: { c?: string; d?: string },
+  perfStats?: SubmitPerfStats,
+): Promise<ResultSet> {
   return withLock(
     submitAtomicDir(ctx.workspaceDir, ctx.wtName),
-    async () => submitChangelistUnlocked(ctx, cmdOpts),
+    async () => submitChangelistUnlocked(ctx, cmdOpts, perfStats),
     { stale: SUBMIT_LOCK_STALE_MS },
   );
 }
 
-async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d?: string }): Promise<ResultSet> {
+async function submitChangelistUnlocked(
+  ctx: SdContext,
+  cmdOpts: { c?: string; d?: string },
+  perfStats?: SubmitPerfStats,
+): Promise<ResultSet> {
   const cl = cmdOpts.c ?? DEFAULT_CL;
   const head = readHeadDirect(ctx.repoRoot);
 
@@ -82,7 +111,7 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   // committing the changelist normally, so the merged parent is never dropped.
   // This takes precedence over the changelist flow below.
   if (readMergeTransaction(ctx.workspaceDir, ctx.wtName)) {
-    return finalizeMerge(ctx, cmdOpts);
+    return finalizeMerge(ctx, cmdOpts, perfStats);
   }
 
   // On a named stream, HEAD is intentionally detached at the stream tip,
@@ -114,6 +143,10 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
   if (!ch || ch.files.length === 0) {
     const alreadySubmitted = alreadySubmittedFromSelfHeal(ctx, cl);
     if (alreadySubmitted) {
+      if (perfStats) {
+        perfStats.alreadySubmitted = true;
+        perfStats.submittedFiles = 0;
+      }
       return alreadySubmitted;
     }
     throw new SodaError({
@@ -488,6 +521,9 @@ async function submitChangelistUnlocked(ctx: SdContext, cmdOpts: { c?: string; d
     );
   }
 
+  if (perfStats) {
+    perfStats.submittedFiles = result.files.length;
+  }
   return submitSuccessResult(cl, submittedAs, result.files, false, cleanupError);
 }
 
@@ -696,7 +732,11 @@ function buildConsumedProbe(repoRoot: string, commit: string, paths: string[]): 
  * remote is the job of `sd push` at publish time, which already refuses to
  * publish over a moved remote.
  */
-export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: string }): Promise<ResultSet> {
+export async function finalizeMerge(
+  ctx: SdContext,
+  cmdOpts: { c?: string; d?: string },
+  perfStats?: SubmitPerfStats,
+): Promise<ResultSet> {
   const result = await withLock(ctx.workspaceDir, async () => {
     // Re-read inside the lock: a concurrent same-worktree submit could have
     // finalized first.
@@ -835,6 +875,9 @@ export async function finalizeMerge(ctx: SdContext, cmdOpts: { c?: string; d?: s
   // merge commit, so it stays opened and is never silently dropped, matching
   // normal submit's consumed-vs-kept rule.
   const unionSet = new Set(result.union);
+  if (perfStats) {
+    perfStats.submittedFiles = result.union.length;
+  }
   await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const now = new Date().toISOString();
     // Decide consumed-vs-kept for exactly the merged paths pending work

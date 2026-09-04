@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
+import { testGitBackend } from "../support/testBackend.js";
 
 type JsonScalar = string | number | boolean;
 type JsonRecord = Record<string, JsonScalar | JsonScalar[]>;
@@ -286,6 +287,25 @@ describe("revert / submitted changes", () => {
 });
 
 describe("revert / flags", () => {
+  it("reports captured restore progress without changing the JSON success envelope", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"], ["b.txt", "b\n", "c2"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "A\n" });
+      await r.open("edit", ["b.txt"], { content: "B\n" });
+
+      const rev = await r.runSd(["revert", "-a"]);
+      assert.equal(rev.status, 0, rev.stderr);
+      assert.equal(json(rev).ok, true);
+      assert.equal(json(rev).command, "revert");
+      assert.match(rev.stderr, /sd revert restore.*0%.*0\/2/);
+      assert.match(rev.stderr, /sd revert restore.*100%.*2\/2/);
+      assert.equal(r.readFile("a.txt"), "a\n");
+      assert.equal(r.readFile("b.txt"), "b\n");
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("revert -a reverts all opened files", async () => {
     const r = new TestRepo({
       seed: [
@@ -304,6 +324,47 @@ describe("revert / flags", () => {
       // And it should have restored both files (post-fix).
       assert.equal(r.readFile("a.txt"), "a\n");
       assert.equal(r.readFile("b.txt"), "b\n");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("revert -a batch-validates restore blob types", async () => {
+    const r = new TestRepo({
+      seed: [
+        ["edit-a.txt", "edit-a-head\n", "edit-a"],
+        ["edit-b.txt", "edit-b-head\n", "edit-b"],
+        ["delete-a.txt", "delete-a-head\n", "delete-a"],
+        ["delete-b.txt", "delete-b-head\n", "delete-b"],
+      ],
+    });
+    try {
+      await r.open("edit", ["edit-a.txt"], { content: "edit-a-dirty\n" });
+      await r.open("edit", ["edit-b.txt"], { content: "edit-b-dirty\n" });
+      await r.open("delete", ["delete-a.txt"]);
+      await r.open("delete", ["delete-b.txt"]);
+      testGitBackend.drainCalls();
+
+      const rev = await r.runSd(["revert", "-a"]);
+      assert.equal(rev.status, 0, rev.stderr);
+      const calls = testGitBackend.drainCalls();
+      const typeCalls = calls.filter((args) => args[0] === "cat-file" && args[1] === "-t");
+      assert.equal(
+        typeCalls.length,
+        0,
+        `revert -a must not validate each restored path with cat-file -t; saw ${JSON.stringify(typeCalls)}`,
+      );
+      const batchCheckCalls = calls.filter((args) => args[0] === "cat-file" && args[1] === "--batch-check");
+      assert.equal(
+        batchCheckCalls.length,
+        1,
+        `revert -a must validate restore blobs with one cat-file --batch-check call; saw ${JSON.stringify(calls)}`,
+      );
+      assert.equal(r.readFile("edit-a.txt"), "edit-a-head\n");
+      assert.equal(r.readFile("edit-b.txt"), "edit-b-head\n");
+      assert.equal(r.readFile("delete-a.txt"), "delete-a-head\n");
+      assert.equal(r.readFile("delete-b.txt"), "delete-b-head\n");
+      assert.equal(openedFiles(await r.runSd(["opened", "-a"])).length, 0);
     } finally {
       r.destroy();
     }
