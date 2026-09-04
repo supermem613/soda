@@ -5,9 +5,10 @@ import { ensureRepoIdentity } from "./repoIdentity.js";
 import { readMeta, writeMeta } from "./repoMeta.js";
 import { installGitInterlock, inspectGitInterlock } from "../git/interlock.js";
 import { firstCommit, originUrl } from "../git/plumbing.js";
-import { worktreeName } from "../git/head.js";
+import { readRemoteHeadBranchDirect, worktreeName } from "../git/head.js";
 import type { RepoMeta } from "../domain/types.js";
 import { ConfigResolver } from "../config/resolver.js";
+import { mutateStreams } from "./streams.js";
 
 export interface InitializeOptions {
   homeDir?: string;
@@ -31,7 +32,7 @@ export async function initializeOrAdopt(repoRoot: string, opts: InitializeOption
   const wtName = worktreeName(repoRoot);
   const firstCommitSha = firstCommit(repoRoot);
   const url = originUrl(repoRoot);
-  return withLock(workspaceDir, async () => {
+  const meta = await withLock(workspaceDir, async () => {
     ensureRepoIdentity(repoRoot);
     ensureRepoLayout(workspaceDir, wtName);
 
@@ -85,4 +86,11 @@ export async function initializeOrAdopt(repoRoot: string, opts: InitializeOption
     ensureWorkspaceFsParity(repoRoot);
     return meta;
   });
+  const defaultBranch = readRemoteHeadBranchDirect(repoRoot);
+  if (defaultBranch) {
+    await mutateStreams(workspaceDir, (streams) => {
+      streams.defaultBranch = defaultBranch;
+    });
+  }
+  return meta;
 }
