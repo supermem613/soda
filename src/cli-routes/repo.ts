@@ -176,7 +176,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
     }));
   streamCmd
     .command("unbind")
-    .description("Restore the default stream remoteBranch from the recorded repository default")
+    .description("Restore and reattach the default stream to the recorded repository default")
     .action(lazyAction(async () => {
       const { registerStream } = await import("../commands/stream.js");
       const command = registerStream(globals);
