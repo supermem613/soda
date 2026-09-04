@@ -41,6 +41,10 @@ worktree. `sd stream switch default` returns to the base stream.
   first. On `default`, bind with `sd stream bind` instead.
 - `sd stream switch default` switches the workspace back to the base stream and
   re-attaches HEAD to that stream's backing branch.
+- `sd stream delete <name>` returns to `default` when deleting the current named
+  stream. If `default` has no explicit soda bind, deletion applies the normal
+  default unbind restoration from `git init.defaultBranch`; an explicit default
+  bind is preserved.
 
 ### PR-backed sidequest loop
 

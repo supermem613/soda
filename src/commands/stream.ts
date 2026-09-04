@@ -212,10 +212,15 @@ function parseRemoteBindTarget(target: string): RemoteBindTarget {
   return { remote: target.slice(0, slash), remoteBranch: target.slice(slash + 1) };
 }
 
-function gitInitDefaultBranch(repoRoot: string): string {
+function configuredGitInitDefaultBranch(repoRoot: string): string | undefined {
   const entry = bootstrapConfigEntry(repoRoot, "init.defaultBranch");
   const value = entry?.value.trim() ?? "";
-  if (value.length === 0) {
+  return value.length > 0 ? value : undefined;
+}
+
+function gitInitDefaultBranch(repoRoot: string): string {
+  const value = configuredGitInitDefaultBranch(repoRoot);
+  if (!value) {
     throw new SodaError({
       sdMessage: "soda: stream unbind on the default stream requires git config init.defaultBranch.",
       hint: "Set init.defaultBranch, or bind explicitly: sd stream bind origin/<branch>.",
@@ -316,6 +321,10 @@ async function deleteStream(
   }
   if (name === currentStream(state, ctx.wtName)) {
     await switchStream(ctx, DEFAULT_STREAM, { noHooks, hookEntries, mode: "switch" });
+    const defaultState = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+    if (!defaultState.streams[DEFAULT_STREAM]?.remoteBranch && configuredGitInitDefaultBranch(ctx.repoRoot)) {
+      await unbindCurrentStream(ctx);
+    }
   }
 
   // Remove the anchoring ref (best-effort: a missing ref is fine).
