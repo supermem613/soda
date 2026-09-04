@@ -38,6 +38,6 @@ await build({
   banner,
   // terminal-kit discovers terminal definitions from package files at runtime.
   // Keep it external so esbuild does not parse those non-JavaScript assets.
-  external: ["terminal-kit"],
+  external: ["terminal-kit", "@supermem613/grits"],
   logLevel: "info",
 });

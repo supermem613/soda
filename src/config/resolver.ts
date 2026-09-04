@@ -78,6 +78,14 @@ export class ConfigResolver {
   }
 
   resolve(key: ConfigKey): ConfigEntry | null {
+    if (key === "grits.enabled") {
+      const profile = this.valueFromScope("profile", key);
+      if (profile) {
+        return profile;
+      }
+      return { key, value: CONFIG_DEFAULTS[key], sourceType: "default", sourcePath: "", scope: "default" };
+    }
+
     const override = this.cliOverrides[key];
     if (override !== undefined) {
       return { key, value: override, sourceType: "cli", sourcePath: "", scope: "cli" };
@@ -118,12 +126,18 @@ export class ConfigResolver {
     const p = this.pathFor(scope);
     const config = readConfigFile(p);
     return CONFIG_KEYS.flatMap((key) => {
+      if (scope === "workspace" && key === "grits.enabled") {
+        return [];
+      }
       const value = configValue(config, key);
       return value === undefined ? [] : [{ key, value, sourceType: scope, sourcePath: p, scope }];
     });
   }
 
   getScope(scope: ConfigScope, key: ConfigKey): ConfigEntry | null {
+    if (scope === "workspace" && key === "grits.enabled") {
+      return null;
+    }
     return this.valueFromScope(scope, key);
   }
 
@@ -131,14 +145,26 @@ export class ConfigResolver {
     if (value.trim().length === 0) {
       throw new SodaError({ sdMessage: `soda: config key ${key} cannot be empty.` });
     }
-    if (key === "sidequest.enabled" && value !== "true" && value !== "false") {
-      throw new SodaError({ sdMessage: "soda: config key sidequest.enabled must be true or false." });
+    if (key === "grits.enabled" && scope !== "profile") {
+      throw new SodaError({
+        sdMessage: "soda: config key grits.enabled is profile-only.",
+        hint: "Pass -p to update ~/.sd/config.json.",
+      });
+    }
+    if ((key === "grits.enabled" || key === "sidequest.enabled") && value !== "true" && value !== "false") {
+      throw new SodaError({ sdMessage: `soda: config key ${key} must be true or false.` });
     }
     await this.mutate(scope, (config) => setConfigValue(config, key, value));
     return { key, value, sourceType: scope, sourcePath: this.pathFor(scope), scope };
   }
 
   async unset(scope: ConfigScope, key: ConfigKey): Promise<void> {
+    if (key === "grits.enabled" && scope !== "profile") {
+      throw new SodaError({
+        sdMessage: "soda: config key grits.enabled is profile-only.",
+        hint: "Pass -p to update ~/.sd/config.json.",
+      });
+    }
     await this.mutate(scope, (config) => unsetConfigValue(config, key));
   }
 

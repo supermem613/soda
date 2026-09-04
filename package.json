@@ -16,6 +16,8 @@
     "test": "npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled",
     "test:contracts": "npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled test/contracts/**/*.test.ts",
     "ci": "npm run build && npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled",
+    "dogfood:grits:on": "node scripts/dogfood-grits.mjs",
+    "dogfood:grits:off": "node scripts/dogfood-grits.mjs --off",
     "update-goldens": "tsx scripts/update-goldens.ts",
     "lint:oxlint": "oxlint -c oxlint.config.ts src/ test/ scripts/",
     "lint": "npm run lint:oxlint && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",

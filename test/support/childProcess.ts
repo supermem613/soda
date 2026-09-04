@@ -50,9 +50,11 @@ export function runChild(
 export function runNodeSync(
   args: readonly string[],
   cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): SpawnSyncReturns<string> {
   return spawnSync(process.execPath, [...args], {
     cwd,
     encoding: "utf8",
+    env,
   });
 }
