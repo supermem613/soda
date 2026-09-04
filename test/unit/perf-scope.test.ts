@@ -35,6 +35,58 @@ test("nested scopes isolate the active recorder", () => {
   assert.equal(afterInnerValue, recorderA);
 });
 
+test("concurrent distinct scopes isolate the active recorder", async () => {
+  const recorderA = createPerfSink({ enabled: true });
+  const recorderB = createPerfSink({ enabled: true });
+  assert.ok(recorderA, "recorderA is created");
+  assert.ok(recorderB, "recorderB is created");
+
+  let arrivals = 0;
+  let releaseBoth!: () => void;
+  const bothActive = new Promise<void>((resolve) => {
+    releaseBoth = resolve;
+  });
+
+  const readActive = (recorder: NonNullable<ReturnType<typeof createPerfSink>>) =>
+    runWithPerf(recorder, async () => {
+      arrivals += 1;
+      if (arrivals === 2) {
+        releaseBoth();
+      }
+      await bothActive;
+      return getActivePerf();
+    });
+
+  const activeA = readActive(recorderA);
+  const activeB = readActive(recorderB);
+  assert.deepEqual(await Promise.all([activeA, activeB]), [recorderA, recorderB]);
+  assert.equal(getActivePerf(), undefined);
+});
+
+test("runWithPerf restores the active scope after throws and rejections", async () => {
+  const recorder = createPerfSink({ enabled: true });
+  assert.ok(recorder, "recorder is created");
+
+  const synchronousError = new Error("synchronous failure");
+  assert.throws(
+    () =>
+      runWithPerf(recorder, () => {
+        throw synchronousError;
+      }),
+    synchronousError,
+  );
+  assert.equal(getActivePerf(), undefined);
+
+  const asynchronousError = new Error("asynchronous failure");
+  await assert.rejects(
+    runWithPerf(recorder, async () => {
+      throw asynchronousError;
+    }),
+    asynchronousError,
+  );
+  assert.equal(getActivePerf(), undefined);
+});
+
 test("exclusive disabled and traced scopes avoid AsyncLocalStorage lookups", () => {
   const recorder = createPerfSink({ enabled: true });
   assert.ok(recorder, "recorder is created");
