@@ -12,7 +12,8 @@ import { fs } from "./hostFs.js";
 import { readInterlockMeta } from "../git/interlockMeta.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
 import { getActivePerf } from "./perf.js";
-import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
+import type { GritsPalContext } from "../grits/types.js";
 
 interface DetachedVdiffReadyPipe extends NodeJS.ReadableStream {
   on(event: "data", listener: <TUnparsed>(chunk: TUnparsed) => void): this;
@@ -456,6 +457,60 @@ export function setGitSpawnWarn(write: ((line: string) => void) | null): void {
 
 function warnGitSpawn(args: readonly string[]): void {
   gitSpawnWarn?.(`soda: git spawn: git ${args.join(" ")}\n`);
+}
+
+/**
+ * Run one published grits PAL slot synchronously.
+ * GitBackend.run is sync and worker_threads is banned outside this seam, so
+ * the slot runs in a hidden node child. This is not a git spawn.
+ */
+export function realGritsSlotRun(
+  gritsModuleUrl: string,
+  slot: string,
+  context: GritsPalContext,
+  opts: ProcRunOpts,
+): ProcResult {
+  const script =
+    "const chunks=[];for await (const chunk of process.stdin) chunks.push(chunk);" +
+    "const payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));" +
+    "const {git}=await import(payload.gritsModuleUrl);" +
+    "try{" +
+    "const stdout=await git[payload.slot](payload.context);" +
+    "process.stdout.write(JSON.stringify({ok:true,stdout}));" +
+    "}catch(cause){" +
+    "const error=cause instanceof Error ? cause.message : String(cause);" +
+    "process.stdout.write(JSON.stringify({ok:false,error}));" +
+    "}";
+  const r = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    hiddenSpawnSyncOptions({
+      cwd: opts.cwd,
+      env: opts.env ? { ...process.env, ...opts.env } : process.env,
+      input: Buffer.from(JSON.stringify({ gritsModuleUrl, slot, context }), "utf8"),
+      maxBuffer: maxGitBuffer,
+    }),
+  );
+  if (r.error) {
+    throw r.error;
+  }
+  if ((r.status ?? -1) !== 0) {
+    throw new Error(r.stderr?.toString("utf8") || `grits slot ${slot} exited ${r.status}`);
+  }
+  const parsed: unknown = JSON.parse((r.stdout ?? Buffer.alloc(0)).toString("utf8"));
+  if (!isObjectOrNull(parsed) || parsed === null) {
+    throw new Error(`grits slot ${slot} returned a non-object payload`);
+  }
+  // SAFETY: JSON.parse of the child payload was checked as a non-null object.
+  const record = parsed as { ok?: unknown; stdout?: unknown; error?: unknown };
+  if (record.ok !== true) {
+    throw new Error(isRuntimeString(record.error) ? record.error : `grits slot ${slot} failed`);
+  }
+  return {
+    status: 0,
+    stdout: Buffer.from(isRuntimeString(record.stdout) ? record.stdout : "", "utf8"),
+    stderr: r.stderr?.toString("utf8") ?? "",
+  };
 }
 
 /** Run git as a real subprocess. This is RealGitBackend's run implementation. */

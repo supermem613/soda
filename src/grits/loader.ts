@@ -5,6 +5,7 @@ export const GRITS_PACKAGE_SPECIFIER = "@supermem613/grits";
 
 export interface GritsModule {
   readonly git: object;
+  readonly resolvedUrl?: string;
 }
 
 export interface GritsLoaderOptions {
@@ -33,7 +34,14 @@ export async function loadConfiguredGrits(opts: GritsLoaderOptions): Promise<Gri
       ((specifier: string): Promise<GritsModule> =>
         /* SAFETY: @supermem613/grits owns this published module contract. */
         import(specifier) as Promise<GritsModule>);
-    return await importModule(GRITS_PACKAGE_SPECIFIER);
+    const loaded = await importModule(GRITS_PACKAGE_SPECIFIER);
+    let resolvedUrl: string | undefined;
+    try {
+      resolvedUrl = import.meta.resolve(GRITS_PACKAGE_SPECIFIER);
+    } catch {
+      resolvedUrl = loaded.resolvedUrl;
+    }
+    return { git: loaded.git, resolvedUrl: loaded.resolvedUrl ?? resolvedUrl };
   } catch (cause) {
     if (!isMissingGritsPackage(cause)) {
       throw cause;

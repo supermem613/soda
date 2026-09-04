@@ -9,6 +9,7 @@ import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { profileDir } from "../config/paths.js";
 import { SodaError } from "../errors.js";
 import { formatRawError } from "../formatters/index.js";
+import { installGritsGitBackend, type GritsGit } from "../grits/backend.js";
 import { loadConfiguredGrits } from "../grits/loader.js";
 import { setGitSpawnWarn } from "../platform/proc.js";
 
@@ -69,10 +70,18 @@ export async function runCli(
     const dispatch = classifyCliDispatch(argv);
     const globals = { ...dispatch.globals, ...overrides, host };
     const command = deriveCommandName(argv);
+    let uninstallGrits: (() => void) | undefined;
     if (command !== "config") {
       const gritsModule = await loadConfiguredGrits({ homeDir: host.homeDir() });
       if (gritsModule !== null) {
         globals.gritsModule = gritsModule;
+        // SAFETY: loadConfiguredGrits imported the published grits module; git is its PAL object.
+        const gritsGit = gritsModule.git as GritsGit;
+        uninstallGrits = installGritsGitBackend(
+          gritsGit,
+          (line) => host.err(line),
+          gritsModule.resolvedUrl,
+        );
         setGitSpawnWarn((line) => host.err(line));
       }
     }
@@ -121,6 +130,7 @@ export async function runCli(
     maybeWriteJournalSentinel(command, globals, host);
     return host.exitCode();
     } finally {
+      uninstallGrits?.();
       setGitSpawnWarn(null);
     }
   } catch (err) {
