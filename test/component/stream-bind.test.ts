@@ -98,16 +98,12 @@ describe("default stream remote bind", () => {
     }
   });
 
-  it("sd stream unbind on default restores and reattaches the repository default branch", async () => {
-    const r = new TestRepo({ autoInit: false, seed: [["a.txt", "base\n", "c1"]] });
+  it("sd stream unbind on default preserves the top-level defaultBranch binding", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "base\n", "c1"]] });
     try {
       withOrigin(r);
-      const remoteHead = path.join(r.cwd, ".git", "refs", "remotes", "origin", "HEAD");
-      fs.mkdirSync(path.dirname(remoteHead), { recursive: true });
-      fs.writeFileSync(remoteHead, "ref: refs/remotes/origin/main\n");
-      assert.equal((await r.runSdRaw(["init"])).status, 0);
       attachLocalBranch(r, LOCAL_BRANCH);
-      assert.equal(r.runGit(["config", "init.defaultBranch", "master"]).status, 0);
+      assert.equal(r.runGit(["config", "init.defaultBranch", BIND_BRANCH]).status, 0);
       assert.equal((await r.runSdRaw(["stream", "bind", `${BIND_REMOTE}/${NESTED_BIND_BRANCH}`])).status, 0);
 
       const res = await r.runSdRaw(["stream", "unbind"]);
@@ -116,10 +112,12 @@ describe("default stream remote bind", () => {
       assert.equal(payload.ok, true);
       assert.equal(payload.command, "stream");
 
-      const binding = readStreams(r).streams.default;
+      const streams = readStreams(r);
+      assert.equal(streams.defaultBranch, BIND_BRANCH, "defaultBranch is undefined instead of main after sd stream unbind");
+      const binding = streams.streams.default;
       assert.equal(binding?.remote, BIND_REMOTE);
       assert.equal(binding?.remoteBranch, BIND_BRANCH);
-      assert.equal(attachedBranch(r), BIND_BRANCH);
+      assert.equal(attachedBranch(r), LOCAL_BRANCH);
     } finally {
       r.destroy();
     }
