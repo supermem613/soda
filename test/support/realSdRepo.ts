@@ -12,7 +12,9 @@ import {
   materializeAutocrlfPhantomSeed,
   materializeCaseCollisionSeed,
   materializeFilelogLineHistorySeed,
+  materializeFilelogLineHistoryFastImportSeed,
   materializeFilelogPickaxeSeed,
+  materializeFilelogPickaxeFastImportSeed,
   materializeFinishBlobSeed,
   materializeFtxtAutocrlfSeed,
   materializeGitattributesDriversSeed,
@@ -44,6 +46,8 @@ export interface RealSdRepoOptions {
    * `gitattributes-drivers`: plain tip + attribute-matched committed paths.
    * `filelog-pickaxe`: plain tip plus committed pickaxe baseline files.
    * `filelog-line-history`: plain tip plus committed line-history baseline files.
+   * `filelog-pickaxe-*-fast-import`: one-shot complete pickaxe history.
+   * `filelog-line-history-*-fast-import`: one-shot complete line-history history.
    */
   seed?:
     | "empty"
@@ -54,7 +58,12 @@ export interface RealSdRepoOptions {
     | "finish-blob"
     | "gitattributes-drivers"
     | "filelog-pickaxe"
-    | "filelog-line-history";
+    | "filelog-line-history"
+    | "filelog-pickaxe-count-fast-import"
+    | "filelog-pickaxe-rename-fast-import"
+    | "filelog-pickaxe-path-fast-import"
+    | "filelog-line-history-range-fast-import"
+    | "filelog-line-history-merge-fast-import";
 }
 
 /**
@@ -109,7 +118,12 @@ export class RealSdRepo {
       seed === "finish-blob" ||
       seed === "gitattributes-drivers" ||
       seed === "filelog-pickaxe" ||
-      seed === "filelog-line-history"
+      seed === "filelog-line-history" ||
+      seed === "filelog-pickaxe-count-fast-import" ||
+      seed === "filelog-pickaxe-rename-fast-import" ||
+      seed === "filelog-pickaxe-path-fast-import" ||
+      seed === "filelog-line-history-range-fast-import" ||
+      seed === "filelog-line-history-merge-fast-import"
     ) {
       if (opts.gitConfig && Object.keys(opts.gitConfig).length > 0) {
         throw new Error(`RealSdRepo seed:"${seed}" does not accept gitConfig; use seed:"empty"`);
@@ -137,6 +151,21 @@ export class RealSdRepo {
       } else if (seed === "filelog-line-history") {
         materializeFilelogLineHistorySeed(this.cwd);
         recordWorktreeMutation(this.cwd, "root:filelog-line-history-seed");
+      } else if (seed === "filelog-pickaxe-count-fast-import") {
+        materializeFilelogPickaxeFastImportSeed(this.cwd, "count", this.env);
+        recordWorktreeMutation(this.cwd, "root:filelog-pickaxe-count-fast-import-seed");
+      } else if (seed === "filelog-pickaxe-rename-fast-import") {
+        materializeFilelogPickaxeFastImportSeed(this.cwd, "rename", this.env);
+        recordWorktreeMutation(this.cwd, "root:filelog-pickaxe-rename-fast-import-seed");
+      } else if (seed === "filelog-pickaxe-path-fast-import") {
+        materializeFilelogPickaxeFastImportSeed(this.cwd, "path", this.env);
+        recordWorktreeMutation(this.cwd, "root:filelog-pickaxe-path-fast-import-seed");
+      } else if (seed === "filelog-line-history-range-fast-import") {
+        materializeFilelogLineHistoryFastImportSeed(this.cwd, "range", this.env);
+        recordWorktreeMutation(this.cwd, "root:filelog-line-history-range-fast-import-seed");
+      } else if (seed === "filelog-line-history-merge-fast-import") {
+        materializeFilelogLineHistoryFastImportSeed(this.cwd, "merge", this.env);
+        recordWorktreeMutation(this.cwd, "root:filelog-line-history-merge-fast-import-seed");
       } else {
         materializeGitattributesDriversSeed(this.cwd);
         recordWorktreeMutation(this.cwd, "root:gitattributes-drivers-seed");
