@@ -7,7 +7,7 @@ import { guardedMutation } from "../workspace/carryJournal.js";
 import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, mutateState, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, resetIndexToRef, validateBlobObjectsBatch, type BlobObjectValidation } from "../git/plumbing.js";
+import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, validateBlobObjectsBatch, type BlobObjectValidation } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { updateRefCas } from "../git/refs.js";
@@ -22,6 +22,7 @@ import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js"
 import type { SdContext } from "../context.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { createProgressRenderer, type ProgressRenderer } from "../cli/progress.js";
+import { getActivePerf } from "../platform/perf.js";
 
 interface RevertPerfStats {
   attemptedPaths: number;
@@ -32,6 +33,39 @@ interface RevertPerfStats {
 
 // The user selected a 30-second cadence for long multi-path restores.
 const REVERT_PROGRESS_INTERVAL_MS = 30_000;
+const COLLISION_PERF_PREFIX = "revert:collision:";
+
+function withRevertPerfSpan<T>(name: string, work: () => T): T {
+  const perf = getActivePerf();
+  if (!perf) {
+    return work();
+  }
+  perf.startSpan(name);
+  try {
+    const result = work();
+    perf.endSpan(name, { outcome: "success" });
+    return result;
+  } catch (error) {
+    perf.endSpan(name, { outcome: "error" });
+    throw error;
+  }
+}
+
+async function withRevertPerfSpanAsync<T>(name: string, work: () => Promise<T>): Promise<T> {
+  const perf = getActivePerf();
+  if (!perf) {
+    return work();
+  }
+  perf.startSpan(name);
+  try {
+    const result = await work();
+    perf.endSpan(name, { outcome: "success" });
+    return result;
+  } catch (error) {
+    perf.endSpan(name, { outcome: "error" });
+    throw error;
+  }
+}
 
 export type RevertProgressOutcome = "success" | "warning" | "error";
 
@@ -290,7 +324,10 @@ function maybeResolveCollision(
   target: string,
   cmdOpts: { f?: boolean },
 ): Promise<ResultSet> | null {
-  const collisions = caseCollidingEntries(ctx.repoRoot);
+  const collisions = withRevertPerfSpan(
+    `${COLLISION_PERF_PREFIX}detection`,
+    () => caseCollidingEntries(ctx.repoRoot),
+  );
   if (collisions.length === 0) {
     return null;
   }
@@ -304,7 +341,10 @@ function maybeResolveCollision(
   if (!match) {
     return null;
   }
-  const dropPath = dirtyCollisionVariant(ctx.repoRoot, match);
+  const dropPath = withRevertPerfSpan(
+    `${COLLISION_PERF_PREFIX}dirty-variant`,
+    () => dirtyCollisionVariant(ctx.repoRoot, match),
+  );
   if (!cmdOpts.f) {
     throw new SodaError({
       sdMessage: `soda: ${rel} is one side of a case-only collision that a case-insensitive filesystem cannot materialize; a plain revert cannot fix it.`,
@@ -327,11 +367,17 @@ async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<R
     throw new SodaError({ sdMessage: "soda: cannot resolve a case collision with no commits in the repository." });
   }
   const headSha = head.sha;
-  const tree = treeDroppingIndexEntry(ctx.repoRoot, headSha, dropPath);
+  const tree = withRevertPerfSpan(
+    `${COLLISION_PERF_PREFIX}tree-build`,
+    () => treeDroppingIndexEntry(ctx.repoRoot, headSha, dropPath),
+  );
 
   const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
   const message = `sd revert -f: drop case-only index collision ${dropPath}`;
-  const ct = pal.commit.commitTree(resolver.gitConfigArgs(), tree, message, [headSha], { cwd: ctx.repoRoot });
+  const ct = withRevertPerfSpan(
+    `${COLLISION_PERF_PREFIX}commit-tree`,
+    () => pal.commit.commitTree(resolver.gitConfigArgs(), tree, message, [headSha], { cwd: ctx.repoRoot }),
+  );
   if (ct.status !== 0) {
     throw new Error(`commit-tree: ${ct.stderr}`);
   }
@@ -339,11 +385,13 @@ async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<R
 
   let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
   if (streams.current[ctx.wtName] === undefined) {
-    streams = await mutateStreams(ctx.workspaceDir, (state) => {
-      if (state.current[ctx.wtName] === undefined) {
-        state.current[ctx.wtName] = DEFAULT_STREAM;
-      }
-    });
+    streams = await withRevertPerfSpanAsync(`${COLLISION_PERF_PREFIX}state-update`, () =>
+      mutateStreams(ctx.workspaceDir, (state) => {
+        if (state.current[ctx.wtName] === undefined) {
+          state.current[ctx.wtName] = DEFAULT_STREAM;
+        }
+      }),
+    );
   }
   const stream = currentStream(streams, ctx.wtName);
   const onStream = stream !== DEFAULT_STREAM;
@@ -357,35 +405,44 @@ async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<R
 
   const targetRef = onStream ? `refs/sd/streams/${stream}` : head.ref!;
   const targetLabel = onStream ? `stream ${stream}` : targetRef.replace(/^refs\/heads\//, "");
-  const curHeadOnRef = pal.history.revParse(targetRef, ctx.repoRoot);
-  if (curHeadOnRef !== headSha) {
-    throw new SodaError({
-      sdMessage: `soda: ${targetLabel} moved during revert (now ${curHeadOnRef}; was ${headSha}). Sync and try again.`,
-    });
-  }
-  updateRefCas(targetRef, newSha, headSha, ctx.repoRoot);
-
-  if (onStream) {
-    const mv = pal.refs.updateRefNoDeref("HEAD", newSha, ctx.repoRoot);
-    if (mv.status !== 0) {
-      throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+  withRevertPerfSpan(`${COLLISION_PERF_PREFIX}ref-update`, () => {
+    const curHeadOnRef = pal.history.revParse(targetRef, ctx.repoRoot);
+    if (curHeadOnRef !== headSha) {
+      throw new SodaError({
+        sdMessage: `soda: ${targetLabel} moved during revert (now ${curHeadOnRef}; was ${headSha}). Sync and try again.`,
+      });
     }
-  }
+    updateRefCas(targetRef, newSha, headSha, ctx.repoRoot);
 
-  await mutateState(ctx.workspaceDir, ctx.wtName, (state) => {
-    state.lastKnownHEAD = newSha;
-    state.lastReconcileAt = new Date().toISOString();
+    if (onStream) {
+      const mv = pal.refs.updateRefNoDeref("HEAD", newSha, ctx.repoRoot);
+      if (mv.status !== 0) {
+        throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+      }
+    }
   });
 
-  if (onStream) {
-    await mutateStreams(ctx.workspaceDir, (state) => {
-      if (state.streams[stream]) {
-        state.streams[stream].tip = newSha;
-      }
+  await withRevertPerfSpanAsync(`${COLLISION_PERF_PREFIX}state-update`, async () => {
+    await mutateState(ctx.workspaceDir, ctx.wtName, (state) => {
+      state.lastKnownHEAD = newSha;
+      state.lastReconcileAt = new Date().toISOString();
     });
-  }
 
-  resetIndexToRef(ctx.repoRoot, newSha);
+    if (onStream) {
+      await mutateStreams(ctx.workspaceDir, (state) => {
+        if (state.streams[stream]) {
+          state.streams[stream].tip = newSha;
+        }
+      });
+    }
+  });
+
+  withRevertPerfSpan(`${COLLISION_PERF_PREFIX}index-resync`, () => {
+    const indexResync = pal.index.updateIndexForceRemovePathspec(dropPath, { cwd: ctx.repoRoot });
+    if (indexResync.status !== 0) {
+      throw new Error(`git update-index --force-remove -- ${dropPath} failed: ${indexResync.stderr.trim()}`);
+    }
+  });
 
   const rs = new ResultSet("revert");
   rs.addRecord(

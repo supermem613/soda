@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
   "measuredOn": "2026-09-06",
-  "laneSpawns": 71,
+  "laneSpawns": 72,
   "files": {
     "test/contracts/git/filelog-pickaxe-contract.test.ts": {
       "spawns": 22,
@@ -84,8 +84,8 @@
       "pin": "custom clean/smudge filter drivers run only under real git; FS filter config + plain seed"
     },
     "test/contracts/case-fold/case-collision.test.ts": {
-      "spawns": 1,
-      "pin": "case-fold; drop porcelain pre/post; FS treeDrop + DIRC -f"
+      "spawns": 2,
+      "pin": "case-fold; collision resolution uses one PAL force-remove index operation; tree build remains filesystem-backed"
     },
     "test/contracts/git/lifecycle-hook-capture-managed.test.ts": {
       "spawns": 0,
