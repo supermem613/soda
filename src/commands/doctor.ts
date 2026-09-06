@@ -12,7 +12,7 @@ import { auditSidequestMetadata, repairSidequestMetadata } from "../doctor/metad
 import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
-import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
+import { auditSidecarOpened, auditStaleOpened, repairSidecarOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
 import { auditMissingWorkspaceOpened, repairMissingWorkspaceOpened } from "../reconcile/missingWorkspaceOpened.js";
 import { phantomDirtyPaths, healPhantomDirtyPaths } from "../reconcile/phantomHeal.js";
 import { ensureWorkspaceFsParity, inspectWorkspaceFsParity } from "../workspace/fsParity.js";
@@ -1004,6 +1004,7 @@ export async function runChecks(
     { name: "sidequest-root", run: () => checkSidequestRoot(globals, fix) },
     { name: "perf-reports", run: () => checkPerfReports(globals, fix) },
     { name: "stale-opened", run: () => checkStaleOpened(globals, fix) },
+    { name: "sidecar-opened", run: () => checkSidecarOpened(globals, fix) },
     { name: "missing-workspace-opened", run: () => checkMissingWorkspaceOpened(globals, fix) },
     { name: "phantom-dirty", run: () => checkPhantomDirty(globals, fix) },
     { name: "case-collision", run: () => checkCaseCollision(globals, fix) },
@@ -1539,6 +1540,65 @@ async function checkMissingWorkspaceOpened(globals: SdGlobalOpts, fix: boolean):
       ? "some missing edits could not be restored from HEAD; restore or revert them manually"
       : undefined,
     records: missingWorkspaceOpenedRecords(fixed, true),
+  };
+}
+
+function sidecarOpenedRecords(count: number, fix: boolean): DoctorRecord[] {
+  if (count === 0) {
+    return [];
+  }
+  return [{
+    recordType: fix ? "fix" : "issue",
+    name: "sidecar-opened",
+    ok: fix,
+    issueKind: "sidecar-opened",
+    path: ".sd",
+    detail: fix
+      ? `dropped ${count} soda-owned pending record(s) under .sd/`
+      : `${count} soda-owned pending record(s) under .sd/`,
+    action: fix ? "removed" : "run sd doctor fix",
+    fixStatus: fix ? "removed" : undefined,
+    hint: fix ? undefined : "run `sd doctor fix` to drop soda-owned pending records without deleting workspace files",
+  }];
+}
+
+async function checkSidecarOpened(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "sidecar-opened", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  if (!fs.existsSync(workspaceDir)) {
+    return { name: "sidecar-opened", ok: true, detail: "not a soda workspace; skipped" };
+  }
+  const wtName = worktreeName(repoRoot);
+
+  if (!fix) {
+    const audit = auditSidecarOpened(workspaceDir, wtName);
+    if (audit.records.length === 0) {
+      return { name: "sidecar-opened", ok: true, detail: "no soda-owned pending records" };
+    }
+    return {
+      name: "sidecar-opened",
+      ok: false,
+      detail: `${audit.records.length} soda-owned pending record(s)`,
+      hint: "run `sd doctor fix` to drop soda-owned pending records without deleting workspace files",
+      records: sidecarOpenedRecords(audit.records.length, false),
+    };
+  }
+
+  const repair = await repairSidecarOpened(workspaceDir, wtName);
+  if (repair.removed.length === 0) {
+    return { name: "sidecar-opened", ok: true, detail: "no soda-owned pending records" };
+  }
+  return {
+    name: "sidecar-opened",
+    ok: true,
+    detail: `dropped ${repair.removed.length} soda-owned pending record(s)`,
+    records: sidecarOpenedRecords(repair.removed.length, true),
   };
 }
 
