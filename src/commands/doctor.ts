@@ -17,6 +17,7 @@ import { auditMissingWorkspaceOpened, repairMissingWorkspaceOpened } from "../re
 import { phantomDirtyPaths, healPhantomDirtyPaths } from "../reconcile/phantomHeal.js";
 import { ensureWorkspaceFsParity, inspectWorkspaceFsParity } from "../workspace/fsParity.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { mutatePendingIfChanged, readPending } from "../workspace/pending.js";
 import { repoIdentity } from "../workspace/repoIdentity.js";
 import { initializeOrAdopt } from "../workspace/initialize.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
@@ -29,6 +30,7 @@ import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
 import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant, isAncestor, resetIndexToRef } from "../git/plumbing.js";
 import { readIndexPathBlobs } from "../git/indexRead.js";
+import { createGitIgnoreMatcher } from "../git/ignore.js";
 import { reclaimUndoHygiene, scanUndoHygiene } from "../journal/undo.js";
 import type { UndoHygieneProgress } from "../journal/undo.js";
 import { createProgressRenderer } from "../cli/progress.js";
@@ -1006,6 +1008,7 @@ export async function runChecks(
     { name: "phantom-dirty", run: () => checkPhantomDirty(globals, fix) },
     { name: "case-collision", run: () => checkCaseCollision(globals, fix) },
     { name: "git-index", run: () => checkGitIndex(globals, fix) },
+    { name: "ignored-opened", run: () => checkIgnoredOpened(globals, fix) },
     { name: "git-interlock", run: () => checkGitInterlock(globals, fix) },
     { name: "semantic-recovery", run: () => checkSemanticRecovery(globals, fix) },
     { name: "oversized-publish-range", run: () => checkOversizedPublishRange(globals) },
@@ -1770,6 +1773,167 @@ async function checkGitIndex(globals: SdGlobalOpts, fix: boolean): Promise<Check
       action: "rebuilt",
       fixStatus: "rebuilt",
     }],
+  };
+}
+
+function repoRelFromWorkspace(repoRoot: string, workspacePath: string): string | null {
+  const rel = path.relative(repoRoot, workspacePath);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return null;
+  }
+  return rel.split(path.sep).join("/");
+}
+
+function sodaWorkspaceRel(repoRel: string): boolean {
+  const top = repoRel.split("/")[0] ?? "";
+  return top.toLowerCase() === ".sd";
+}
+
+function isIgnoredAutoRel(
+  matcher: ReturnType<typeof createGitIgnoreMatcher>,
+  repoRel: string,
+): boolean {
+  // Soda state is never auto-opened on purpose. Drop it even when exclude is missing.
+  return sodaWorkspaceRel(repoRel) || matcher.isIgnored(repoRel, false);
+}
+
+function collectIgnoredAutoOpened(
+  repoRoot: string,
+  gitDir: string,
+  workspaceDir: string,
+  wtName: string,
+): Array<{ workspacePath: string; repoRel: string }> {
+  const matcher = createGitIgnoreMatcher(repoRoot, gitDir);
+  const pending = readPending(workspaceDir, wtName);
+  const found: Array<{ workspacePath: string; repoRel: string }> = [];
+  for (const changelist of Object.values(pending.changelists)) {
+    for (const file of changelist.files) {
+      if (file.auto !== true) {
+        continue;
+      }
+      const repoRel = repoRelFromWorkspace(repoRoot, file.workspacePath);
+      if (repoRel === null) {
+        continue;
+      }
+      if (isIgnoredAutoRel(matcher, repoRel)) {
+        found.push({ workspacePath: file.workspacePath, repoRel });
+      }
+    }
+  }
+  return found;
+}
+
+function groupIgnoredOpened(
+  entries: Array<{ repoRel: string }>,
+): Array<{ repoRel: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const prefix = entry.repoRel.split("/")[0] ?? entry.repoRel;
+    counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+  }
+  const prefixes = Array.from(counts.keys());
+  prefixes.sort((left, right) => left.localeCompare(right));
+  const groups: Array<{ repoRel: string; count: number }> = [];
+  for (const prefix of prefixes) {
+    groups.push({ repoRel: prefix, count: counts.get(prefix) ?? 0 });
+  }
+  return groups;
+}
+
+function ignoredOpenedRecords(
+  entries: Array<{ repoRel: string }>,
+  fix: boolean,
+): DoctorRecord[] {
+  // Live incident: 146,781 auto-opened ignored paths. One record per path
+  // would reprint that set on every doctor run. Group by top-level prefix.
+  return groupIgnoredOpened(entries).map((group) => ({
+    recordType: fix ? "fix" : "issue",
+    name: "ignored-opened",
+    ok: fix,
+    issueKind: "ignored-opened",
+    path: group.repoRel,
+    detail: fix
+      ? `dropped ${group.count} auto-opened ignored path(s) under ${group.repoRel}/`
+      : `${group.count} auto-opened ignored path(s) under ${group.repoRel}/`,
+    action: fix ? "removed" : "run sd doctor fix",
+    fixStatus: fix ? "removed" : undefined,
+    hint: fix ? undefined : "run `sd doctor fix` to drop auto-opened ignored paths from pending",
+  }));
+}
+
+async function checkIgnoredOpened(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "ignored-opened", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  if (!fs.existsSync(workspaceDir)) {
+    return { name: "ignored-opened", ok: true, detail: "not a soda workspace; skipped" };
+  }
+
+  let gitDir: string;
+  try {
+    gitDir = resolveGitDir(repoRoot);
+  } catch {
+    return { name: "ignored-opened", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const wtName = worktreeName(repoRoot);
+  const found = collectIgnoredAutoOpened(repoRoot, gitDir, workspaceDir, wtName);
+  const hint = "run `sd doctor fix` to drop auto-opened ignored paths from pending";
+
+  if (!fix) {
+    if (found.length === 0) {
+      return { name: "ignored-opened", ok: true, detail: "no auto-opened ignored paths" };
+    }
+    return {
+      name: "ignored-opened",
+      ok: false,
+      detail: `${found.length} auto-opened ignored path(s)`,
+      hint,
+      records: ignoredOpenedRecords(found, false),
+    };
+  }
+
+  const dropKeys = new Set(found.map((entry) => path.normalize(entry.workspacePath)));
+  await mutatePendingIfChanged(workspaceDir, wtName, (state) => {
+    let changed = false;
+    for (const changelist of Object.values(state.changelists)) {
+      const before = changelist.files.length;
+      changelist.files = changelist.files.filter((file) => {
+        if (file.auto !== true) {
+          return true;
+        }
+        return !dropKeys.has(path.normalize(file.workspacePath));
+      });
+      if (changelist.files.length !== before) {
+        changed = true;
+      }
+    }
+    return changed;
+  });
+
+  const remaining = collectIgnoredAutoOpened(repoRoot, gitDir, workspaceDir, wtName);
+  if (remaining.length > 0) {
+    return {
+      name: "ignored-opened",
+      ok: false,
+      detail: `dropped auto-opened ignored paths but ${remaining.length} remain`,
+      hint,
+      records: ignoredOpenedRecords(remaining, false),
+    };
+  }
+
+  return {
+    name: "ignored-opened",
+    ok: true,
+    detail: found.length === 0
+      ? "no auto-opened ignored paths"
+      : `dropped ${found.length} auto-opened ignored path(s)`,
+    records: ignoredOpenedRecords(found, true),
   };
 }
 
