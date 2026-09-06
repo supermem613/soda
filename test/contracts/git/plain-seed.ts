@@ -83,6 +83,33 @@ export function materializePlainSeed(repoRoot: string): void {
   materializeCheckedInSeed(repoRoot, PLAIN_SEED_FIXTURE);
 }
 
+/** Zero-git SETUP: baseline files shared by the filelog pickaxe contracts. */
+export function materializeFilelogPickaxeSeed(repoRoot: string): void {
+  materializePlainSeed(repoRoot);
+  fs.writeFileSync(path.join(repoRoot, "a.txt"), "plain\n");
+  fs.writeFileSync(path.join(repoRoot, "b.txt"), "plain\n");
+  fs.writeFileSync(path.join(repoRoot, "old.txt"), "plain\n");
+  commitRootWorktreeFilesOntoHeadViaFs(
+    repoRoot,
+    ["a.txt", "b.txt", "old.txt"],
+    "initial",
+  );
+  refreshIndexFromHeadTreeViaFs(repoRoot);
+}
+
+/** Zero-git SETUP: baseline files shared by the filelog line-history contracts. */
+export function materializeFilelogLineHistorySeed(repoRoot: string): void {
+  materializePlainSeed(repoRoot);
+  fs.writeFileSync(path.join(repoRoot, "a.txt"), "zero\none\ntwo\nthree\nfour\n");
+  fs.writeFileSync(path.join(repoRoot, "old.txt"), "one\ntwo\nthree\nfour\n");
+  commitRootWorktreeFilesOntoHeadViaFs(
+    repoRoot,
+    ["a.txt", "old.txt"],
+    "initial old",
+  );
+  refreshIndexFromHeadTreeViaFs(repoRoot);
+}
+
 /** Append core.autocrlf without a git config spawn (plain seed has no autocrlf). */
 export function writeLocalAutocrlf(repoRoot: string, value: "true" | "false" = "true"): void {
   fs.appendFileSync(path.join(repoRoot, ".git", "config"), `\n[core]\n\tautocrlf = ${value}\n`);

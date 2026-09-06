@@ -32,9 +32,8 @@ function commitTrackedFile(r: RealSdRepo, rel: string, content: string, message:
 
 describe("sd filelog pickaxe search", () => {
   it("returns only revisions where the literal occurrence count changes", async () => {
-    const r = new RealSdRepo();
+    const r = new RealSdRepo({ seed: "filelog-pickaxe" });
     try {
-      r.commit("a.txt", "plain\n", "initial");
       commitTrackedFile(r, "a.txt", "plain\nneedle\n", "add needle");
       commitTrackedFile(r, "a.txt", "needle\nplain\n", "move needle without changing count");
       commitTrackedFile(r, "a.txt", "plain\n", "remove needle");
@@ -53,9 +52,8 @@ describe("sd filelog pickaxe search", () => {
   });
 
   it("follows renames and applies the limit after pickaxe filtering", async () => {
-    const r = new RealSdRepo();
+    const r = new RealSdRepo({ seed: "filelog-pickaxe" });
     try {
-      r.commit("old.txt", "plain\n", "initial");
       commitTrackedFile(r, "old.txt", "plain\nneedle\n", "add needle before rename");
       r.git(["mv", "old.txt", "new.txt"]);
       r.git(["commit", "-qm", "rename file"]);
@@ -76,10 +74,8 @@ describe("sd filelog pickaxe search", () => {
   });
 
   it("searches only the requested file", async () => {
-    const r = new RealSdRepo();
+    const r = new RealSdRepo({ seed: "filelog-pickaxe" });
     try {
-      r.commit("a.txt", "plain\n", "initial a");
-      r.commit("b.txt", "plain\n", "initial b");
       commitTrackedFile(r, "a.txt", "needle\n", "add needle to a");
       commitTrackedFile(r, "b.txt", "needle\n", "add needle to b");
       await r.adopt();
