@@ -167,7 +167,12 @@ export async function repairStaleOpened(
         ch.updatedAt = now;
         changed = true;
       }
-      result.retained.push(...retained);
+      // `push(...retained)` spreads every record as a call argument. V8 throws
+      // RangeError: Maximum call stack size exceeded at ~1e5 args. Measured
+      // live: 146,781 opened records overflowed here during `sd sidequest start`.
+      for (const rec of retained) {
+        result.retained.push(rec);
+      }
     }
     pruneEmptyNamedChangelists(state);
     return changed || Object.keys(state.changelists).length !== beforeClCount;
