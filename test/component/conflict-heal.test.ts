@@ -11,6 +11,7 @@ import path from "node:path";
 import { TestRepo } from "./harness.js";
 import { buildContext } from "../../src/context.js";
 import { handleVdiffAction } from "../../src/commands/vdiff.js";
+import { writeUnsubmitTransaction } from "../../src/workspace/unsubmitTransaction.js";
 
 /** Produce a real edit/edit carried conflict on conf.txt and stay on the stream. */
 async function makeConflict(r: TestRepo): Promise<void> {
@@ -276,6 +277,37 @@ describe("durable carry journal recovery (case 1)", () => {
         () => handleVdiffAction(ctx, { action: "revertCl", cl: "default" }, () => []),
         /interrupted|pull|recover/i,
         "vdiff revertCl must refuse while the carry journal is present",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("vdiff actions refuse while an unsubmit transaction is incomplete", async () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
+    try {
+      assert.equal((await r.runSd(["opened"])).status, 0);
+      const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
+      const oldTip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const parent = r.runGit(["rev-parse", "HEAD^"]).stdout.trim();
+      writeUnsubmitTransaction(ctx.workspaceDir, ctx.wtName, {
+        version: 1,
+        operationId: "vdiff-guard",
+        targetRef: "refs/heads/main",
+        stream: null,
+        oldTip,
+        parent,
+        expected: [],
+        changelist: "1",
+        recoveryRef: "refs/sd/recovery/unsubmit/vdiff-guard",
+        phase: "prepared",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+
+      await assert.rejects(
+        () => handleVdiffAction(ctx, { action: "revertCl", cl: "default" }, () => []),
+        /unsubmit operation vdiff-guard is incomplete/i,
       );
     } finally {
       r.destroy();

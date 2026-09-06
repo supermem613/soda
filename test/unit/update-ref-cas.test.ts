@@ -3,47 +3,13 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
 import { pal } from "../../src/git/pal.js";
-import { installRunnerGitBackend, testGitBackend } from "../support/testBackend.js";
-
-interface WorkerResult {
-  ok: boolean;
-  error?: string;
-}
+import { installRunnerGitBackend, startRefCasWorker, testGitBackend } from "../support/testBackend.js";
 
 function runGit(repo: string, args: string[]): string {
   const result = testGitBackend.run(args, { cwd: repo });
-  assert.equal(result.status, 0, result.stderr.toString("utf8") || result.stdout.toString("utf8"));
-  return result.stdout.toString("utf8").trim();
-}
-
-function waitForMessage(worker: Worker): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    worker.once("message", resolve);
-    worker.once("error", reject);
-  });
-}
-
-async function startCasWorker(
-  repo: string,
-  newTip: string,
-  oldTip: string,
-): Promise<{ worker: Worker; result: Promise<WorkerResult> }> {
-  const worker = new Worker(new URL("../fixtures/update-ref-cas-worker.js", import.meta.url), {
-    workerData: {
-      repo,
-      ref: "refs/heads/main",
-      newTip,
-      oldTip,
-    },
-  });
-  const ready = await waitForMessage(worker);
-  assert.deepEqual(ready, { ready: true });
-  return {
-    worker,
-    result: waitForMessage(worker) as Promise<WorkerResult>,
-  };
+  assert.equal(result.status, 0, result.stderr.toString() || result.stdout.toString());
+  return result.stdout.toString().trim();
 }
 
 describe("git refs / updateRefCas", () => {
@@ -97,10 +63,10 @@ describe("git refs / updateRefCas", () => {
       const candidateB = runGit(repo, ["rev-parse", "HEAD"]);
       runGit(repo, ["reset", "--hard", oldTip]);
 
-      const first = await startCasWorker(repo, candidateA, oldTip);
-      const second = await startCasWorker(repo, candidateB, oldTip);
-      first.worker.postMessage({ go: true });
-      second.worker.postMessage({ go: true });
+      const first = await startRefCasWorker(repo, candidateA, oldTip);
+      const second = await startRefCasWorker(repo, candidateB, oldTip);
+      first.release();
+      second.release();
       const results = await Promise.all([first.result, second.result]);
 
       assert.equal(results.filter((result) => result.ok).length, 1, JSON.stringify(results));

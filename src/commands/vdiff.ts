@@ -1,7 +1,9 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
-import { depotToRepoRel, repoRelative, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
+import { depotToRepoRel, repoRelative, resolveFileArg, runDiagnosticCommand, runLiveReadCommand, toDepotPath } from "../runtime.js";
+import { assertUnsubmitRecoveryAccess } from "../context.js";
+import { withUnsubmitGuard } from "../workspace/carryJournal.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
 import {
@@ -361,7 +363,8 @@ export function registerVdiff(globals: SdGlobalOpts) {
         return;
       }
 
-      return await runCommand("vdiff", globals, async (ctx) => {
+      const runRepoCommand = cmdOpts.internalWorker ? runLiveReadCommand : runDiagnosticCommand;
+      return await runRepoCommand("vdiff", globals, async (ctx) => {
         const noWindow = Boolean(cmdOpts.noWindow) || cmdOpts.window === false;
         // The `...` alias forces the diff pane to the working tree; every other
         // invocation resolves its own source. The commit-history pane is layered
@@ -889,13 +892,24 @@ export async function handleVdiffAction<TUnparsed>(
   if (!isRecord(raw)) {
     throw new SodaError({ sdMessage: "soda: invalid vdiff action payload." });
   }
+  await withUnsubmitGuard(ctx.workspaceDir, async () => {
+    assertUnsubmitRecoveryAccess(ctx.workspaceDir, ctx.wtName);
+    await applyVdiffAction(ctx, raw);
+  });
+  return getBundle();
+}
+
+async function applyVdiffAction(
+  ctx: SdContext,
+  raw: JsonObject,
+): Promise<void> {
   if (raw.action === "assign") {
     await moveFilesToChangelist(ctx, stringField(raw, "cl"), stringArrayField(raw, "files").map((file) => vdiffPathToAbs(ctx, file)));
-    return getBundle();
+    return;
   }
   if (raw.action === "chunk") {
     await moveChunkToChangelist(ctx, stringField(raw, "cl"), vdiffPathToAbs(ctx, stringField(raw, "file")), numberField(raw, "line"));
-    return getBundle();
+    return;
   }
   if (raw.action === "revert") {
     const files = stringArrayField(raw, "files");
@@ -903,23 +917,23 @@ export async function handleVdiffAction<TUnparsed>(
       throw new SodaError({ sdMessage: "soda: vdiff revert action needs at least one file." });
     }
     await revertOpenedFiles(ctx, files.map((file) => vdiffPathToAbs(ctx, file)), {});
-    return getBundle();
+    return;
   }
   if (raw.action === "revertCl") {
     await revertOpenedFiles(ctx, [], { c: stringField(raw, "cl"), a: true });
-    return getBundle();
+    return;
   }
   if (raw.action === "submitCl") {
     await submitChangelist(ctx, { c: stringField(raw, "cl") });
-    return getBundle();
+    return;
   }
   if (raw.action === "resolveTakeRef") {
     await resolveTakeRef(ctx, stringField(raw, "path"), stringField(raw, "ref"));
-    return getBundle();
+    return;
   }
   if (raw.action === "resolveTakeChunk") {
     await resolveTakeChunk(ctx, stringField(raw, "path"), stringField(raw, "chunk"), stringField(raw, "ref"));
-    return getBundle();
+    return;
   }
   throw new SodaError({ sdMessage: `soda: unknown vdiff action ${String(raw.action)}.` });
 }

@@ -49,6 +49,7 @@ export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map(
   ["sidequest", ["sidequest", "list"]],
   ["stream", ["stream"]],
   ["submit", ["submit"]],
+  ["unsubmit", ["unsubmit"]],
   ["undo", ["undo", "missing-event"]],
   ["redo", ["redo", "missing-event"]],
   ["sync", ["sync", "-n"]],
