@@ -132,7 +132,6 @@ describe("sd sidequest — native worktree lifecycle", () => {
       const list = /* SAFETY: asserted as { data: Array<{ name?: string }> }. */ JSON.parse((await r.runSd(["sidequest", "list"])).stdout) as { data: Array<{ name?: string }> };
       assert.equal(list.data.filter((d) => d.name === "bad-sparse").length, 0, "bad configured sparse start is not registered");
     } finally {
-      await r.runSd(["sidequest", "abandon", "bad-sparse", "-f"]).catch(() => undefined);
       r.destroy();
       fs.rmSync(root, { recursive: true, force: true });
     }
