@@ -11,6 +11,8 @@ import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import {
   materializeAutocrlfPhantomSeed,
   materializeCaseCollisionSeed,
+  materializeFilelogLineHistorySeed,
+  materializeFilelogPickaxeSeed,
   materializeFinishBlobSeed,
   materializeFtxtAutocrlfSeed,
   materializeGitattributesDriversSeed,
@@ -40,6 +42,8 @@ export interface RealSdRepoOptions {
    * `ftxt-autocrlf`: zero-git tip with f.txt under autocrlf (LF blob, CRLF worktree).
    * `finish-blob`: autocrlf-phantom main + dangling sidequest tip objects for finish.
    * `gitattributes-drivers`: plain tip + attribute-matched committed paths.
+   * `filelog-pickaxe`: plain tip plus committed pickaxe baseline files.
+   * `filelog-line-history`: plain tip plus committed line-history baseline files.
    */
   seed?:
     | "empty"
@@ -48,7 +52,9 @@ export interface RealSdRepoOptions {
     | "case-collision"
     | "ftxt-autocrlf"
     | "finish-blob"
-    | "gitattributes-drivers";
+    | "gitattributes-drivers"
+    | "filelog-pickaxe"
+    | "filelog-line-history";
 }
 
 /**
@@ -101,7 +107,9 @@ export class RealSdRepo {
       seed === "case-collision" ||
       seed === "ftxt-autocrlf" ||
       seed === "finish-blob" ||
-      seed === "gitattributes-drivers"
+      seed === "gitattributes-drivers" ||
+      seed === "filelog-pickaxe" ||
+      seed === "filelog-line-history"
     ) {
       if (opts.gitConfig && Object.keys(opts.gitConfig).length > 0) {
         throw new Error(`RealSdRepo seed:"${seed}" does not accept gitConfig; use seed:"empty"`);
@@ -123,6 +131,12 @@ export class RealSdRepo {
       } else if (seed === "finish-blob") {
         this.finishBlobMeta = materializeFinishBlobSeed(this.cwd);
         recordWorktreeMutation(this.cwd, "root:finish-blob-seed");
+      } else if (seed === "filelog-pickaxe") {
+        materializeFilelogPickaxeSeed(this.cwd);
+        recordWorktreeMutation(this.cwd, "root:filelog-pickaxe-seed");
+      } else if (seed === "filelog-line-history") {
+        materializeFilelogLineHistorySeed(this.cwd);
+        recordWorktreeMutation(this.cwd, "root:filelog-line-history-seed");
       } else {
         materializeGitattributesDriversSeed(this.cwd);
         recordWorktreeMutation(this.cwd, "root:gitattributes-drivers-seed");
