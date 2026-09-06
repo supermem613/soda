@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +18,41 @@ function createDoctorFixture() {
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
   return { dir, repo, home };
+}
+
+/**
+ * DIRC v2 bytes from the git index format, not soda serializeEntries.
+ * Git pads each entry so (62 + path + NUL) is a multiple of 8.
+ * omitPad: true reproduces the live soda checkout: path length ≡ 2 mod 8
+ * and 0 pad bytes after NUL, so the next entry is misaligned.
+ */
+function writeDircV2(
+  indexPath: string,
+  entries: ReadonlyArray<{ path: string; omitPad: boolean }>,
+): void {
+  const chunks: Buffer[] = [];
+  for (const entry of entries) {
+    const pathBytes = Buffer.from(entry.path, "utf8");
+    const fixed = Buffer.alloc(62);
+    fixed.writeUInt32BE(0o100644, 24);
+    Buffer.alloc(20, 0x11).copy(fixed, 40);
+    fixed.writeUInt16BE(pathBytes.length, 60);
+    let body = Buffer.concat([fixed, pathBytes, Buffer.from([0])]);
+    if (!entry.omitPad) {
+      const pad = (8 - (body.length % 8)) % 8;
+      if (pad > 0) {
+        body = Buffer.concat([body, Buffer.alloc(pad)]);
+      }
+    }
+    chunks.push(body);
+  }
+  const header = Buffer.alloc(12);
+  header.write("DIRC", 0, 4, "ascii");
+  header.writeUInt32BE(2, 4);
+  header.writeUInt32BE(entries.length, 8);
+  const withoutChecksum = Buffer.concat([header, ...chunks]);
+  const checksum = crypto.createHash("sha1").update(withoutChecksum).digest();
+  fs.writeFileSync(indexPath, Buffer.concat([withoutChecksum, checksum]));
 }
 
 function createHost(home: string) {
@@ -654,6 +690,33 @@ describe("doctor", () => {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     });
+  });
+
+  it("git-index reports an unreadable DIRC when a path of length 2 mod 8 has no pad", async () => {
+    const { runChecks } = await import("../../src/commands/doctor.js");
+    const { dir, repo, home } = createDoctorFixture();
+    try {
+      // 26 ≡ 2 (mod 8). Git wants 7 pad bytes after path+NUL; this fixture writes 0.
+      const firstPath = "abcdefghijklmnopqrstuvwxyz";
+      const secondPath = ".claude/skills/sd/SKILL.md";
+      assert.equal(firstPath.length % 8, 2);
+      writeDircV2(path.join(repo, ".git", "index"), [
+        { path: firstPath, omitPad: true },
+        { path: secondPath, omitPad: false },
+      ]);
+      const host = createHost(home).host;
+      const checks = await runChecks({ workingDir: repo, host }, false, undefined, ["git-index"]);
+      const gitIndex = checks.find((check) => check.name === "git-index");
+      assert.ok(gitIndex, "doctor exposes a git-index check");
+      assert.equal(gitIndex.ok, false);
+      assert.match(gitIndex.detail, /unreadable|DIRC|index/i);
+      assert.match(gitIndex.hint ?? "", /sd doctor fix/);
+      const record = (gitIndex.records ?? []).find((row) => row.issueKind === "git-index-unreadable");
+      assert.ok(record, "an issue record names git-index-unreadable");
+      assert.equal(record.ok, false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

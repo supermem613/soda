@@ -27,7 +27,8 @@ import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersi
 import { reclaimReviewSessions } from "../review/sessionStore.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
-import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant, isAncestor } from "../git/plumbing.js";
+import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant, isAncestor, resetIndexToRef } from "../git/plumbing.js";
+import { readIndexPathBlobs } from "../git/indexRead.js";
 import { reclaimUndoHygiene, scanUndoHygiene } from "../journal/undo.js";
 import type { UndoHygieneProgress } from "../journal/undo.js";
 import { createProgressRenderer } from "../cli/progress.js";
@@ -1004,6 +1005,7 @@ export async function runChecks(
     { name: "missing-workspace-opened", run: () => checkMissingWorkspaceOpened(globals, fix) },
     { name: "phantom-dirty", run: () => checkPhantomDirty(globals, fix) },
     { name: "case-collision", run: () => checkCaseCollision(globals, fix) },
+    { name: "git-index", run: () => checkGitIndex(globals, fix) },
     { name: "git-interlock", run: () => checkGitInterlock(globals, fix) },
     { name: "semantic-recovery", run: () => checkSemanticRecovery(globals, fix) },
     { name: "oversized-publish-range", run: () => checkOversizedPublishRange(globals) },
@@ -1680,6 +1682,95 @@ function recommendRecoverySidequest(sq: import("./recoveryScan.js").RecoverySide
   return sq.mergedCommit
     ? `the merged work is safe at ${sq.mergedCommit}; inspect it with \`sd sidequest inspect ${sq.mergedCommit}\`, then abandon the husk with \`sd sidequest abandon ${sq.name}\``
     : `recover the stream with \`sd sidequest recover ${sq.name} -t <known-good-commit>\``;
+}
+
+async function checkGitIndex(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "git-index", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  let gitDir: string;
+  try {
+    gitDir = resolveGitDir(repoRoot);
+  } catch {
+    return { name: "git-index", ok: true, detail: "not in a repo; skipped" };
+  }
+  const indexPath = path.join(gitDir, "index");
+  try {
+    fs.statSync(indexPath);
+  } catch {
+    return { name: "git-index", ok: true, detail: "no git index; skipped" };
+  }
+
+  const parsed = readIndexPathBlobs(repoRoot);
+  if (parsed) {
+    return { name: "git-index", ok: true, detail: "git index is readable" };
+  }
+
+  const hint = "run `sd doctor fix` to rebuild the git index from HEAD without changing the worktree";
+  const issue: DoctorRecord = {
+    recordType: "issue",
+    name: "git-index",
+    ok: false,
+    issueKind: "git-index-unreadable",
+    path: indexPath,
+    detail: "the git index is unreadable (DIRC parse failed)",
+    hint,
+    action: "run sd doctor fix",
+  };
+
+  if (!fix) {
+    return {
+      name: "git-index",
+      ok: false,
+      detail: "git index is unreadable",
+      hint,
+      records: [issue],
+    };
+  }
+
+  try {
+    resetIndexToRef(repoRoot, "HEAD");
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    return {
+      name: "git-index",
+      ok: false,
+      detail: `git index rebuild from HEAD failed: ${errorMessage}`,
+      hint,
+      records: [{ ...issue, error: errorMessage, action: "rebuild from HEAD failed" }],
+    };
+  }
+
+  const after = readIndexPathBlobs(repoRoot);
+  if (after === null) {
+    return {
+      name: "git-index",
+      ok: false,
+      detail: "git index rebuild from HEAD left the index unreadable",
+      hint,
+      records: [{ ...issue, error: "index still unreadable after rebuild", action: "rebuild from HEAD failed" }],
+    };
+  }
+
+  return {
+    name: "git-index",
+    ok: true,
+    detail: "rebuilt the git index from HEAD",
+    records: [{
+      recordType: "fix",
+      name: "git-index",
+      ok: true,
+      issueKind: "git-index-unreadable",
+      path: indexPath,
+      detail: "rebuilt the git index from HEAD without changing the worktree",
+      action: "rebuilt",
+      fixStatus: "rebuilt",
+    }],
+  };
 }
 
 async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
