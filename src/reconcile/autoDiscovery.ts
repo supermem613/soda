@@ -1,6 +1,6 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { lookupBlobsAtBatch, phantomEditPaths, caseCollidingEntries } from "../git/plumbing.js";
+import { lookupBlobsAtBatch, phantomEditPaths, caseCollidingEntries, dirtyCollisionVariant } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { statusPorcelainV1ZStream, statusPorcelainV1ZScopedStream } from "../git/ops.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
@@ -246,8 +246,9 @@ function collectAutoDiscovery(
     ? trueChanges
     : trueChanges.filter((d) => !indexCollisionKeys.has(normalizePath(d.abs)));
   for (const c of indexCollisions) {
+    const dirtyPath = dirtyCollisionVariant(repoRoot, c);
     warnings.push(
-      `soda: index case collision at ${c.lowerKey} (${c.variants.map((v) => v.path).join(", ")}); not auto-opening. Resolve with: sd revert <path> -f`,
+      `soda: index case collision at ${c.lowerKey} (${c.variants.map((v) => v.path).join(", ")}); not auto-opening. Resolve with: sd revert ${dirtyPath} -f`,
     );
   }
 
@@ -651,8 +652,9 @@ export async function streamDefaultDiscovery(
     }
   }
   for (const c of collisions) {
+    const dirtyPath = dirtyCollisionVariant(repoRoot, c);
     warnings.push(
-      `soda: index case collision at ${c.lowerKey} (${c.variants.map((v) => v.path).join(", ")}); not auto-opening. Resolve with: sd revert <path> -f`,
+      `soda: index case collision at ${c.lowerKey} (${c.variants.map((v) => v.path).join(", ")}); not auto-opening. Resolve with: sd revert ${dirtyPath} -f`,
     );
   }
   return { warnings, large: count > UNTRACKED_FAST_PATH_THRESHOLD, rebase };
