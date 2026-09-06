@@ -524,3 +524,70 @@ describe("sd doctor fix sidequest root reclaim", () => {
     }
   });
 });
+
+describe("sd doctor sidecar-opened repair", () => {
+  it("reports soda-owned pending records without mutating them and removes only those records under fix", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"]] });
+    try {
+      assert.equal((await r.runSd(["doctor", "fix"])).status, 0, "doctor fix adopts the repo");
+
+      const pendingFile = pendingStatePath(r);
+      const userPath = path.join(r.cwd, "app.txt");
+      const sidecarPath = path.join(r.cwd, ".sd", "captured.txt");
+      fs.writeFileSync(sidecarPath, "sidecar bytes\n", "utf8");
+
+      const seeded = {
+        version: 2,
+        changelists: {
+          default: {
+            description: "<created by soda; use 'sd change' to add description>",
+            files: [
+              {
+                workspacePath: userPath,
+                depotPath: "app.txt",
+                action: "edit",
+                haveRev: "head",
+              },
+              {
+                workspacePath: sidecarPath,
+                depotPath: ".sd/captured.txt",
+                action: "add",
+                haveRev: "0",
+              },
+            ],
+            createdAt: new Date(0).toISOString(),
+            updatedAt: new Date(0).toISOString(),
+          },
+        },
+        chunkOwnership: {},
+      };
+      fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
+      fs.writeFileSync(pendingFile, `${JSON.stringify(seeded, null, 2)}\n`, "utf8");
+      const before = fs.readFileSync(pendingFile, "utf8");
+
+      const read = await r.runSd(["doctor"]);
+      assert.equal(read.status, 1, "plain doctor should report soda-owned pending records");
+      const record = findDoctorCheck(doctorData(read.stdout), (check) => check.name === "sidecar-opened");
+      assert.ok(record, "doctor includes a sidecar-opened check");
+      assert.equal(record!.ok, false, "the soda-owned pending record is reported as unhealthy");
+      assert.equal(record!.issueKind, "sidecar-opened", "an issue record names sidecar-opened");
+      assert.match(record!.detail, /1 /, "read-only report counts exactly one soda-owned pending record");
+      assert.equal(fs.readFileSync(pendingFile, "utf8"), before, "plain doctor does not mutate pending metadata");
+      assert.ok(fs.existsSync(sidecarPath), "plain doctor does not delete soda workspace files");
+
+      const fix = await r.runSd(["doctor", "fix"]);
+      assert.equal(fix.status, 0, "doctor fix should repair soda-owned pending records without failing");
+      const fixedRecord = findDoctorCheck(doctorData(fix.stdout), (check) => check.name === "sidecar-opened");
+      assert.ok(fixedRecord, "doctor fix includes a sidecar-opened check");
+      assert.equal(fixedRecord!.ok, true, "after fix the sidecar-opened check is resolved");
+      assert.match(fixedRecord!.detail, /1 /, "fix reports the removed soda-owned pending count");
+      assert.ok(fs.existsSync(sidecarPath), "doctor fix does not delete soda workspace files");
+
+      const after = /* SAFETY: asserted as typeof seeded. */ JSON.parse(fs.readFileSync(pendingFile, "utf8")) as typeof seeded;
+      assert.equal(after.changelists.default.files.length, 1, "doctor fix leaves exactly the ordinary user pending record");
+      assert.equal(after.changelists.default.files[0].workspacePath, userPath, "the remaining pending record is the ordinary user file");
+    } finally {
+      r.destroy();
+    }
+  });
+});
