@@ -6,6 +6,11 @@ import { fs } from "../../src/platform/hostFs.js";
 import { writeCarryJournal } from "../../src/workspace/carryJournal.js";
 import { barrierPath, barrierReachedPath } from "../../src/workspace/testBarrier.js";
 import { TestRepo } from "./harness.js";
+import { statusRecordsWithoutPhantoms } from "../../src/reconcile/phantomHeal.js";
+import {
+  worktreePathExistsExact,
+  worktreePathsReferToSameEntry,
+} from "../../src/commands/unsubmit.js";
 
 interface UnsubmitData {
   operationId: string;
@@ -91,6 +96,61 @@ function corruptIndexOnly(repo: TestRepo, pathName = "a.txt"): void {
 }
 
 describe("sd unsubmit", () => {
+  it("ignores only proven phantom-dirty worktree entries", () => {
+    const status = [
+      " M common/git-hooks/pre-commit",
+      "MM common/git-hooks/staged-and-unstaged",
+      " M src/real-edit.ts",
+      "M  src/staged.ts",
+      "?? src/untracked.ts",
+      "",
+    ].join("\0");
+
+    assert.deepEqual(
+      statusRecordsWithoutPhantoms("unused", status, ["common/git-hooks/pre-commit"]),
+      ["MM common/git-hooks/staged-and-unstaged", " M src/real-edit.ts", "M  src/staged.ts", "?? src/untracked.ts"],
+    );
+  });
+
+  it("distinguishes exact path casing on case-insensitive worktrees", () => {
+    const r = new TestRepo({ seed: [["CaseDir/README.md", "upper\n", "c1"]] });
+    try {
+      assert.equal(worktreePathExistsExact(r.cwd, "CaseDir/README.md"), true);
+      assert.equal(worktreePathExistsExact(r.cwd, "CaseDir/readme.md"), false);
+      assert.equal(worktreePathExistsExact(r.cwd, "casedir/README.md"), false);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("accepts case aliases only when both spellings resolve to the same filesystem entry", () => {
+    const r = new TestRepo({ seed: [["CaseDir/README.md", "upper\n", "c1"]] });
+    try {
+      const lowercasePath = path.join(r.cwd, "CaseDir", "readme.md");
+      const filesystemResolvesAlias = fs.existsSync(lowercasePath);
+      assert.equal(
+        worktreePathsReferToSameEntry(r.cwd, "CaseDir/README.md", "CaseDir/readme.md"),
+        filesystemResolvesAlias,
+      );
+
+      if (!filesystemResolvesAlias) {
+        fs.linkSync(path.join(r.cwd, "CaseDir", "README.md"), lowercasePath);
+        assert.equal(worktreePathsReferToSameEntry(r.cwd, "CaseDir/README.md", "CaseDir/readme.md"), false);
+      }
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("treats a non-directory exact-path prefix as absent instead of throwing", () => {
+    const r = new TestRepo({ seed: [["blocked", "file\n", "c1"]] });
+    try {
+      assert.equal(worktreePathExistsExact(r.cwd, "blocked/child.txt"), false);
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("moves an attached branch to HEAD's parent and reopens the exact tip delta in one fresh changelist", async () => {
     const r = new TestRepo({
       seed: [

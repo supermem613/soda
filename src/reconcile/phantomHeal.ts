@@ -26,12 +26,24 @@ export function phantomDirtyPaths(repoRoot: string): string[] {
     // Only worktree-modified tracked files can be autocrlf phantoms. Untracked
     // (`?`), ignored (`!`), and staged-only changes are excluded so nothing
     // outside the worktree-vs-index divergence is considered.
-    if (xy[1] !== "M") {
+    if (xy !== " M") {
       continue;
     }
     candidates.push(rel);
   }
   return [...phantomEditPaths(repoRoot, candidates)];
+}
+
+export function statusRecordsWithoutPhantoms(
+  repoRoot: string,
+  statusStdout: string,
+  knownPhantoms = phantomDirtyPaths(repoRoot),
+): string[] {
+  const phantoms = new Set(knownPhantoms);
+  return statusStdout.split("\0").filter(Boolean).filter((entry) => {
+    const xy = entry.slice(0, 2);
+    return xy !== " M" || !phantoms.has(entry.slice(3));
+  });
 }
 
 /**

@@ -28,6 +28,7 @@ import { DEFAULT_STREAM } from "../domain/types.js";
 import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import { depotToRepoRel, runDiagnosticCommand, toDepotPath } from "../runtime.js";
 import { readEffectiveGitConfig } from "../git/configCache.js";
+import { statusRecordsWithoutPhantoms } from "../reconcile/phantomHeal.js";
 
 export interface UnsubmitResult {
   operationId: string;
@@ -150,7 +151,7 @@ function assertCleanStart(ctx: SdContext): void {
   if (status.status !== 0) {
     throw new SodaError({ sdMessage: `soda: cannot inspect the worktree before unsubmit: ${status.stderr.trim()}` });
   }
-  const entries = status.stdout.split("\0").filter(Boolean);
+  const entries = statusRecordsWithoutPhantoms(ctx.repoRoot, status.stdout);
   const hasUntracked = entries.some((entry) => entry.slice(0, 2) === "??");
   const hasStaged = entries.some((entry) => {
     const xy = entry.slice(0, 2);
@@ -468,15 +469,16 @@ async function applyTransaction(ctx: SdContext, transaction: UnsubmitTransaction
 
 function assertWorktreeMatchesOldTip(ctx: SdContext, transaction: UnsubmitTransaction): void {
   const expectedPaths = new Set(transaction.expected.map((entry) => entry.path));
+  const expectedFoldedPaths = new Set(transaction.expected.map((entry) => entry.path.toLowerCase()));
   for (const expected of transaction.expected) {
     const abs = path.join(ctx.repoRoot, ...expected.path.split("/"));
     if (expected.oldBlob === null) {
-      if (fs.existsSync(abs)) {
+      if (worktreePathExistsExact(ctx.repoRoot, expected.path)) {
         throw recoverableFailure(transaction, `expected deleted path ${expected.path} to remain absent`);
       }
       continue;
     }
-    if (!fs.existsSync(abs)) {
+    if (!worktreePathExistsExact(ctx.repoRoot, expected.path)) {
       throw recoverableFailure(transaction, `expected ${expected.path} from old tip ${transaction.oldTip} is missing`);
     }
     const actual = pal.objects.hashObjectForPathNoWrite(fs.readFileSync(abs), ctx.repoRoot, expected.path);
@@ -488,12 +490,65 @@ function assertWorktreeMatchesOldTip(ctx: SdContext, transaction: UnsubmitTransa
   if (status.status !== 0) {
     throw recoverableFailure(transaction, `cannot inspect the recovering worktree: ${status.stderr.trim()}`);
   }
-  for (const record of status.stdout.split("\0").filter(Boolean)) {
+  for (const record of statusRecordsWithoutPhantoms(ctx.repoRoot, status.stdout)) {
     const repoRel = record.slice(3);
-    if (!expectedPaths.has(repoRel)) {
+    const foldedMatch = expectedFoldedPaths.has(repoRel.toLowerCase())
+      && transaction.expected.some((entry) => (
+        entry.path.toLowerCase() === repoRel.toLowerCase()
+        && worktreePathsReferToSameEntry(ctx.repoRoot, entry.path, repoRel)
+      ));
+    if (!expectedPaths.has(repoRel) && !foldedMatch) {
       throw recoverableFailure(transaction, `unexpected worktree or index change ${repoRel} appeared during recovery`);
     }
   }
+}
+
+export function worktreePathExistsExact(repoRoot: string, repoRel: string): boolean {
+  let current = repoRoot;
+  for (const segment of repoRel.split("/")) {
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(current);
+    } catch {
+      return false;
+    }
+    const exact = entries.find((entry) => entry === segment);
+    if (!exact) {
+      return false;
+    }
+    current = path.join(current, exact);
+  }
+  return fs.existsSync(current);
+}
+
+export function worktreePathsReferToSameEntry(repoRoot: string, left: string, right: string): boolean {
+  if (left.toLowerCase() !== right.toLowerCase()) {
+    return false;
+  }
+  try {
+    const leftAbs = path.join(repoRoot, ...left.split("/"));
+    const rightAbs = path.join(repoRoot, ...right.split("/"));
+    if (!fs.existsSync(leftAbs) || !fs.existsSync(rightAbs)) {
+      return false;
+    }
+    return resolveUniqueCaseFoldedPath(repoRoot, left) === resolveUniqueCaseFoldedPath(repoRoot, right);
+  } catch {
+    return false;
+  }
+}
+
+function resolveUniqueCaseFoldedPath(repoRoot: string, repoRel: string): string {
+  let current = repoRoot;
+  const resolved: string[] = [];
+  for (const segment of repoRel.split("/")) {
+    const matches = fs.readdirSync(current).filter((entry) => entry.toLowerCase() === segment.toLowerCase());
+    if (matches.length !== 1) {
+      throw new Error(`ambiguous case-folded path ${repoRel}`);
+    }
+    resolved.push(matches[0]);
+    current = path.join(current, matches[0]);
+  }
+  return resolved.join("/");
 }
 
 function assertIndexMatchesCommit(ctx: SdContext, transaction: UnsubmitTransaction, commit: string): void {

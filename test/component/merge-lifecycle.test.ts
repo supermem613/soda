@@ -8,6 +8,10 @@ import { strict as assert } from "node:assert";
 import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
+import { buildContext } from "../../src/context.js";
+import { abortMerge } from "../../src/commands/merge.js";
+import { writeMergeTransactionDirect } from "../../src/workspace/mergeTransaction.js";
+import { createPerfSink, runWithPerf } from "../../src/platform/perf.js";
 
 /** Two local streams diverging on conf.txt (feature-a=AAA, feature-b=BBB),
  *  worktree left on feature-b. Returns the two tips. */
@@ -25,6 +29,43 @@ async function divergentStreams(r: TestRepo): Promise<{ tipA: string; tipB: stri
 }
 
 describe("sd merge lifecycle — abort / continue", () => {
+  it("clears a stale clean transaction without computing the merge union and records perf phases", async () => {
+    const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["next.txt", "L2\n", "c2"]] });
+    try {
+      assert.equal((await r.runSd(["opened"])).status, 0);
+      const ctx = await buildContext({ cwd: r.cwd, globals: { workingDir: r.cwd } });
+      const currentCommit = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const parent = r.runGit(["rev-parse", "HEAD^"]).stdout.trim();
+      const currentTree = r.runGit(["rev-parse", "HEAD^{tree}"]).stdout.trim();
+      writeMergeTransactionDirect(ctx.workspaceDir, ctx.wtName, {
+        version: 2,
+        id: "stale-clean",
+        origin: "sync-step",
+        currentCommit,
+        incomingCommit: parent,
+        base: parent,
+        partialTree: currentTree,
+        conflictPaths: [],
+        targetRef: "refs/heads/main",
+        createdAt: new Date().toISOString(),
+      });
+
+      const perf = createPerfSink({ enabled: true });
+      assert.ok(perf);
+      const result = await runWithPerf(perf, () => abortMerge(ctx, "abort"));
+      assert.equal(result.records[0]?.fields.find((field) => field.tag === "status")?.value, "aborted");
+      const report = perf.toJSON();
+      assert.ok(report.events.some((event) => event.name === "abort:fast-path"));
+      assert.ok(report.phases.some((phase) => phase.name === "abort:preflight"));
+      assert.ok(report.phases.some((phase) => phase.name === "abort:clear-state"));
+      assert.ok(report.phases.some((phase) => phase.name === "abort:pending-cleanup"));
+      assert.ok(!report.phases.some((phase) => phase.name === "abort:compute-union"));
+      assert.ok(!fs.existsSync(path.join(r.workspaceWorktreeDir(), "merge-transaction.json")));
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("abort restores the pre-merge worktree, clears the conflict + transaction, and moves no stream", async () => {
     const r = new TestRepo({ seed: [["base.txt", "L1\n", "c1"], ["conf.txt", "orig\n", "c2"]] });
     try {
