@@ -10,6 +10,7 @@ import { readStreams } from "../workspace/streams.js";
 import { findPersistentStoreDescriptorForPath } from "../workspace/persistentStores.js";
 import { SodaError } from "../errors.js";
 import { journalDir } from "./paths.js";
+import { repoWorkspaceDir } from "../workspace/paths.js";
 import { READ_ONLY_COMMANDS } from "./readOnlyCommands.js";
 import { tryWithUndoWriterLease, withUndoWriterLease, withUndoWriterLeaseAsync } from "../workspace/undoBarrier.js";
 import { ConfigResolver } from "../config/resolver.js";
@@ -31,6 +32,7 @@ const NON_UNDOABLE_COMMANDS = new Map([
   ["redo", "redo manages the undo stack directly"],
   ["opened", "opened manages the undo stack directly"],
   ["vdiff", "vdiff is a non-undoable visual inspection surface"],
+  ["sidequest", "sidequest worktree orchestration is a separate lifecycle workflow"],
   ...READ_ONLY_COMMANDS.map((command) => [command, `${command} is a non-undoable read-only command`] as const),
 ]);
 
@@ -1312,7 +1314,7 @@ function safeReadStreams(workspaceDir: string): ReturnType<typeof readStreams> {
 function pendingWorktreeFiles(workspaceDir: string, wtName: string): SnapshotEntry[] {
   const pending = readPending(workspaceDir, wtName);
   const workspaceRoot = path.dirname(workspaceDir);
-  return pendingWorktreeRels(pending, workspaceRoot).map((rel) => ({
+  return pendingWorktreeRels(pending, workspaceRoot, workspaceDir).map((rel) => ({
     name: `${WORKTREE_PREFIX}${rel}`,
     sourcePath: path.join(workspaceRoot, ...rel.split("/")),
   }));
@@ -1321,20 +1323,29 @@ function pendingWorktreeFiles(workspaceDir: string, wtName: string): SnapshotEnt
 function pendingWorktreeRelsFromSnapshot(ctx: SnapshotContext, snapshotFile: string): string[] {
   const snapshotWorkspaceDir = path.join(snapshotFile, WORKSPACE_PREFIX.slice(0, -1));
   const pending = readPending(snapshotWorkspaceDir, ctx.wtName);
-  return pendingWorktreeRels(pending, path.dirname(ctx.workspaceDir));
+  return pendingWorktreeRels(pending, path.dirname(ctx.workspaceDir), repoWorkspaceDir(ctx.repoRoot));
 }
 
 function pendingWorktreeRels(
   pending: ReturnType<typeof readPending>,
   workspaceRoot: string,
+  excludedRoot?: string,
 ): string[] {
   const rels: string[] = [];
+  const resolvedExcludedRoot = excludedRoot ? path.resolve(excludedRoot) : undefined;
   for (const changelist of Object.values(pending.changelists)) {
     for (const file of changelist.files) {
-      if (file.action === "delete" || !fs.existsSync(file.workspacePath)) {
+      const resolvedWorkspacePath = path.resolve(file.workspacePath);
+      if (file.action === "delete" || !fs.existsSync(resolvedWorkspacePath)) {
         continue;
       }
-      const rel = path.relative(workspaceRoot, file.workspacePath).split(path.sep).join("/");
+      if (resolvedExcludedRoot) {
+        const excludedRel = path.relative(resolvedExcludedRoot, resolvedWorkspacePath);
+        if (excludedRel === "" || (!excludedRel.startsWith("..") && !path.isAbsolute(excludedRel))) {
+          continue;
+        }
+      }
+      const rel = path.relative(workspaceRoot, resolvedWorkspacePath).split(path.sep).join("/");
       if (rel.startsWith("..") || path.isAbsolute(rel)) {
         continue;
       }
