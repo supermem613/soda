@@ -361,7 +361,7 @@ async function deleteStream(
     await switchStream(ctx, DEFAULT_STREAM, { noHooks, hookEntries, mode: "switch" });
     const defaultState = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
     if (!defaultState.streams[DEFAULT_STREAM]?.remoteBranch && configuredGitInitDefaultBranch(ctx.repoRoot)) {
-      await unbindCurrentStream(ctx);
+      await unbindCurrentStream(ctx, hookEntries, noHooks);
     }
   }
 

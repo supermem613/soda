@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { fs } from "../../src/platform/hostFs.js";
+import { fs, getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
+import { isRuntimeFunction } from "../../src/domain/runtime-type.js";
 import { reclaimUndoHygiene } from "../../src/journal/undo.js";
 import { withUndoWriterLease } from "../../src/workspace/undoBarrier.js";
 import {
@@ -137,5 +138,81 @@ test("undo hygiene cleanup measures without following a link out of the snapshot
   } finally {
     repo.destroy();
     fs.rmSync(sentinelDir, { recursive: true, force: true });
+  }
+});
+
+function treeHasFiles(backend: HostFs, root: string): boolean {
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let names: string[];
+    try {
+      names = backend.readdirSync(current);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const absolute = path.join(current, name);
+      try {
+        const stat = backend.lstatSync(absolute);
+        if (stat.isDirectory()) {
+          stack.push(absolute);
+        } else if (stat.isFile()) {
+          return true;
+        }
+      } catch {
+        continue;
+      }
+    }
+  }
+  return false;
+}
+
+test("undo hygiene reclaim deletes a nested snapshot-dir without a recursive pre-delete walk", async () => {
+  const repo = new TestRepo({ seed: [["a.txt", "base\n", "base"]] });
+  const real: HostFs = getHostFs();
+  try {
+    assert.equal((await repo.runSd(["doctor", "fix"])).status, 0);
+    const workspaceDir = repo.workspaceRepoDir();
+    const snapshotRoot = path.join(workspaceDir, "journal", "undo", "snapshots");
+    const createdAt = new Date(Date.now() - 20 * 60_000).toISOString();
+    const orphanDir = path.join(snapshotRoot, "orphan-nested-sd");
+    const nestedDir = path.join(orphanDir, ".sd", "perf");
+    const payload = "nested-orphan";
+    const manifest = `${JSON.stringify({ createdAt })}\n`;
+    const nestedBlob = Buffer.alloc(4096, 0x5a);
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(path.join(orphanDir, "payload.txt"), payload, "utf8");
+    fs.writeFileSync(path.join(orphanDir, "manifest.json"), manifest, "utf8");
+    fs.writeFileSync(path.join(nestedDir, "trace.bin"), nestedBlob);
+    const oracleBytes = Buffer.byteLength(payload, "utf8") + Buffer.byteLength(manifest, "utf8") + nestedBlob.length;
+
+    const guarded = /* SAFETY: asserted as HostFs. */ new Proxy(/* SAFETY: asserted as HostFs. */ {} as HostFs, {
+      get(_target, prop) {
+        if (prop === "rmSync") {
+          return (target: Parameters<HostFs["rmSync"]>[0], options?: Parameters<HostFs["rmSync"]>[1]) => {
+            const absolute = String(target);
+            if (options?.recursive === true && absolute === orphanDir && treeHasFiles(real, orphanDir)) {
+              throw new Error("recursive rm of a populated snapshot-dir walks the tree twice");
+            }
+            return real.rmSync(target, options);
+          };
+        }
+        const value = real[/* SAFETY: asserted as keyof HostFs. */ prop as keyof HostFs];
+        return isRuntimeFunction(value) ? Function.prototype.bind.call(value, real) : value;
+      },
+    }) as HostFs;
+
+    setHostFs(guarded);
+    const result = reclaimUndoHygiene(workspaceDir);
+    setHostFs(real);
+
+    assert.equal(result.acquired, true, "writer lease is acquired");
+    assert.deepEqual(result.errors, [], "reclaim must not take the recursive populated-tree path");
+    assert.equal(fs.existsSync(orphanDir), false, "nested snapshot-dir is removed");
+    assert.equal(result.reclaimedBytes, oracleBytes, "billed bytes match the fixture files");
+  } finally {
+    setHostFs(real);
+    repo.destroy();
   }
 });
