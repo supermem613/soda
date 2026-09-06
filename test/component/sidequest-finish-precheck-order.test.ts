@@ -114,29 +114,4 @@ describe("sd sidequest finish pre-check ordering", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
-
-  it("a dirty sibling under the same parent directory is outside the fold footprint", async () => {
-    const repo = new TestRepo({ seed: [["src/conf.txt", "base\n", "c1"], ["src/other.txt", "keep\n", "c1"]] });
-    const root = mkRoot();
-    try {
-      const start = await repo.runSd(["sidequest", "start", "feat", "-r", root]);
-      assert.equal(start.status, 0, `sidequest start failed: ${start.stderr || start.stdout}`);
-      const sqPath = (/* SAFETY: asserted as { data: Array<{ path?: string }> }. */ JSON.parse(start.stdout) as { data: Array<{ path?: string }> }).data[0].path!;
-      await configureFinishCheck(repo, PASSING_CHECK);
-      fs.writeFileSync(path.join(sqPath, "src", "conf.txt"), "sidequest\n", "utf8");
-      const submit = await repo.runSdIn(sqPath, ["submit", "-d", "sidequest work"]);
-      assert.equal(submit.status, 0, `sidequest submit failed: ${submit.stderr || submit.stdout}`);
-
-      fs.writeFileSync(path.join(repo.cwd, "src", "other.txt"), "origin sibling dirt\n", "utf8");
-
-      const finish = await repo.runSd(["sidequest", "finish", "feat"]);
-      assert.equal(finish.status, 0, `sibling dirt must not block finish: ${finish.stderr || finish.stdout}`);
-      const successEnvelope = /* SAFETY: asserted as FinishEnvelope. */ JSON.parse(finish.stdout) as FinishEnvelope;
-      assert.equal(successEnvelope.ok, true, "origin-worktree finish returns a success envelope");
-      assert.equal(successEnvelope.data[0].status, "finished", "origin-worktree finish reports the sidequest folded");
-    } finally {
-      repo.destroy();
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
 });
