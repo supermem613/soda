@@ -106,6 +106,25 @@ describe("undo capture gap envelope contract", () => {
     }
   });
 
+  it("sidequest list does not report designed non-undoability as an undo capture gap", async () => {
+    const repo = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
+    try {
+      const result = await repo.runSd(["sidequest", "list"]);
+      assert.equal(result.status, 0, `sidequest list should succeed: ${result.stderr || result.stdout}`);
+      assert.equal(
+        result.stderr.includes("undo forensic evidence"),
+        false,
+        `sidequest list must not warn on designed non-undoability: ${result.stderr}`,
+      );
+
+      const envelope = /* SAFETY: asserted as SuccessEnvelope. */ JSON.parse(result.stdout) as SuccessEnvelope;
+      assert.equal(envelope.ok, true, "the command reports success");
+      assert.deepEqual(sortedKeys(envelope), BASE_ENVELOPE_KEYS, "designed sidequest non-undoability adds no envelope key");
+    } finally {
+      repo.destroy();
+    }
+  });
+
   it("an eligible capture leaves the success envelope at its base key set", async () => {
     const repo = new TestRepo({ seed: [["conf.txt", "base\n", "c1"]] });
     try {
