@@ -2172,30 +2172,15 @@ function dirtyPorcelainPaths(repoRoot: string, porcelain: string): string[] {
   return out;
 }
 
-function pathPrefixes(rel: string): string[] {
-  const normalized = normalizePath(rel);
-  if (!normalized || normalized === ".") {
-    return [];
-  }
-  const parts = normalized.split("/").filter(Boolean);
-  const prefixes: string[] = [];
-  let prefix = "";
-  for (const part of parts) {
-    prefix = prefix ? `${prefix}/${part}` : part;
-    prefixes.push(prefix);
-  }
-  return prefixes;
-}
-
 function pathsCollide(a: string, b: string): boolean {
-  const aPrefixes = new Set(pathPrefixes(a));
-  const bPrefixes = new Set(pathPrefixes(b));
-  for (const prefix of aPrefixes) {
-    if (bPrefixes.has(prefix)) {
-      return true;
-    }
+  const left = normalizePath(a);
+  const right = normalizePath(b);
+  if (!left || !right || left === "." || right === ".") {
+    return false;
   }
-  return false;
+  // Same path, or one path is a parent directory of the other. Sharing a
+  // parent directory (src/a.ts vs src/b.ts) is not a fold overlap.
+  return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
 }
 
 // Refuse a from-origin finish when the origin worktree carries real uncommitted
