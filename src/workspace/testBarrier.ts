@@ -21,19 +21,29 @@ export function barrierPath(workspaceDir: string, name: string): string {
   return path.join(workspaceDir, `.${name}`);
 }
 
+export function barrierReachedPath(workspaceDir: string, name: string): string {
+  return path.join(workspaceDir, `.${name}.reached`);
+}
+
 export async function awaitBarrier(workspaceDir: string, name: string): Promise<void> {
   const sentinel = barrierPath(workspaceDir, name);
   if (!fs.existsSync(sentinel)) {
     return;
   }
+  const reached = barrierReachedPath(workspaceDir, name);
+  fs.writeFileSync(reached, "");
   const deadline = Date.now() + MAX_WAIT_MS;
-  while (fs.existsSync(sentinel) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-  }
-  if (fs.existsSync(sentinel)) {
-    throw new Error(
-      `test barrier sentinel ${sentinel} was not cleared within ${MAX_WAIT_MS}ms. ` +
-        `This file is a test-only hook; remove it.`,
-    );
+  try {
+    while (fs.existsSync(sentinel) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+    }
+    if (fs.existsSync(sentinel)) {
+      throw new Error(
+        `test barrier sentinel ${sentinel} was not cleared within ${MAX_WAIT_MS}ms. ` +
+          `This file is a test-only hook; remove it.`,
+      );
+    }
+  } finally {
+    fs.rmSync(reached, { force: true });
   }
 }

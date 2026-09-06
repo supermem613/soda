@@ -212,8 +212,29 @@ export function registerSidequest(globals: SdGlobalOpts) {
             hint: "Use: sd sidequest start <name> | sd sidequest list | sd sidequest metadata <name> | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]. Use ordinary 'sd sync' inside bound sidequests for remote updates.",
           });
       }
-    });
+    }, (gctx) => globalSidequestMutationRepoRoots(verb, name, owner, gctx));
   };
+}
+
+function globalSidequestMutationRepoRoots(
+  verb: string,
+  name: string | undefined,
+  owner: string | undefined,
+  gctx: GlobalCtx,
+): string[] {
+  if (verb !== "abandon" && verb !== "recover" && verb !== "reclaim") {
+    return [];
+  }
+  const entries = Object.values(readGlobalSidequests(gctx.homeDir).sidequests);
+  if (name) {
+    const entry = entries.find((candidate) => candidate.name === name);
+    return entry ? [entry.repoRoot] : [];
+  }
+  const hereIdentity = gctx.mainRepoRoot ? tryRepoIdentity(gctx.mainRepoRoot) : null;
+  return entries
+    .filter((entry) => !owner || entry.owner === owner)
+    .filter((entry) => !gctx.mainRepoRoot || (hereIdentity !== null && belongsToRepo(entry, hereIdentity)))
+    .map((entry) => entry.repoRoot);
 }
 
 function assertSidequestsEnabled(ctx: SdContext): void {

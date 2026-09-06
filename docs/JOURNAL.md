@@ -78,6 +78,13 @@ any argument or flag it accepts. Each `explicit-exception` entry must declare a 
 command. The human-readable reason is documentation only, so a local mutation
 cannot self-exempt by wording its reason to match a keyword.
 
+`sd unsubmit` is a typed `recovery` exception. It writes a versioned transaction
+and a recovery ref before moving the active ref, and retries that transaction in
+place after interruption. It does not enter the undo stack because restoring an
+undo snapshot captured during an incomplete retry could recreate an incomplete
+history rewrite. `sd undo` remains strict LIFO for operations that do enter the
+stack.
+
 ### Submit snapshots
 
 - Submit state hashes capture durable workspace state without pending worktree bytes.
@@ -93,10 +100,12 @@ cannot self-exempt by wording its reason to match a keyword.
 ## Recovery model
 
 The journal is forensic evidence, not the only backup. Explicit recovery
-artifacts (packs, recovery exports, shelves, carried conflicts, and other durable
-workspace state) remain the authoritative state that can be restored. Journal
-records help you discover the right recovery artifact and the event that produced
-it.
+artifacts (packs, recovery exports, shelves, carried conflicts, unsubmit recovery
+refs and transactions, and other durable workspace state) remain the
+authoritative state that can be restored. Journal records help you discover the
+right recovery artifact and the event that produced it. `sd recovery scan`
+reports incomplete unsubmit records with `sd unsubmit` as the exact resume
+command.
 
 ## Config
 

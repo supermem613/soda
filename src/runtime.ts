@@ -6,11 +6,11 @@ import { StructuredResult } from "./domain/StructuredResult.js";
 import { formatErrorJson, resultOrStructuredFragments, type SuccessEnvelopeMeta } from "./formatters/index.js";
 import { OUTPUT_PREVIEW_CAP_BYTES } from "./journal/limits.js";
 import { SodaError } from "./errors.js";
-import { buildContext } from "./context.js";
+import { assertUnsubmitRecoveryAccess, buildContext } from "./context.js";
 import type { SdGlobalOpts, UndoWorktreeRecorder } from "./domain/types.js";
 import { DEPOT_PREFIX, workspaceToDepot, depotToWorkspace, depotToRepoRel } from "./domain/depotPath.js";
 import { productionHost, type PlatformHost } from "./platform/host.js";
-import { guardedMutation } from "./workspace/carryJournal.js";
+import { guardedMutation, withUnsubmitGuard } from "./workspace/carryJournal.js";
 import { appendRecord } from "./journal/log.js";
 import { journalDir } from "./journal/paths.js";
 import { newJournalEventId } from "./journal/eventId.js";
@@ -82,7 +82,15 @@ export async function runCommand(
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
   contextOpts: Pick<BuildContextOpts, "knownOpenedTargets" | "staleOpenedWorkspacePaths"> = {},
 ): Promise<void> {
-  return runCommandWithContextMode(name, globals, true, fn, contextOpts);
+  return runCommandWithContextMode(name, globals, true, fn, contextOpts, "command");
+}
+
+export async function runLiveReadCommand(
+  name: string,
+  globals: SdGlobalOpts,
+  fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
+): Promise<void> {
+  return runCommandWithContextMode(name, globals, true, fn, {}, "context");
 }
 
 export async function runReadCommand(
@@ -145,8 +153,17 @@ export async function runDiagnosticCommand(
   name: string,
   globals: SdGlobalOpts,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
+  contextOpts: Pick<BuildContextOpts, "unsubmitRecoveryAccess"> = {},
+  unsubmitGuardScope: "none" | "context" | "command" = "none",
 ): Promise<void> {
-  return runCommandWithContextMode(name, globals, false, fn, { refreshStaleCheckout: false });
+  return runCommandWithContextMode(
+    name,
+    globals,
+    false,
+    fn,
+    { refreshStaleCheckout: false, ...contextOpts },
+    unsubmitGuardScope,
+  );
 }
 
 function startPerfSpan(perf: SdGlobalOpts["perf"], name: string): (() => void) | undefined {
@@ -164,9 +181,17 @@ async function runCommandWithContextMode(
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
   contextOpts: Pick<
     BuildContextOpts,
-    "refreshStaleCheckout" | "knownOpenedTargets" | "staleOpenedWorkspacePaths"
+    "refreshStaleCheckout" | "knownOpenedTargets" | "staleOpenedWorkspacePaths" | "unsubmitRecoveryAccess"
   > = {},
+  unsubmitGuardScope: "none" | "context" | "command" = "none",
 ): Promise<void> {
+  if (unsubmitGuardScope === "command") {
+    const workspaceDir = initializedWorkspaceDir(globals);
+    if (workspaceDir) {
+      return withUnsubmitGuard(workspaceDir, () =>
+        runCommandWithContextMode(name, globals, mutateContext, fn, contextOpts, "none"));
+    }
+  }
   const io = globals.host ?? productionHost;
   try {
     assertInitialized(globals);
@@ -184,10 +209,21 @@ async function runCommandWithContextMode(
   let finishBuildContext: (() => void) | undefined;
   try {
     finishBuildContext = startPerfSpan(globals.perf, "runtime:build-context");
-    ctx = await buildContext({ cwd: process.cwd(), globals, mutate: mutateContext, ...contextOpts });
+    const build = () => buildContext({ cwd: process.cwd(), globals, mutate: mutateContext, ...contextOpts });
+    const workspaceDir = unsubmitGuardScope === "context" ? initializedWorkspaceDir(globals) : null;
+    ctx = workspaceDir ? await withUnsubmitGuard(workspaceDir, build) : await build();
   } catch (err) {
     finishBuildContext?.();
     return handleError(name, err, capture, io);
+  }
+
+  function initializedWorkspaceDir(globals: SdGlobalOpts): string | null {
+    try {
+      const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+      return isWorkspaceInitialized(repoRoot) ? repoWorkspaceDir(repoRoot) : null;
+    } catch {
+      return null;
+    }
   }
   finishBuildContext?.();
 
@@ -244,6 +280,48 @@ export async function runGlobalCommand(
   name: string,
   globals: SdGlobalOpts,
   fn: (ctx: GlobalCtx) => Promise<ResultSet | StructuredResult>,
+  guardRepoRoots: (ctx: GlobalCtx) => readonly string[] = () => [],
+): Promise<void> {
+  const preflightContext = buildGlobalContext({ cwd: process.cwd(), globals });
+  const repoRoots = [
+    ...(preflightContext.repoRoot ? [preflightContext.repoRoot] : []),
+    ...guardRepoRoots(preflightContext),
+  ];
+  const workspaceDirs = initializedWorkspaceDirs(repoRoots);
+  return withRepositoryUnsubmitGuards(repoRoots, () => runGlobalCommandUnlocked(name, globals, fn, workspaceDirs));
+}
+
+export function withRepositoryUnsubmitGuards<T>(
+  repoRoots: readonly string[],
+  fn: () => Promise<T>,
+): Promise<T> {
+  const guarded = initializedWorkspaceDirs(repoRoots);
+
+  const acquire = (index: number): Promise<T> => {
+    const workspaceDir = guarded[index];
+    if (!workspaceDir) {
+      return fn();
+    }
+    return withUnsubmitGuard(workspaceDir, () => acquire(index + 1));
+  };
+  return acquire(0);
+}
+
+function initializedWorkspaceDirs(repoRoots: readonly string[]): string[] {
+  return [...new Set(repoRoots.flatMap((repoRoot) => {
+    try {
+      return isWorkspaceInitialized(repoRoot) ? [repoWorkspaceDir(repoRoot)] : [];
+    } catch {
+      return [];
+    }
+  }))].sort((a, b) => a.localeCompare(b));
+}
+
+async function runGlobalCommandUnlocked(
+  name: string,
+  globals: SdGlobalOpts,
+  fn: (ctx: GlobalCtx) => Promise<ResultSet | StructuredResult>,
+  guardedWorkspaceDirs: readonly string[],
 ): Promise<void> {
   const io = globals.host ?? productionHost;
   if (!ESTABLISHING_VERBS.has(name)) {
@@ -261,6 +339,9 @@ export async function runGlobalCommand(
   maybeWarnUndoCaptureGap(capture, io, name, capture?.undo);
   try {
     const ctx = buildGlobalContext({ cwd: process.cwd(), globals });
+    for (const workspaceDir of guardedWorkspaceDirs) {
+      assertUnsubmitRecoveryAccess(workspaceDir, "", undefined);
+    }
     const rs = await fn(ctx);
     const out = await emitResult(rs, io, undoCaptureGap);
     writeJournalEnd(capture, { status: "ok", exitCode: 0, outputPreview: out }, io);

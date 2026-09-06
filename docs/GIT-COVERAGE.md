@@ -72,6 +72,7 @@ the generator instead.
 | `git log` | Read commit history for the current stream. | `sd history` | ✅ full |
 | `git log -L <start>,<end>:<path>` | Trace how an evolving line range changed across revisions. | `sd filelog -l <start>,<end> <path>` | ✅ full |
 | `git log -S <text> -- <path>` | Find file revisions where a literal text occurrence count changes. | `sd filelog -s <text> <path>` | ✅ full |
+| `git reset HEAD^` | Move a clean, unpublished, single-parent local tip to its parent while preserving its tree delta as pending work; dirty trees, merges, published tips, and unknown publication state are refused. | `sd unsubmit` | 🟡 partial |
 | `git rev-parse --abbrev-ref HEAD` | Read the current branch name via data.summary.branch. | `sd status` | ✅ full |
 | `git rev-parse --show-toplevel` | Find the repository root path via data.summary.repoRoot. | `sd status` | ✅ full |
 | `git rev-parse <ref>` | Resolve any revision (branch, tag, HEAD~n, short sha) to a full commit sha. | `sd describe <rev>` | ✅ full |

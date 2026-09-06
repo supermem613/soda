@@ -1,5 +1,5 @@
 import { fs } from "../platform/hostFs.js";
-import { carryJournalPath, carryGuardDir } from "./paths.js";
+import { carryJournalPath, carryGuardDir, unsubmitGuardDir } from "./paths.js";
 import { writeJsonAtomic } from "./pending.js";
 import { withLock } from "./locks.js";
 import { SodaError } from "../errors.js";
@@ -94,6 +94,10 @@ export function assertNoCarryJournal(workspaceDir: string, wtName: string, actio
  */
 export function withCarryGuard<T>(workspaceDir: string, wtName: string, fn: () => Promise<T>): Promise<T> {
   return withLock(carryGuardDir(workspaceDir, wtName), fn);
+}
+
+export function withUnsubmitGuard<T>(workspaceDir: string, fn: () => Promise<T>): Promise<T> {
+  return withLock(unsubmitGuardDir(workspaceDir), fn);
 }
 
 /**

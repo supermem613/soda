@@ -3,13 +3,14 @@ import { inspectGitInterlock, installGitInterlock } from "./git/interlock.js";
 import { findRepoRoot, repoWorkspaceDir, ensureSdExcluded, ensureRepoLayout } from "./workspace/paths.js";
 import { worktreeName, readHeadDirect, mainGitDir } from "./git/head.js";
 import { readMeta } from "./workspace/repoMeta.js";
-import { notInitialized } from "./errors.js";
+import { notInitialized, SodaError } from "./errors.js";
 import { reconcile, type ReconcileReport } from "./reconcile/index.js";
 import { autoDiscoverPending, autoDiscoverUnknownPending } from "./reconcile/autoDiscovery.js";
 import { refreshStaleCheckout, type StaleCheckoutResult } from "./reconcile/staleCheckout.js";
 import { retireConsumedOpened, type StaleOpenedRepairResult } from "./reconcile/selfHeal.js";
 import { productionHost } from "./platform/host.js";
 import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
+import { findIncompleteUnsubmitTransactions } from "./workspace/unsubmitTransaction.js";
 
 /**
  * Per-invocation runtime context. Built once at the top of every command:
@@ -55,6 +56,25 @@ export interface BuildContextOpts {
     targetCount: number;
   };
   staleOpenedWorkspacePaths?: string[];
+  unsubmitRecoveryAccess?: "current-worktree" | "all-worktrees";
+}
+
+export function assertUnsubmitRecoveryAccess(
+  workspaceDir: string,
+  wtName: string,
+  access?: BuildContextOpts["unsubmitRecoveryAccess"],
+): void {
+  const incompleteUnsubmits = findIncompleteUnsubmitTransactions(workspaceDir);
+  const blocked = access === "all-worktrees"
+    ? undefined
+    : incompleteUnsubmits.find(({ worktree }) =>
+      access !== "current-worktree" || worktree !== wtName);
+  if (blocked) {
+    throw new SodaError({
+      sdMessage: `soda: unsubmit operation ${blocked.transaction.operationId} is incomplete in worktree ${blocked.worktree} at phase ${blocked.transaction.phase}.`,
+      hint: "Run 'sd recovery scan' to inspect it, then run 'sd unsubmit' to resume.",
+    });
+  }
 }
 
 export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
@@ -71,6 +91,7 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   if (!meta) {
     throw notInitialized(repoRoot);
   }
+  assertUnsubmitRecoveryAccess(workspaceDir, wtName, opts.unsubmitRecoveryAccess);
 
   if (mutate) {
     // Keep the in-repo workspace out of git, and ensure THIS worktree's layout

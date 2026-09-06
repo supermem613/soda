@@ -9,8 +9,8 @@ import { pal } from "../git/pal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { withCarryGuard, assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { withLock } from "../workspace/locks.js";
-import { mutatePending } from "../workspace/pending.js";
-import { writeConflictsDirect } from "../workspace/conflicts.js";
+import { mutatePending, readPending } from "../workspace/pending.js";
+import { readConflicts, writeConflictsDirect } from "../workspace/conflicts.js";
 import { readMergeTransaction, deleteMergeTransaction, mergeTransactionExists } from "../workspace/mergeTransaction.js";
 import { unionChangedPaths } from "../merge/mergeCommits.js";
 import { applyFileMode } from "../merge/fileMode.js";
@@ -21,6 +21,10 @@ import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import type { SdGlobalOpts, SideRef } from "../domain/types.js";
 import type { SdContext } from "../context.js";
+import type { MergeTransaction } from "../domain/types.js";
+import { readHeadDirect } from "../git/head.js";
+import { getActivePerf } from "../platform/perf.js";
+import { statusRecordsWithoutPhantoms } from "../reconcile/phantomHeal.js";
 
 /**
  * sd merge <stream> — merge a local stream into the current one (gap #1). It
@@ -81,6 +85,7 @@ function restorePathToCommit(repoRoot: string, commit: string, rel: string): voi
 }
 
 export async function abortMerge(ctx: SdContext, command = "merge"): Promise<ResultSet> {
+  const perf = getActivePerf();
   // Take the WORKSPACE lock FIRST and re-read the transaction inside it: a
   // concurrent `sd submit` / `sd merge continue` (which do not take the carry
   // guard) could finalize and delete the transaction between a pre-lock read and
@@ -93,14 +98,31 @@ export async function abortMerge(ctx: SdContext, command = "merge"): Promise<Res
         hint: "Run 'sd merge <stream>' to start one.",
       });
     }
+    perf?.startSpan("abort:preflight");
+    const cleanFastPath = isCleanPreMergeState(ctx, t);
+    perf?.endSpan("abort:preflight", { outcome: "success", cleanFastPath });
+    if (cleanFastPath) {
+      perf?.recordEvent("abort:fast-path", { reason: "clean-current-commit" });
+      perf?.startSpan("abort:clear-state");
+      writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 2, conflicts: [] });
+      deleteMergeTransaction(ctx.workspaceDir, ctx.wtName);
+      perf?.endSpan("abort:clear-state", { outcome: "success", pathCount: 0 });
+      return { union: [], targetRef: t.targetRef };
+    }
+    perf?.startSpan("abort:compute-union");
     const union = unionChangedPaths(ctx.repoRoot, t.base, t.currentCommit, t.incomingCommit);
+    perf?.endSpan("abort:compute-union", { outcome: "success", pathCount: union.length });
     // Restore every merge-touched path to the current tip, dropping clean writes
     // and conflict markers, then clear the records and the transaction.
+    perf?.startSpan("abort:restore-paths", { pathCount: union.length });
     for (const rel of union) {
       restorePathToCommit(ctx.repoRoot, t.currentCommit, rel);
     }
+    perf?.endSpan("abort:restore-paths", { outcome: "success", pathCount: union.length });
+    perf?.startSpan("abort:clear-state");
     writeConflictsDirect(ctx.workspaceDir, ctx.wtName, { version: 2, conflicts: [] });
     deleteMergeTransaction(ctx.workspaceDir, ctx.wtName);
+    perf?.endSpan("abort:clear-state", { outcome: "success", pathCount: union.length });
     return { union, targetRef: t.targetRef };
   });
 
@@ -108,6 +130,7 @@ export async function abortMerge(ctx: SdContext, command = "merge"): Promise<Res
   // their chunk ownership) so the aborted merge leaves no ghost-opened files or
   // stale assignments.
   const unionSet = new Set(restored.union);
+  perf?.startSpan("abort:pending-cleanup", { pathCount: unionSet.size });
   await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const now = new Date().toISOString();
     for (const [clName, c] of Object.entries(state.changelists)) {
@@ -126,6 +149,7 @@ export async function abortMerge(ctx: SdContext, command = "merge"): Promise<Res
       }
     }
   });
+  perf?.endSpan("abort:pending-cleanup", { outcome: "success", pathCount: unionSet.size });
 
   const rs = new ResultSet(command);
   rs.addRecord(
@@ -136,6 +160,26 @@ export async function abortMerge(ctx: SdContext, command = "merge"): Promise<Res
     "Aborted the in-flight merge and restored the pre-merge state.",
   );
   return rs;
+}
+
+function isCleanPreMergeState(ctx: SdContext, transaction: MergeTransaction): boolean {
+  if (readHeadDirect(ctx.repoRoot).sha !== transaction.currentCommit) {
+    return false;
+  }
+  const status = pal.index.statusFull(ctx.repoRoot);
+  if (status.status !== 0 || statusRecordsWithoutPhantoms(ctx.repoRoot, status.stdout).length > 0) {
+    return false;
+  }
+  const indexTree = pal.index.writeTree({ cwd: ctx.repoRoot });
+  const currentTree = revParse(`${transaction.currentCommit}^{tree}`, ctx.repoRoot);
+  if (indexTree.status !== 0 || !currentTree || indexTree.stdout.trim() !== currentTree) {
+    return false;
+  }
+  const pending = readPending(ctx.workspaceDir, ctx.wtName);
+  if (Object.values(pending.changelists).some((changelist) => changelist.files.length > 0)) {
+    return false;
+  }
+  return readConflicts(ctx.workspaceDir, ctx.wtName).conflicts.length === 0;
 }
 
 async function continueMerge(ctx: SdContext): Promise<ResultSet> {
