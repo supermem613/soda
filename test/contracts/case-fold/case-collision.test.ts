@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { RealSdRepo, type RealSdResult } from "../../support/realSdRepo.js";
 import { isRuntimeFunction, isRuntimeString } from "../../../src/domain/runtime-type.js";
+import { readIndexPathBlobs } from "../../../src/git/indexRead.js";
 import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 
 // Real-git contract cluster: case-fold collision on one shared fixture.
@@ -125,6 +126,10 @@ describe("case-fold collision: status + doctor + revert on one fixture", () => {
       // Survivor remains on disk. Skip porcelain and extra runSd — HEAD move is
       // the BOUNDARY proof that -f rewrote the collision away.
       assert.ok(nodeFs.existsSync(path.join(r.cwd, "dir", "README.md")), "HEAD kept survivor on disk");
+      const indexEntries = readIndexPathBlobs(r.cwd);
+      assert.ok(indexEntries, "live index must be readable after forced revert");
+      const foldedSurvivors = indexEntries.filter((entry) => entry.path.toLowerCase() === "dir/readme.md");
+      assert.deepEqual(foldedSurvivors.map((entry) => entry.path), ["dir/readme.md"]);
     } finally {
       r.destroy();
     }

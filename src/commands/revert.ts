@@ -7,7 +7,7 @@ import { guardedMutation } from "../workspace/carryJournal.js";
 import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, mutateState, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, resetIndexToRef, validateBlobObjectsBatch, type BlobObjectValidation } from "../git/plumbing.js";
+import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, validateBlobObjectsBatch, type BlobObjectValidation } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { updateRefCas } from "../git/refs.js";
@@ -437,7 +437,12 @@ async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<R
     }
   });
 
-  withRevertPerfSpan(`${COLLISION_PERF_PREFIX}index-resync`, () => resetIndexToRef(ctx.repoRoot, newSha));
+  withRevertPerfSpan(`${COLLISION_PERF_PREFIX}index-resync`, () => {
+    const indexResync = pal.index.updateIndexForceRemovePathspec(dropPath, { cwd: ctx.repoRoot });
+    if (indexResync.status !== 0) {
+      throw new Error(`git update-index --force-remove -- ${dropPath} failed: ${indexResync.stderr.trim()}`);
+    }
+  });
 
   const rs = new ResultSet("revert");
   rs.addRecord(
