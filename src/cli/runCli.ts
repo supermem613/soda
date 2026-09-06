@@ -5,7 +5,6 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { maybeWriteJournalSentinel } from "../runtime.js";
 import {
   createPerfSink,
-  runWithExclusiveProcessPerf,
   runWithPerf,
   type PerfRecorder,
 } from "../platform/perf.js";
@@ -64,15 +63,10 @@ function resolvePerfReportPath(
   return path.join(baseDir, `${stamp}-${cmd}-${eventId}.json`);
 }
 
-export interface RunCliExecutionOptions {
-  exclusiveProcess?: boolean;
-}
-
 export async function runCli(
   argv: string[],
   host: PlatformHost,
   overrides: Partial<SdGlobalOpts> = {},
-  execution: RunCliExecutionOptions = {},
 ): Promise<number> {
   try {
     const dispatch = classifyCliDispatch(argv);
@@ -105,17 +99,11 @@ export async function runCli(
       }
     };
 
-    const runCommand = (): Promise<void> => {
+    const runExecution = (): Promise<void> | void => {
       if (recorder) {
         return runWithPerf(recorder, runDispatch);
       }
       return runDispatch();
-    };
-    const runExecution = (): Promise<void> | void => {
-      if (execution.exclusiveProcess) {
-        return runWithExclusiveProcessPerf(recorder, runCommand);
-      }
-      return runCommand();
     };
 
     if (recorder) {
