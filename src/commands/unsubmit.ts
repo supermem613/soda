@@ -17,6 +17,8 @@ import { ensureChangelist, mutatePending, mutateState, readPending } from "../wo
 import { currentStream, mutateStreams, readStreams, recordTipHistory } from "../workspace/streams.js";
 import {
   readUnsubmitTransaction,
+  unsubmitBase,
+  unsubmitChangelist,
   unsubmitPhaseAtLeast,
   writeUnsubmitTransaction,
   type UnsubmitExpectedPath,
@@ -35,7 +37,7 @@ export interface UnsubmitResult {
   oldTip: string;
   newTip: string;
   parent: string;
-  changelist: string;
+  changelist: string | null;
   recoveryRef: string;
   reopened: {
     add: number;
@@ -366,6 +368,8 @@ function deriveExpectedPaths(ctx: SdContext, parent: string, oldTip: string): Un
 }
 
 async function applyTransaction(ctx: SdContext, transaction: UnsubmitTransaction): Promise<UnsubmitResult> {
+  assertPendingReconstructionPossible(transaction);
+  const base = unsubmitBase(transaction);
   if (!unsubmitPhaseAtLeast(transaction, "ref-moved")) {
     assertWorktreeMatchesOldTip(ctx, transaction);
     assertIndexMatchesCommit(ctx, transaction, transaction.oldTip);
@@ -373,31 +377,31 @@ async function applyTransaction(ctx: SdContext, transaction: UnsubmitTransaction
     if (current === transaction.oldTip) {
       await awaitBarrier(ctx.workspaceDir, "unsubmit-after-ref-read-before-cas");
       try {
-        pal.refs.updateRefCas(transaction.targetRef, transaction.parent, transaction.oldTip, ctx.repoRoot);
+        pal.refs.updateRefCas(transaction.targetRef, base, transaction.oldTip, ctx.repoRoot);
       } catch (error) {
         throw recoverableFailure(
           transaction,
           `atomic move of ${transaction.targetRef} failed: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-    } else if (current !== transaction.parent) {
+    } else if (current !== base) {
       throw recoverableFailure(
         transaction,
-        `target ref ${transaction.targetRef} is ${current ?? "missing"}, expected ${transaction.oldTip} or ${transaction.parent}`,
+        `target ref ${transaction.targetRef} is ${current ?? "missing"}, expected ${transaction.oldTip} or ${base}`,
       );
     }
     if (transaction.stream) {
       const head = readHeadDirect(ctx.repoRoot).sha;
       if (head === transaction.oldTip) {
         await awaitBarrier(ctx.workspaceDir, "unsubmit-after-head-read-before-cas");
-        const moved = pal.refs.updateRefNoDeref("HEAD", transaction.parent, ctx.repoRoot, transaction.oldTip);
+        const moved = pal.refs.updateRefNoDeref("HEAD", base, ctx.repoRoot, transaction.oldTip);
         if (moved.status !== 0) {
           throw recoverableFailure(transaction, `failed to move detached HEAD: ${moved.stderr.trim()}`);
         }
-      } else if (head !== transaction.parent) {
+      } else if (head !== base) {
         throw recoverableFailure(
           transaction,
-          `detached HEAD is ${head ?? "missing"}, expected ${transaction.oldTip} or ${transaction.parent}`,
+          `detached HEAD is ${head ?? "missing"}, expected ${transaction.oldTip} or ${base}`,
         );
       }
     }
@@ -409,32 +413,32 @@ async function applyTransaction(ctx: SdContext, transaction: UnsubmitTransaction
 
   if (!unsubmitPhaseAtLeast(transaction, "index-restored")) {
     assertIndexMatchesCommit(ctx, transaction, transaction.oldTip);
-    const reset = pal.index.readTree(transaction.parent, { cwd: ctx.repoRoot });
+    const reset = pal.index.readTree(base, { cwd: ctx.repoRoot });
     if (reset.status !== 0) {
-      throw recoverableFailure(transaction, `failed to restore the index to ${transaction.parent}: ${reset.stderr.trim()}`);
+      throw recoverableFailure(transaction, `failed to restore the index to ${base}: ${reset.stderr.trim()}`);
     }
-    assertIndexMatchesCommit(ctx, transaction, transaction.parent);
+    assertIndexMatchesCommit(ctx, transaction, base);
     advancePhase(ctx, transaction, "index-restored");
     await awaitBarrier(ctx.workspaceDir, "unsubmit-after-index-restored");
   }
-  assertIndexMatchesCommit(ctx, transaction, transaction.parent);
+  assertIndexMatchesCommit(ctx, transaction, base);
 
   if (!unsubmitPhaseAtLeast(transaction, "pending-recorded")) {
     await recordPending(ctx, transaction);
     advancePhase(ctx, transaction, "pending-recorded");
     await awaitBarrier(ctx.workspaceDir, "unsubmit-after-pending-recorded");
   }
-  assertIndexMatchesCommit(ctx, transaction, transaction.parent);
+  assertIndexMatchesCommit(ctx, transaction, base);
 
   if (!unsubmitPhaseAtLeast(transaction, "state-updated")) {
     await mutateState(ctx.workspaceDir, ctx.wtName, (state) => {
-      if (state.lastKnownHEAD !== transaction.oldTip && state.lastKnownHEAD !== transaction.parent) {
+      if (state.lastKnownHEAD !== transaction.oldTip && state.lastKnownHEAD !== base) {
         throw recoverableFailure(
           transaction,
-          `workspace lastKnownHEAD is ${state.lastKnownHEAD ?? "missing"}, expected ${transaction.oldTip} or ${transaction.parent}`,
+          `workspace lastKnownHEAD is ${state.lastKnownHEAD ?? "missing"}, expected ${transaction.oldTip} or ${base}`,
         );
       }
-      state.lastKnownHEAD = transaction.parent;
+      state.lastKnownHEAD = base;
       state.lastReconcileAt = new Date().toISOString();
     });
     if (transaction.stream) {
@@ -444,20 +448,20 @@ async function applyTransaction(ctx: SdContext, transaction: UnsubmitTransaction
           throw recoverableFailure(transaction, `stream metadata for ${transaction.stream} is missing`);
         }
         if (stream.tip === transaction.oldTip) {
-          recordTipHistory(stream, "unsubmit", transaction.parent, transaction.oldTip);
-        } else if (stream.tip !== transaction.parent) {
+          recordTipHistory(stream, "unsubmit", base, transaction.oldTip);
+        } else if (stream.tip !== base) {
           throw recoverableFailure(
             transaction,
-            `stream metadata tip is ${stream.tip ?? "missing"}, expected ${transaction.oldTip} or ${transaction.parent}`,
+            `stream metadata tip is ${stream.tip ?? "missing"}, expected ${transaction.oldTip} or ${base}`,
           );
         }
-        stream.tip = transaction.parent;
+        stream.tip = base;
       });
     }
     advancePhase(ctx, transaction, "state-updated");
     await awaitBarrier(ctx.workspaceDir, "unsubmit-after-state-updated");
   }
-  assertIndexMatchesCommit(ctx, transaction, transaction.parent);
+  assertIndexMatchesCommit(ctx, transaction, base);
 
   if (!unsubmitPhaseAtLeast(transaction, "complete")) {
     assertPendingMatches(ctx, transaction);
@@ -566,6 +570,7 @@ function assertIndexMatchesCommit(ctx: SdContext, transaction: UnsubmitTransacti
 }
 
 async function recordPending(ctx: SdContext, transaction: UnsubmitTransaction): Promise<void> {
+  const changelistId = unsubmitChangelist(transaction);
   await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const existing = Object.entries(state.changelists).flatMap(([cl, changelist]) =>
       changelist.files.map((file) => ({ cl, file })));
@@ -573,7 +578,13 @@ async function recordPending(ctx: SdContext, transaction: UnsubmitTransaction): 
       assertPendingEntries(transaction, existing);
       return;
     }
-    const changelist = ensureChangelist(state, transaction.changelist);
+    if (changelistId === null) {
+      if (transaction.expected.length > 0) {
+        throw recoverableFailure(transaction, "transaction has expected paths but no changelist");
+      }
+      return;
+    }
+    const changelist = ensureChangelist(state, changelistId);
     const now = new Date().toISOString();
     changelist.description = `Unsubmit of ${transaction.oldTip}.`;
     changelist.files = transaction.expected.map((expected) => {
@@ -593,12 +604,13 @@ async function recordPending(ctx: SdContext, transaction: UnsubmitTransaction): 
 }
 
 function assertPendingMatches(ctx: SdContext, transaction: UnsubmitTransaction): void {
+  const changelistId = unsubmitChangelist(transaction);
   const pending = readPending(ctx.workspaceDir, ctx.wtName);
   const existing = Object.entries(pending.changelists).flatMap(([cl, changelist]) =>
     changelist.files.map((file) => ({ cl, file })));
   assertPendingEntries(transaction, existing);
-  if (!pending.changelists[transaction.changelist]) {
-    throw recoverableFailure(transaction, `pending changelist ${transaction.changelist} is missing`);
+  if (changelistId !== null && !pending.changelists[changelistId]) {
+    throw recoverableFailure(transaction, `pending changelist ${changelistId} is missing`);
   }
 }
 
@@ -606,8 +618,15 @@ function assertPendingEntries(
   transaction: UnsubmitTransaction,
   existing: Array<{ cl: string; file: { depotPath: string; action: OpenAction } }>,
 ): void {
+  const changelistId = unsubmitChangelist(transaction);
+  if (changelistId === null) {
+    if (transaction.expected.length === 0 && existing.length === 0) {
+      return;
+    }
+    throw recoverableFailure(transaction, "transaction has expected paths but no changelist");
+  }
   const expected = transaction.expected
-    .map((entry) => `${transaction.changelist}\0${entry.path}\0${entry.action}`)
+    .map((entry) => `${changelistId}\0${entry.path}\0${entry.action}`)
     .sort();
   const actual = existing
     .map((entry) => `${entry.cl}\0${depotToRepoRel(entry.file.depotPath)}\0${entry.file.action}`)
@@ -626,18 +645,26 @@ function advancePhase(ctx: SdContext, transaction: UnsubmitTransaction, phase: U
 }
 
 function transactionMatchesAppliedState(ctx: SdContext, transaction: UnsubmitTransaction): boolean {
+  assertPendingReconstructionPossible(transaction);
+  const base = unsubmitBase(transaction);
   const target = pal.history.revParse(transaction.targetRef, ctx.repoRoot);
   const head = readHeadDirect(ctx.repoRoot).sha;
-  if (target !== transaction.parent || head !== transaction.parent) {
+  if (target !== base || head !== base) {
     return false;
   }
   try {
     assertWorktreeMatchesOldTip(ctx, transaction);
-    assertIndexMatchesCommit(ctx, transaction, transaction.parent);
+    assertIndexMatchesCommit(ctx, transaction, base);
     assertPendingMatches(ctx, transaction);
     return true;
   } catch {
     return false;
+  }
+}
+
+function assertPendingReconstructionPossible(transaction: UnsubmitTransaction): void {
+  if (unsubmitChangelist(transaction) === null && transaction.expected.length > 0) {
+    throw recoverableFailure(transaction, "transaction has expected paths but no changelist");
   }
 }
 
@@ -656,9 +683,9 @@ function resultFor(transaction: UnsubmitTransaction): UnsubmitResult {
   return {
     operationId: transaction.operationId,
     oldTip: transaction.oldTip,
-    newTip: transaction.parent,
-    parent: transaction.parent,
-    changelist: transaction.changelist,
+    newTip: unsubmitBase(transaction),
+    parent: unsubmitBase(transaction),
+    changelist: unsubmitChangelist(transaction),
     recoveryRef: transaction.recoveryRef,
     reopened,
   };
