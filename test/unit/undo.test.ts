@@ -101,7 +101,9 @@ test("undo snapshots exclude the repository Soda workspace from pending worktree
       "evt-sidecar",
       "before",
     );
-    const manifest = JSON.parse(fs.readFileSync(path.join(snapshot.file, "manifest.json"), "utf8")) as {
+    const manifest = /* SAFETY: asserted as { worktreeFiles: number }. */ JSON.parse(
+      fs.readFileSync(path.join(snapshot.file, "manifest.json"), "utf8"),
+    ) as {
       worktreeFiles: number;
     };
 
