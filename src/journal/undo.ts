@@ -415,12 +415,13 @@ export function reclaimUndoHygiene(
     for (const candidate of inspection.candidates) {
       try {
         // Bytes are tallied here, at deletion time, not during the scan.
-        // Measuring every snapshot tree upfront to report a total walks
-        // gigabytes of residue on a large backlog and stalls the report. The
-        // freed count instead comes from the objects we actually remove.
+        // A pre-delete measureTree plus rmSync walked nested .sd copies twice
+        // and stalled sd doctor fix for hours on one snapshot-dir candidate.
         const bytes =
-          candidate.kind === "snapshot-dir" ? measureTree(candidate.path) : fileByteSize(candidate.path);
-        fs.rmSync(candidate.path, { recursive: candidate.kind === "snapshot-dir", force: true });
+          candidate.kind === "snapshot-dir" ? removeTreeAndCount(candidate.path) : fileByteSize(candidate.path);
+        if (candidate.kind !== "snapshot-dir") {
+          fs.rmSync(candidate.path, { force: true });
+        }
         removedObjects += 1;
         reclaimedBytes += bytes;
       } catch (err) {
@@ -1063,31 +1064,44 @@ const manifest = /* SAFETY: asserted as AssertionContract. */ JSON.parse(fs.read
   return fs.statSync(snapshotPath).mtimeMs;
 }
 
-function measureTree(root: string): number {
+function removeTreeAndCount(root: string): number {
   let bytes = 0;
-  const stack = [root];
+  const stack: Array<{ path: string; phase: "walk" | "rmdir" }> = [{ path: root, phase: "walk" }];
   while (stack.length > 0) {
-    const current = stack.pop()!;
+    const item = stack.pop()!;
+    if (item.phase === "rmdir") {
+      try {
+        fs.rmdirSync(item.path);
+      } catch {
+        // A dir that vanished or is not empty after a partial walk is reported
+        // by the reclaim caller if the root remains.
+      }
+      continue;
+    }
     let names: string[];
     try {
-      names = fs.readdirSync(current);
+      names = fs.readdirSync(item.path);
     } catch {
       continue;
     }
+    stack.push({ path: item.path, phase: "rmdir" });
     for (const name of names) {
-      const absolute = path.join(current, name);
+      const absolute = path.join(item.path, name);
       try {
         const stat = fs.lstatSync(absolute);
-        // lstat keeps the walk on the link itself. A symlink or Windows
-        // junction inside a snapshot could point back up its own tree, so never
-        // descend through one or the measurement could loop forever.
+        // lstat keeps the walk on the link itself. Unlink the link and never
+        // descend, or a junction back into the tree could loop forever.
         if (stat.isSymbolicLink()) {
+          fs.unlinkSync(absolute);
           continue;
         }
         if (stat.isDirectory()) {
-          stack.push(absolute);
-        } else if (stat.isFile()) {
-          bytes += stat.size;
+          stack.push({ path: absolute, phase: "walk" });
+        } else {
+          if (stat.isFile()) {
+            bytes += stat.size;
+          }
+          fs.unlinkSync(absolute);
         }
       } catch {
         // An entry that vanished mid-walk frees nothing measurable.
