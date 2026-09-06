@@ -4,7 +4,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import {
   createPerfSink,
   getActivePerf,
-  runWithExclusiveProcessPerf,
   runWithPerf,
 } from "../../src/platform/perf.js";
 
@@ -87,10 +86,7 @@ test("runWithPerf restores the active scope after throws and rejections", async 
   assert.equal(getActivePerf(), undefined);
 });
 
-test("exclusive disabled and traced scopes avoid AsyncLocalStorage lookups", () => {
-  const recorder = createPerfSink({ enabled: true });
-  assert.ok(recorder, "recorder is created");
-
+test("disabled perf lookup avoids AsyncLocalStorage", () => {
   const originalGetStore = AsyncLocalStorage.prototype.getStore;
   let getStoreCalls = 0;
   AsyncLocalStorage.prototype.getStore = function patchedGetStore<T>(
@@ -101,12 +97,7 @@ test("exclusive disabled and traced scopes avoid AsyncLocalStorage lookups", () 
   };
 
   try {
-    runWithExclusiveProcessPerf(undefined, () => {
-      assert.equal(getActivePerf(), undefined);
-    });
-    runWithExclusiveProcessPerf(recorder, () => {
-      assert.equal(getActivePerf(), recorder);
-    });
+    assert.equal(getActivePerf(), undefined);
   } finally {
     AsyncLocalStorage.prototype.getStore = originalGetStore;
   }
@@ -150,38 +141,78 @@ test("unrelated async work outside an ordinary scope remains disabled", async ()
   assert.equal(await outside, undefined);
 });
 
-test("exclusive cache remains active until an asynchronous command settles", async () => {
+test("active perf scope does not leak into unrelated asynchronous work", async () => {
   const recorder = createPerfSink({ enabled: true });
   assert.ok(recorder, "recorder is created");
-  let resolveCommand: (() => void) | undefined;
+  let releaseOutside!: () => void;
+  let confirmOutsideRead!: () => void;
+  const outsideMayRead = new Promise<void>((resolve) => {
+    releaseOutside = resolve;
+  });
+  const outsideRead = new Promise<void>((resolve) => {
+    confirmOutsideRead = resolve;
+  });
+  const outside = outsideMayRead.then(() => {
+    const active = getActivePerf();
+    confirmOutsideRead();
+    return active;
+  });
 
-  const command = runWithExclusiveProcessPerf(
-    recorder,
-    () =>
-      new Promise<void>((resolve) => {
-        resolveCommand = resolve;
-        assert.equal(getActivePerf(), recorder);
-      }),
-  );
+  const command = runWithPerf(recorder, async () => {
+    assert.equal(getActivePerf(), recorder);
+    releaseOutside();
+    await outsideRead;
+    assert.equal(getActivePerf(), recorder);
+  });
 
-  assert.equal(getActivePerf(), recorder);
-  assert.ok(resolveCommand, "command resolver is captured");
-  resolveCommand();
+  assert.equal(await outside, undefined);
   await command;
   assert.equal(getActivePerf(), undefined);
 });
 
-test("exclusive cache clears after resolve, rejection, and synchronous throw", async () => {
+test("async work retained by a completed scope stays inactive while another scope runs", async () => {
+  const recorderA = createPerfSink({ enabled: true });
+  const recorderB = createPerfSink({ enabled: true });
+  assert.ok(recorderA, "recorderA is created");
+  assert.ok(recorderB, "recorderB is created");
+
+  let releaseDetached!: () => void;
+  let detachedRead!: Promise<ReturnType<typeof getActivePerf>>;
+  await runWithPerf(recorderA, async () => {
+    const detachedMayRead = new Promise<void>((resolve) => {
+      releaseDetached = resolve;
+    });
+    detachedRead = detachedMayRead.then(() => getActivePerf());
+  });
+
+  let releaseScopeB!: () => void;
+  const scopeB = runWithPerf(
+    recorderB,
+    () =>
+      new Promise<void>((resolve) => {
+        releaseScopeB = resolve;
+        assert.equal(getActivePerf(), recorderB);
+      }),
+  );
+
+  releaseDetached();
+  assert.equal(await detachedRead, undefined);
+  releaseScopeB();
+  await scopeB;
+  assert.equal(getActivePerf(), undefined);
+});
+
+test("active-scope lookup gate clears after resolve, rejection, and synchronous throw", async () => {
   const recorder = createPerfSink({ enabled: true });
   assert.ok(recorder, "recorder is created");
 
-  await runWithExclusiveProcessPerf(recorder, async () => {
+  await runWithPerf(recorder, async () => {
     assert.equal(getActivePerf(), recorder);
   });
   assert.equal(getActivePerf(), undefined);
 
   await assert.rejects(
-    runWithExclusiveProcessPerf(recorder, async () => {
+    runWithPerf(recorder, async () => {
       assert.equal(getActivePerf(), recorder);
       throw new Error("rejected command");
     }),
@@ -191,36 +222,11 @@ test("exclusive cache clears after resolve, rejection, and synchronous throw", a
 
   assert.throws(
     () =>
-      runWithExclusiveProcessPerf(recorder, () => {
+      runWithPerf(recorder, () => {
         assert.equal(getActivePerf(), recorder);
         throw new Error("thrown command");
       }),
     /thrown command/,
   );
-  assert.equal(getActivePerf(), undefined);
-});
-
-test("exclusive cache rejects overlapping use and restores the disabled state", async () => {
-  const recorder = createPerfSink({ enabled: true });
-  assert.ok(recorder, "recorder is created");
-  let resolveCommand: (() => void) | undefined;
-
-  const command = runWithExclusiveProcessPerf(
-    recorder,
-    () =>
-      new Promise<void>((resolve) => {
-        resolveCommand = resolve;
-      }),
-  );
-
-  assert.throws(
-    () => runWithExclusiveProcessPerf(undefined, () => undefined),
-    /exclusive process perf cache is already active/,
-  );
-  assert.equal(getActivePerf(), recorder);
-
-  assert.ok(resolveCommand, "command resolver is captured");
-  resolveCommand();
-  await command;
   assert.equal(getActivePerf(), undefined);
 });

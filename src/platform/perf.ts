@@ -45,9 +45,15 @@ type PerfPayload =
   | null
   | undefined;
 
-const perfStore = new AsyncLocalStorage<PerfRecorder>();
-let exclusiveProcessPerfActive = false;
-let exclusiveProcessPerf: PerfRecorder | undefined;
+interface PerfScope {
+  recorder: PerfRecorder;
+  active: boolean;
+}
+
+const perfStore = new AsyncLocalStorage<PerfScope>();
+// The count gates the common disabled path without storing recorder identity.
+// Scope-local activity still decides whether an inherited async resource may record.
+let activePerfScopes = 0;
 
 export function createPerfSink(options: CreatePerfSinkOptions = {}): PerfRecorder | undefined {
   if (!options.enabled) {
@@ -57,56 +63,42 @@ export function createPerfSink(options: CreatePerfSinkOptions = {}): PerfRecorde
 }
 
 export function runWithPerf<T>(recorder: PerfRecorder, fn: () => T): T {
-  return perfStore.run(recorder, fn);
-}
-
-export function runWithExclusiveProcessPerf<T>(
-  recorder: PerfRecorder | undefined,
-  fn: () => Promise<T>,
-): Promise<T>;
-export function runWithExclusiveProcessPerf<T>(recorder: PerfRecorder | undefined, fn: () => T): T;
-export function runWithExclusiveProcessPerf<T>(
-  recorder: PerfRecorder | undefined,
-  fn: () => T | Promise<T>,
-): T | Promise<T> {
-  if (exclusiveProcessPerfActive) {
-    throw new Error("exclusive process perf cache is already active");
-  }
-
-  exclusiveProcessPerfActive = true;
-  exclusiveProcessPerf = recorder;
-  const clearExclusiveProcessPerf = (): void => {
-    exclusiveProcessPerfActive = false;
-    exclusiveProcessPerf = undefined;
+  const scope: PerfScope = { recorder, active: true };
+  activePerfScopes += 1;
+  const leaveScope = (): void => {
+    scope.active = false;
+    activePerfScopes -= 1;
   };
 
   try {
-    const result = fn();
+    const result = perfStore.run(scope, fn);
     if (result instanceof Promise) {
+      // SAFETY: the promise resolves to the same T result while adding only scope cleanup.
       return result.then(
         (value) => {
-          clearExclusiveProcessPerf();
+          leaveScope();
           return value;
         },
         (error) => {
-          clearExclusiveProcessPerf();
+          leaveScope();
           throw error;
         },
-      );
+      ) as T;
     }
-    clearExclusiveProcessPerf();
+    leaveScope();
     return result;
   } catch (error) {
-    clearExclusiveProcessPerf();
+    leaveScope();
     throw error;
   }
 }
 
 export function getActivePerf(): PerfRecorder | undefined {
-  if (exclusiveProcessPerfActive) {
-    return exclusiveProcessPerf;
+  if (activePerfScopes === 0) {
+    return undefined;
   }
-  return perfStore.getStore();
+  const scope = perfStore.getStore();
+  return scope?.active ? scope.recorder : undefined;
 }
 
 type ToJSONResultContract = { schemaVersion: 1; phases: PerfPhase[]; events: PerfEvent[] };
