@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { RealSdRepo, type RealSdResult } from "../../support/realSdRepo.js";
 import { isRuntimeFunction, isRuntimeString } from "../../../src/domain/runtime-type.js";
+import { repoWorkspaceDir } from "../../../src/workspace/paths.js";
 
 // Real-git contract cluster: case-fold collision on one shared fixture.
 // Status, doctor, and revert all need the same physical collision. Seed once.
@@ -99,9 +100,28 @@ describe("case-fold collision: status + doctor + revert on one fixture", () => {
       await r.runSd(["revert", "-a"]);
       assert.equal(r.headSha(), before, "bulk -a must not touch committed collision");
 
-      const res = await r.runSd(["revert", "dir/README.md", "-f"]);
+      const res = await r.runSd(["revert", "dir/README.md", "-f", "-z"]);
       assert.equal(res.status, 0, `revert -f must succeed: ${res.stdout}${res.stderr}`);
       assert.notEqual(r.headSha(), before);
+      const perfDir = path.join(repoWorkspaceDir(r.cwd), "perf");
+      assert.ok(nodeFs.existsSync(perfDir), perfDir);
+      const perfFiles = nodeFs.readdirSync(perfDir);
+      assert.equal(perfFiles.length, 1, `expected a single perf report, got ${perfFiles.join(",")}`);
+      const perfReport = /* SAFETY: asserted as { phases: Array<{ name?: string }> }. */ JSON.parse(
+        nodeFs.readFileSync(path.join(perfDir, perfFiles[0]), "utf8"),
+      ) as { phases: Array<{ name?: string }> };
+      const phaseNames = new Set(perfReport.phases.map((phase) => phase.name));
+      for (const phase of [
+        "revert:collision:detection",
+        "revert:collision:dirty-variant",
+        "revert:collision:tree-build",
+        "revert:collision:commit-tree",
+        "revert:collision:ref-update",
+        "revert:collision:state-update",
+        "revert:collision:index-resync",
+      ]) {
+        assert.ok(phaseNames.has(phase), `missing phase ${phase}: ${JSON.stringify(perfReport)}`);
+      }
       // Survivor remains on disk. Skip porcelain and extra runSd — HEAD move is
       // the BOUNDARY proof that -f rewrote the collision away.
       assert.ok(nodeFs.existsSync(path.join(r.cwd, "dir", "README.md")), "HEAD kept survivor on disk");
