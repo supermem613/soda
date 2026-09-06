@@ -77,6 +77,14 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
       return /* SAFETY: asserted as CommandAction. */ registerSubmit(globals) as CommandAction;
     }));
 
+  program
+    .command("unsubmit")
+    .description("Take back the last local submit and reopen its tree delta in a fresh changelist")
+    .action(lazyAction(async () => {
+      const { registerUnsubmit } = await import("../commands/unsubmit.js");
+      return /* SAFETY: asserted as CommandAction. */ registerUnsubmit(globals) as CommandAction;
+    }));
+
   const changeCmd = program
     .command("change [cl]")
     .description("Create, delete, or protect/unprotect a named pending changelist")

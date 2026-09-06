@@ -57,6 +57,11 @@ Commands:
   - submit [options]
     Submit a pending changelist as a git commit.
 
+  - unsubmit [options]
+    Moves the active attached branch or named Soda stream from HEAD to its sole parent. The
+    removed commit must be unpublished, the starting workspace must be completely clean, and the
+    command writes a durable recovery transaction before moving the ref.
+
   == Branches and sync ==
   - clean [options]
     Remove untracked files from the working tree, snapshotting a recovery archive first.

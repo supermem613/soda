@@ -30,6 +30,7 @@ const HISTORY_PATH = "undo/history.json";
 const NON_UNDOABLE_COMMANDS = new Map([
   ["undo", "undo manages the undo stack directly"],
   ["redo", "redo manages the undo stack directly"],
+  ["unsubmit", "unsubmit is a recovery history rewrite with its own durable transaction and recovery ref"],
   ["opened", "opened manages the undo stack directly"],
   ["vdiff", "vdiff is a non-undoable visual inspection surface"],
   ["sidequest", "sidequest worktree orchestration is a separate lifecycle workflow"],
@@ -45,6 +46,7 @@ const NON_UNDOABLE_COMMANDS = new Map([
 const NON_UNDOABLE_WORKSPACE_ENTRIES = new Set([
   "journal",
   "carry-guard",
+  "unsubmit-guard",
   "git-hooks",
   "vdiff",
   "meta.json",

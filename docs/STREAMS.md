@@ -27,8 +27,9 @@ worktree. `sd stream switch default` returns to the base stream.
   reserved `default` stream they stay argumentless and use the soda remote bind.
   Change that bind with `sd stream bind <remote>/<branch>` (first slash splits
   remote from branch). `sd stream unbind` on `default` sets `remoteBranch` from
-  git `init.defaultBranch` and keeps `remote`. It refuses when that config key
-  is missing. Named streams still clear `remoteBranch`. Neither writes Git
+  the recorded repository default branch, reattaches that branch, and keeps `remote`. Repositories
+  without a recorded default fall back to git `init.defaultBranch`. Named streams
+  still clear `remoteBranch`. Neither writes Git
   `@{u}`. `sd push <branch>`
   and `sd pull <branch>` on `default` refuse and point at bind.
 - `sd doctor` does not treat a valid soda bind that differs from the attached
@@ -311,7 +312,7 @@ foo on a named stream; the current stream is the implicit context for push/pull.
 | `sd pull <branch>` | on a named stream: integrate `<branch>` into the **current** stream, and bind/retarget to it. On `default`: refuse and point at `sd stream bind`. |
 | `sd pull` | integrate the already-bound branch into the current stream. |
 | `sd stream bind <remote>/<branch>` | persist the current stream soda bind. First slash splits remote from branch. Does not write Git `@{u}`. |
-| `sd stream unbind` | on `default`, set `remoteBranch` from git `init.defaultBranch` and keep `remote`. Named streams clear `remoteBranch`. |
+| `sd stream unbind` | on `default`, restore `remoteBranch`, reattach the recorded repository default, and keep `remote`; fall back to git `init.defaultBranch` when no default is recorded. Named streams clear `remoteBranch`. |
 
 On the `default` stream, bind is the only writer. Recovery from a wrong remote
 name is bind, then bare pull, then bare push:

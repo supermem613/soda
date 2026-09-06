@@ -22,7 +22,7 @@ describe("stream bind schema", () => {
     assert.ok(bind, "schema includes stream bind");
     assert.match(bind.summary ?? "", /Git upstream/);
     assert.ok(unbind, "schema includes stream unbind");
-    assert.match(unbind.summary ?? "", /init\.defaultBranch/);
+    assert.match(unbind.summary ?? "", /reattach the recorded repository default/);
     assert.ok(pull, "schema includes pull");
     assert.match(pull.description ?? "", /sd stream bind/);
     assert.ok(push, "schema includes push");

@@ -1153,6 +1153,10 @@ export class MemGitBackend {
       return ok();
     }
     if (args[1] === "--no-deref" && args[2] === "HEAD") {
+      const expectedOld = args[4];
+      if (expectedOld !== undefined && repo.resolveHead() !== expectedOld) {
+        return fail("fatal: update-ref failed for ref 'HEAD': CAS mismatch\n", 128);
+      }
       repo.setHead(args[3]);
       return ok();
     }

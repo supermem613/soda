@@ -195,6 +195,7 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git status` | `sd status` |
 | `git add <f>` (stage) | nothing to stage — edits auto-track into `default`; use `sd assign -c <cl> <f>` to group them |
 | `git commit -m "…"` | `sd submit -d "…"` |
+| `git reset HEAD^` (take back the last local commit but keep its changes) | `sd unsubmit`; it accepts no commit positional or override and refuses published, root, merge, or dirty tips |
 | `git commit --amend -m "…"` | `sd reword -d "…"` (reword the current HEAD commit); use `sd reword -c <cl> -d "…"` for a pending changelist description |
 | `git diff` | `sd diff` |
 | `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff -i <a> -t <b>` |
@@ -203,7 +204,7 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git switch <b>` / `git checkout <b>` (switch line of work) | `sd stream switch <name>` (fails if the stream is absent); reach for raw git only for genuine git-branch interop |
 | `git branch -d <b>` (delete a line of work) | `sd stream delete <name>` |
 | `git branch -u origin/<branch>` (set upstream) | `sd stream bind origin/<branch>` (soda bind; does not write Git `@{u}`) |
-| `git branch --unset-upstream` | `sd stream unbind` (on `default`, sets `remoteBranch` from git `init.defaultBranch`) |
+| `git branch --unset-upstream` | `sd stream unbind` (on `default`, restores `remoteBranch` and reattaches the recorded repository default) |
 | `git pull` (catch up / reconcile) | `sd pull` |
 | `git fetch` (update remote-tracking refs only) | `sd pull -e` |
 | `git push` (publish) | `sd push` |
@@ -225,6 +226,25 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git revert <commit>` | `sd revert <change>` |
 | `git show <rev>:<path>` | `sd print "<path>@<rev>"` |
 
+## Take back the last local submit
+
+Use `sd unsubmit` only for the current unpublished HEAD. It moves the active
+attached branch or named Soda stream to HEAD's sole parent and reopens the
+removed commit's add/edit/delete tree delta in one fresh pending changelist.
+The command requires a completely clean starting state, refreshes an
+authoritative bound remote before proving the tip is local-only, and has no
+override for publication, root commits, or merge commits.
+
+Read `data.changelist` from the JSON result. Keep that changelist to edit or
+resubmit the work. To discard the reopened work as a separate deliberate step:
+
+```bash
+sd revert -c <cl> -a
+```
+
+If `sd recovery scan` reports an incomplete unsubmit transaction, inspect its
+recovery ref and run `sd unsubmit` again to resume the recorded operation.
+
 ## Stream binding for pull and push
 
 `sd pull`, `sd push`, and `sd sync` operate on the current soda stream. The
@@ -235,7 +255,8 @@ is the soda bind, and `upstream` is Git `@{u}`. Do not pass a branch to
 `sd push` or `sd pull` on `default`; those positionals refuse. Persist the soda
 bind with `sd stream bind origin/<branch>` (first slash splits remote from
 branch), then run argumentless `sd pull` then `sd push`. `sd stream unbind` on
-`default` sets `remoteBranch` from git `init.defaultBranch` and keeps `remote`.
+`default` restores `remoteBranch`, reattaches the recorded repository default, and keeps `remote`.
+Repositories without a recorded default fall back to git `init.defaultBranch`.
 It refuses when that config key is missing. `sd doctor` does not retarget
 a valid mismatched bind. For PR target reconciliation, read the target from the
 recorded PR target metadata and name that stream explicitly; `main` is only a

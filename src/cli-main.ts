@@ -251,6 +251,9 @@ const opts = /* SAFETY: asserted as AssertionContract. */ extractCommandOpts(arg
     .command("submit")
     .description("Submit a pending changelist as a git commit");
   program
+    .command("unsubmit")
+    .description("Take back the last local submit and reopen its tree delta in a fresh changelist");
+  program
     .command("reword [commit-ish]")
     .description("Reword a pending changelist description or rewrite the current HEAD commit");
   program

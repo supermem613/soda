@@ -46,6 +46,8 @@ type PerfPayload =
   | undefined;
 
 const perfStore = new AsyncLocalStorage<PerfRecorder>();
+let exclusiveProcessPerfActive = false;
+let exclusiveProcessPerf: PerfRecorder | undefined;
 
 export function createPerfSink(options: CreatePerfSinkOptions = {}): PerfRecorder | undefined {
   if (!options.enabled) {
@@ -58,7 +60,52 @@ export function runWithPerf<T>(recorder: PerfRecorder, fn: () => T): T {
   return perfStore.run(recorder, fn);
 }
 
+export function runWithExclusiveProcessPerf<T>(
+  recorder: PerfRecorder | undefined,
+  fn: () => Promise<T>,
+): Promise<T>;
+export function runWithExclusiveProcessPerf<T>(recorder: PerfRecorder | undefined, fn: () => T): T;
+export function runWithExclusiveProcessPerf<T>(
+  recorder: PerfRecorder | undefined,
+  fn: () => T | Promise<T>,
+): T | Promise<T> {
+  if (exclusiveProcessPerfActive) {
+    throw new Error("exclusive process perf cache is already active");
+  }
+
+  exclusiveProcessPerfActive = true;
+  exclusiveProcessPerf = recorder;
+  const clearExclusiveProcessPerf = (): void => {
+    exclusiveProcessPerfActive = false;
+    exclusiveProcessPerf = undefined;
+  };
+
+  try {
+    const result = fn();
+    if (result instanceof Promise) {
+      return result.then(
+        (value) => {
+          clearExclusiveProcessPerf();
+          return value;
+        },
+        (error) => {
+          clearExclusiveProcessPerf();
+          throw error;
+        },
+      );
+    }
+    clearExclusiveProcessPerf();
+    return result;
+  } catch (error) {
+    clearExclusiveProcessPerf();
+    throw error;
+  }
+}
+
 export function getActivePerf(): PerfRecorder | undefined {
+  if (exclusiveProcessPerfActive) {
+    return exclusiveProcessPerf;
+  }
   return perfStore.getStore();
 }
 

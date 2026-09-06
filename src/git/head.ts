@@ -155,3 +155,17 @@ export function mainGitDir(repoRoot: string): string {
   // Heuristic fallback for older worktree layouts.
   return path.resolve(wtGitDir, "..", "..");
 }
+
+/** Read the branch named by a local remote HEAD symref without spawning git. */
+export function readRemoteHeadBranchDirect(repoRoot: string, remote = "origin"): string | null {
+  const refPath = path.join(mainGitDir(repoRoot), "refs", "remotes", remote, "HEAD");
+  if (!fs.existsSync(refPath)) {
+    return null;
+  }
+  const value = fs.readFileSync(refPath, "utf8").trim();
+  const prefix = `ref: refs/remotes/${remote}/`;
+  if (!value.startsWith(prefix)) {
+    return null;
+  }
+  return value.slice(prefix.length).trim() || null;
+}

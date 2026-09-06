@@ -26,7 +26,7 @@ export function registerRecovery(globals: SdGlobalOpts) {
             wtName: ctx.wtName,
             homeDir: ctx.homeDir,
             staleCheckoutRefresh: ctx.staleCheckoutRefresh,
-          })));
+          })), { unsubmitRecoveryAccess: "all-worktrees" });
       case "fix":
         return runMutatingCommand("recovery", globals, "repairing a stale sidequest checkout marker", async (ctx) => {
           const result = ctx.staleCheckoutRefresh.refreshed

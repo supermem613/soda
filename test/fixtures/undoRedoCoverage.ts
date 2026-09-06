@@ -76,6 +76,7 @@ export const UNDO_REDO_COVERAGE = {
       { command: "clone", workflow: "bootstrap", reason: "Repository cloning is a bootstrap workflow that creates a new workspace and is not part of the current undo/redo cycle." },
       { command: "sync", workflow: "network", reason: "Sync performs network reconciliation and publish steps and is not part of the current undo/redo cycle." },
       { command: "clean", workflow: "recovery", reason: "Clean removes untracked working-tree files under its own recovery .dpk snapshot and is not part of the current undo/redo cycle." },
+      { command: "unsubmit", workflow: "recovery", reason: "Unsubmit rewrites the current local tip under its own durable transaction and recovery ref, so it is recovered by retrying the command rather than by the undo stack." },
       { command: "label", workflow: "reference-tag", reason: "Label mutations create or delete tags and are not part of the current undo/redo cycle." },
       { command: "pack", workflow: "artifact", reason: "Pack bundles a changelist into a portable .dpk artifact and is not part of the current undo/redo cycle." },
       { command: "apply", workflow: "artifact", reason: "Apply imports a portable .dpk artifact into the workspace and is not part of the current undo/redo cycle." },

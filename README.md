@@ -41,6 +41,10 @@ sd chunks src/auth.ts                 # read chunk boundaries + ownership
 sd chunk -c fix-auth src/auth.ts:10-14
 sd chunk -c refactor src/auth.ts:40-58
 sd submit -c fix-auth -d "tighten auth check"   # land just that CL
+# If that last submit was local only:
+sd unsubmit
+# To discard the reopened CL instead of keeping it:
+sd revert -c <cl> -a
 ```
 
 Ownership is content-anchored, so it survives line shifts, and the union of
@@ -300,6 +304,7 @@ change auto-tracks into the `default` changelist.
 | `sd tdiff [target]` | Review captured JSON, DPK files, the working tree, changelists, commits, streams, or history synchronously in the terminal. Interactive terminals expose navigation and the shared seven mutation actions; piped and CI output is deterministic and read-only. |
 | `sd vdiff [target]` | Open, serve, or write the standalone visual diff surface with a progressive review stream that hydrates file bodies in the background and keeps the left pane as jump navigation; the existing offline bundle and static HTML artifact flow remain available. `sd vdiff .` targets the current stream; bare targets try stream first and then a commit-ish or pending changelist, while `-c` forces commit-ish or pending-changelist interpretation. A positional `.dpk` pack (`sd vdiff <file.dpk>`) renders the pack's reconstructed change read-only as a static two-pane view, and honors `-o` for a static artifact. The `sd vdiff ...` alias opens the live viewer with a collapsible **History** pane that lists submitted commits; selecting one swaps the diff pane to that commit (equivalent to `sd vdiff -c <sha>`) and focuses the diff pane on the working tree by default. Use `-m <n>` to change how many commits are listed (default 25). Plain `sd vdiff` and path targets stay two-pane. The History pane is live-serve only, so it never appears in a static `-o` snapshot. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS; blocked CLs are refused before a commit is created. |
+| `sd unsubmit` | Takes back the current unpublished local submit: moves the active attached branch or named stream to HEAD's sole parent and reopens the removed add/edit/delete tree delta in one fresh CL. It refuses dirty state, roots, merges, published tips, and publication-proof failures. To discard the reopened work, run `sd revert -c <cl> -a`. |
 
 ### Streams & the daily loop
 

@@ -3,7 +3,12 @@ import { classifyCliDispatch, loadCliRoute } from "./dispatch.js";
 import { ExitSignal, type PlatformHost } from "../platform/host.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { maybeWriteJournalSentinel } from "../runtime.js";
-import { createPerfSink, runWithPerf, type PerfRecorder } from "../platform/perf.js";
+import {
+  createPerfSink,
+  runWithExclusiveProcessPerf,
+  runWithPerf,
+  type PerfRecorder,
+} from "../platform/perf.js";
 import { readPerfToggle } from "../dev/perfToggle.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { profileDir } from "../config/paths.js";
@@ -61,10 +66,15 @@ function resolvePerfReportPath(
   return path.join(baseDir, `${stamp}-${cmd}-${eventId}.json`);
 }
 
+export interface RunCliExecutionOptions {
+  exclusiveProcess?: boolean;
+}
+
 export async function runCli(
   argv: string[],
   host: PlatformHost,
   overrides: Partial<SdGlobalOpts> = {},
+  execution: RunCliExecutionOptions = {},
 ): Promise<number> {
   try {
     const dispatch = classifyCliDispatch(argv);
@@ -107,9 +117,22 @@ export async function runCli(
       }
     };
 
+    const runCommand = (): Promise<void> => {
+      if (recorder) {
+        return runWithPerf(recorder, runDispatch);
+      }
+      return runDispatch();
+    };
+    const runExecution = (): Promise<void> | void => {
+      if (execution.exclusiveProcess) {
+        return runWithExclusiveProcessPerf(recorder, runCommand);
+      }
+      return runCommand();
+    };
+
     if (recorder) {
       try {
-        await runWithPerf(recorder, runDispatch);
+        await runExecution();
       } finally {
         // Forensic side effect only. A failed report write must never change
         // the command's exit status or surface an error to the user.
@@ -124,7 +147,7 @@ export async function runCli(
         }
       }
     } else {
-      await runDispatch();
+      await runExecution();
     }
 
     maybeWriteJournalSentinel(command, globals, host);

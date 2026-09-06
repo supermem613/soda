@@ -11,7 +11,7 @@ export const EXEMPTION_WORKFLOW_COMMANDS = {
   network: ["pull", "push", "sync"],
   configuration: ["config", "hooks", "dev"],
   bootstrap: ["init", "connect", "clone", "uninit"],
-  recovery: ["clean", "recovery"],
+  recovery: ["clean", "recovery", "unsubmit"],
   "reference-tag": ["label"],
   artifact: ["pack", "apply", "report"],
   sidequest: ["sidequest"],
