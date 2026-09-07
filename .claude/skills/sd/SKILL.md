@@ -236,10 +236,11 @@ an authoritative bound remote before proving the tip is local-only, and refuses
 root or merge commits.
 
 Use `sd unsubmit -a [-n]` for an unpublished range. Range mode derives the
-authoritative base and accepts no positional base or long alias. It supports
-merge-containing unpublished ranges, proves every removed commit is unpublished,
-and preserves the aggregate base-to-tip tree delta. `-n` previews the range
-without changing the repository; the exact preview form is
+merge base of HEAD and the freshly refreshed authoritative upstream, so it also
+works when the upstream has advanced. It accepts no positional base or long
+alias. It supports merge-containing unpublished ranges, proves every removed
+commit is unpublished, and preserves the aggregate base-to-tip tree delta. `-n`
+previews the range without changing the repository; the exact preview form is
 `sd unsubmit -a -n`, and `-n` requires `-a`. If the aggregate delta is empty,
 the operation creates no changelist.
 
