@@ -8,8 +8,10 @@ import {
   hiddenSpawnSyncOptions,
   runGitRawAsync,
   runSetup,
+  type GitBackend,
 } from "../../src/platform/proc.js";
-import { installRunnerGitBackend, testGitBackend } from "../support/testBackend.js";
+import { mergeFfOnly, resetHardAsync } from "../../src/git/ops.js";
+import { installRunnerGitBackend, installStubGitBackend, testGitBackend } from "../support/testBackend.js";
 
 describe("platform process seam", () => {
   it("hides synchronous subprocess launches on Windows", () => {
@@ -37,6 +39,70 @@ describe("platform process seam", () => {
       assert.equal(result.status, 0);
       assert.deepEqual(testGitBackend.drainCalls(), [["init"]]);
     } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the event loop responsive while a fast-forward checkout runs", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "soda-async-fast-forward-"));
+    let timerFired = false;
+    let asyncCalled = false;
+    const result = { status: 0, stdout: Buffer.alloc(0), stderr: "" };
+    const backend: GitBackend = {
+      run: () => result,
+      runAsync: async () => {
+        asyncCalled = true;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return result;
+      },
+      readHead: () => ({ sha: null, ref: null }),
+    };
+    installStubGitBackend(backend);
+
+    try {
+      setImmediate(() => {
+        timerFired = true;
+      });
+
+      const merged = await mergeFfOnly("incoming", repoRoot);
+
+      assert.equal(merged.status, 0);
+      assert.equal(asyncCalled, true, "fast-forward must use the asynchronous git backend");
+      assert.equal(timerFired, true, "fast-forward must yield so lock heartbeats can run");
+    } finally {
+      installRunnerGitBackend("memory");
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the event loop responsive while a forced checkout runs", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "soda-async-reset-hard-"));
+    let timerFired = false;
+    let asyncCalled = false;
+    const result = { status: 0, stdout: Buffer.alloc(0), stderr: "" };
+    const backend: GitBackend = {
+      run: () => result,
+      runAsync: async () => {
+        asyncCalled = true;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return result;
+      },
+      readHead: () => ({ sha: null, ref: null }),
+    };
+    installStubGitBackend(backend);
+
+    try {
+      setImmediate(() => {
+        timerFired = true;
+      });
+
+      const reset = await resetHardAsync("incoming", repoRoot);
+
+      assert.equal(reset.status, 0);
+      assert.equal(asyncCalled, true, "forced checkout must use the asynchronous git backend");
+      assert.equal(timerFired, true, "forced checkout must yield so lock heartbeats can run");
+    } finally {
+      installRunnerGitBackend("memory");
       rmSync(repoRoot, { recursive: true, force: true });
     }
   });

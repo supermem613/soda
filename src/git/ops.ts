@@ -10,6 +10,7 @@ import {
   diffCachedNamesZViaFs,
   diffNameStatusZBetweenViaFs,
   git,
+  gitAsync,
   gitBuf,
   gitBufAsync,
   gitStreamAsync,
@@ -324,8 +325,12 @@ export function resetHard(target: string, cwd: string): GitResult {
   return git(["reset", "--hard", target], { cwd });
 }
 
-export function mergeFfOnly(target: string, cwd: string): GitResult {
-  return git(["merge", "--ff-only", target], { cwd });
+export function resetHardAsync(target: string, cwd: string): Promise<GitResult> {
+  return gitAsync(["reset", "--hard", target], { cwd });
+}
+
+export function mergeFfOnly(target: string, cwd: string): Promise<GitResult> {
+  return gitAsync(["merge", "--ff-only", target], { cwd });
 }
 
 export function rebaseOnto(newBase: string, oldBase: string, branch: string, cwd: string): GitResult {

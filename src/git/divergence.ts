@@ -114,7 +114,7 @@ export interface ReconcileOptions {
    * Advance a non-branch workspace after reconciliation wins. The callback must
    * move both the worktree and `localRef` from `previousSha` to `nextSha`.
    */
-  advanceLocal?: (nextSha: string, previousSha: string) => void;
+  advanceLocal?: (nextSha: string, previousSha: string) => void | Promise<void>;
   /** When false, reconcile against an existing local ref instead of fetching. */
   fetch?: boolean;
   /** Ref to read the upstream tip from when fetch is false (default <remote>/<branch>). */
@@ -348,9 +348,9 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
       opts.worktreeGuard?.();
       emit("worktree", "updating working tree");
       if (opts.advanceLocal) {
-        opts.advanceLocal(theirs, ours);
+        await opts.advanceLocal(theirs, ours);
       } else {
-        applyToWorktree(theirs, force, cwd, label);
+        await applyToWorktree(theirs, force, cwd, label);
       }
       return outcome("fast-forward", branch, remote, upstreamLabel, theirs, theirs, false, true, attempts);
     }
@@ -417,9 +417,9 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
     // descends from ours, so this is a fast-forward of the workspace.
     emit("worktree", "updating working tree");
     if (opts.advanceLocal) {
-      opts.advanceLocal(merged, ours);
+      await opts.advanceLocal(merged, ours);
     } else {
-      applyToWorktree(merged, force, cwd, label);
+      await applyToWorktree(merged, force, cwd, label);
     }
     return outcome(
       "reconciled",
@@ -443,15 +443,15 @@ export async function reconcileBranch(opts: ReconcileOptions): Promise<Reconcile
  * clobber uncommitted edits and surfaces a worktree-blocked error the caller
  * maps to a clear message.
  */
-function applyToWorktree(target: string, force: boolean, cwd: string, label: string): void {
+async function applyToWorktree(target: string, force: boolean, cwd: string, label: string): Promise<void> {
   if (force) {
-    const r = git(["reset", "--hard", target], { cwd });
+    const r = await gitAsync(["reset", "--hard", target], { cwd });
     if (r.status !== 0) {
       throw new ReconcileError("worktree-blocked", `sd ${label}: failed to update the working tree: ${r.stderr.trim()}`);
     }
     return;
   }
-  const r = git(["merge", "--ff-only", target], { cwd });
+  const r = await gitAsync(["merge", "--ff-only", target], { cwd });
   if (r.status !== 0) {
     throw new ReconcileError(
       "worktree-blocked",

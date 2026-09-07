@@ -427,6 +427,10 @@ export function installRunnerGitBackend(pal: TestPal): GitBackend {
   return activeRunnerBackend;
 }
 
+export function installStubGitBackend(backend: GitBackend): void {
+  setGitBackend(backend);
+}
+
 export function currentTestPal(): TestPal {
   if (!activeRunnerPal) {
     throw new Error("runner git backend has not been installed");
