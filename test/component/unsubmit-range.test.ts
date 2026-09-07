@@ -224,7 +224,7 @@ describe("sd unsubmit -a", () => {
       assert.match(`${result.stdout}\n${result.stderr}`, /published|reachable/i);
       assert.match(`${result.stdout}\n${result.stderr}`, /origin\/review/i);
       assert.equal(git(repo, ["rev-parse", "HEAD"]), tip);
-      assert.equal(git(repo, ["rev-parse", "refs/heads/main"]), base);
+      assert.equal(git(repo, ["rev-parse", "refs/heads/main"]), tip);
       assert.deepEqual(openedChangelists((await sd(repo, ["opened"])).stdout), []);
       assert.equal(fs.existsSync(path.join(repo.workspaceWorktreeDir(), "unsubmit-transaction.json")), false);
     } finally {

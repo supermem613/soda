@@ -103,7 +103,7 @@ describe("MemGitBackend porcelain in memory", () => {
       be.run(["commit", "-qm", "both"], { cwd });
 
       fs.rmSync(path.join(cwd, "drop.txt"));
-      be.run(["add", "drop.txt"], { cwd });
+      be.run(["add", "-A"], { cwd });
       be.run(["commit", "-qm", "drop"], { cwd });
 
       const expectedEntries = [{ mode: "100644", oid: blobOid("k\n"), path: "keep.txt" }];
@@ -112,6 +112,7 @@ describe("MemGitBackend porcelain in memory", () => {
         be.run(["ls-tree", "-r", "HEAD"], { cwd }).stdout.toString().trim(),
         `${expectedEntries[0].mode} blob ${expectedEntries[0].oid}\t${expectedEntries[0].path}`,
       );
+      assert.equal(be.run(["show", "HEAD:keep.txt"], { cwd }).stdout.toString(), "k\n");
     } finally {
       fs.rmSync(cwd, { recursive: true, force: true });
     }

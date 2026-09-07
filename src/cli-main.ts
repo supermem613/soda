@@ -253,6 +253,9 @@ const opts = /* SAFETY: asserted as AssertionContract. */ extractCommandOpts(arg
   program
     .command("unsubmit")
     .description("Take back the last local submit and reopen its tree delta in a fresh changelist");
+  program.commands.at(-1)!
+    .addOption(createRouteOption("-a", "unsubmit the complete verified unpublished range, including merge commits", "all"))
+    .addOption(createRouteOption("-n", "preview the range validation and aggregate reopen plan without changing state", "dryRun"));
   program
     .command("reword [commit-ish]")
     .description("Reword a pending changelist description or rewrite the current HEAD commit");

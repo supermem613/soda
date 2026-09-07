@@ -47,16 +47,55 @@ export interface UnsubmitResult {
   };
 }
 
+export interface UnsubmitRangeResult {
+  operationId: string;
+  mode: "range";
+  dryRun: boolean;
+  base: string;
+  oldTip: string;
+  newTip: string | null;
+  removedCommits: number;
+  changelist: string | null;
+  recoveryRef: string | null;
+  reopened: {
+    add: number;
+    edit: number;
+    delete: number;
+    total: number;
+  };
+}
+
+export interface UnsubmitOptions {
+  all?: boolean;
+  dryRun?: boolean;
+}
+
+interface UnsubmitRangePlan {
+  base: string;
+  oldTip: string;
+  removedCommits: string[];
+  expected: UnsubmitExpectedPath[];
+}
+
 export function registerUnsubmit(globals: SdGlobalOpts) {
-  return async () =>
+  return async (cmdOpts: UnsubmitOptions = {}) =>
     runDiagnosticCommand("unsubmit", globals, (ctx) =>
-      guardedMutation(ctx.workspaceDir, ctx.wtName, "unsubmitting", () => unsubmitCurrentHead(ctx)),
+      guardedMutation(ctx.workspaceDir, ctx.wtName, "unsubmitting", () => unsubmitCurrentHead(ctx, cmdOpts)),
     { unsubmitRecoveryAccess: "current-worktree" }, "command");
 }
 
-export async function unsubmitCurrentHead(ctx: SdContext): Promise<StructuredResult<UnsubmitResult>> {
+export async function unsubmitCurrentHead(
+  ctx: SdContext,
+  options: UnsubmitOptions = {},
+): Promise<StructuredResult<UnsubmitResult | UnsubmitRangeResult>> {
   const existing = readUnsubmitTransaction(ctx.workspaceDir, ctx.wtName);
   if (existing && (existing.phase !== "complete" || transactionMatchesAppliedState(ctx, existing))) {
+    if (options.dryRun) {
+      throw new SodaError({
+        sdMessage: "soda: cannot preview while an unsubmit transaction exists.",
+        hint: "Run 'sd unsubmit' to resume or complete the existing recovery transaction first.",
+      });
+    }
     return new StructuredResult("unsubmit", await applyTransaction(ctx, existing));
   }
 
@@ -104,6 +143,49 @@ export async function unsubmitCurrentHead(ctx: SdContext): Promise<StructuredRes
     });
   }
 
+  if (options.all) {
+    const plan = prepareRangePlan(ctx, head.sha, binding, head.ref);
+    const operationId = crypto.randomUUID();
+    if (options.dryRun) {
+      return new StructuredResult(
+        "unsubmit",
+        rangeResult(plan, operationId, true, null, null),
+      );
+    }
+
+    const changelist = plan.expected.length > 0
+      ? await nextCl(ctx.workspaceDir, ctx.meta.clonePrefix)
+      : null;
+    const recoveryRef = `refs/sd/recovery/unsubmit/${operationId}`;
+    const createdAt = new Date().toISOString();
+    const recovery = pal.refs.updateRef(recoveryRef, head.sha, ctx.repoRoot);
+    if (recovery.status !== 0) {
+      throw new SodaError({
+        sdMessage: `soda: failed to create unsubmit recovery ref: ${recovery.stderr.trim()}`,
+      });
+    }
+
+    const transaction: UnsubmitTransaction = {
+      version: 2,
+      operationId,
+      mode: "range",
+      base: plan.base,
+      removedCommits: plan.removedCommits.length,
+      expected: plan.expected,
+      changelist,
+      recoveryRef,
+      targetRef,
+      stream: onNamedStream ? stream : null,
+      oldTip: head.sha,
+      phase: "prepared",
+      createdAt,
+      updatedAt: createdAt,
+    };
+    writeUnsubmitTransaction(ctx.workspaceDir, ctx.wtName, transaction);
+    await awaitBarrier(ctx.workspaceDir, "unsubmit-after-prepared");
+    return new StructuredResult("unsubmit", await applyTransaction(ctx, transaction));
+  }
+
   const parent = soleParent(head.sha, ctx.repoRoot);
   assertUnpublished(ctx, head.sha, binding, head.ref);
 
@@ -137,6 +219,230 @@ export async function unsubmitCurrentHead(ctx: SdContext): Promise<StructuredRes
   writeUnsubmitTransaction(ctx.workspaceDir, ctx.wtName, transaction);
   await awaitBarrier(ctx.workspaceDir, "unsubmit-after-prepared");
   return new StructuredResult("unsubmit", await applyTransaction(ctx, transaction));
+}
+
+function prepareRangePlan(
+  ctx: SdContext,
+  oldTip: string,
+  binding: Stream | undefined,
+  headRef: string | null,
+): UnsubmitRangePlan {
+  const base = resolveAuthoritativeBase(ctx, binding, headRef);
+  if (base === oldTip) {
+    throw new SodaError({
+      sdMessage: `soda: cannot unsubmit range because HEAD ${oldTip} already equals the authoritative base ${base}.`,
+    });
+  }
+  let baseIsAncestor: boolean;
+  try {
+    baseIsAncestor = pal.history.isAncestor(base, oldTip, ctx.repoRoot);
+  } catch (error) {
+    throw rangeValidationUnknown(
+      `cannot verify that authoritative base ${base} is an ancestor of HEAD: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!baseIsAncestor) {
+    throw new SodaError({
+      sdMessage: `soda: cannot unsubmit range because authoritative base ${base} is not an ancestor of HEAD ${oldTip}.`,
+      hint: "Restore the active stream to a descendant of its authoritative upstream and retry.",
+    });
+  }
+
+  const removedCommits = enumerateRemovedCommits(ctx, base, oldTip);
+  assertRangeUnpublished(ctx, removedCommits, base, binding);
+  const expected = deriveExpectedPaths(ctx, base, oldTip);
+  return { base, oldTip, removedCommits, expected };
+}
+
+function resolveAuthoritativeBase(
+  ctx: SdContext,
+  binding: Stream | undefined,
+  headRef: string | null,
+): string {
+  const config = readEffectiveGitConfig(ctx.repoRoot);
+  if (!config.ok) {
+    throw rangeValidationUnknown(`effective git configuration cannot be read: ${config.error}`);
+  }
+  const remotes = configuredRemotes(config.values);
+  let authoritative: { remote: string; branch: string } | null = null;
+  if (binding?.remoteBranch) {
+    authoritative = { remote: binding.remote ?? "origin", branch: binding.remoteBranch };
+  } else if (headRef?.startsWith("refs/heads/")) {
+    const branch = headRef.slice("refs/heads/".length);
+    const remote = config.values.get(`branch.${branch.toLowerCase()}.remote`)?.trim() || null;
+    const merge = config.values.get(`branch.${branch.toLowerCase()}.merge`)?.trim() || null;
+    if (remote && remote !== "." && merge?.startsWith("refs/heads/")) {
+      authoritative = { remote, branch: merge.slice("refs/heads/".length) };
+    }
+  }
+  if (!authoritative) {
+    throw rangeValidationUnknown("the active stream or attached branch has no authoritative upstream");
+  }
+
+  const { remote, branch } = authoritative;
+  if (!remotes.has(remote.toLowerCase()) || !hasConfiguredOrigin(ctx, remote)) {
+    throw rangeValidationUnknown(`authoritative upstream ${remote}/${branch} is not configured`);
+  }
+
+  let fetched: ReturnType<typeof fetchUpstream>;
+  try {
+    fetched = fetchUpstream(remote, branch, ctx.repoRoot);
+  } catch (error) {
+    throw rangeValidationUnknown(
+      `refresh of ${remote}/${branch} failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (fetched.kind === "missing") {
+    throw rangeValidationUnknown(`refresh of ${remote}/${branch} found no branch tip`);
+  }
+  if (fetched.kind === "fatal") {
+    throw rangeValidationUnknown(`refresh of ${remote}/${branch} failed: ${fetched.stderr.trim()}`);
+  }
+  if (!fetched.tip) {
+    throw rangeValidationUnknown(`refresh of ${remote}/${branch} returned no readable branch tip`);
+  }
+  const remoteType = pal.commit.catFileType(fetched.tip, ctx.repoRoot);
+  if (remoteType.status !== 0 || remoteType.stdout.trim() !== "commit") {
+    throw rangeValidationUnknown(
+      `refreshed ${remote}/${branch} points at unreadable object ${fetched.tip}`,
+    );
+  }
+  return fetched.tip;
+}
+
+function configuredRemotes(values: ReadonlyMap<string, string>): Set<string> {
+  const remotes = new Set<string>();
+  for (const key of values.keys()) {
+    if (!key.startsWith("remote.")) {
+      continue;
+    }
+    const remainder = key.slice("remote.".length);
+    const dot = remainder.indexOf(".");
+    if (dot > 0) {
+      remotes.add(remainder.slice(0, dot));
+    }
+  }
+  return remotes;
+}
+
+function enumerateRemovedCommits(ctx: SdContext, base: string, oldTip: string): string[] {
+  const pending = [oldTip];
+  const visited = new Set<string>();
+  const removed: string[] = [];
+  while (pending.length > 0) {
+    const commit = pending.pop()!;
+    if (visited.has(commit)) {
+      continue;
+    }
+    visited.add(commit);
+    const type = pal.commit.catFileType(commit, ctx.repoRoot);
+    if (type.status !== 0 || type.stdout.trim() !== "commit") {
+      throw rangeValidationUnknown(`removed commit ${commit} is unreadable`);
+    }
+    if (commit === base) {
+      continue;
+    }
+    let reachableFromBase: boolean;
+    try {
+      reachableFromBase = pal.history.isAncestor(commit, base, ctx.repoRoot);
+    } catch (error) {
+      throw rangeValidationUnknown(
+        `cannot verify whether removed commit ${commit} is reachable from base ${base}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (reachableFromBase) {
+      continue;
+    }
+    removed.push(commit);
+    assertRemoteTrackingUnpublished(ctx, commit);
+    const parents = pal.commit.revListParents(commit, ctx.repoRoot);
+    if (parents.status !== 0) {
+      throw rangeValidationUnknown(
+        `cannot inspect parents for removed commit ${commit}: ${parents.stderr.trim()}`,
+      );
+    }
+    const fields = parents.stdout.trim().split(/\s+/).filter(Boolean);
+    if (fields.length === 0 || fields[0] !== commit) {
+      throw rangeValidationUnknown(`cannot read the complete parent list for removed commit ${commit}`);
+    }
+    pending.push(...fields.slice(1));
+  }
+  return removed;
+}
+
+function assertRangeUnpublished(
+  ctx: SdContext,
+  removedCommits: string[],
+  authoritativeTip: string,
+  binding: Stream | undefined,
+): void {
+  const config = readEffectiveGitConfig(ctx.repoRoot);
+  if (!config.ok) {
+    throw publicationUnknown(`effective git configuration cannot be read: ${config.error}`);
+  }
+
+  for (const commit of removedCommits) {
+    let onAuthoritativeTip: boolean;
+    try {
+      onAuthoritativeTip = pal.history.isAncestor(commit, authoritativeTip, ctx.repoRoot);
+    } catch (error) {
+      throw publicationUnknown(
+        `validation of refreshed authoritative tip failed for ${commit}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (onAuthoritativeTip) {
+      throw publishedTip(commit, "the freshly fetched authoritative upstream");
+    }
+
+    for (const anchor of [binding?.lastPushedTip, binding?.pr?.lastSeenRemoteTip]) {
+      if (!anchor) {
+        continue;
+      }
+      const resolved = resolveCommit(anchor, ctx.repoRoot);
+      if (!resolved) {
+        throw publicationUnknown(`recorded publication anchor ${anchor} is unreadable`);
+      }
+      let onAnchor: boolean;
+      try {
+        onAnchor = pal.history.isAncestor(commit, resolved, ctx.repoRoot);
+      } catch (error) {
+        throw publicationUnknown(
+          `validation of recorded publication anchor ${anchor} failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (onAnchor) {
+        throw publishedTip(commit, `recorded publication anchor ${resolved}`);
+      }
+    }
+
+  }
+}
+
+function assertRemoteTrackingUnpublished(ctx: SdContext, commit: string): void {
+  let containing: ReturnType<typeof pal.refs.remoteBranchesContaining>;
+  try {
+    containing = pal.refs.remoteBranchesContaining(commit, ctx.repoRoot);
+  } catch (error) {
+    throw publicationUnknown(
+      `remote-tracking reachability check failed for ${commit}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (containing.status !== 0) {
+    throw publicationUnknown(
+      `remote-tracking reachability check failed for ${commit}: ${containing.stderr.trim()}`,
+    );
+  }
+  const remoteRefs = containing.stdout.split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean);
+  if (remoteRefs.length > 0) {
+    throw publishedTip(commit, remoteRefs[0]);
+  }
+}
+
+function rangeValidationUnknown(detail: string): SodaError {
+  return new SodaError({
+    sdMessage: `soda: cannot safely derive the authoritative unsubmit range; ${detail}.`,
+    hint: "Restore authoritative remote access and retry. There is no override.",
+  });
 }
 
 function assertCleanStart(ctx: SdContext): void {
@@ -367,7 +673,10 @@ function deriveExpectedPaths(ctx: SdContext, parent: string, oldTip: string): Un
   return expected;
 }
 
-async function applyTransaction(ctx: SdContext, transaction: UnsubmitTransaction): Promise<UnsubmitResult> {
+async function applyTransaction(
+  ctx: SdContext,
+  transaction: UnsubmitTransaction,
+): Promise<UnsubmitResult | UnsubmitRangeResult> {
   assertPendingReconstructionPossible(transaction);
   const base = unsubmitBase(transaction);
   if (!unsubmitPhaseAtLeast(transaction, "ref-moved")) {
@@ -675,7 +984,41 @@ function recoverableFailure(transaction: UnsubmitTransaction, detail: string): S
   });
 }
 
-function resultFor(transaction: UnsubmitTransaction): UnsubmitResult {
+function rangeResult(
+  plan: UnsubmitRangePlan,
+  operationId: string,
+  dryRun: boolean,
+  changelist: string | null,
+  recoveryRef: string | null,
+): UnsubmitRangeResult {
+  const reopened = { add: 0, edit: 0, delete: 0, total: plan.expected.length };
+  for (const entry of plan.expected) {
+    reopened[entry.action] += 1;
+  }
+  return {
+    operationId,
+    mode: "range",
+    dryRun,
+    base: plan.base,
+    oldTip: plan.oldTip,
+    newTip: dryRun ? null : plan.base,
+    removedCommits: plan.removedCommits.length,
+    changelist,
+    recoveryRef,
+    reopened,
+  };
+}
+
+function resultFor(transaction: UnsubmitTransaction): UnsubmitResult | UnsubmitRangeResult {
+  if (transaction.version === 2) {
+    const plan: UnsubmitRangePlan = {
+      base: transaction.base,
+      oldTip: transaction.oldTip,
+      removedCommits: Array.from({ length: transaction.removedCommits }, () => ""),
+      expected: transaction.expected,
+    };
+    return rangeResult(plan, transaction.operationId, false, transaction.changelist, transaction.recoveryRef);
+  }
   const reopened = { add: 0, edit: 0, delete: 0, total: transaction.expected.length };
   for (const entry of transaction.expected) {
     reopened[entry.action] += 1;
