@@ -652,7 +652,7 @@ function shouldWarnForUndoCaptureGap(
     return false;
   }
   const normalizedReason = reason.toLowerCase();
-  if (command === "undo" || command === "redo") {
+  if (command === "undo" || command === "redo" || command === "sidequest") {
     return false;
   }
   if (

@@ -1,9 +1,11 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getHostFs, setHostFs, type HostFs } from "../../src/platform/hostFs.js";
+import { pendingPath, repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { ensureRepoIdentity } from "../../src/workspace/repoIdentity.js";
 import { testGitBackend } from "../support/testBackend.js";
 import type { JsonObject } from "../../src/domain/json.js";
@@ -17,6 +19,41 @@ function createDoctorFixture() {
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
   return { dir, repo, home };
+}
+
+/**
+ * DIRC v2 bytes from the git index format, not soda serializeEntries.
+ * Git pads each entry so (62 + path + NUL) is a multiple of 8.
+ * omitPad: true reproduces the live soda checkout: path length ≡ 2 mod 8
+ * and 0 pad bytes after NUL, so the next entry is misaligned.
+ */
+function writeDircV2(
+  indexPath: string,
+  entries: ReadonlyArray<{ path: string; omitPad: boolean }>,
+): void {
+  const chunks: Buffer[] = [];
+  for (const entry of entries) {
+    const pathBytes = Buffer.from(entry.path, "utf8");
+    const fixed = Buffer.alloc(62);
+    fixed.writeUInt32BE(0o100644, 24);
+    Buffer.alloc(20, 0x11).copy(fixed, 40);
+    fixed.writeUInt16BE(pathBytes.length, 60);
+    let body = Buffer.concat([fixed, pathBytes, Buffer.from([0])]);
+    if (!entry.omitPad) {
+      const pad = (8 - (body.length % 8)) % 8;
+      if (pad > 0) {
+        body = Buffer.concat([body, Buffer.alloc(pad)]);
+      }
+    }
+    chunks.push(body);
+  }
+  const header = Buffer.alloc(12);
+  header.write("DIRC", 0, 4, "ascii");
+  header.writeUInt32BE(2, 4);
+  header.writeUInt32BE(entries.length, 8);
+  const withoutChecksum = Buffer.concat([header, ...chunks]);
+  const checksum = crypto.createHash("sha1").update(withoutChecksum).digest();
+  fs.writeFileSync(indexPath, Buffer.concat([withoutChecksum, checksum]));
 }
 
 function createHost(home: string) {
@@ -654,6 +691,254 @@ describe("doctor", () => {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     });
+  });
+
+  it("git-index reports an unreadable DIRC when a path of length 2 mod 8 has no pad", async () => {
+    const { runChecks } = await import("../../src/commands/doctor.js");
+    const { dir, repo, home } = createDoctorFixture();
+    try {
+      // 26 ≡ 2 (mod 8). Git wants 7 pad bytes after path+NUL; this fixture writes 0.
+      const firstPath = "abcdefghijklmnopqrstuvwxyz";
+      const secondPath = ".claude/skills/sd/SKILL.md";
+      assert.equal(firstPath.length % 8, 2);
+      writeDircV2(path.join(repo, ".git", "index"), [
+        { path: firstPath, omitPad: true },
+        { path: secondPath, omitPad: false },
+      ]);
+      const host = createHost(home).host;
+      const checks = await runChecks({ workingDir: repo, host }, false, undefined, ["git-index"]);
+      const gitIndex = checks.find((check) => check.name === "git-index");
+      assert.ok(gitIndex, "doctor exposes a git-index check");
+      assert.equal(gitIndex.ok, false);
+      assert.match(gitIndex.detail, /unreadable|DIRC|index/i);
+      assert.match(gitIndex.hint ?? "", /sd doctor fix/);
+      const record = (gitIndex.records ?? []).find((row) => row.issueKind === "git-index-unreadable");
+      assert.ok(record, "an issue record names git-index-unreadable");
+      assert.equal(record.ok, false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignored-opened drops auto-opened ignored paths on fix and keeps the rest", async () => {
+    const { runChecks } = await import("../../src/commands/doctor.js");
+    const { dir, repo, home } = createDoctorFixture();
+    try {
+      fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true });
+      fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n", "utf8");
+      fs.writeFileSync(path.join(repo, ".git", "info", "exclude"), ".sd/\n", "utf8");
+
+      const keepRel = "src/app.ts";
+      const dropSdRel = ".sd/config.json";
+      const dropNmRel = "node_modules/pkg/index.js";
+      const keepExplicitRel = "node_modules/explicit.js";
+      const createdAt = new Date(0).toISOString();
+      const workspaceDir = repoWorkspaceDir(repo);
+      const pendingFile = pendingPath(workspaceDir, "main");
+      fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
+      fs.writeFileSync(
+        pendingFile,
+        `${JSON.stringify({
+          version: 2,
+          changelists: {
+            default: {
+              description: "<created by soda; use 'sd change' to add description>",
+              files: [
+                {
+                  workspacePath: path.join(repo, dropSdRel),
+                  depotPath: `//depot/${dropSdRel}`,
+                  action: "add",
+                  type: "text",
+                  haveRev: "0",
+                  openedAt: createdAt,
+                  auto: true,
+                },
+                {
+                  workspacePath: path.join(repo, dropNmRel),
+                  depotPath: `//depot/${dropNmRel}`,
+                  action: "add",
+                  type: "text",
+                  haveRev: "0",
+                  openedAt: createdAt,
+                  auto: true,
+                },
+                {
+                  workspacePath: path.join(repo, keepRel),
+                  depotPath: `//depot/${keepRel}`,
+                  action: "edit",
+                  type: "text",
+                  haveRev: "head",
+                  openedAt: createdAt,
+                  auto: true,
+                },
+                {
+                  workspacePath: path.join(repo, keepExplicitRel),
+                  depotPath: `//depot/${keepExplicitRel}`,
+                  action: "add",
+                  type: "text",
+                  haveRev: "0",
+                  openedAt: createdAt,
+                },
+              ],
+              createdAt,
+              updatedAt: createdAt,
+            },
+          },
+        }, null, 2)}\n`,
+        "utf8",
+      );
+
+      const host = createHost(home).host;
+      const before = await runChecks({ workingDir: repo, host }, false, undefined, ["ignored-opened"]);
+      const reported = before.find((check) => check.name === "ignored-opened");
+      assert.ok(reported, "doctor exposes an ignored-opened check");
+      assert.equal(reported.ok, false);
+      assert.match(reported.hint ?? "", /sd doctor fix/);
+      const issueKinds = (reported.records ?? []).map((row) => row.issueKind);
+      assert.ok(issueKinds.includes("ignored-opened"), "an issue record names ignored-opened");
+      const issuePaths = (reported.records ?? []).map((row) => String(row.path ?? "").split(path.sep).join("/"));
+      assert.ok(issuePaths.includes(".sd"), "reports the auto-opened .sd tree");
+      assert.ok(issuePaths.includes("node_modules"), "reports the auto-opened node_modules tree");
+      assert.equal(issuePaths.includes(keepRel), false, "does not report a non-ignored auto path");
+      assert.equal(issuePaths.includes(keepExplicitRel), false, "does not report an explicit ignored path");
+      const sdRecord = (reported.records ?? []).find((row) => String(row.path ?? "").split(path.sep).join("/") === ".sd");
+      assert.match(String(sdRecord?.detail ?? ""), /1 auto-opened ignored path/);
+
+      const after = await runChecks({ workingDir: repo, host }, true, undefined, ["ignored-opened"]);
+      const fixed = after.find((check) => check.name === "ignored-opened");
+      assert.ok(fixed, "doctor fix reports ignored-opened");
+      assert.equal(fixed.ok, true);
+
+      const pending = /* SAFETY: asserted as { changelists: { default: { files: Array<{ workspacePath: string; auto?: boolean }> } } }. */ JSON.parse(
+        fs.readFileSync(pendingFile, "utf8"),
+      ) as { changelists: { default: { files: Array<{ workspacePath: string; auto?: boolean }> } } };
+      const remaining = pending.changelists.default.files.map((file) =>
+        path.relative(repo, file.workspacePath).split(path.sep).join("/"),
+      );
+      assert.deepEqual(remaining.sort(), [keepExplicitRel, keepRel].sort());
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignored-opened drops auto .sd paths when exclude is missing", async () => {
+    const { runChecks } = await import("../../src/commands/doctor.js");
+    const { dir, repo, home } = createDoctorFixture();
+    try {
+      const dropSdRel = ".sd/config.json";
+      const keepRel = "src/app.ts";
+      const createdAt = new Date(0).toISOString();
+      const workspaceDir = repoWorkspaceDir(repo);
+      const pendingFile = pendingPath(workspaceDir, "main");
+      fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
+      fs.writeFileSync(
+        pendingFile,
+        `${JSON.stringify({
+          version: 2,
+          changelists: {
+            default: {
+              description: "<created by soda; use 'sd change' to add description>",
+              files: [
+                {
+                  workspacePath: path.join(repo, dropSdRel),
+                  depotPath: `//depot/${dropSdRel}`,
+                  action: "add",
+                  type: "text",
+                  haveRev: "0",
+                  openedAt: createdAt,
+                  auto: true,
+                },
+                {
+                  workspacePath: path.join(repo, keepRel),
+                  depotPath: `//depot/${keepRel}`,
+                  action: "edit",
+                  type: "text",
+                  haveRev: "head",
+                  openedAt: createdAt,
+                  auto: true,
+                },
+              ],
+              createdAt,
+              updatedAt: createdAt,
+            },
+          },
+        }, null, 2)}\n`,
+        "utf8",
+      );
+
+      const host = createHost(home).host;
+      const after = await runChecks({ workingDir: repo, host }, true, undefined, ["ignored-opened"]);
+      const fixed = after.find((check) => check.name === "ignored-opened");
+      assert.ok(fixed, "doctor fix reports ignored-opened");
+      assert.equal(fixed.ok, true);
+
+      const pending = /* SAFETY: asserted as { changelists: { default: { files: Array<{ workspacePath: string }> } } }. */ JSON.parse(
+        fs.readFileSync(pendingFile, "utf8"),
+      ) as { changelists: { default: { files: Array<{ workspacePath: string }> } } };
+      const remaining = pending.changelists.default.files.map((file) =>
+        path.relative(repo, file.workspacePath).split(path.sep).join("/"),
+      );
+      assert.deepEqual(remaining, [keepRel]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignored-opened groups many ignored files under one tree record", async () => {
+    const { runChecks } = await import("../../src/commands/doctor.js");
+    const { dir, repo, home } = createDoctorFixture();
+    try {
+      fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n", "utf8");
+      const createdAt = new Date(0).toISOString();
+      const files = ["node_modules/a.js", "node_modules/b.js", "node_modules/pkg/c.js"].map((rel) => ({
+        workspacePath: path.join(repo, rel),
+        depotPath: `//depot/${rel}`,
+        action: "add" as const,
+        type: "text",
+        haveRev: "0",
+        openedAt: createdAt,
+        auto: true,
+      }));
+      const workspaceDir = repoWorkspaceDir(repo);
+      const pendingFile = pendingPath(workspaceDir, "main");
+      fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
+      fs.writeFileSync(
+        pendingFile,
+        `${JSON.stringify({
+          version: 2,
+          changelists: {
+            default: {
+              description: "<created by soda; use 'sd change' to add description>",
+              files,
+              createdAt,
+              updatedAt: createdAt,
+            },
+          },
+        }, null, 2)}\n`,
+        "utf8",
+      );
+
+      const host = createHost(home).host;
+      const before = await runChecks({ workingDir: repo, host }, false, undefined, ["ignored-opened"]);
+      const reported = before.find((check) => check.name === "ignored-opened");
+      assert.ok(reported, "doctor exposes an ignored-opened check");
+      assert.equal(reported.ok, false);
+      assert.equal((reported.records ?? []).length, 1);
+      assert.equal(String(reported.records?.[0]?.path ?? "").split(path.sep).join("/"), "node_modules");
+      assert.match(String(reported.records?.[0]?.detail ?? ""), /3 auto-opened ignored path/);
+
+      const after = await runChecks({ workingDir: repo, host }, true, undefined, ["ignored-opened"]);
+      const fixed = after.find((check) => check.name === "ignored-opened");
+      assert.ok(fixed, "doctor fix reports ignored-opened");
+      assert.equal(fixed.ok, true);
+
+      const pending = /* SAFETY: asserted as { changelists: { default: { files: unknown[] } } }. */ JSON.parse(
+        fs.readFileSync(pendingFile, "utf8"),
+      ) as { changelists: { default: { files: unknown[] } } };
+      assert.equal(pending.changelists.default.files.length, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

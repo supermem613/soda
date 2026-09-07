@@ -12,7 +12,8 @@ import { fs } from "./hostFs.js";
 import { readInterlockMeta } from "../git/interlockMeta.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
 import { getActivePerf } from "./perf.js";
-import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
+import type { GritsPalContext } from "../grits/types.js";
 
 interface DetachedVdiffReadyPipe extends NodeJS.ReadableStream {
   on(event: "data", listener: <TUnparsed>(chunk: TUnparsed) => void): this;
@@ -443,8 +444,78 @@ function trustedGitEnvFor(configuredHooksPath: string | null, env?: NodeJS.Proce
   return resolvedEnv;
 }
 
+let gitSpawnWarn: ((line: string) => void) | null = null;
+
+/**
+ * Arm an immediate stderr notice for real git subprocesses. Grits dogfood uses
+ * this so remaining RealGitBackend spawns are visible without failing the command.
+ * The notice uses the caller argv. The trusted `-c` prefix is an implementation detail.
+ */
+export function setGitSpawnWarn(write: ((line: string) => void) | null): void {
+  gitSpawnWarn = write;
+}
+
+function warnGitSpawn(args: readonly string[]): void {
+  gitSpawnWarn?.(`soda: git spawn: git ${args.join(" ")}\n`);
+}
+
+/**
+ * Run one published grits PAL slot synchronously.
+ * GitBackend.run is sync and worker_threads is banned outside this seam, so
+ * the slot runs in a hidden node child. This is not a git spawn.
+ */
+export function realGritsSlotRun(
+  gritsModuleUrl: string,
+  slot: string,
+  context: GritsPalContext,
+  opts: ProcRunOpts,
+): ProcResult {
+  const script =
+    "const chunks=[];for await (const chunk of process.stdin) chunks.push(chunk);" +
+    "const payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));" +
+    "const {git}=await import(payload.gritsModuleUrl);" +
+    "try{" +
+    "const stdout=await git[payload.slot](payload.context);" +
+    "process.stdout.write(JSON.stringify({ok:true,stdout}));" +
+    "}catch(cause){" +
+    "const error=cause instanceof Error ? cause.message : String(cause);" +
+    "process.stdout.write(JSON.stringify({ok:false,error}));" +
+    "}";
+  const r = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    hiddenSpawnSyncOptions({
+      cwd: opts.cwd,
+      env: opts.env ? { ...process.env, ...opts.env } : process.env,
+      input: Buffer.from(JSON.stringify({ gritsModuleUrl, slot, context }), "utf8"),
+      maxBuffer: maxGitBuffer,
+    }),
+  );
+  if (r.error) {
+    throw r.error;
+  }
+  if ((r.status ?? -1) !== 0) {
+    throw new Error(r.stderr?.toString("utf8") || `grits slot ${slot} exited ${r.status}`);
+  }
+  const parsed: unknown = JSON.parse((r.stdout ?? Buffer.alloc(0)).toString("utf8"));
+  if (!isObjectOrNull(parsed) || parsed === null) {
+    throw new Error(`grits slot ${slot} returned a non-object payload`);
+  }
+  // SAFETY: JSON.parse of the child payload was checked as a non-null object.
+  const record = parsed as { ok?: unknown; stdout?: unknown; error?: unknown };
+  if (record.ok !== true) {
+    throw new Error(isRuntimeString(record.error) ? record.error : `grits slot ${slot} failed`);
+  }
+  return {
+    status: 0,
+    stdout: Buffer.from(isRuntimeString(record.stdout) ? record.stdout : "", "utf8"),
+    stderr: r.stderr?.toString("utf8") ?? "",
+  };
+}
+
 /** Run git as a real subprocess. This is RealGitBackend's run implementation. */
 export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
+  warnGitSpawn(args);
   const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd, args);
   const r = spawnSync("git", [...trustedGitArgs(configuredHooksPath), ...args], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
@@ -464,6 +535,7 @@ export function realGitRun(args: string[], opts: ProcRunOpts): ProcResult {
 
 /** Run git as a real subprocess without blocking the Node event loop. */
 export async function realGitRunAsync(args: string[], opts: ProcRunOpts): Promise<ProcResult> {
+  warnGitSpawn(args);
   const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd, args);
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...trustedGitArgs(configuredHooksPath), ...args], {
@@ -508,6 +580,7 @@ export async function realGitRunStreamAsync(
   opts: ProcRunOpts,
   onChunk: (chunk: Buffer) => void,
 ): Promise<GitStreamResult> {
+  warnGitSpawn(args);
   const configuredHooksPath = readConfiguredGitHooksPath(opts.cwd, args);
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...trustedGitArgs(configuredHooksPath), ...args], {
@@ -556,6 +629,7 @@ export async function realGitRunStreamAsync(
 
 /** Run git as a user would, without sd's trusted hook bypass. Contract tests use this for hook behavior. */
 export function realUserGitRun(args: string[], opts: ProcRunOpts): ProcResult {
+  warnGitSpawn(args);
   const r = spawnSync("git", args, hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ? { ...process.env, ...opts.env } : process.env,
@@ -667,6 +741,7 @@ export function initRepository(repoRoot: string, opts: ProcRunOpts = { cwd: repo
   if (fs.existsSync(root) && fs.statSync(root).isDirectory() && fs.existsSync(path.join(root, ".git"))) {
     return { status: 0, stdout: "", stderr: "" };
   }
+  warnGitSpawn(["init", "--initial-branch=main"]);
   return commandResult(spawnSync("git", ["init", "--initial-branch=main"], hiddenSpawnSyncOptions({
     cwd: root,
     env: opts.env ?? process.env,
@@ -681,6 +756,7 @@ export function cloneRepository(repoUrl: string, targetPath: string, opts: ProcR
   if (backend.clone) {
     return backend.clone(repoUrl, targetPath, opts);
   }
+  warnGitSpawn(["clone", repoUrl, targetPath]);
   return commandResult(spawnSync("git", ["clone", repoUrl, targetPath], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ?? process.env,
@@ -697,6 +773,7 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
   }
 
   const env = opts.env ?? process.env;
+  warnGitSpawn(["remote", "get-url", "origin"]);
   const check = spawnSync("git", [...trustedGitPrefix(repoRoot), "remote", "get-url", "origin"], hiddenSpawnSyncOptions({
     cwd: repoRoot,
     env,
@@ -705,6 +782,7 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
   }));
   let result: ReturnType<typeof spawnSync>;
   if ((check.status ?? -1) === 0) {
+    warnGitSpawn(["remote", "set-url", "origin", repoUrl]);
     result = spawnSync("git", [...trustedGitPrefix(repoRoot), "remote", "set-url", "origin", repoUrl], hiddenSpawnSyncOptions({
       cwd: repoRoot,
       env,
@@ -712,6 +790,7 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
       maxBuffer: maxGitBuffer,
     }));
   } else {
+    warnGitSpawn(["remote", "add", "origin", repoUrl]);
     result = spawnSync("git", [...trustedGitPrefix(repoRoot), "remote", "add", "origin", repoUrl], hiddenSpawnSyncOptions({
       cwd: repoRoot,
       env,
@@ -722,6 +801,7 @@ export function connectRepository(repoUrl: string, repoRoot: string, opts: ProcR
   if ((result.status ?? -1) !== 0) {
     return commandResult(result);
   }
+  warnGitSpawn(["fetch", "origin"]);
   return commandResult(spawnSync("git", [...trustedGitPrefix(repoRoot), "fetch", "origin"], hiddenSpawnSyncOptions({
     cwd: repoRoot,
     env,
@@ -736,6 +816,7 @@ export function selfUpdate(repoRoot: string): CommandResult {
   if (backend.selfUpdate) {
     return backend.selfUpdate(repoRoot);
   }
+  warnGitSpawn(["pull", "--ff-only"]);
   const r = spawnSync("git", ["pull", "--ff-only"], hiddenSpawnSyncOptions({ cwd: repoRoot, maxBuffer: maxGitBuffer }));
   return commandResult(r);
 }

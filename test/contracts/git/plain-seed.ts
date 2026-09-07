@@ -1,8 +1,11 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { applyIndexInfoViaFs, writeFullIndexViaFs } from "../../../src/git/indexWrite.js";
 import { readLoose, readRef, writeLoose } from "../../../src/git/objectdb.js";
 import { buildCommit, buildTree, hashBlob, type TreeEntry } from "../../../src/git/objects.js";
+import { isRuntimeNumber } from "../../../src/domain/runtime-type.js";
+import { recordDirectGitSpawn } from "../../support/testBackend.js";
 
 const PLAIN_SEED_FIXTURE = path.resolve(process.cwd(), "test/fixtures/interlock-plain-seed");
 const PLAIN_SEED_DOT_GIT = path.join(PLAIN_SEED_FIXTURE, "dot-git");
@@ -81,6 +84,338 @@ function materializeCheckedInSeed(repoRoot: string, fixtureRoot: string): void {
 /** Zero-git SETUP: copy checked-in plain seed (dot-git contents -> .git). */
 export function materializePlainSeed(repoRoot: string): void {
   materializeCheckedInSeed(repoRoot, PLAIN_SEED_FIXTURE);
+}
+
+/** Zero-git SETUP: baseline files shared by the filelog pickaxe contracts. */
+export function materializeFilelogPickaxeSeed(repoRoot: string): void {
+  materializePlainSeed(repoRoot);
+  fs.writeFileSync(path.join(repoRoot, "a.txt"), "plain\n");
+  fs.writeFileSync(path.join(repoRoot, "b.txt"), "plain\n");
+  fs.writeFileSync(path.join(repoRoot, "old.txt"), "plain\n");
+  commitRootWorktreeFilesOntoHeadViaFs(
+    repoRoot,
+    ["a.txt", "b.txt", "old.txt"],
+    "initial",
+  );
+  refreshIndexFromHeadTreeViaFs(repoRoot);
+}
+
+/** Zero-git SETUP: baseline files shared by the filelog line-history contracts. */
+export function materializeFilelogLineHistorySeed(repoRoot: string): void {
+  materializePlainSeed(repoRoot);
+  fs.writeFileSync(path.join(repoRoot, "a.txt"), "zero\none\ntwo\nthree\nfour\n");
+  fs.writeFileSync(path.join(repoRoot, "old.txt"), "one\ntwo\nthree\nfour\n");
+  commitRootWorktreeFilesOntoHeadViaFs(
+    repoRoot,
+    ["a.txt", "old.txt"],
+    "initial old",
+  );
+  refreshIndexFromHeadTreeViaFs(repoRoot);
+}
+
+type FastImportCommit = {
+  ref: string;
+  from: string;
+  merge?: string;
+  message: string;
+  writes?: readonly { path: string; content: string }[];
+  deletes?: readonly string[];
+};
+
+function appendFastImportData(parts: string[], value: string): void {
+  const bytes = Buffer.from(value, "utf8");
+  parts.push(`data ${bytes.length}\n`, value);
+}
+
+function runFastImport(
+  repoRoot: string,
+  commits: readonly FastImportCommit[],
+  env: NodeJS.ProcessEnv,
+): void {
+  const parts: string[] = [];
+  let mark = 1;
+  for (const commit of commits) {
+    parts.push(
+      `commit ${commit.ref}\n`,
+      `mark :${mark}\n`,
+      "author Contract Card <contract@example.com> 0 +0000\n",
+      "committer Contract Card <contract@example.com> 0 +0000\n",
+    );
+    appendFastImportData(parts, `${commit.message}\n`);
+    parts.push(`from ${commit.from}\n`);
+    if (commit.merge) {
+      parts.push(`merge ${commit.merge}\n`);
+    }
+    for (const file of commit.writes ?? []) {
+      parts.push(`M 100644 inline ${file.path}\n`);
+      appendFastImportData(parts, file.content);
+    }
+    for (const file of commit.deletes ?? []) {
+      parts.push(`D ${file}\n`);
+    }
+    mark += 1;
+  }
+  parts.push("done\n");
+
+  const input = Buffer.from(parts.join(""), "utf8");
+  const started = performance.now();
+  try {
+    const stdout = execFileSync("git", ["fast-import"], {
+      cwd: repoRoot,
+      env,
+      input,
+      encoding: "utf8",
+    });
+    recordDirectGitSpawn(performance.now() - started, {
+      argv: ["fast-import"],
+      cwd: repoRoot,
+      status: 0,
+      stdout,
+    });
+  } catch (error) {
+    const result = /* SAFETY: asserted as the standard child-process error shape from execFileSync. */ error as {
+      status?: number;
+      stdout?: Buffer | string;
+      stderr?: Buffer | string;
+    };
+    const stdout = result.stdout?.toString() ?? "";
+    const stderr = result.stderr?.toString() ?? String(error);
+    recordDirectGitSpawn(performance.now() - started, {
+      argv: ["fast-import"],
+      cwd: repoRoot,
+      status: isRuntimeNumber(result.status) ? result.status : 1,
+      stdout,
+      stderr,
+    });
+    throw new Error(`git fast-import failed: ${stderr}`);
+  }
+}
+
+function materializeFilelogFastImportWorktree(
+  repoRoot: string,
+  files: Readonly<Record<string, string>>,
+): void {
+  for (const rel of ["a.txt", "b.txt", "old.txt", "new.txt"]) {
+    fs.rmSync(path.join(repoRoot, rel), { force: true });
+  }
+  for (const [rel, content] of Object.entries(files)) {
+    fs.writeFileSync(path.join(repoRoot, rel), content);
+  }
+  refreshIndexFromHeadTreeViaFs(repoRoot);
+}
+
+function materializeFilelogFastImportSeed(
+  repoRoot: string,
+  commits: readonly FastImportCommit[],
+  files: Readonly<Record<string, string>>,
+  env: NodeJS.ProcessEnv,
+): void {
+  materializePlainSeed(repoRoot);
+  const base = readRef(path.join(repoRoot, ".git"), "refs/heads/main");
+  if (!base) {
+    throw new Error("filelog fast-import seed has no plain main tip");
+  }
+  runFastImport(
+    repoRoot,
+    commits.map((commit, index) => index === 0 ? { ...commit, from: base } : commit),
+    env,
+  );
+  materializeFilelogFastImportWorktree(repoRoot, files);
+}
+
+/** One-shot Git history for the pickaxe count-change contract. */
+export function materializeFilelogPickaxeFastImportSeed(
+  repoRoot: string,
+  scenario: "count" | "rename" | "path",
+  env: NodeJS.ProcessEnv,
+): void {
+  const baseline = {
+    ref: "refs/heads/main",
+    from: "",
+    message: "initial",
+    writes: [
+      { path: "a.txt", content: "plain\n" },
+      { path: "b.txt", content: "plain\n" },
+      { path: "old.txt", content: "plain\n" },
+    ],
+  } as const;
+  if (scenario === "count") {
+    materializeFilelogFastImportSeed(
+      repoRoot,
+      [
+        baseline,
+        {
+          ref: "refs/heads/main",
+          from: ":1",
+          message: "add needle",
+          writes: [{ path: "a.txt", content: "plain\nneedle\n" }],
+        },
+        {
+          ref: "refs/heads/main",
+          from: ":2",
+          message: "move needle without changing count",
+          writes: [{ path: "a.txt", content: "needle\nplain\n" }],
+        },
+        {
+          ref: "refs/heads/main",
+          from: ":3",
+          message: "remove needle",
+          writes: [{ path: "a.txt", content: "plain\n" }],
+        },
+      ],
+      {
+        "a.txt": "plain\n",
+        "b.txt": "plain\n",
+        "old.txt": "plain\n",
+      },
+      env,
+    );
+    return;
+  }
+  if (scenario === "rename") {
+    materializeFilelogFastImportSeed(
+      repoRoot,
+      [
+        baseline,
+        {
+          ref: "refs/heads/main",
+          from: ":1",
+          message: "add needle before rename",
+          writes: [{ path: "old.txt", content: "plain\nneedle\n" }],
+        },
+        {
+          ref: "refs/heads/main",
+          from: ":2",
+          message: "rename file",
+          writes: [{ path: "new.txt", content: "plain\nneedle\n" }],
+          deletes: ["old.txt"],
+        },
+        {
+          ref: "refs/heads/main",
+          from: ":3",
+          message: "move needle without changing count",
+          writes: [{ path: "new.txt", content: "needle\nplain\n" }],
+        },
+        {
+          ref: "refs/heads/main",
+          from: ":4",
+          message: "remove needle after rename",
+          writes: [{ path: "new.txt", content: "plain\n" }],
+        },
+      ],
+      {
+        "a.txt": "plain\n",
+        "b.txt": "plain\n",
+        "new.txt": "plain\n",
+      },
+      env,
+    );
+    return;
+  }
+  materializeFilelogFastImportSeed(
+    repoRoot,
+    [
+      baseline,
+      {
+        ref: "refs/heads/main",
+        from: ":1",
+        message: "add needle to a",
+        writes: [{ path: "a.txt", content: "needle\n" }],
+      },
+      {
+        ref: "refs/heads/main",
+        from: ":2",
+        message: "add needle to b",
+        writes: [{ path: "b.txt", content: "needle\n" }],
+      },
+    ],
+    {
+      "a.txt": "needle\n",
+      "b.txt": "needle\n",
+      "old.txt": "plain\n",
+    },
+    env,
+  );
+}
+
+/** One-shot Git history for the line-history range contract. */
+export function materializeFilelogLineHistoryFastImportSeed(
+  repoRoot: string,
+  scenario: "range" | "merge",
+  env: NodeJS.ProcessEnv,
+): void {
+  const baseline = {
+    ref: "refs/heads/main",
+    from: "",
+    message: "initial old",
+    writes: [
+      { path: "a.txt", content: "zero\none\ntwo\nthree\nfour\n" },
+      { path: "old.txt", content: "one\ntwo\nthree\nfour\n" },
+    ],
+  } as const;
+  if (scenario === "range") {
+    materializeFilelogFastImportSeed(
+      repoRoot,
+      [
+        baseline,
+        {
+          ref: "refs/heads/main",
+          from: ":1",
+          message: "edit range",
+          writes: [{ path: "a.txt", content: "zero\ninserted\none\ntwo changed\nthree\nfour\n" }],
+        },
+        {
+          ref: "refs/heads/main",
+          from: ":2",
+          message: "edit evolved range",
+          writes: [{ path: "a.txt", content: "zero\ninserted\none\ntwo changed again\nthree\nfour\n" }],
+        },
+      ],
+      {
+        "a.txt": "zero\ninserted\none\ntwo changed again\nthree\nfour\n",
+        "old.txt": "one\ntwo\nthree\nfour\n",
+      },
+      env,
+    );
+    return;
+  }
+  materializeFilelogFastImportSeed(
+    repoRoot,
+    [
+      baseline,
+      {
+        ref: "refs/heads/main",
+        from: ":1",
+        message: "rename file",
+        writes: [{ path: "new.txt", content: "one\ntwo\nthree\nfour\n" }],
+        deletes: ["old.txt"],
+      },
+      {
+        ref: "refs/heads/feature",
+        from: ":2",
+        message: "feature edit",
+        writes: [{ path: "new.txt", content: "one\ntwo feature\nthree\nfour\n" }],
+      },
+      {
+        ref: "refs/heads/main",
+        from: ":2",
+        message: "main edit",
+        writes: [{ path: "new.txt", content: "one\ntwo\nthree\nfour main\n" }],
+      },
+      {
+        ref: "refs/heads/main",
+        from: ":4",
+        merge: ":3",
+        message: "merge feature",
+        writes: [{ path: "new.txt", content: "one\ntwo feature\nthree\nfour main\n" }],
+      },
+    ],
+    {
+      "a.txt": "zero\none\ntwo\nthree\nfour\n",
+      "new.txt": "one\ntwo feature\nthree\nfour main\n",
+    },
+    env,
+  );
 }
 
 /** Append core.autocrlf without a git config spawn (plain seed has no autocrlf). */

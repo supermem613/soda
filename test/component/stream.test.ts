@@ -10,6 +10,7 @@ import { TestRepo } from "./harness.js";
 interface StreamRecord {
   name: string;
   current: boolean;
+  remoteBranch?: string;
 }
 
 async function streams(r: TestRepo): Promise<StreamRecord[]> {
@@ -382,6 +383,61 @@ describe("stream / delete", () => {
       const list = await streams(r);
       assert.ok(!list.some((s) => s.name === "feature-x"), "the deleted stream is no longer listed");
       assert.equal(list.find((s) => s.name === "default")?.current, true, "default is current after deletion");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("restores the default stream remote bind when deleting the current stream", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      assert.equal(r.runGit(["config", "init.defaultBranch", "main"]).status, 0);
+      await r.runSd(["stream", "create", "feature-x"]);
+      assert.equal((await r.runSd(["stream", "bind", "origin/feature-x"])).status, 0);
+
+      const del = await r.runSd(["stream", "delete", "feature-x"]);
+      assert.equal(del.status, 0, del.stderr);
+
+      const status = await r.runSdRaw(["status"]);
+      assert.equal(status.status, 0, status.stderr);
+      const payload = /* SAFETY: asserted as a soda status envelope. */ JSON.parse(status.stdout) as {
+        data?: { summary?: { stream?: string; remoteBranch?: string } };
+      };
+      assert.equal(payload.data?.summary?.stream, "default");
+      assert.equal(payload.data?.summary?.remoteBranch, "main");
+
+      const list = await streams(r);
+      assert.equal(list.find((s) => s.name === "default")?.current, true);
+      assert.equal(list.find((s) => s.name === "default")?.remoteBranch, "main");
+      assert.ok(!list.some((s) => s.name === "feature-x"), "the deleted stream is absent");
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("preserves an explicit default stream remote bind when deleting the current stream", async () => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "c1"]] });
+    try {
+      assert.equal(r.runGit(["config", "init.defaultBranch", "main"]).status, 0);
+      assert.equal((await r.runSd(["stream", "bind", "origin/release"])).status, 0);
+      await r.runSd(["stream", "create", "feature-x"]);
+      assert.equal((await r.runSd(["stream", "bind", "origin/feature-x"])).status, 0);
+
+      const del = await r.runSd(["stream", "delete", "feature-x"]);
+      assert.equal(del.status, 0, del.stderr);
+
+      const status = await r.runSdRaw(["status"]);
+      assert.equal(status.status, 0, status.stderr);
+      const payload = /* SAFETY: asserted as a soda status envelope. */ JSON.parse(status.stdout) as {
+        data?: { summary?: { stream?: string; remoteBranch?: string } };
+      };
+      assert.equal(payload.data?.summary?.stream, "default");
+      assert.equal(payload.data?.summary?.remoteBranch, "release");
+
+      const list = await streams(r);
+      assert.equal(list.find((s) => s.name === "default")?.current, true);
+      assert.equal(list.find((s) => s.name === "default")?.remoteBranch, "release");
+      assert.ok(!list.some((s) => s.name === "feature-x"), "the deleted stream is absent");
     } finally {
       r.destroy();
     }

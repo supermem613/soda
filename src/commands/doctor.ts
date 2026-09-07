@@ -12,11 +12,12 @@ import { auditSidequestMetadata, repairSidequestMetadata } from "../doctor/metad
 import { worktreeName } from "../git/head.js";
 import { productionHost } from "../platform/host.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
-import { auditStaleOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
+import { auditSidecarOpened, auditStaleOpened, repairSidecarOpened, repairStaleOpened } from "../reconcile/selfHeal.js";
 import { auditMissingWorkspaceOpened, repairMissingWorkspaceOpened } from "../reconcile/missingWorkspaceOpened.js";
 import { phantomDirtyPaths, healPhantomDirtyPaths } from "../reconcile/phantomHeal.js";
 import { ensureWorkspaceFsParity, inspectWorkspaceFsParity } from "../workspace/fsParity.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { mutatePendingIfChanged, readPending } from "../workspace/pending.js";
 import { repoIdentity } from "../workspace/repoIdentity.js";
 import { initializeOrAdopt } from "../workspace/initialize.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
@@ -27,7 +28,9 @@ import { discoverRegisteredTempResidue, inspectSchemaTrackedStores, migratePersi
 import { reclaimReviewSessions } from "../review/sessionStore.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 import { inspectGitInterlock } from "../git/interlock.js";
-import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant, isAncestor } from "../git/plumbing.js";
+import { firstCommit, originUrl, caseCollidingEntries, dirtyCollisionVariant, isAncestor, resetIndexToRef } from "../git/plumbing.js";
+import { readIndexPathBlobs } from "../git/indexRead.js";
+import { createGitIgnoreMatcher } from "../git/ignore.js";
 import { reclaimUndoHygiene, scanUndoHygiene } from "../journal/undo.js";
 import type { UndoHygieneProgress } from "../journal/undo.js";
 import { createProgressRenderer } from "../cli/progress.js";
@@ -1001,9 +1004,12 @@ export async function runChecks(
     { name: "sidequest-root", run: () => checkSidequestRoot(globals, fix) },
     { name: "perf-reports", run: () => checkPerfReports(globals, fix) },
     { name: "stale-opened", run: () => checkStaleOpened(globals, fix) },
+    { name: "sidecar-opened", run: () => checkSidecarOpened(globals, fix) },
     { name: "missing-workspace-opened", run: () => checkMissingWorkspaceOpened(globals, fix) },
     { name: "phantom-dirty", run: () => checkPhantomDirty(globals, fix) },
     { name: "case-collision", run: () => checkCaseCollision(globals, fix) },
+    { name: "git-index", run: () => checkGitIndex(globals, fix) },
+    { name: "ignored-opened", run: () => checkIgnoredOpened(globals, fix) },
     { name: "git-interlock", run: () => checkGitInterlock(globals, fix) },
     { name: "semantic-recovery", run: () => checkSemanticRecovery(globals, fix) },
     { name: "oversized-publish-range", run: () => checkOversizedPublishRange(globals) },
@@ -1537,6 +1543,65 @@ async function checkMissingWorkspaceOpened(globals: SdGlobalOpts, fix: boolean):
   };
 }
 
+function sidecarOpenedRecords(count: number, fix: boolean): DoctorRecord[] {
+  if (count === 0) {
+    return [];
+  }
+  return [{
+    recordType: fix ? "fix" : "issue",
+    name: "sidecar-opened",
+    ok: fix,
+    issueKind: "sidecar-opened",
+    path: ".sd",
+    detail: fix
+      ? `dropped ${count} soda-owned pending record(s) under .sd/`
+      : `${count} soda-owned pending record(s) under .sd/`,
+    action: fix ? "removed" : "run sd doctor fix",
+    fixStatus: fix ? "removed" : undefined,
+    hint: fix ? undefined : "run `sd doctor fix` to drop soda-owned pending records without deleting workspace files",
+  }];
+}
+
+async function checkSidecarOpened(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "sidecar-opened", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  if (!fs.existsSync(workspaceDir)) {
+    return { name: "sidecar-opened", ok: true, detail: "not a soda workspace; skipped" };
+  }
+  const wtName = worktreeName(repoRoot);
+
+  if (!fix) {
+    const audit = auditSidecarOpened(workspaceDir, wtName);
+    if (audit.records.length === 0) {
+      return { name: "sidecar-opened", ok: true, detail: "no soda-owned pending records" };
+    }
+    return {
+      name: "sidecar-opened",
+      ok: false,
+      detail: `${audit.records.length} soda-owned pending record(s)`,
+      hint: "run `sd doctor fix` to drop soda-owned pending records without deleting workspace files",
+      records: sidecarOpenedRecords(audit.records.length, false),
+    };
+  }
+
+  const repair = await repairSidecarOpened(workspaceDir, wtName);
+  if (repair.removed.length === 0) {
+    return { name: "sidecar-opened", ok: true, detail: "no soda-owned pending records" };
+  }
+  return {
+    name: "sidecar-opened",
+    ok: true,
+    detail: `dropped ${repair.removed.length} soda-owned pending record(s)`,
+    records: sidecarOpenedRecords(repair.removed.length, true),
+  };
+}
+
 async function checkStaleOpened(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
   let repoRoot: string;
   try {
@@ -1680,6 +1745,256 @@ function recommendRecoverySidequest(sq: import("./recoveryScan.js").RecoverySide
   return sq.mergedCommit
     ? `the merged work is safe at ${sq.mergedCommit}; inspect it with \`sd sidequest inspect ${sq.mergedCommit}\`, then abandon the husk with \`sd sidequest abandon ${sq.name}\``
     : `recover the stream with \`sd sidequest recover ${sq.name} -t <known-good-commit>\``;
+}
+
+async function checkGitIndex(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "git-index", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  let gitDir: string;
+  try {
+    gitDir = resolveGitDir(repoRoot);
+  } catch {
+    return { name: "git-index", ok: true, detail: "not in a repo; skipped" };
+  }
+  const indexPath = path.join(gitDir, "index");
+  try {
+    fs.statSync(indexPath);
+  } catch {
+    return { name: "git-index", ok: true, detail: "no git index; skipped" };
+  }
+
+  const parsed = readIndexPathBlobs(repoRoot);
+  if (parsed) {
+    return { name: "git-index", ok: true, detail: "git index is readable" };
+  }
+
+  const hint = "run `sd doctor fix` to rebuild the git index from HEAD without changing the worktree";
+  const issue: DoctorRecord = {
+    recordType: "issue",
+    name: "git-index",
+    ok: false,
+    issueKind: "git-index-unreadable",
+    path: indexPath,
+    detail: "the git index is unreadable (DIRC parse failed)",
+    hint,
+    action: "run sd doctor fix",
+  };
+
+  if (!fix) {
+    return {
+      name: "git-index",
+      ok: false,
+      detail: "git index is unreadable",
+      hint,
+      records: [issue],
+    };
+  }
+
+  try {
+    resetIndexToRef(repoRoot, "HEAD");
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    return {
+      name: "git-index",
+      ok: false,
+      detail: `git index rebuild from HEAD failed: ${errorMessage}`,
+      hint,
+      records: [{ ...issue, error: errorMessage, action: "rebuild from HEAD failed" }],
+    };
+  }
+
+  const after = readIndexPathBlobs(repoRoot);
+  if (after === null) {
+    return {
+      name: "git-index",
+      ok: false,
+      detail: "git index rebuild from HEAD left the index unreadable",
+      hint,
+      records: [{ ...issue, error: "index still unreadable after rebuild", action: "rebuild from HEAD failed" }],
+    };
+  }
+
+  return {
+    name: "git-index",
+    ok: true,
+    detail: "rebuilt the git index from HEAD",
+    records: [{
+      recordType: "fix",
+      name: "git-index",
+      ok: true,
+      issueKind: "git-index-unreadable",
+      path: indexPath,
+      detail: "rebuilt the git index from HEAD without changing the worktree",
+      action: "rebuilt",
+      fixStatus: "rebuilt",
+    }],
+  };
+}
+
+function repoRelFromWorkspace(repoRoot: string, workspacePath: string): string | null {
+  const rel = path.relative(repoRoot, workspacePath);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return null;
+  }
+  return rel.split(path.sep).join("/");
+}
+
+function sodaWorkspaceRel(repoRel: string): boolean {
+  const top = repoRel.split("/")[0] ?? "";
+  return top.toLowerCase() === ".sd";
+}
+
+function isIgnoredAutoRel(
+  matcher: ReturnType<typeof createGitIgnoreMatcher>,
+  repoRel: string,
+): boolean {
+  // Soda state is never auto-opened on purpose. Drop it even when exclude is missing.
+  return sodaWorkspaceRel(repoRel) || matcher.isIgnored(repoRel, false);
+}
+
+function collectIgnoredAutoOpened(
+  repoRoot: string,
+  gitDir: string,
+  workspaceDir: string,
+  wtName: string,
+): Array<{ workspacePath: string; repoRel: string }> {
+  const matcher = createGitIgnoreMatcher(repoRoot, gitDir);
+  const pending = readPending(workspaceDir, wtName);
+  const found: Array<{ workspacePath: string; repoRel: string }> = [];
+  for (const changelist of Object.values(pending.changelists)) {
+    for (const file of changelist.files) {
+      if (file.auto !== true) {
+        continue;
+      }
+      const repoRel = repoRelFromWorkspace(repoRoot, file.workspacePath);
+      if (repoRel === null) {
+        continue;
+      }
+      if (isIgnoredAutoRel(matcher, repoRel)) {
+        found.push({ workspacePath: file.workspacePath, repoRel });
+      }
+    }
+  }
+  return found;
+}
+
+function groupIgnoredOpened(
+  entries: Array<{ repoRel: string }>,
+): Array<{ repoRel: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const prefix = entry.repoRel.split("/")[0] ?? entry.repoRel;
+    counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+  }
+  const prefixes = Array.from(counts.keys());
+  prefixes.sort((left, right) => left.localeCompare(right));
+  const groups: Array<{ repoRel: string; count: number }> = [];
+  for (const prefix of prefixes) {
+    groups.push({ repoRel: prefix, count: counts.get(prefix) ?? 0 });
+  }
+  return groups;
+}
+
+function ignoredOpenedRecords(
+  entries: Array<{ repoRel: string }>,
+  fix: boolean,
+): DoctorRecord[] {
+  // Live incident: 146,781 auto-opened ignored paths. One record per path
+  // would reprint that set on every doctor run. Group by top-level prefix.
+  return groupIgnoredOpened(entries).map((group) => ({
+    recordType: fix ? "fix" : "issue",
+    name: "ignored-opened",
+    ok: fix,
+    issueKind: "ignored-opened",
+    path: group.repoRel,
+    detail: fix
+      ? `dropped ${group.count} auto-opened ignored path(s) under ${group.repoRel}/`
+      : `${group.count} auto-opened ignored path(s) under ${group.repoRel}/`,
+    action: fix ? "removed" : "run sd doctor fix",
+    fixStatus: fix ? "removed" : undefined,
+    hint: fix ? undefined : "run `sd doctor fix` to drop auto-opened ignored paths from pending",
+  }));
+}
+
+async function checkIgnoredOpened(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {
+  let repoRoot: string;
+  try {
+    repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+  } catch {
+    return { name: "ignored-opened", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const workspaceDir = repoWorkspaceDir(repoRoot);
+  if (!fs.existsSync(workspaceDir)) {
+    return { name: "ignored-opened", ok: true, detail: "not a soda workspace; skipped" };
+  }
+
+  let gitDir: string;
+  try {
+    gitDir = resolveGitDir(repoRoot);
+  } catch {
+    return { name: "ignored-opened", ok: true, detail: "not in a repo; skipped" };
+  }
+
+  const wtName = worktreeName(repoRoot);
+  const found = collectIgnoredAutoOpened(repoRoot, gitDir, workspaceDir, wtName);
+  const hint = "run `sd doctor fix` to drop auto-opened ignored paths from pending";
+
+  if (!fix) {
+    if (found.length === 0) {
+      return { name: "ignored-opened", ok: true, detail: "no auto-opened ignored paths" };
+    }
+    return {
+      name: "ignored-opened",
+      ok: false,
+      detail: `${found.length} auto-opened ignored path(s)`,
+      hint,
+      records: ignoredOpenedRecords(found, false),
+    };
+  }
+
+  const dropKeys = new Set(found.map((entry) => path.normalize(entry.workspacePath)));
+  await mutatePendingIfChanged(workspaceDir, wtName, (state) => {
+    let changed = false;
+    for (const changelist of Object.values(state.changelists)) {
+      const before = changelist.files.length;
+      changelist.files = changelist.files.filter((file) => {
+        if (file.auto !== true) {
+          return true;
+        }
+        return !dropKeys.has(path.normalize(file.workspacePath));
+      });
+      if (changelist.files.length !== before) {
+        changed = true;
+      }
+    }
+    return changed;
+  });
+
+  const remaining = collectIgnoredAutoOpened(repoRoot, gitDir, workspaceDir, wtName);
+  if (remaining.length > 0) {
+    return {
+      name: "ignored-opened",
+      ok: false,
+      detail: `dropped auto-opened ignored paths but ${remaining.length} remain`,
+      hint,
+      records: ignoredOpenedRecords(remaining, false),
+    };
+  }
+
+  return {
+    name: "ignored-opened",
+    ok: true,
+    detail: found.length === 0
+      ? "no auto-opened ignored paths"
+      : `dropped ${found.length} auto-opened ignored path(s)`,
+    records: ignoredOpenedRecords(found, true),
+  };
 }
 
 async function checkGitInterlock(globals: SdGlobalOpts, fix: boolean): Promise<CheckResult> {

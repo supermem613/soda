@@ -159,6 +159,14 @@ when it reclaims something or the writer lease is busy. Reachable snapshots and
 in-grace objects are preserved. If the lease is busy, the fix fails closed and
 removes nothing.
 
+Undo snapshots exclude the repository soda workspace (`.sd`) from pending
+worktree payloads. That filter prevents recursive capture of soda-owned state.
+It does not rewrite or delete reachable historical snapshots. Existing pending
+records whose workspace path is inside `.sd` are a doctor repair, not an undo
+rewrite: `sd doctor` reports them as `sidecar-opened`, and `sd doctor fix` drops
+those pending entries without deleting soda metadata or snapshot trees. Do not
+delete `.sd` to recover from that damage.
+
 For bounded local measurement without changing the workspace, run:
 
 ```bash

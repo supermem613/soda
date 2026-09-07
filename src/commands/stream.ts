@@ -25,7 +25,7 @@ import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
  *   sd stream switch <name>  — enter an existing stream (fails if absent)
  *   sd stream delete <name>  — delete a named stream, returning to default when current
  *   sd stream bind <remote>/<branch> — persist the current stream remote bind
- *   sd stream unbind         — on default, restore and reattach the repository default branch
+ *   sd stream unbind         — on default, restore the remote branch and preserve the defaultBranch metadata from init.defaultBranch
  *   sd stream compact [...]  — collapse unpushed history on the current stream
  *
  * Verb routing keeps literal stream names free (including create/switch/delete/compact).
@@ -131,7 +131,7 @@ let cmdOpts: CmdOptsValueContract = {};
           hint: "Run 'sd stream unbind' on the current stream.",
         });
       }
-      return runStreamUnbind(globals, !!cmdOpts.noHooks);
+      return runCommand("stream", globals, async (ctx) => unbindCurrentStream(ctx));
     }
 
     if (verb === "create" || verb === "switch") {
@@ -212,10 +212,15 @@ function parseRemoteBindTarget(target: string): RemoteBindTarget {
   return { remote: target.slice(0, slash), remoteBranch: target.slice(slash + 1) };
 }
 
-function gitInitDefaultBranch(repoRoot: string): string {
+function configuredGitInitDefaultBranch(repoRoot: string): string | undefined {
   const entry = bootstrapConfigEntry(repoRoot, "init.defaultBranch");
   const value = entry?.value.trim() ?? "";
-  if (value.length === 0) {
+  return value.length > 0 ? value : undefined;
+}
+
+function gitInitDefaultBranch(repoRoot: string): string {
+  const value = configuredGitInitDefaultBranch(repoRoot);
+  if (!value) {
     throw new SodaError({
       sdMessage: "soda: stream unbind on the default stream requires git config init.defaultBranch.",
       hint: "Set init.defaultBranch, or bind explicitly: sd stream bind origin/<branch>.",
@@ -267,28 +272,18 @@ async function bindCurrentStream(
 }
 
 async function unbindCurrentStream(
-  ctx: { repoRoot: string; workspaceDir: string; wtName: string; homeDir: string },
-  hookEntries: LifecycleHookEntry[],
-  noHooks: boolean,
+  ctx: { repoRoot: string; workspaceDir: string; wtName: string },
 ): Promise<ResultSet> {
   const streamName = await ensureCurrentStreamName(ctx);
-  const state = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
-  const restoredBranch =
-    streamName === DEFAULT_STREAM
-      ? state.defaultBranch ?? gitInitDefaultBranch(ctx.repoRoot)
-      : undefined;
-  if (streamName === DEFAULT_STREAM) {
-    await switchStream(ctx, DEFAULT_STREAM, {
-      noHooks,
-      hookEntries,
-      mode: "switch",
-    });
-  }
+  const restoredBranch = streamName === DEFAULT_STREAM ? gitInitDefaultBranch(ctx.repoRoot) : undefined;
   let remote = "origin";
   await mutateStreams(ctx.workspaceDir, (s) => {
     const existing = s.streams[streamName] ?? { name: streamName, createdAt: new Date().toISOString() };
     remote = existing.remote ?? "origin";
     existing.remoteBranch = restoredBranch;
+    if (streamName === DEFAULT_STREAM) {
+      s.defaultBranch = restoredBranch;
+    }
     s.streams[streamName] = existing;
   });
 
@@ -305,31 +300,6 @@ async function unbindCurrentStream(
       : `Cleared named stream ${streamName} remote bind.`,
   );
   return rs;
-}
-
-async function runStreamUnbind(globals: SdGlobalOpts, noHooks: boolean): Promise<void> {
-  const hookEntries: LifecycleHookEntry[] = [];
-  globals.lifecycleHooks = hookEntries;
-  const previousHost = globals.host;
-  const capture = createCapturingHost(previousHost ?? productionHost);
-  globals.host = capture.host;
-  try {
-    await runCommand("stream", globals, async (ctx) =>
-      guardedMutation(ctx.workspaceDir, ctx.wtName, "unbinding stream", () =>
-        unbindCurrentStream(ctx, hookEntries, noHooks),
-      ),
-    );
-  } catch (err) {
-    if (!(err instanceof ExitSignal)) {
-      throw err;
-    }
-  } finally {
-    globals.host = previousHost;
-  }
-
-  (previousHost ?? productionHost).out(
-    buildLifecycleEnvelopeFromBase("stream", capture.output(), hookEntries, globals.workingDir, "post-checkout"),
-  );
 }
 
 async function deleteStream(
@@ -354,6 +324,10 @@ async function deleteStream(
   }
   if (name === currentStream(state, ctx.wtName)) {
     await switchStream(ctx, DEFAULT_STREAM, { noHooks, hookEntries, mode: "switch" });
+    const defaultState = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
+    if (!defaultState.streams[DEFAULT_STREAM]?.remoteBranch && configuredGitInitDefaultBranch(ctx.repoRoot)) {
+      await unbindCurrentStream(ctx);
+    }
   }
 
   // Remove the anchoring ref (best-effort: a missing ref is fine).

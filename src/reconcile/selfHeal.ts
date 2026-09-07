@@ -27,6 +27,88 @@ export interface StaleOpenedRepairResult {
   retained: StaleOpenedRecord[];
 }
 
+export interface SidecarOpenedRecord {
+  clName: string;
+  workspacePath: string;
+  depotPath: string;
+  action: OpenedFile["action"];
+}
+
+export interface SidecarOpenedAudit {
+  records: SidecarOpenedRecord[];
+}
+
+export interface SidecarOpenedRepairResult {
+  removed: SidecarOpenedRecord[];
+}
+
+/**
+ * Pending records whose workspace path is inside the repository soda workspace
+ * (`.sd`). Those paths are soda-owned state, not user worktree files. Doctor
+ * drops the pending entries and leaves the on-disk bytes alone.
+ */
+export function isInsideRepoWorkspace(absPath: string, workspaceDir: string): boolean {
+  const root = path.resolve(workspaceDir);
+  const target = path.resolve(absPath);
+  const rel = path.relative(root, target).split("\\").join("/");
+  return rel === "" || (rel !== ".." && !rel.startsWith("../") && !path.isAbsolute(rel));
+}
+
+function toSidecarOpenedRecord(clName: string, f: OpenedFile): SidecarOpenedRecord {
+  return {
+    clName,
+    workspacePath: f.workspacePath,
+    depotPath: f.depotPath,
+    action: f.action,
+  };
+}
+
+export function auditSidecarOpened(
+  workspaceDir: string,
+  wtName: string,
+): SidecarOpenedAudit {
+  const state = readPending(workspaceDir, wtName);
+  const records: SidecarOpenedRecord[] = [];
+  for (const [clName, ch] of Object.entries(state.changelists)) {
+    for (const f of ch.files) {
+      if (isInsideRepoWorkspace(f.workspacePath, workspaceDir)) {
+        records.push(toSidecarOpenedRecord(clName, f));
+      }
+    }
+  }
+  return { records };
+}
+
+export async function repairSidecarOpened(
+  workspaceDir: string,
+  wtName: string,
+): Promise<SidecarOpenedRepairResult> {
+  const result: SidecarOpenedRepairResult = { removed: [] };
+  await mutatePendingIfChanged(workspaceDir, wtName, (state) => {
+    let changed = false;
+    const now = new Date().toISOString();
+    const beforeClCount = Object.keys(state.changelists).length;
+    for (const [clName, ch] of Object.entries(state.changelists)) {
+      const before = ch.files.length;
+      ch.files = ch.files.filter((f) => {
+        if (!isInsideRepoWorkspace(f.workspacePath, workspaceDir)) {
+          return true;
+        }
+        dropAssignments(state.chunkOwnership, f.depotPath, clName);
+        result.removed.push(toSidecarOpenedRecord(clName, f));
+        return false;
+      });
+      if (ch.files.length !== before) {
+        ch.updatedAt = now;
+        changed = true;
+      }
+    }
+    pruneEmptyNamedChangelists(state);
+    return changed || Object.keys(state.changelists).length !== beforeClCount;
+  });
+  return result;
+}
+
 /**
  * Self-heal: retire opened entries whose pending change is already fully
  * reflected in HEAD. This recovers the workspace after a change lands in git
@@ -167,7 +249,12 @@ export async function repairStaleOpened(
         ch.updatedAt = now;
         changed = true;
       }
-      result.retained.push(...retained);
+      // `push(...retained)` spreads every record as a call argument. V8 throws
+      // RangeError: Maximum call stack size exceeded at ~1e5 args. Measured
+      // live: 146,781 opened records overflowed here during `sd sidequest start`.
+      for (const rec of retained) {
+        result.retained.push(rec);
+      }
     }
     pruneEmptyNamedChangelists(state);
     return changed || Object.keys(state.changelists).length !== beforeClCount;

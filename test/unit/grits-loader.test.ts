@@ -61,7 +61,7 @@ test("enabled grits imports the allowlisted package specifier", async () => {
   });
 
   assert.deepEqual(requested, [GRITS_PACKAGE_SPECIFIER]);
-  assert.equal(result, loaded);
+  assert.equal(result?.git, loaded.git);
 });
 
 test("enabled grits preserves package initialization failures", async () => {

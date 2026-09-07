@@ -31,18 +31,10 @@ async function filelogLines(r: RealSdRepo, args: string[]): Promise<{
   };
 }
 
-function commitTrackedFile(r: RealSdRepo, rel: string, content: string, message: string): void {
-  r.writeFile(rel, content);
-  r.git(["commit", "-qam", message]);
-}
-
 describe("sd filelog line history", () => {
   it("tracks an evolving range and applies the revision limit", async () => {
-    const r = new RealSdRepo();
+    const r = new RealSdRepo({ seed: "filelog-line-history-range-fast-import" });
     try {
-      r.commit("a.txt", "zero\none\ntwo\nthree\nfour\n", "initial");
-      commitTrackedFile(r, "a.txt", "zero\ninserted\none\ntwo changed\nthree\nfour\n", "edit range");
-      commitTrackedFile(r, "a.txt", "zero\ninserted\none\ntwo changed again\nthree\nfour\n", "edit evolved range");
       await r.adopt();
 
       const result = await filelogLines(r, ["3,4", "-m", "2", "a.txt"]);
@@ -84,16 +76,8 @@ describe("sd filelog line history", () => {
   });
 
   it("preserves Git merge order and traces a detected whole-file rename", async () => {
-    const r = new RealSdRepo();
+    const r = new RealSdRepo({ seed: "filelog-line-history-merge-fast-import" });
     try {
-      r.commit("old.txt", "one\ntwo\nthree\nfour\n", "initial old");
-      r.git(["mv", "old.txt", "new.txt"]);
-      r.git(["commit", "-qm", "rename file"]);
-      r.git(["checkout", "-qb", "feature"]);
-      commitTrackedFile(r, "new.txt", "one\ntwo feature\nthree\nfour\n", "feature edit");
-      r.git(["checkout", "-q", "-"]);
-      commitTrackedFile(r, "new.txt", "one\ntwo\nthree\nfour main\n", "main edit");
-      r.git(["merge", "--no-ff", "feature", "-m", "merge feature"]);
       await r.adopt();
 
       const result = await filelogLines(r, ["2,4", "new.txt"]);

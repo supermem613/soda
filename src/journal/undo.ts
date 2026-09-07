@@ -10,6 +10,7 @@ import { readStreams } from "../workspace/streams.js";
 import { findPersistentStoreDescriptorForPath } from "../workspace/persistentStores.js";
 import { SodaError } from "../errors.js";
 import { journalDir } from "./paths.js";
+import { repoWorkspaceDir } from "../workspace/paths.js";
 import { READ_ONLY_COMMANDS } from "./readOnlyCommands.js";
 import { tryWithUndoWriterLease, withUndoWriterLease, withUndoWriterLeaseAsync } from "../workspace/undoBarrier.js";
 import { ConfigResolver } from "../config/resolver.js";
@@ -32,6 +33,7 @@ const NON_UNDOABLE_COMMANDS = new Map([
   ["unsubmit", "unsubmit is a recovery history rewrite with its own durable transaction and recovery ref"],
   ["opened", "opened manages the undo stack directly"],
   ["vdiff", "vdiff is a non-undoable visual inspection surface"],
+  ["sidequest", "sidequest worktree orchestration is a separate lifecycle workflow"],
   ...READ_ONLY_COMMANDS.map((command) => [command, `${command} is a non-undoable read-only command`] as const),
 ]);
 
@@ -413,12 +415,13 @@ export function reclaimUndoHygiene(
     for (const candidate of inspection.candidates) {
       try {
         // Bytes are tallied here, at deletion time, not during the scan.
-        // Measuring every snapshot tree upfront to report a total walks
-        // gigabytes of residue on a large backlog and stalls the report. The
-        // freed count instead comes from the objects we actually remove.
+        // A pre-delete measureTree plus rmSync walked nested .sd copies twice
+        // and stalled sd doctor fix for hours on one snapshot-dir candidate.
         const bytes =
-          candidate.kind === "snapshot-dir" ? measureTree(candidate.path) : fileByteSize(candidate.path);
-        fs.rmSync(candidate.path, { recursive: candidate.kind === "snapshot-dir", force: true });
+          candidate.kind === "snapshot-dir" ? removeTreeAndCount(candidate.path) : fileByteSize(candidate.path);
+        if (candidate.kind !== "snapshot-dir") {
+          fs.rmSync(candidate.path, { force: true });
+        }
         removedObjects += 1;
         reclaimedBytes += bytes;
       } catch (err) {
@@ -1061,31 +1064,44 @@ const manifest = /* SAFETY: asserted as AssertionContract. */ JSON.parse(fs.read
   return fs.statSync(snapshotPath).mtimeMs;
 }
 
-function measureTree(root: string): number {
+function removeTreeAndCount(root: string): number {
   let bytes = 0;
-  const stack = [root];
+  const stack: Array<{ path: string; phase: "walk" | "rmdir" }> = [{ path: root, phase: "walk" }];
   while (stack.length > 0) {
-    const current = stack.pop()!;
+    const item = stack.pop()!;
+    if (item.phase === "rmdir") {
+      try {
+        fs.rmdirSync(item.path);
+      } catch {
+        // A dir that vanished or is not empty after a partial walk is reported
+        // by the reclaim caller if the root remains.
+      }
+      continue;
+    }
     let names: string[];
     try {
-      names = fs.readdirSync(current);
+      names = fs.readdirSync(item.path);
     } catch {
       continue;
     }
+    stack.push({ path: item.path, phase: "rmdir" });
     for (const name of names) {
-      const absolute = path.join(current, name);
+      const absolute = path.join(item.path, name);
       try {
         const stat = fs.lstatSync(absolute);
-        // lstat keeps the walk on the link itself. A symlink or Windows
-        // junction inside a snapshot could point back up its own tree, so never
-        // descend through one or the measurement could loop forever.
+        // lstat keeps the walk on the link itself. Unlink the link and never
+        // descend, or a junction back into the tree could loop forever.
         if (stat.isSymbolicLink()) {
+          fs.unlinkSync(absolute);
           continue;
         }
         if (stat.isDirectory()) {
-          stack.push(absolute);
-        } else if (stat.isFile()) {
-          bytes += stat.size;
+          stack.push({ path: absolute, phase: "walk" });
+        } else {
+          if (stat.isFile()) {
+            bytes += stat.size;
+          }
+          fs.unlinkSync(absolute);
         }
       } catch {
         // An entry that vanished mid-walk frees nothing measurable.
@@ -1314,7 +1330,7 @@ function safeReadStreams(workspaceDir: string): ReturnType<typeof readStreams> {
 function pendingWorktreeFiles(workspaceDir: string, wtName: string): SnapshotEntry[] {
   const pending = readPending(workspaceDir, wtName);
   const workspaceRoot = path.dirname(workspaceDir);
-  return pendingWorktreeRels(pending, workspaceRoot).map((rel) => ({
+  return pendingWorktreeRels(pending, workspaceRoot, workspaceDir).map((rel) => ({
     name: `${WORKTREE_PREFIX}${rel}`,
     sourcePath: path.join(workspaceRoot, ...rel.split("/")),
   }));
@@ -1323,20 +1339,29 @@ function pendingWorktreeFiles(workspaceDir: string, wtName: string): SnapshotEnt
 function pendingWorktreeRelsFromSnapshot(ctx: SnapshotContext, snapshotFile: string): string[] {
   const snapshotWorkspaceDir = path.join(snapshotFile, WORKSPACE_PREFIX.slice(0, -1));
   const pending = readPending(snapshotWorkspaceDir, ctx.wtName);
-  return pendingWorktreeRels(pending, path.dirname(ctx.workspaceDir));
+  return pendingWorktreeRels(pending, path.dirname(ctx.workspaceDir), repoWorkspaceDir(ctx.repoRoot));
 }
 
 function pendingWorktreeRels(
   pending: ReturnType<typeof readPending>,
   workspaceRoot: string,
+  excludedRoot?: string,
 ): string[] {
   const rels: string[] = [];
+  const resolvedExcludedRoot = excludedRoot ? path.resolve(excludedRoot) : undefined;
   for (const changelist of Object.values(pending.changelists)) {
     for (const file of changelist.files) {
-      if (file.action === "delete" || !fs.existsSync(file.workspacePath)) {
+      const resolvedWorkspacePath = path.resolve(file.workspacePath);
+      if (file.action === "delete" || !fs.existsSync(resolvedWorkspacePath)) {
         continue;
       }
-      const rel = path.relative(workspaceRoot, file.workspacePath).split(path.sep).join("/");
+      if (resolvedExcludedRoot) {
+        const excludedRel = path.relative(resolvedExcludedRoot, resolvedWorkspacePath);
+        if (excludedRel === "" || (!excludedRel.startsWith("..") && !path.isAbsolute(excludedRel))) {
+          continue;
+        }
+      }
+      const rel = path.relative(workspaceRoot, resolvedWorkspacePath).split(path.sep).join("/");
       if (rel.startsWith("..") || path.isAbsolute(rel)) {
         continue;
       }

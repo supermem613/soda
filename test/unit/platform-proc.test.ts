@@ -3,11 +3,16 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runCli } from "../../src/cli/runCli.js";
+import { makeCaptureHost } from "../../src/platform/host.js";
 import {
   hiddenBrowserWindowSpawnOptions,
   hiddenSpawnSyncOptions,
+  realGitRun,
+  realGitRunAsync,
   runGitRawAsync,
   runSetup,
+  setGitSpawnWarn,
   type GitBackend,
 } from "../../src/platform/proc.js";
 import { mergeFfOnly, resetHardAsync } from "../../src/git/ops.js";
@@ -113,6 +118,72 @@ describe("platform process seam", () => {
     const result = runSetup("npm", ["ci"], "/x");
 
     assert.deepEqual(result, { status: 0, stdout: "", stderr: "" });
+  });
+
+  it("writes git-spawn notices through the host stderr writer and still returns the git result", () => {
+    const homeDir = mkdtempSync(join(tmpdir(), "sd-git-spawn-host-"));
+    const cap = makeCaptureHost({ homeDir });
+    setGitSpawnWarn((line) => cap.host.err(line));
+    try {
+      const result = realGitRun(["--version"], { cwd: tmpdir() });
+
+      assert.equal(result.status, 0);
+      assert.match(result.stdout.toString("utf8"), /^git version /);
+      assert.equal(cap.stderr(), "soda: git spawn: git --version\n");
+    } finally {
+      setGitSpawnWarn(null);
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes a git-spawn notice to stderr before a real git subprocess and still returns the result", () => {
+    const notices: string[] = [];
+    setGitSpawnWarn((line) => {
+      notices.push(line);
+    });
+    try {
+      const result = realGitRun(["--version"], { cwd: tmpdir() });
+
+      assert.equal(result.status, 0);
+      assert.match(result.stdout.toString("utf8"), /^git version /);
+      assert.deepEqual(notices, ["soda: git spawn: git --version\n"]);
+    } finally {
+      setGitSpawnWarn(null);
+    }
+  });
+
+  it("clears git-spawn notices at the end of runCli so a later real git call still returns", async () => {
+    setGitSpawnWarn(() => {
+      throw new Error("git-spawn warn leaked across runCli");
+    });
+    const homeDir = mkdtempSync(join(tmpdir(), "sd-git-spawn-"));
+    try {
+      const cap = makeCaptureHost({ homeDir });
+      await runCli(["help"], cap.host);
+      const result = realGitRun(["--version"], { cwd: tmpdir() });
+
+      assert.equal(result.status, 0);
+      assert.match(result.stdout.toString("utf8"), /^git version /);
+    } finally {
+      setGitSpawnWarn(null);
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes a git-spawn notice before an async real git subprocess and still returns the result", async () => {
+    const notices: string[] = [];
+    setGitSpawnWarn((line) => {
+      notices.push(line);
+    });
+    try {
+      const result = await realGitRunAsync(["--version"], { cwd: tmpdir() });
+
+      assert.equal(result.status, 0);
+      assert.match(result.stdout.toString("utf8"), /^git version /);
+      assert.deepEqual(notices, ["soda: git spawn: git --version\n"]);
+    } finally {
+      setGitSpawnWarn(null);
+    }
   });
 
 });
