@@ -723,7 +723,7 @@ describe("sd unsubmit", () => {
           {
             name: "-a",
             type: "boolean",
-            summary: "Unsubmit the complete verified unpublished range to the derived authoritative base; no positional base or long alias is accepted.",
+            summary: "Unsubmit the complete verified unpublished range to the derived authoritative merge base; no positional base or long alias is accepted.",
           },
           {
             name: "-n",

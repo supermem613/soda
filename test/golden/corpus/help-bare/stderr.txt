@@ -59,11 +59,12 @@ Commands:
 
   - unsubmit [options]
     Without flags, moves the active attached branch or named Soda stream from HEAD to its sole
-    parent and preserves the existing version-1 recovery transaction. With -a, derives and freshly
-    refreshes the active stream's authoritative base from its bound remote branch or attached
-    branch upstream, then safely removes the complete unpublished range, including merge side
-    parents. With -n, returns the same range validation and aggregate reopen plan without writing
-    refs, recovery, transaction, pending, workspace, stream, or metadata state.
+    parent and preserves the existing version-1 recovery transaction. With -a, freshly refreshes
+    the active stream's authoritative upstream from its bound remote branch or attached branch
+    upstream, derives its merge base with HEAD, then safely removes the complete unpublished
+    range, including merge side parents. With -n, returns the same range validation and aggregate
+    reopen plan without writing refs, recovery, transaction, pending, workspace, stream, or
+    metadata state.
 
   == Branches and sync ==
   - clean [options]

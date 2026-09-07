@@ -234,34 +234,37 @@ function prepareRangePlan(
   binding: Stream | undefined,
   headRef: string | null,
 ): UnsubmitRangePlan {
-  const base = resolveAuthoritativeBase(ctx, binding, headRef);
-  if (base === oldTip) {
+  const authoritativeTip = resolveAuthoritativeTip(ctx, binding, headRef);
+  if (authoritativeTip === oldTip) {
     throw new SodaError({
-      sdMessage: `soda: cannot unsubmit range because HEAD ${oldTip} already equals the authoritative base ${base}.`,
+      sdMessage: `soda: cannot unsubmit range because HEAD ${oldTip} already equals the authoritative upstream ${authoritativeTip}.`,
     });
   }
-  let baseIsAncestor: boolean;
-  try {
-    baseIsAncestor = pal.history.isAncestor(base, oldTip, ctx.repoRoot);
-  } catch (error) {
+  const mergeBase = pal.history.mergeBase(oldTip, authoritativeTip, ctx.repoRoot);
+  if (mergeBase.status !== 0) {
     throw rangeValidationUnknown(
-      `cannot verify that authoritative base ${base} is an ancestor of HEAD: ${error instanceof Error ? error.message : String(error)}`,
+      `cannot derive the merge base of HEAD ${oldTip} and authoritative upstream ${authoritativeTip}: ${mergeBase.stderr.trim()}`,
     );
   }
-  if (!baseIsAncestor) {
+  const base = mergeBase.stdout.trim();
+  if (!base) {
+    throw rangeValidationUnknown(
+      `HEAD ${oldTip} and authoritative upstream ${authoritativeTip} have no common ancestor`,
+    );
+  }
+  if (base === oldTip) {
     throw new SodaError({
-      sdMessage: `soda: cannot unsubmit range because authoritative base ${base} is not an ancestor of HEAD ${oldTip}.`,
-      hint: "Restore the active stream to a descendant of its authoritative upstream and retry.",
+      sdMessage: `soda: cannot unsubmit range because HEAD ${oldTip} has no unpublished commits after merge base ${base}.`,
     });
   }
 
   const removedCommits = enumerateRemovedCommits(ctx, base, oldTip);
-  assertRangeUnpublished(ctx, removedCommits, base, binding);
+  assertRangeUnpublished(ctx, removedCommits, authoritativeTip, binding);
   const expected = deriveExpectedPaths(ctx, base, oldTip);
   return { base, oldTip, removedCommits, expected };
 }
 
-function resolveAuthoritativeBase(
+function resolveAuthoritativeTip(
   ctx: SdContext,
   binding: Stream | undefined,
   headRef: string | null,

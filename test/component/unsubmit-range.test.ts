@@ -21,6 +21,13 @@ interface OpenedEnvelope {
   };
 }
 
+interface RangeEnvelope {
+  data?: {
+    base?: string;
+    removedCommits?: number;
+  };
+}
+
 interface RangeFixture {
   base: string;
   tip: string;
@@ -161,6 +168,58 @@ function snapshot(repo: TestRepo, files: string[]): PreviewSnapshot {
 }
 
 describe("sd unsubmit -a", () => {
+  it("unsubmits local commits from the merge base when the authoritative upstream has advanced", async () => {
+    const repo = new TestRepo({ seed: [["base.txt", "base\n", "base"]] });
+    const remoteRoot = createOrigin(repo);
+    try {
+      const base = await bindOrigin(repo);
+      commit(repo, "local one", [["one.txt", "one\n"]]);
+      const localTip = commit(repo, "local two", [["two.txt", "two\n"]]);
+      const baseTree = git(repo, ["rev-parse", `${base}^{tree}`]);
+      const remoteTip = git(repo, ["commit-tree", baseTree, "-p", base, "-m", "remote advance"]);
+      git(repo, ["push", "-q", "origin", `${remoteTip}:refs/heads/main`]);
+      await sd(repo, ["status"]);
+
+      const result = await repo.runSd(["unsubmit", "-a"]);
+      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      const parsed = /* SAFETY: asserted as RangeEnvelope. */ JSON.parse(result.stdout) as RangeEnvelope;
+      assert.equal(parsed.data?.base, base);
+      assert.equal(parsed.data?.removedCommits, 2);
+      assert.equal(git(repo, ["rev-parse", "HEAD"]), base);
+      assert.equal(git(repo, ["rev-parse", "refs/heads/main"]), base);
+      assert.equal(git(repo, ["rev-parse", "refs/remotes/origin/main"]), remoteTip);
+      assert.notEqual(localTip, remoteTip);
+      assert.deepEqual(
+        openedFiles((await sd(repo, ["opened"])).stdout)
+          .map((file) => ({ path: file.path, action: file.action }))
+          .sort((left, right) => left.path.localeCompare(right.path)),
+        [
+          { path: "one.txt", action: "add" },
+          { path: "two.txt", action: "add" },
+        ],
+      );
+    } finally {
+      repo.destroy();
+      fs.rmSync(remoteRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("does not warn about missing undo evidence for its intentional recovery transaction", async () => {
+    const repo = new TestRepo({ seed: [["base.txt", "base\n", "base"]] });
+    const remoteRoot = createOrigin(repo);
+    try {
+      await bindOrigin(repo);
+      commit(repo, "local one", [["one.txt", "one\n"]]);
+
+      const result = await repo.runSd(["unsubmit", "-a", "-n"]);
+      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      assert.doesNotMatch(result.stderr, /undo forensic evidence/);
+    } finally {
+      repo.destroy();
+      fs.rmSync(remoteRoot, { recursive: true, force: true });
+    }
+  });
+
   it("unsubmits the full unpublished merge-containing range to the authoritative base", async () => {
     const repo = new TestRepo({
       seed: [

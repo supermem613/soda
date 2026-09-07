@@ -22,7 +22,13 @@ import { readHeadDirect, worktreeName } from "./git/head.js";
 import { buildGlobalContext, type GlobalCtx } from "./context.js";
 import { currentStream, readStreams } from "./workspace/streams.js";
 import { DEFAULT_STREAM } from "./domain/types.js";
-import { beginUndoCapture, createUndoWorktreeRecorder, finishUndoCapture, type UndoCaptureHandle } from "./journal/undo.js";
+import {
+  beginUndoCapture,
+  createUndoWorktreeRecorder,
+  finishUndoCapture,
+  isUndoCaptureIntentionallySkipped,
+  type UndoCaptureHandle,
+} from "./journal/undo.js";
 import { isJournalCaptureExempt } from "./journal/captureContract.js";
 import { ensureDisabledGitHooksEmpty } from "./platform/proc.js";
 import { isRuntimeString } from "./domain/runtime-type.js";
@@ -626,7 +632,7 @@ function maybeWarnUndoCaptureGap(
     io.err(`soda: warning: undo retention cleanup for command=${command} eventId=${capture.eventId} reason=${undo.reason}\n`);
     return;
   }
-  if (!shouldWarnForUndoCaptureGap(command, undo.reason)) {
+  if (!shouldWarnForUndoCaptureGap(command, undo.reason, capture.argv)) {
     return;
   }
   capture.undoWarningIssued = true;
@@ -634,8 +640,15 @@ function maybeWarnUndoCaptureGap(
   io.err(`soda: warning: undo forensic evidence for command=${command} eventId=${capture.eventId} reason=${reason}\n`);
 }
 
-function shouldWarnForUndoCaptureGap(command: string, reason?: string): boolean {
+function shouldWarnForUndoCaptureGap(
+  command: string,
+  reason?: string,
+  argv: readonly string[] = [],
+): boolean {
   if (!reason) {
+    return false;
+  }
+  if (isUndoCaptureIntentionallySkipped(command, argv)) {
     return false;
   }
   const normalizedReason = reason.toLowerCase();
@@ -669,7 +682,7 @@ function buildUndoCaptureGapMeta(
     return undefined;
   }
   const reason = capture.undo.reason ?? "snapshot unavailable";
-  if (!shouldWarnForUndoCaptureGap(command, reason)) {
+  if (!shouldWarnForUndoCaptureGap(command, reason, capture.argv)) {
     return undefined;
   }
   return { command, eventId: capture.eventId, reason };

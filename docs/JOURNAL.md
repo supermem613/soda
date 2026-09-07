@@ -91,9 +91,10 @@ Unsubmit recovery records have two compatible versions:
 
 - **v1** records plain `sd unsubmit` for the current unpublished single-parent
   tip.
-- **v2** records `sd unsubmit -a` for an unpublished range. It derives the
-  authoritative base, supports merge-containing ranges, proves every removed
-  commit is unpublished, and preserves the aggregate base-to-tip tree delta.
+- **v2** records `sd unsubmit -a` for an unpublished range. It refreshes the
+  authoritative upstream, derives its merge base with HEAD, supports
+  merge-containing ranges, proves every removed commit is unpublished, and
+  preserves the aggregate base-to-tip tree delta.
 
 The v2 transaction accepts no positional base or long alias. Its dry-run form is
 exactly `sd unsubmit -a -n`; `-n` requires `-a`. The transaction's
