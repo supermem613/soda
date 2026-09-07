@@ -88,6 +88,13 @@ export async function unsubmitCurrentHead(
   ctx: SdContext,
   options: UnsubmitOptions = {},
 ): Promise<StructuredResult<UnsubmitResult | UnsubmitRangeResult>> {
+  if (options.dryRun && !options.all) {
+    throw new SodaError({
+      sdMessage: "soda: -n requires -a.",
+      hint: "Run 'sd unsubmit -a -n' to preview an unsubmit range.",
+    });
+  }
+
   const existing = readUnsubmitTransaction(ctx.workspaceDir, ctx.wtName);
   if (existing && (existing.phase !== "complete" || transactionMatchesAppliedState(ctx, existing))) {
     if (options.dryRun) {

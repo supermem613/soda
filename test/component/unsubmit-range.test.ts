@@ -253,6 +253,27 @@ describe("sd unsubmit -a", () => {
     }
   });
 
+  it("rejects preview mode without range mode without changing repository or Soda state", async () => {
+    const repo = new TestRepo({
+      seed: [
+        ["common.txt", "base\n", "base common"],
+        ["remove.txt", "remove\n", "base removal"],
+      ],
+    });
+    const remoteRoot = createOrigin(repo);
+    try {
+      const range = await buildMergeRange(repo);
+      const before = snapshot(repo, range.files);
+      const result = await repo.runSd(["unsubmit", "-n"]);
+      assert.notEqual(result.status, 0);
+      assert.match(`${result.stdout}\n${result.stderr}`, /-n requires -a/);
+      assert.deepEqual(snapshot(repo, range.files), before);
+    } finally {
+      repo.destroy();
+      fs.rmSync(remoteRoot, { recursive: true, force: true });
+    }
+  });
+
   it("plain sd unsubmit still refuses a merge tip", async () => {
     const repo = new TestRepo({
       seed: [
