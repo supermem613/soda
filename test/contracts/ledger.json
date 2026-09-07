@@ -1,6 +1,6 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-09-06",
+  "measuredOn": "2026-09-07",
   "laneSpawns": 72,
   "files": {
     "test/contracts/git/filelog-pickaxe-contract.test.ts": {
@@ -51,6 +51,10 @@
       "spawns": 2,
       "pin": "real core.hooksPath interlock resolution | FS hooksPath SETUP"
     },
+    "test/contracts/case-fold/case-collision.test.ts": {
+      "spawns": 2,
+      "pin": "case-fold; collision resolution uses one PAL force-remove index operation; tree build remains filesystem-backed"
+    },
     "test/contracts/git/lifecycle-hook-checkout-boundary.test.ts": {
       "spawns": 1,
       "pin": "checkout hooks; FS plant stream + tip; one residual stream switch"
@@ -82,10 +86,6 @@
     "test/contracts/materialize/materialize-filter.test.ts": {
       "spawns": 1,
       "pin": "custom clean/smudge filter drivers run only under real git; FS filter config + plain seed"
-    },
-    "test/contracts/case-fold/case-collision.test.ts": {
-      "spawns": 2,
-      "pin": "case-fold; collision resolution uses one PAL force-remove index operation; tree build remains filesystem-backed"
     },
     "test/contracts/git/lifecycle-hook-capture-managed.test.ts": {
       "spawns": 0,
