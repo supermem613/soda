@@ -717,7 +717,21 @@ describe("sd unsubmit", () => {
         }>;
       };
       assert.deepEqual(schemaData.commands[0]?.path, ["unsubmit"]);
-      assert.deepEqual(schemaData.commands[0]?.input, { positionals: [], flags: [] });
+      assert.deepEqual(schemaData.commands[0]?.input, {
+        positionals: [],
+        flags: [
+          {
+            name: "-a",
+            type: "boolean",
+            summary: "Unsubmit the complete verified unpublished range to the derived authoritative base; no positional base or long alias is accepted.",
+          },
+          {
+            name: "-n",
+            type: "boolean",
+            summary: "Preview range validation and aggregate reopening without changing state.",
+          },
+        ],
+      });
       assert.match(schemaData.commands[0]?.output.schema ?? "", /oldTip.*newTip.*changelist.*reopened/);
 
       const positional = await r.runSd(["unsubmit", "HEAD"]);

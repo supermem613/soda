@@ -58,9 +58,12 @@ Commands:
     Submit a pending changelist as a git commit.
 
   - unsubmit [options]
-    Moves the active attached branch or named Soda stream from HEAD to its sole parent. The
-    removed commit must be unpublished, the starting workspace must be completely clean, and the
-    command writes a durable recovery transaction before moving the ref.
+    Without flags, moves the active attached branch or named Soda stream from HEAD to its sole
+    parent and preserves the existing version-1 recovery transaction. With -a, derives and freshly
+    refreshes the active stream's authoritative base from its bound remote branch or attached
+    branch upstream, then safely removes the complete unpublished range, including merge side
+    parents. With -n, returns the same range validation and aggregate reopen plan without writing
+    refs, recovery, transaction, pending, workspace, stream, or metadata state.
 
   == Branches and sync ==
   - clean [options]

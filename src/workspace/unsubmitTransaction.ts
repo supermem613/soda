@@ -3,7 +3,7 @@ import type { OpenAction } from "../domain/types.js";
 import { readJsonStrict, writeJsonAtomic } from "./pending.js";
 import { unsubmitTransactionPath, worktreesRoot } from "./paths.js";
 
-const UNSUBMIT_TRANSACTION_VERSION = 1 as const;
+const UNSUBMIT_TRANSACTION_VERSIONS = [1, 2] as const;
 
 export type UnsubmitPhase =
   | "prepared"
@@ -21,7 +21,7 @@ export interface UnsubmitExpectedPath {
   type: string;
 }
 
-export interface UnsubmitTransaction {
+export interface UnsubmitTransactionV1 {
   version: 1;
   operationId: string;
   targetRef: string;
@@ -36,6 +36,25 @@ export interface UnsubmitTransaction {
   updatedAt: string;
 }
 
+export interface UnsubmitTransactionV2 {
+  version: 2;
+  operationId: string;
+  mode: "single" | "range";
+  base: string;
+  removedCommits: number;
+  expected: UnsubmitExpectedPath[];
+  changelist: string | null;
+  recoveryRef: string;
+  targetRef: string;
+  stream: string | null;
+  oldTip: string;
+  phase: UnsubmitPhase;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type UnsubmitTransaction = UnsubmitTransactionV1 | UnsubmitTransactionV2;
+
 export function readUnsubmitTransaction(workspaceDir: string, wtName: string): UnsubmitTransaction | null {
   const filePath = unsubmitTransactionPath(workspaceDir, wtName);
   if (!fs.existsSync(filePath)) {
@@ -45,13 +64,29 @@ export function readUnsubmitTransaction(workspaceDir: string, wtName: string): U
   if (transaction === null) {
     return null;
   }
-  if (transaction.version !== UNSUBMIT_TRANSACTION_VERSION) {
+  if (!UNSUBMIT_TRANSACTION_VERSIONS.includes(transaction.version)) {
     throw new Error(
-      `workspace unsubmit-transaction.json is version ${transaction.version}, but this soda speaks version ${UNSUBMIT_TRANSACTION_VERSION}. ` +
+      `workspace unsubmit-transaction.json is version ${transaction.version}, but this soda speaks versions ${UNSUBMIT_TRANSACTION_VERSIONS.join(" and ")}. ` +
         "Upgrade soda; it will not silently discard an incomplete unsubmit operation.",
     );
   }
   return transaction;
+}
+
+export function unsubmitBase(transaction: UnsubmitTransaction): string {
+  return transaction.version === 1 ? transaction.parent : transaction.base;
+}
+
+export function unsubmitMode(transaction: UnsubmitTransaction): "single" | "range" {
+  return transaction.version === 1 ? "single" : transaction.mode;
+}
+
+export function unsubmitRemovedCommitCount(transaction: UnsubmitTransaction): number {
+  return transaction.version === 1 ? 1 : transaction.removedCommits;
+}
+
+export function unsubmitChangelist(transaction: UnsubmitTransaction): string | null {
+  return transaction.changelist;
 }
 
 export function writeUnsubmitTransaction(

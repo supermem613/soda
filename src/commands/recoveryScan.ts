@@ -6,7 +6,13 @@ import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import { listShelfEntries } from "../workspace/shelves-list.js";
 import { carryJournalExists } from "../workspace/carryJournal.js";
 import { statePath, worktreesRoot } from "../workspace/paths.js";
-import { readUnsubmitTransaction } from "../workspace/unsubmitTransaction.js";
+import {
+  readUnsubmitTransaction,
+  unsubmitBase,
+  unsubmitChangelist,
+  unsubmitMode,
+  unsubmitRemovedCommitCount,
+} from "../workspace/unsubmitTransaction.js";
 import { tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
 import { readRecords } from "../journal/log.js";
 import { journalDir } from "../journal/paths.js";
@@ -60,7 +66,10 @@ export interface RecoveryUnsubmit {
   parent: string;
   targetRef: string;
   recoveryRef: string;
-  changelist: string;
+  changelist: string | null;
+  mode?: "single" | "range";
+  base?: string;
+  removedCommits?: number;
   recoveryCommand: "sd unsubmit";
   inspectionCommand: "sd recovery scan";
 }
@@ -115,19 +124,25 @@ export function scanRecoveryArtifacts(ctx: RecoveryScanContext): RecoveryArtifac
     if (!transaction || transaction.phase === "complete") {
       return [];
     }
-    return [{
+    const projection: RecoveryUnsubmit = {
       kind: "unsubmit",
       operationId: transaction.operationId,
       worktree: wtName,
       phase: transaction.phase,
       oldTip: transaction.oldTip,
-      parent: transaction.parent,
+      parent: unsubmitBase(transaction),
       targetRef: transaction.targetRef,
       recoveryRef: transaction.recoveryRef,
-      changelist: transaction.changelist,
+      changelist: unsubmitChangelist(transaction),
       recoveryCommand: "sd unsubmit",
       inspectionCommand: "sd recovery scan",
-    }];
+    };
+    if (transaction.version === 2) {
+      projection.mode = unsubmitMode(transaction);
+      projection.base = unsubmitBase(transaction);
+      projection.removedCommits = unsubmitRemovedCommitCount(transaction);
+    }
+    return [projection];
   });
   return {
     sidequests,

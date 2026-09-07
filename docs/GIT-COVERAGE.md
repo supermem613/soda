@@ -85,6 +85,19 @@ the generator instead.
 
 ---
 
+## Unsubmit coverage
+
+The generated `git reset HEAD^` row covers the focused single-tip compatibility
+case: use plain `sd unsubmit` for the current unpublished single-parent tip.
+For a consecutive unpublished range, use `sd unsubmit -a [-n]`. Range mode
+derives the authoritative base and accepts no positional base or long alias. It
+supports merge-containing ranges, proves every removed commit is unpublished,
+and preserves the aggregate base-to-tip tree delta. `-n` is preview-only and
+requires `-a`; an empty aggregate delta creates no changelist. This is a
+focused unpublished-history recovery flow, not arbitrary base selection.
+
+---
+
 ## Get a repo
 
 You can start a repo with `sd clone` or `sd init` directly. Existing raw-Git
