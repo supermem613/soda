@@ -5,11 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import {
   localConfigValue,
+  readEffectiveGitConfig,
   noteLocalConfigWrite,
   noteLocalConfigUnset,
   resetLocalConfigCache,
 } from "../../src/git/configCache.js";
-import { testGitBackend } from "../support/testBackend.js";
+import { installRunnerGitBackend, testGitBackend } from "../support/testBackend.js";
 
 function tmpRepo(seed: Record<string, string>): string {
   const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-config-snapshot-")));
@@ -94,6 +95,30 @@ describe("local config snapshot (per-process spawn economy)", () => {
     } finally {
       fs.rmSync(repoA, { recursive: true, force: true });
       fs.rmSync(repoB, { recursive: true, force: true });
+    }
+  });
+
+  it("reads included configuration through git's effective config view", () => {
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sd-effective-config-")));
+    const included = path.join(repo, "included.config");
+    try {
+      installRunnerGitBackend("production");
+      assert.equal(testGitBackend.run(["init", "-q"], { cwd: repo }).status, 0);
+      fs.writeFileSync(included, "[remote \"archive\"]\n\turl = https://example.com/archive.git\n", "utf8");
+      assert.equal(testGitBackend.run(["config", "--local", "include.path", included], { cwd: repo }).status, 0);
+
+      const result = readEffectiveGitConfig(repo);
+      assert.equal(result.ok, true);
+      if (result.ok) {
+        assert.equal(
+          result.values.get("remote.archive.url"),
+          "https://example.com/archive.git",
+          JSON.stringify([...result.values]),
+        );
+      }
+    } finally {
+      installRunnerGitBackend("memory");
+      fs.rmSync(repo, { recursive: true, force: true });
     }
   });
 });

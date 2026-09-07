@@ -45,7 +45,15 @@ type PerfPayload =
   | null
   | undefined;
 
-const perfStore = new AsyncLocalStorage<PerfRecorder>();
+interface PerfScope {
+  recorder: PerfRecorder;
+  active: boolean;
+}
+
+const perfStore = new AsyncLocalStorage<PerfScope>();
+// The count gates the common disabled path without storing recorder identity.
+// Scope-local activity still decides whether an inherited async resource may record.
+let activePerfScopes = 0;
 
 export function createPerfSink(options: CreatePerfSinkOptions = {}): PerfRecorder | undefined {
   if (!options.enabled) {
@@ -55,11 +63,42 @@ export function createPerfSink(options: CreatePerfSinkOptions = {}): PerfRecorde
 }
 
 export function runWithPerf<T>(recorder: PerfRecorder, fn: () => T): T {
-  return perfStore.run(recorder, fn);
+  const scope: PerfScope = { recorder, active: true };
+  activePerfScopes += 1;
+  const leaveScope = (): void => {
+    scope.active = false;
+    activePerfScopes -= 1;
+  };
+
+  try {
+    const result = perfStore.run(scope, fn);
+    if (result instanceof Promise) {
+      // SAFETY: the promise resolves to the same T result while adding only scope cleanup.
+      return result.then(
+        (value) => {
+          leaveScope();
+          return value;
+        },
+        (error) => {
+          leaveScope();
+          throw error;
+        },
+      ) as T;
+    }
+    leaveScope();
+    return result;
+  } catch (error) {
+    leaveScope();
+    throw error;
+  }
 }
 
 export function getActivePerf(): PerfRecorder | undefined {
-  return perfStore.getStore();
+  if (activePerfScopes === 0) {
+    return undefined;
+  }
+  const scope = perfStore.getStore();
+  return scope?.active ? scope.recorder : undefined;
 }
 
 type ToJSONResultContract = { schemaVersion: 1; phases: PerfPhase[]; events: PerfEvent[] };

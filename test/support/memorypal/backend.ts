@@ -1153,6 +1153,10 @@ export class MemGitBackend {
       return ok();
     }
     if (args[1] === "--no-deref" && args[2] === "HEAD") {
+      const expectedOld = args[4];
+      if (expectedOld !== undefined && repo.resolveHead() !== expectedOld) {
+        return fail("fatal: update-ref failed for ref 'HEAD': CAS mismatch\n", 128);
+      }
       repo.setHead(args[3]);
       return ok();
     }
@@ -1832,6 +1836,15 @@ export class MemGitBackend {
     const targets = rest.filter((a) => !a.startsWith("-"));
     const all = rest.includes("-A") || targets.includes(".") || targets.length === 0;
     const paths = all ? this.walkWorktree(opts.cwd) : targets.map((t) => t.split(path.sep).join("/"));
+    if (rest.includes("-A")) {
+      const tracked = idx.scratch ? [...idx.entries.keys()] : repo.indexEntries().map((entry) => entry.path);
+      const present = new Set(paths);
+      for (const rel of tracked) {
+        if (!present.has(rel)) {
+          paths.push(rel);
+        }
+      }
+    }
     const repoRoot = this.rootFor(repo);
     for (const rel of paths) {
       const abs = path.join(opts.cwd, rel);

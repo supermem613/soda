@@ -3,7 +3,11 @@ import { classifyCliDispatch, loadCliRoute } from "./dispatch.js";
 import { ExitSignal, type PlatformHost } from "../platform/host.js";
 import type { SdGlobalOpts } from "../domain/types.js";
 import { maybeWriteJournalSentinel } from "../runtime.js";
-import { createPerfSink, runWithPerf, type PerfRecorder } from "../platform/perf.js";
+import {
+  createPerfSink,
+  runWithPerf,
+  type PerfRecorder,
+} from "../platform/perf.js";
 import { readPerfToggle } from "../dev/perfToggle.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
 import { profileDir } from "../config/paths.js";
@@ -95,9 +99,16 @@ export async function runCli(
       }
     };
 
+    const runExecution = (): Promise<void> | void => {
+      if (recorder) {
+        return runWithPerf(recorder, runDispatch);
+      }
+      return runDispatch();
+    };
+
     if (recorder) {
       try {
-        await runWithPerf(recorder, runDispatch);
+        await runExecution();
       } finally {
         // Forensic side effect only. A failed report write must never change
         // the command's exit status or surface an error to the user.
@@ -112,7 +123,7 @@ export async function runCli(
         }
       }
     } else {
-      await runDispatch();
+      await runExecution();
     }
 
     maybeWriteJournalSentinel(command, globals, host);

@@ -118,6 +118,10 @@ export function mergeTransactionPath(workspaceDir: string, wtName: string): stri
   return path.join(worktreeDir(workspaceDir, wtName), "merge-transaction.json");
 }
 
+export function unsubmitTransactionPath(workspaceDir: string, wtName: string): string {
+  return path.join(worktreeDir(workspaceDir, wtName), "unsubmit-transaction.json");
+}
+
 /**
  * The resolution cache lives at the WORKSPACE root, not under a worktree: a
  * resolution is content-addressed by tripleHash and reusable across every stream
@@ -141,6 +145,10 @@ export function carryJournalPath(workspaceDir: string, wtName: string): string {
  */
 export function carryGuardDir(workspaceDir: string, wtName: string): string {
   return path.join(worktreeDir(workspaceDir, wtName), "carry-guard");
+}
+
+export function unsubmitGuardDir(workspaceDir: string): string {
+  return path.join(workspaceDir, "unsubmit-guard");
 }
 
 export function submitAtomicDir(workspaceDir: string, wtName: string): string {

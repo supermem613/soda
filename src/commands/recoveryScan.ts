@@ -6,6 +6,13 @@ import { readGlobalSidequests } from "../workspace/globalSidequests.js";
 import { listShelfEntries } from "../workspace/shelves-list.js";
 import { carryJournalExists } from "../workspace/carryJournal.js";
 import { statePath, worktreesRoot } from "../workspace/paths.js";
+import {
+  readUnsubmitTransaction,
+  unsubmitBase,
+  unsubmitChangelist,
+  unsubmitMode,
+  unsubmitRemovedCommitCount,
+} from "../workspace/unsubmitTransaction.js";
 import { tryRepoIdentity, sameRepoIdentity, type RepoIdentity } from "../workspace/repoIdentity.js";
 import { readRecords } from "../journal/log.js";
 import { journalDir } from "../journal/paths.js";
@@ -46,7 +53,25 @@ export interface RecoveryArtifacts {
   carryJournals: Array<{ kind: "carry-journal"; worktree: string }>;
   staleCheckouts: RecoveryStaleCheckoutMarker[];
   lockCompromises: RecoveryLockCompromise[];
+  unsubmits: RecoveryUnsubmit[];
   count: number;
+}
+
+export interface RecoveryUnsubmit {
+  kind: "unsubmit";
+  operationId: string;
+  worktree: string;
+  phase: string;
+  oldTip: string;
+  parent: string;
+  targetRef: string;
+  recoveryRef: string;
+  changelist: string | null;
+  mode?: "single" | "range";
+  base?: string;
+  removedCommits?: number;
+  recoveryCommand: "sd unsubmit";
+  inspectionCommand: "sd recovery scan";
 }
 
 export interface RecoveryLockCompromise {
@@ -94,13 +119,39 @@ export function scanRecoveryArtifacts(ctx: RecoveryScanContext): RecoveryArtifac
     .map((wtName) => ({ kind: "carry-journal" as const, worktree: wtName }));
   const staleCheckouts = readStaleCheckoutMarkers(ctx.workspaceDir, ctx.wtName, ctx.staleCheckoutRefresh);
   const lockCompromises = readLockCompromises(ctx.workspaceDir);
+  const unsubmits = listWorktreeNames(ctx.workspaceDir).flatMap((wtName): RecoveryUnsubmit[] => {
+    const transaction = readUnsubmitTransaction(ctx.workspaceDir, wtName);
+    if (!transaction || transaction.phase === "complete") {
+      return [];
+    }
+    const projection: RecoveryUnsubmit = {
+      kind: "unsubmit",
+      operationId: transaction.operationId,
+      worktree: wtName,
+      phase: transaction.phase,
+      oldTip: transaction.oldTip,
+      parent: unsubmitBase(transaction),
+      targetRef: transaction.targetRef,
+      recoveryRef: transaction.recoveryRef,
+      changelist: unsubmitChangelist(transaction),
+      recoveryCommand: "sd unsubmit",
+      inspectionCommand: "sd recovery scan",
+    };
+    if (transaction.version === 2) {
+      projection.mode = unsubmitMode(transaction);
+      projection.base = unsubmitBase(transaction);
+      projection.removedCommits = unsubmitRemovedCommitCount(transaction);
+    }
+    return [projection];
+  });
   return {
     sidequests,
     shelves,
     carryJournals,
     staleCheckouts,
     lockCompromises,
-    count: sidequests.length + shelves.length + carryJournals.length + staleCheckouts.length + lockCompromises.length,
+    unsubmits,
+    count: sidequests.length + shelves.length + carryJournals.length + staleCheckouts.length + lockCompromises.length + unsubmits.length,
   };
 }
 

@@ -195,6 +195,7 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git status` | `sd status` |
 | `git add <f>` (stage) | nothing to stage — edits auto-track into `default`; use `sd assign -c <cl> <f>` to group them |
 | `git commit -m "…"` | `sd submit -d "…"` |
+| `git reset HEAD^` (take back the last local commit but keep its changes) | `sd unsubmit` for the current unpublished single-parent tip; use `sd unsubmit -a [-n]` for an unpublished range |
 | `git commit --amend -m "…"` | `sd reword -d "…"` (reword the current HEAD commit); use `sd reword -c <cl> -d "…"` for a pending changelist description |
 | `git diff` | `sd diff` |
 | `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff -i <a> -t <b>` |
@@ -224,6 +225,36 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git show <commit> --stat` / patch | `sd diff -c <sha>` |
 | `git revert <commit>` | `sd revert <change>` |
 | `git show <rev>:<path>` | `sd print "<path>@<rev>"` |
+
+## Take back local submit(s)
+
+Use plain `sd unsubmit` only for the current unpublished single-tip submit. It
+moves the active attached branch or named Soda stream to HEAD's sole parent and
+reopens the removed commit's add/edit/delete tree delta in one fresh pending
+changelist. The command requires a completely clean starting state, refreshes
+an authoritative bound remote before proving the tip is local-only, and refuses
+root or merge commits.
+
+Use `sd unsubmit -a [-n]` for an unpublished range. Range mode derives the
+merge base of HEAD and the freshly refreshed authoritative upstream, so it also
+works when the upstream has advanced. It accepts no positional base or long
+alias. It supports merge-containing unpublished ranges, proves every removed
+commit is unpublished, and preserves the aggregate base-to-tip tree delta. `-n`
+previews the range without changing the repository; the exact preview form is
+`sd unsubmit -a -n`, and `-n` requires `-a`. If the aggregate delta is empty,
+the operation creates no changelist.
+
+For a non-empty delta, read `data.changelist` from the JSON result and keep that
+changelist to edit or resubmit the work. An empty delta returns a nullable
+`data.changelist` and creates no changelist. To discard the reopened work as a
+separate deliberate step:
+
+```bash
+sd revert -c <cl> -a
+```
+
+If `sd recovery scan` reports an incomplete unsubmit transaction, inspect its
+recovery ref and run `sd unsubmit` again to resume the recorded operation.
 
 ## Stream binding for pull and push
 

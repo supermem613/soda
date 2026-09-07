@@ -29,6 +29,7 @@ const HISTORY_PATH = "undo/history.json";
 const NON_UNDOABLE_COMMANDS = new Map([
   ["undo", "undo manages the undo stack directly"],
   ["redo", "redo manages the undo stack directly"],
+  ["unsubmit", "unsubmit is a recovery history rewrite with its own durable transaction and recovery ref"],
   ["opened", "opened manages the undo stack directly"],
   ["vdiff", "vdiff is a non-undoable visual inspection surface"],
   ...READ_ONLY_COMMANDS.map((command) => [command, `${command} is a non-undoable read-only command`] as const),
@@ -43,6 +44,7 @@ const NON_UNDOABLE_COMMANDS = new Map([
 const NON_UNDOABLE_WORKSPACE_ENTRIES = new Set([
   "journal",
   "carry-guard",
+  "unsubmit-guard",
   "git-hooks",
   "vdiff",
   "meta.json",
@@ -56,7 +58,7 @@ function isStreamCompactArgv(argv: readonly string[]): boolean {
   return argv.includes("-c") || argv.includes("--compact");
 }
 
-function isNonUndoableCommand(command: string, argv: readonly string[] = []): boolean {
+export function isUndoCaptureIntentionallySkipped(command: string, argv: readonly string[] = []): boolean {
   // `sd stream compact` shares the stream verb with reversible switches. Compact is a
   // recovery rewrite with its own recovery ref and must not enter undo.
   if (command === "stream" && isStreamCompactArgv(argv)) {
@@ -232,7 +234,7 @@ interface SnapshotWriteOptions {
 }
 
 export function beginUndoCapture(ctx: SnapshotContext, command: string, argv: string[], eventId: string): UndoCaptureHandle {
-  if (isNonUndoableCommand(command, argv)) {
+  if (isUndoCaptureIntentionallySkipped(command, argv)) {
     return { eligible: false, reason: nonUndoableCommandReason(command, argv) };
   }
   try {
@@ -260,7 +262,7 @@ export function finishUndoCapture(
   extraWorktreeRels: string[] = [],
   settle: { rewritten: boolean; failure?: string } = { rewritten: false },
 ): UndoCaptureOutcome {
-  if (isNonUndoableCommand(command, argv)) {
+  if (isUndoCaptureIntentionallySkipped(command, argv)) {
     return { eligible: false, reason: nonUndoableCommandReason(command, argv) };
   }
   if (!handle?.eligible || !handle.before) {

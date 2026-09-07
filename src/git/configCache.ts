@@ -126,6 +126,26 @@ export function localConfigValue(repoRoot: string, key: string): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+export function readEffectiveGitConfig(
+  repoRoot: string,
+): { ok: true; values: Map<string, string> } | { ok: false; error: string } {
+  const result = runGitRaw(["config", "--list", "--includes", "-z"], { cwd: repoRoot });
+  if (result.status !== 0) {
+    return { ok: false, error: result.stderr.trim() || "git config failed" };
+  }
+  const values = new Map<string, string>();
+  for (const entry of result.stdout.toString("utf8").split("\0")) {
+    if (!entry) {
+      continue;
+    }
+    const newline = entry.indexOf("\n");
+    const key = (newline === -1 ? entry : entry.slice(0, newline)).toLowerCase();
+    const value = newline === -1 ? "" : entry.slice(newline + 1);
+    values.set(key, value);
+  }
+  return { ok: true, values };
+}
+
 /** Record a local config value this process just wrote so reads stay correct. */
 export function noteLocalConfigWrite(repoRoot: string, key: string, value: string): void {
   loadSnapshot(repoRoot).set(key.toLowerCase(), value);

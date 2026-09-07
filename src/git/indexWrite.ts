@@ -22,7 +22,7 @@ import type { GitResult } from "./plumbing.js";
  */
 /**
  * Replace the live index with a full stage-0 entry set (read-tree shape).
- * Used by resetIndexToRef so case-fold resolution need not spawn git.
+ * Used by resetIndexToRef to rebuild the index without spawning git.
  * Returns null on MemoryPal / SHA-256 / lock / write failure.
  */
 export function writeFullIndexViaFs(

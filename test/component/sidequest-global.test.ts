@@ -15,6 +15,8 @@ import os from "node:os";
 import path from "node:path";
 import { mutateGlobalSidequests, readGlobalSidequests } from "../../src/workspace/globalSidequests.js";
 import { ensureRepoIdentity } from "../../src/workspace/repoIdentity.js";
+import { repoWorkspaceDir } from "../../src/workspace/paths.js";
+import { writeUnsubmitTransaction } from "../../src/workspace/unsubmitTransaction.js";
 import { TestRepo } from "./harness.js";
 
 /** A throwaway directory guaranteed not to be inside any git repo. */
@@ -166,6 +168,41 @@ const listed = /* SAFETY: asserted as AssertionContract3. */ JSON.parse(list.std
         undefined,
         "the abandoned sidequest no longer appears",
       );
+    } finally {
+      r.destroy();
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to abandon a registry-resolved sidequest while unsubmit recovery is incomplete", async () => {
+    const r = new TestRepo({ seed: [["app.txt", "v1\n", "c1"], ["next.txt", "v2\n", "c2"]] });
+    const elsewhere = nonRepoDir();
+    try {
+      const start = await r.runSd(["sidequest", "start", "feat"]);
+      assert.equal(start.status, 0, `start failed: ${start.stderr || start.stdout}`);
+      const entry = readGlobalSidequests(r.home).sidequests["feat"];
+      assert.ok(entry, "sidequest is registered");
+      const oldTip = r.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const parent = r.runGit(["rev-parse", "HEAD^"]).stdout.trim();
+      writeUnsubmitTransaction(repoWorkspaceDir(r.cwd), entry!.wtName, {
+        version: 1,
+        operationId: "sidequest-guard",
+        targetRef: "refs/heads/main",
+        stream: null,
+        oldTip,
+        parent,
+        expected: [],
+        changelist: "1",
+        recoveryRef: "refs/sd/recovery/unsubmit/sidequest-guard",
+        phase: "prepared",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+
+      const abandon = await r.runSdIn(elsewhere, ["sidequest", "abandon", "feat", "-f"]);
+      assert.notEqual(abandon.status, 0, "abandon must refuse while recovery is incomplete");
+      assert.match(JSON.parse(abandon.stdout).error, /unsubmit operation sidequest-guard is incomplete/i);
+      assert.ok(fs.existsSync(entry!.path), "the blocked sidequest remains on disk");
     } finally {
       r.destroy();
       fs.rmSync(elsewhere, { recursive: true, force: true });

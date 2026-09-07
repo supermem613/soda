@@ -254,8 +254,12 @@ export function updateRef(ref: string, sha: string, cwd: string): GitResult {
   return git(["update-ref", ref, sha], { cwd });
 }
 
-export function updateRefNoDeref(ref: string, sha: string, cwd: string): GitResult {
-  return git(["update-ref", "--no-deref", ref, sha], { cwd });
+export function updateRefNoDeref(ref: string, sha: string, cwd: string, expectedOld?: string): GitResult {
+  const args = ["update-ref", "--no-deref", ref, sha];
+  if (expectedOld) {
+    args.push(expectedOld);
+  }
+  return git(args, { cwd });
 }
 
 export function remoteBranchesContaining(sha: string, cwd: string): GitResult {

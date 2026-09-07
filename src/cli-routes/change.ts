@@ -77,6 +77,16 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
       return /* SAFETY: asserted as CommandAction. */ registerSubmit(globals) as CommandAction;
     }));
 
+  program
+    .command("unsubmit")
+    .description("Unsubmit the last local submit, or the complete unpublished range to the authoritative base")
+    .addOption(createRouteOption("-a", "unsubmit the complete verified unpublished range, including merge commits", "all"))
+    .addOption(createRouteOption("-n", "preview the range validation and aggregate reopen plan without changing state", "dryRun"))
+    .action(lazyAction(async () => {
+      const { registerUnsubmit } = await import("../commands/unsubmit.js");
+      return /* SAFETY: asserted as CommandAction. */ registerUnsubmit(globals) as CommandAction;
+    }));
+
   const changeCmd = program
     .command("change [cl]")
     .description("Create, delete, or protect/unprotect a named pending changelist")

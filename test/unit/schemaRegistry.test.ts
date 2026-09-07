@@ -60,6 +60,7 @@ describe("persistent state registry", () => {
       "workspace-vdiff-server-state",
       "workspace-vdiff-diagnostics",
       "workspace-review-sessions",
+      "workspace-unsubmit-guard",
       "journal-undo-history",
       "journal-undo-history-temp",
       "journal-undo-snapshots",
@@ -95,6 +96,7 @@ describe("persistent state registry", () => {
       ["workspace-vdiff-server-state", path.join(workspaceDir, "vdiff", "server-state.json")],
       ["workspace-vdiff-diagnostics", path.join(repoRoot, ".sd-vdiff-session.json")],
       ["workspace-vdiff-diagnostics", path.join(repoRoot, ".sd-vdiff-session.log")],
+      ["workspace-unsubmit-guard", path.join(workspaceDir, "unsubmit-guard", "owner.json")],
     ];
     for (const [expectedId, candidatePath] of pathCases) {
       assert.equal(findPersistentStoreDescriptorForPath(candidatePath, ctx)?.id, expectedId, candidatePath);

@@ -7,13 +7,13 @@ import { guardedMutation } from "../workspace/carryJournal.js";
 import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, mutateState, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
-import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, resetIndexToRef } from "../git/plumbing.js";
+import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, validateBlobObjectsBatch, type BlobObjectValidation } from "../git/plumbing.js";
 import { pal } from "../git/pal.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
 import { updateRefCas } from "../git/refs.js";
 import { ConfigResolver } from "../config/resolver.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
-import { resolveHaveBlob, worktreeFormAsync, writeWorktreeBytes } from "../git/materialize.js";
+import { resolveHaveBlob, worktreeFormAsync, worktreeFormAsyncValidatedBlob, writeWorktreeBytes } from "../git/materialize.js";
 import { revertSubmittedChange } from "./revertChange.js";
 import { readHeadBlobAsync, readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
@@ -21,6 +21,108 @@ import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { createProgressRenderer, type ProgressRenderer } from "../cli/progress.js";
+import { getActivePerf } from "../platform/perf.js";
+
+interface RevertPerfStats {
+  attemptedPaths: number;
+  reverted: number;
+  warnings: number;
+  errors: number;
+}
+
+// The user selected a 30-second cadence for long multi-path restores.
+const REVERT_PROGRESS_INTERVAL_MS = 30_000;
+const COLLISION_PERF_PREFIX = "revert:collision:";
+
+function withRevertPerfSpan<T>(name: string, work: () => T): T {
+  const perf = getActivePerf();
+  if (!perf) {
+    return work();
+  }
+  perf.startSpan(name);
+  try {
+    const result = work();
+    perf.endSpan(name, { outcome: "success" });
+    return result;
+  } catch (error) {
+    perf.endSpan(name, { outcome: "error" });
+    throw error;
+  }
+}
+
+async function withRevertPerfSpanAsync<T>(name: string, work: () => Promise<T>): Promise<T> {
+  const perf = getActivePerf();
+  if (!perf) {
+    return work();
+  }
+  perf.startSpan(name);
+  try {
+    const result = await work();
+    perf.endSpan(name, { outcome: "success" });
+    return result;
+  } catch (error) {
+    perf.endSpan(name, { outcome: "error" });
+    throw error;
+  }
+}
+
+export type RevertProgressOutcome = "success" | "warning" | "error";
+
+export interface RevertProgressReporter {
+  start(total: number): void;
+  pathCompleted(outcome: RevertProgressOutcome): void;
+  finish(): void;
+}
+
+export function createRevertProgressReporter(options: {
+  renderer: ProgressRenderer;
+  now?: () => number;
+}): RevertProgressReporter {
+  const now = options.now ?? (() => Date.now());
+  let started = false;
+  let current = 0;
+  let total = 0;
+  let lastEmittedAt = 0;
+
+  function emit(message: string): void {
+    options.renderer.emit({
+      command: "revert",
+      phase: "restore",
+      message,
+      current,
+      total,
+      fraction: total === 0 ? 0 : current / total,
+    });
+  }
+
+  return {
+    start(startTotal: number): void {
+      total = startTotal;
+      current = 0;
+      lastEmittedAt = now();
+      started = true;
+      emit("restore started");
+    },
+    pathCompleted(outcome: RevertProgressOutcome): void {
+      if (!started) {
+        throw new Error("revert progress must start before recording a path");
+      }
+      current += 1;
+      if (now() - lastEmittedAt >= REVERT_PROGRESS_INTERVAL_MS) {
+        lastEmittedAt = now();
+        emit(`restore ${outcome}`);
+      }
+    },
+    finish(): void {
+      if (!started) {
+        return;
+      }
+      emit(current === total ? "restore complete" : "restore incomplete");
+      started = false;
+    },
+  };
+}
 
 /**
  * sd revert [-a] [-c <cl>] file... — discard pending changes.
@@ -55,7 +157,33 @@ export function registerRevert(globals: SdGlobalOpts) {
     return runCommand(
       "revert",
       globals,
-      async (ctx) => dispatchRevert(ctx, files, cmdOpts),
+      async (ctx) => {
+        const progressRenderer = createProgressRenderer({
+          err: ctx.globals.host ? { write: (chunk: string) => ctx.globals.host!.err(chunk) } : undefined,
+          isTTY: process.stderr.isTTY === true,
+          spinnerFrames: [""],
+        });
+        const progress = createRevertProgressReporter({ renderer: progressRenderer });
+        try {
+          const perf = ctx.globals.perf;
+          if (!perf) {
+            return dispatchRevert(ctx, files, cmdOpts, undefined, progress);
+          }
+          const phaseName = "revert:restore";
+          perf.startSpan(phaseName);
+          const stats: RevertPerfStats = { attemptedPaths: 0, reverted: 0, warnings: 0, errors: 0 };
+          try {
+            const result = await dispatchRevert(ctx, files, cmdOpts, stats, progress);
+            perf.endSpan(phaseName, { outcome: "success", ...stats });
+            return result;
+          } catch (error) {
+            perf.endSpan(phaseName, { outcome: "error", ...stats });
+            throw error;
+          }
+        } finally {
+          progressRenderer.done();
+        }
+      },
       knownTargets === null
         ? {}
         : {
@@ -108,10 +236,12 @@ async function dispatchRevert(
   ctx: SdContext,
   filesOrArgs: string[] | string,
   cmdOpts: { c?: string; a?: boolean; f?: boolean },
+  perfStats?: RevertPerfStats,
+  progress?: RevertProgressReporter,
 ): Promise<ResultSet | StructuredResult> {
   const files = Array.isArray(filesOrArgs) ? filesOrArgs : [filesOrArgs];
   if (cmdOpts.a || cmdOpts.c) {
-    return revertOpenedFiles(ctx, files, cmdOpts);
+    return revertOpenedFiles(ctx, files, cmdOpts, perfStats, progress);
   }
 
   // Case-collision resolution. A case-insensitive filesystem cannot hold two
@@ -122,7 +252,9 @@ async function dispatchRevert(
   if (files.length === 1) {
     const collisionResolve = maybeResolveCollision(ctx, files[0], cmdOpts);
     if (collisionResolve) {
-      return collisionResolve;
+      const result = await collisionResolve;
+      recordRevertPerfResult(perfStats, result);
+      return result;
     }
   }
 
@@ -143,13 +275,17 @@ async function dispatchRevert(
       });
     }
     if (resolvedCommit || pendingCl) {
-      return guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
+      const result = await guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
         revertSubmittedChange(ctx, target, { f: false }, "revert"),
       );
+      recordRevertPerfResult(perfStats, result);
+      return result;
     }
   }
 
-  return revertOpenedFiles(ctx, files, cmdOpts);
+  const result = await revertOpenedFiles(ctx, files, cmdOpts, perfStats, progress);
+  recordRevertPerfResult(perfStats, result);
+  return result;
 }
 
 /** True when `token` is worth a commit peel (sha, HEAD, refs/, revwalk sugar). */
@@ -188,7 +324,10 @@ function maybeResolveCollision(
   target: string,
   cmdOpts: { f?: boolean },
 ): Promise<ResultSet> | null {
-  const collisions = caseCollidingEntries(ctx.repoRoot);
+  const collisions = withRevertPerfSpan(
+    `${COLLISION_PERF_PREFIX}detection`,
+    () => caseCollidingEntries(ctx.repoRoot),
+  );
   if (collisions.length === 0) {
     return null;
   }
@@ -202,7 +341,10 @@ function maybeResolveCollision(
   if (!match) {
     return null;
   }
-  const dropPath = dirtyCollisionVariant(ctx.repoRoot, match);
+  const dropPath = withRevertPerfSpan(
+    `${COLLISION_PERF_PREFIX}dirty-variant`,
+    () => dirtyCollisionVariant(ctx.repoRoot, match),
+  );
   if (!cmdOpts.f) {
     throw new SodaError({
       sdMessage: `soda: ${rel} is one side of a case-only collision that a case-insensitive filesystem cannot materialize; a plain revert cannot fix it.`,
@@ -225,11 +367,17 @@ async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<R
     throw new SodaError({ sdMessage: "soda: cannot resolve a case collision with no commits in the repository." });
   }
   const headSha = head.sha;
-  const tree = treeDroppingIndexEntry(ctx.repoRoot, headSha, dropPath);
+  const tree = withRevertPerfSpan(
+    `${COLLISION_PERF_PREFIX}tree-build`,
+    () => treeDroppingIndexEntry(ctx.repoRoot, headSha, dropPath),
+  );
 
   const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
   const message = `sd revert -f: drop case-only index collision ${dropPath}`;
-  const ct = pal.commit.commitTree(resolver.gitConfigArgs(), tree, message, [headSha], { cwd: ctx.repoRoot });
+  const ct = withRevertPerfSpan(
+    `${COLLISION_PERF_PREFIX}commit-tree`,
+    () => pal.commit.commitTree(resolver.gitConfigArgs(), tree, message, [headSha], { cwd: ctx.repoRoot }),
+  );
   if (ct.status !== 0) {
     throw new Error(`commit-tree: ${ct.stderr}`);
   }
@@ -237,11 +385,13 @@ async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<R
 
   let streams = readStreams(ctx.workspaceDir, { wtName: ctx.wtName });
   if (streams.current[ctx.wtName] === undefined) {
-    streams = await mutateStreams(ctx.workspaceDir, (state) => {
-      if (state.current[ctx.wtName] === undefined) {
-        state.current[ctx.wtName] = DEFAULT_STREAM;
-      }
-    });
+    streams = await withRevertPerfSpanAsync(`${COLLISION_PERF_PREFIX}state-update`, () =>
+      mutateStreams(ctx.workspaceDir, (state) => {
+        if (state.current[ctx.wtName] === undefined) {
+          state.current[ctx.wtName] = DEFAULT_STREAM;
+        }
+      }),
+    );
   }
   const stream = currentStream(streams, ctx.wtName);
   const onStream = stream !== DEFAULT_STREAM;
@@ -255,35 +405,44 @@ async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<R
 
   const targetRef = onStream ? `refs/sd/streams/${stream}` : head.ref!;
   const targetLabel = onStream ? `stream ${stream}` : targetRef.replace(/^refs\/heads\//, "");
-  const curHeadOnRef = pal.history.revParse(targetRef, ctx.repoRoot);
-  if (curHeadOnRef !== headSha) {
-    throw new SodaError({
-      sdMessage: `soda: ${targetLabel} moved during revert (now ${curHeadOnRef}; was ${headSha}). Sync and try again.`,
-    });
-  }
-  updateRefCas(targetRef, newSha, headSha, ctx.repoRoot);
-
-  if (onStream) {
-    const mv = pal.refs.updateRefNoDeref("HEAD", newSha, ctx.repoRoot);
-    if (mv.status !== 0) {
-      throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+  withRevertPerfSpan(`${COLLISION_PERF_PREFIX}ref-update`, () => {
+    const curHeadOnRef = pal.history.revParse(targetRef, ctx.repoRoot);
+    if (curHeadOnRef !== headSha) {
+      throw new SodaError({
+        sdMessage: `soda: ${targetLabel} moved during revert (now ${curHeadOnRef}; was ${headSha}). Sync and try again.`,
+      });
     }
-  }
+    updateRefCas(targetRef, newSha, headSha, ctx.repoRoot);
 
-  await mutateState(ctx.workspaceDir, ctx.wtName, (state) => {
-    state.lastKnownHEAD = newSha;
-    state.lastReconcileAt = new Date().toISOString();
+    if (onStream) {
+      const mv = pal.refs.updateRefNoDeref("HEAD", newSha, ctx.repoRoot);
+      if (mv.status !== 0) {
+        throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+      }
+    }
   });
 
-  if (onStream) {
-    await mutateStreams(ctx.workspaceDir, (state) => {
-      if (state.streams[stream]) {
-        state.streams[stream].tip = newSha;
-      }
+  await withRevertPerfSpanAsync(`${COLLISION_PERF_PREFIX}state-update`, async () => {
+    await mutateState(ctx.workspaceDir, ctx.wtName, (state) => {
+      state.lastKnownHEAD = newSha;
+      state.lastReconcileAt = new Date().toISOString();
     });
-  }
 
-  resetIndexToRef(ctx.repoRoot, newSha);
+    if (onStream) {
+      await mutateStreams(ctx.workspaceDir, (state) => {
+        if (state.streams[stream]) {
+          state.streams[stream].tip = newSha;
+        }
+      });
+    }
+  });
+
+  withRevertPerfSpan(`${COLLISION_PERF_PREFIX}index-resync`, () => {
+    const indexResync = pal.index.updateIndexForceRemovePathspec(dropPath, { cwd: ctx.repoRoot });
+    if (indexResync.status !== 0) {
+      throw new Error(`git update-index --force-remove -- ${dropPath} failed: ${indexResync.stderr.trim()}`);
+    }
+  });
 
   const rs = new ResultSet("revert");
   rs.addRecord(
@@ -304,13 +463,29 @@ async function resolveCaseCollision(ctx: SdContext, dropPath: string): Promise<R
  * pending entry and restore base bytes, and the next pull would resurrect the
  * reverted work from the stale journal.
  */
-export async function revertOpenedFiles(ctx: SdContext, files: string[], cmdOpts: { c?: string; a?: boolean }): Promise<ResultSet> {
-  return guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
-    revertOpenedFilesInner(ctx, files, cmdOpts),
-  );
+export async function revertOpenedFiles(
+  ctx: SdContext,
+  files: string[],
+  cmdOpts: { c?: string; a?: boolean },
+  perfStats?: RevertPerfStats,
+  progress?: RevertProgressReporter,
+): Promise<ResultSet> {
+  try {
+    return await guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
+      revertOpenedFilesInner(ctx, files, cmdOpts, perfStats, progress),
+    );
+  } finally {
+    progress?.finish();
+  }
 }
 
-async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: { c?: string; a?: boolean }): Promise<ResultSet> {
+async function revertOpenedFilesInner(
+  ctx: SdContext,
+  files: string[],
+  cmdOpts: { c?: string; a?: boolean },
+  perfStats?: RevertPerfStats,
+  progress?: RevertProgressReporter,
+): Promise<ResultSet> {
   const filterCl = cmdOpts.c;
   const all = !!cmdOpts.a;
 
@@ -382,6 +557,11 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
       const rel = path.relative(ctx.repoRoot, target.file.workspacePath).split(path.sep).join("/");
       ctx.globals.undoWorktreeRecorder?.record(rel);
     }
+    if (perfStats) {
+      perfStats.attemptedPaths = targets.length;
+    }
+    const activeProgress = progress && targets.length > 1 ? progress : undefined;
+    activeProgress?.start(targets.length);
 
     // Resolve every target's HEAD blob in one spawn. Each restore otherwise
     // re-reads and re-hashes HEAD just to confirm the bytes it already wrote,
@@ -391,6 +571,10 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
       targets.map((t) => path.relative(ctx.repoRoot, t.file.workspacePath).split(path.sep).join("/")),
       ctx.repoRoot,
     );
+    const knownBlobIds = new Set(
+      [...headShaByRel.values()].filter((blobSha): blobSha is string => blobSha !== null),
+    );
+    const restorePlanByTarget = prepareRestoreBlobPlan(targets, state, ctx.repoRoot, knownBlobIds);
 
     for (const t of targets) {
       const assigns = state.chunkOwnership?.[t.file.depotPath] ?? [];
@@ -401,21 +585,36 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
           ? visibleToCl
             ? applyChunkRestore(t.file, t.cl, state, ctx.repoRoot)
             : applyChunkRestore(t.file, t.cl, state, ctx.repoRoot, t.cl)
-          : applyRestore(t.file, ctx.repoRoot, headShaByRel)
+          : applyRestore(t.file, ctx.repoRoot, headShaByRel, restorePlanByTarget.get(restoreTargetKey(t.cl, t.file)))
       );
       if (outcome.removeFromPending) {
         removeFromPending.add(`${t.cl}::${normalizePath(t.file.workspacePath)}`);
         successes.push(t);
+        if (perfStats) {
+          perfStats.reverted += 1;
+        }
       }
       if (outcome.warning) {
         warnings.push(`${t.file.depotPath}: ${outcome.warning}`);
+        if (perfStats) {
+          perfStats.warnings += 1;
+        }
       }
       if (outcome.error) {
         restoreErrors.push(`${t.file.depotPath}: ${outcome.error}`);
+        if (perfStats) {
+          perfStats.errors += 1;
+        }
       }
       if (outcome.staleHead) {
         warnings.push(`${t.file.depotPath}: restored content differs from HEAD; file may be assigned by auto-discovery`);
+        if (perfStats) {
+          perfStats.warnings += 1;
+        }
       }
+      activeProgress?.pathCompleted(
+        outcome.error ? "error" : outcome.warning || outcome.staleHead ? "warning" : "success",
+      );
     }
 
     for (const [cl, ch] of Object.entries(state.changelists)) {
@@ -473,11 +672,113 @@ async function revertOpenedFilesInner(ctx: SdContext, files: string[], cmdOpts: 
   return rs;
 }
 
+function recordRevertPerfResult(perfStats: RevertPerfStats | undefined, result: ResultSet | StructuredResult): void {
+  if (!perfStats || !(result instanceof ResultSet) || perfStats.attemptedPaths > 0) {
+    return;
+  }
+  for (const record of result.records) {
+    let hasPath = false;
+    for (const field of record.fields) {
+      if (field.tag === "path") {
+        hasPath = true;
+      } else if (field.tag === "action" && field.value === "reverted") {
+        perfStats.reverted += 1;
+      } else if (field.tag === "warning") {
+        perfStats.warnings += 1;
+      } else if (field.tag === "error") {
+        perfStats.errors += 1;
+      }
+    }
+    if (hasPath) {
+      perfStats.attemptedPaths += 1;
+    }
+  }
+}
+
 interface RestoreOutcome {
   removeFromPending: boolean;
   warning?: string;
   error?: string;
   staleHead?: boolean;
+}
+
+interface RestoreBlobPlan {
+  repoRel: string;
+  blobSha?: string;
+  error?: string;
+}
+
+function restoreTargetKey(cl: string, file: OpenedFile): string {
+  return `${cl}::${normalizePath(file.workspacePath)}`;
+}
+
+function shouldPrepareRestoreBlob(file: OpenedFile, state: PendingState): boolean {
+  if ((file.action !== "edit" && file.action !== "delete") || !file.haveRev || file.haveRev === "0") {
+    return false;
+  }
+  return !(file.action === "edit" && file.type === "text" && (state.chunkOwnership?.[file.depotPath] ?? []).length > 0);
+}
+
+function validationError(repoRel: string, blobSha: string, validation: BlobObjectValidation): string | undefined {
+  switch (validation.status) {
+    case "blob":
+      return undefined;
+    case "invalid-id":
+      return `refusing to materialize ${repoRel} from ${blobSha}: not a blob id`;
+    case "non-blob":
+      return `refusing to materialize ${repoRel} from ${blobSha}: object type is ${validation.type}, not blob`;
+    case "missing":
+    case "unreadable":
+      return `refusing to materialize ${repoRel} from ${blobSha}: not a readable git object`;
+  }
+}
+
+function prepareRestoreBlobPlan(
+  targets: { cl: string; file: OpenedFile }[],
+  state: PendingState,
+  repoRoot: string,
+  knownBlobIds: Set<string>,
+): Map<string, RestoreBlobPlan> {
+  const plan = new Map<string, RestoreBlobPlan>();
+  const blobShas: string[] = [];
+
+  for (const target of targets) {
+    if (!shouldPrepareRestoreBlob(target.file, state)) {
+      continue;
+    }
+    const repoRel = path.relative(repoRoot, target.file.workspacePath).split(path.sep).join("/");
+    const key = restoreTargetKey(target.cl, target.file);
+    try {
+      const blobSha = resolveHaveBlob(target.file.haveRev!, repoRel, repoRoot);
+      plan.set(key, { repoRel, blobSha });
+      blobShas.push(blobSha);
+    } catch (err) {
+      plan.set(key, {
+        repoRel,
+        error: (err instanceof Error ? err : new Error(String(err))).message,
+      });
+    }
+  }
+
+  // The batched HEAD lookup already proved every returned oid is a blob. Do
+  // not ask cat-file to validate those same oids a second time.
+  const validations = validateBlobObjectsBatch(
+    blobShas.filter((blobSha) => !knownBlobIds.has(blobSha)),
+    repoRoot,
+  );
+  for (const [key, entry] of plan) {
+    if (!entry.blobSha) {
+      continue;
+    }
+    const validation = knownBlobIds.has(entry.blobSha)
+      ? { status: "blob" as const }
+      : validations.get(entry.blobSha) ?? { status: "unreadable" as const };
+    const error = validationError(entry.repoRel, entry.blobSha, validation);
+    if (error) {
+      plan.set(key, { repoRel: entry.repoRel, error });
+    }
+  }
+  return plan;
 }
 
 /**
@@ -598,6 +899,7 @@ async function applyRestore(
   file: OpenedFile,
   repoRoot: string,
   headShaByRel?: Map<string, string | null>,
+  restorePlan?: RestoreBlobPlan,
 ): Promise<RestoreOutcome> {
   switch (file.action) {
     case "edit": {
@@ -644,9 +946,15 @@ async function applyRestore(
       const editRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       let editBytes: Buffer;
       let editHaveSha: string;
+      if (!restorePlan || restorePlan.error || !restorePlan.blobSha) {
+        return {
+          removeFromPending: false,
+          error: `cannot restore from blob ${file.haveRev}: ${restorePlan?.error ?? "restore blob was not prevalidated"}`,
+        };
+      }
       try {
-        editHaveSha = resolveHaveBlob(file.haveRev, editRel, repoRoot);
-        editBytes = await worktreeFormAsync(repoRoot, editRel, { blobSha: editHaveSha });
+        editHaveSha = restorePlan.blobSha;
+        editBytes = await worktreeFormAsyncValidatedBlob(repoRoot, editRel, editHaveSha);
       } catch (err) {
         return {
           removeFromPending: false,
@@ -687,9 +995,15 @@ async function applyRestore(
       const deleteRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
       let deleteBytes: Buffer;
       let deleteHaveSha: string;
+      if (!restorePlan || restorePlan.error || !restorePlan.blobSha) {
+        return {
+          removeFromPending: false,
+          error: `cannot restore from blob ${file.haveRev}: ${restorePlan?.error ?? "restore blob was not prevalidated"}`,
+        };
+      }
       try {
-        deleteHaveSha = resolveHaveBlob(file.haveRev, deleteRel, repoRoot);
-        deleteBytes = await worktreeFormAsync(repoRoot, deleteRel, { blobSha: deleteHaveSha });
+        deleteHaveSha = restorePlan.blobSha;
+        deleteBytes = await worktreeFormAsyncValidatedBlob(repoRoot, deleteRel, deleteHaveSha);
       } catch (err) {
         return {
           removeFromPending: false,

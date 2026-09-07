@@ -2,9 +2,11 @@ import type { CommandResult, GitBackend, ProcResult, ProcRunOpts, SetupTool, Win
 import { realRunCheck, setGitBackend } from "../../src/platform/proc.js";
 import { RealGitBackend } from "../../src/platform/realGitBackend.js";
 import { cpSync } from "node:fs";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { MemGitBackend } from "./memorypal/backend.js";
 import { currentFixtureBuilder, recordGitCall, resetContractCoverage } from "./contractCoverage.js";
 import { isRuntimeFunction } from "../../src/domain/runtime-type.js";
+import { pal as gitPal } from "../../src/git/pal.js";
 
 export type TestPal = "memory" | "production";
 
@@ -15,6 +17,25 @@ interface RunnerBackendExtras {
   rejectNextPushes(remoteRoot: string, branch: string, count: number): void;
   cloneRepoState(fromRoot: string, toRoot: string): void;
 }
+
+interface UpdateRefWorkerData {
+  kind: "update-ref-cas";
+  repo: string;
+  ref: string;
+  newTip: string;
+  oldTip: string;
+}
+
+interface UpdateRefWorkerReady {
+  ready: true;
+}
+
+export interface UpdateRefWorkerResult {
+  ok: boolean;
+  error?: string;
+}
+
+type UpdateRefWorkerMessage = UpdateRefWorkerReady | UpdateRefWorkerResult;
 
 class RecordingGitBackend implements GitBackend {
   private readonly calls: RecordedCall[] = [];
@@ -351,6 +372,43 @@ export const testGitBackend = {
   },
 };
 
+function waitForWorkerMessage(worker: Worker): Promise<UpdateRefWorkerMessage> {
+  return new Promise((resolve, reject) => {
+    worker.once("message", (message: UpdateRefWorkerMessage) => resolve(message));
+    worker.once("error", reject);
+  });
+}
+
+export async function startRefCasWorker(
+  repo: string,
+  newTip: string,
+  oldTip: string,
+): Promise<{ release(): void; result: Promise<UpdateRefWorkerResult> }> {
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: {
+      kind: "update-ref-cas",
+      repo,
+      ref: "refs/heads/main",
+      newTip,
+      oldTip,
+    } satisfies UpdateRefWorkerData,
+  });
+  const ready = await waitForWorkerMessage(worker);
+  if (!("ready" in ready)) {
+    throw new Error(`update-ref CAS worker failed before ready: ${ready.error ?? "unknown error"}`);
+  }
+  const result = waitForWorkerMessage(worker).then((message) => {
+    if (!("ok" in message)) {
+      throw new Error("update-ref CAS worker emitted ready twice");
+    }
+    return message;
+  });
+  return {
+    release: () => worker.postMessage({ go: true }),
+    result,
+  };
+}
+
 export function installRunnerGitBackend(pal: TestPal): GitBackend {
   let backend: GitBackend;
   if (pal === "production") {
@@ -378,6 +436,31 @@ export function currentTestPal(): TestPal {
     throw new Error("runner git backend has not been installed");
   }
   return activeRunnerPal;
+}
+
+if (!isMainThread) {
+  const data = /* SAFETY: this module creates workers with UpdateRefWorkerData. */ workerData as UpdateRefWorkerData;
+  if (data.kind === "update-ref-cas") {
+    if (!parentPort) {
+      throw new Error("update-ref CAS worker requires a parent port");
+    }
+    const workerParentPort = parentPort;
+    setGitBackend(new RealGitBackend());
+    workerParentPort.postMessage({ ready: true } satisfies UpdateRefWorkerReady);
+    workerParentPort.once("message", () => {
+      try {
+        gitPal.refs.updateRefCas(data.ref, data.newTip, data.oldTip, data.repo);
+        workerParentPort.postMessage({ ok: true } satisfies UpdateRefWorkerResult);
+      } catch (error) {
+        workerParentPort.postMessage({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        } satisfies UpdateRefWorkerResult);
+      } finally {
+        workerParentPort.close();
+      }
+    });
+  }
 }
 
 /**
