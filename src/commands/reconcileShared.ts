@@ -71,9 +71,9 @@ import type { JsonValue } from "../domain/json.js";
  * When nothing was healed after a failed merge, return git's own result so a
  * genuine obstruction still fails loudly.
  */
-function fastForwardHealingPhantoms(theirs: string, repoRoot: string) {
+async function fastForwardHealingPhantoms(theirs: string, repoRoot: string) {
   healPhantomDirtyPaths(repoRoot);
-  const ff = pal.merge.mergeFfOnly(theirs, repoRoot);
+  const ff = await pal.merge.mergeFfOnly(theirs, repoRoot);
   if (ff.status === 0) {
     return ff;
   }
@@ -805,7 +805,7 @@ export async function executeDefaultStreamRepair(ctx: SdContext, opts: RepairCom
     ? await publishDefaultStreamBinding(ctx, remote, target, ours)
     : false;
   if (action === "fast-forward") {
-    const ff = fastForwardHealingPhantoms(theirs, ctx.repoRoot);
+    const ff = await fastForwardHealingPhantoms(theirs, ctx.repoRoot);
     if (ff.status !== 0) {
       throw new SodaError({
         sdMessage: `soda: sd ${opts.label}: cannot fast-forward ${branch} to ${upstream}: ${ff.stderr.trim()}`,
@@ -1166,7 +1166,9 @@ async function reconcileDefaultStreamBinding(
     });
   }
 
-  const ff = opts.force ? pal.worktree.resetHard(theirs, ctx.repoRoot) : fastForwardHealingPhantoms(theirs, ctx.repoRoot);
+  const ff = opts.force
+    ? await pal.worktree.resetHardAsync(theirs, ctx.repoRoot)
+    : await fastForwardHealingPhantoms(theirs, ctx.repoRoot);
   if (ff.status !== 0) {
     throw new SodaError({
       sdMessage: `soda: sd ${opts.label}: cannot fast-forward ${branch} to ${upstream}: ${ff.stderr.trim()}`,
@@ -1359,10 +1361,10 @@ async function reconcileBoundSidequestStream(
         branch: target,
         remote,
         localRef: streamRef,
-        advanceLocal: (nextSha, previousSha) => {
+        advanceLocal: async (nextSha, previousSha) => {
           const ff = opts.force
-            ? pal.worktree.resetHard(nextSha, ctx.repoRoot)
-            : fastForwardHealingPhantoms(nextSha, ctx.repoRoot);
+            ? await pal.worktree.resetHardAsync(nextSha, ctx.repoRoot)
+            : await fastForwardHealingPhantoms(nextSha, ctx.repoRoot);
           if (ff.status !== 0) {
             throw new ReconcileError(
               "worktree-blocked",
@@ -1509,8 +1511,8 @@ async function integrateStreamBranch(
       });
     }
     const ff = opts.force
-      ? pal.worktree.resetHard(theirs, ctx.repoRoot)
-      : fastForwardHealingPhantoms(theirs, ctx.repoRoot);
+      ? await pal.worktree.resetHardAsync(theirs, ctx.repoRoot)
+      : await fastForwardHealingPhantoms(theirs, ctx.repoRoot);
     if (ff.status !== 0) {
       throw new SodaError({
         sdMessage: `soda: sd ${opts.label}: cannot fast-forward stream ${stream} to ${upstream}: ${ff.stderr.trim()}`,
@@ -1864,7 +1866,7 @@ async function finalizeCleanDefaultBranchDivergence(
   }
 
   updateRefCas(`refs/heads/${branch}`, merged, ours, ctx.repoRoot);
-  const rr = pal.worktree.resetHard(merged, ctx.repoRoot);
+  const rr = await pal.worktree.resetHardAsync(merged, ctx.repoRoot);
   if (rr.status !== 0) {
     throw new SodaError({ sdMessage: `soda: could not update worktree to reconciled tip: ${rr.stderr.trim()}` });
   }
@@ -1959,8 +1961,8 @@ async function finalizeCleanStreamDivergence(
 
     updateRefCas(`refs/sd/streams/${stream}`, commit, ours, ctx.repoRoot);
     const advance = opts.force
-      ? pal.worktree.resetHard(commit, ctx.repoRoot)
-      : fastForwardHealingPhantoms(commit, ctx.repoRoot);
+      ? await pal.worktree.resetHardAsync(commit, ctx.repoRoot)
+      : await fastForwardHealingPhantoms(commit, ctx.repoRoot);
     if (advance.status !== 0) {
       throw new SodaError({ sdMessage: `soda: could not update worktree to reconciled tip: ${advance.stderr.trim()}` });
     }
