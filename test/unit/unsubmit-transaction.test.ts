@@ -14,8 +14,12 @@ import {
   type UnsubmitTransactionV2,
 } from "../../src/workspace/unsubmitTransaction.js";
 
+type TransactionFixture = {
+  version: number;
+};
+
 function withTransactionFile<T>(
-  transaction: unknown,
+  transaction: TransactionFixture,
   test: (workspaceDir: string, wtName: string) => T,
 ): T {
   const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "soda-unsubmit-transaction-"));

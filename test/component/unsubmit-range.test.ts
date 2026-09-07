@@ -51,14 +51,14 @@ async function sd(repo: TestRepo, args: string[]): Promise<{ stdout: string; std
 }
 
 function openedFiles(stdout: string): Array<OpenedFile & { cl: string }> {
-  const parsed = JSON.parse(stdout) as OpenedEnvelope;
+  const parsed = /* SAFETY: asserted as OpenedEnvelope. */ JSON.parse(stdout) as OpenedEnvelope;
   return (parsed.data?.changelists ?? []).flatMap((changelist) =>
     (changelist.files ?? []).map((file) => ({ ...file, cl: changelist.cl })),
   );
 }
 
 function openedChangelists(stdout: string): OpenedChangelist[] {
-  const parsed = JSON.parse(stdout) as OpenedEnvelope;
+  const parsed = /* SAFETY: asserted as OpenedEnvelope. */ JSON.parse(stdout) as OpenedEnvelope;
   return parsed.data?.changelists ?? [];
 }
 
@@ -212,7 +212,7 @@ describe("sd unsubmit -a", () => {
     const repo = new TestRepo({ seed: [["base.txt", "base\n", "base"]] });
     const remoteRoot = createOrigin(repo);
     try {
-      const base = await bindOrigin(repo);
+      await bindOrigin(repo);
       commit(repo, "range one", [["one.txt", "one\n"]]);
       const interior = commit(repo, "range two", [["two.txt", "two\n"]]);
       const tip = commit(repo, "range three", [["three.txt", "three\n"]]);
