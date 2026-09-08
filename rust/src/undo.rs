@@ -238,6 +238,34 @@ pub fn validate_event_id(event_id: &str) -> Result<(), UndoError> {
     Ok(())
 }
 
+pub fn validate_archive_path(rel: &str) -> Result<(), UndoError> {
+    if rel.is_empty() {
+        return Err(archive_path_error(rel, "archive path is empty"));
+    }
+    if rel.contains('\0') {
+        return Err(archive_path_error(rel, "NUL is not allowed"));
+    }
+
+    let path = Path::new(rel);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::RootDir | Component::Prefix(_)))
+    {
+        return Err(archive_path_error(rel, "absolute paths are not allowed"));
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(archive_path_error(
+            rel,
+            "traversal components are not allowed",
+        ));
+    }
+    Ok(())
+}
+
 pub fn read_history(path: impl AsRef<Path>) -> Result<UndoHistory, UndoError> {
     let path = path.as_ref();
     let (history, _) = sidecar::read_json_strict(path, UndoHistory::default())?;
@@ -412,6 +440,10 @@ fn unsafe_event_id(event_id: &str, reason: &str) -> UndoError {
         event_id: event_id.to_owned(),
         reason: reason.to_owned(),
     }
+}
+
+fn archive_path_error(rel: &str, reason: &str) -> UndoError {
+    validation(Path::new(rel), "archivePath", reason.to_owned())
 }
 
 fn empty_manifest() -> SnapshotManifest {
@@ -611,6 +643,30 @@ mod tests {
     fn event_ids_reject_unsafe_path_forms_before_joining() {
         for event_id in ["", ".", "..", "a/b", r"a\b", "C:relative", "a\0b"] {
             assert!(snapshot_path(Path::new("root"), event_id, SnapshotLabel::Before).is_err());
+        }
+    }
+
+    #[test]
+    fn archive_paths_accept_valid_relative_names() {
+        for path in ["workspace/state.json", "worktree/src/main.rs", r"a\b.txt"] {
+            validate_archive_path(path).expect("valid archive path");
+        }
+    }
+
+    #[test]
+    fn archive_paths_reject_empty_nul_absolute_and_parent_components() {
+        assert!(validate_archive_path("").is_err());
+        assert!(validate_archive_path("a\0b").is_err());
+        let absolute = if cfg!(windows) {
+            r"C:\archive\file"
+        } else {
+            "/archive/file"
+        };
+        assert!(validate_archive_path(absolute).is_err());
+        assert!(validate_archive_path("../file").is_err());
+        assert!(validate_archive_path("a/../file").is_err());
+        if cfg!(windows) {
+            assert!(validate_archive_path(r"a\..\file").is_err());
         }
     }
 }
