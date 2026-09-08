@@ -11,3 +11,5 @@ path = "src/lib.rs"
 name = "sd"
 path = "src/main.rs"
 
+[dependencies]
+git2 = { version = "0.21", features = ["unstable"] }

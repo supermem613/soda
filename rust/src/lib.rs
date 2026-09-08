@@ -1,3 +1,9 @@
+pub mod git_engine;
+pub use git_engine::{
+    GitErrorDetails, GitRepository, GitRepositoryError, ObjectFormat, RepositoryInfo,
+    RepositoryState,
+};
+
 pub const VERSION: &str = "0.1.0";
 pub const SCHEMA_VERSION: u8 = 2;
 pub const SUCCESS_EXIT_CODE: u8 = 0;
