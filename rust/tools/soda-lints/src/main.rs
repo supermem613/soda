@@ -16,6 +16,14 @@ struct LintVisitor {
 }
 
 impl<'ast> Visit<'ast> for LintVisitor {
+    fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) {
+        self.diagnostics.push(Diagnostic {
+            rule: "no-unsafe-code",
+            message: "use safe Rust instead of introducing an unsafe block",
+        });
+        visit::visit_expr_unsafe(self, node);
+    }
+
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
         if let Some(name) = node
             .path
@@ -147,5 +155,25 @@ mod tests {
     fn invalid_source_fails_closed() {
         let error = lint_source("fn broken(").expect_err("invalid source must be rejected");
         assert!(error.starts_with("parse error:"));
+    }
+
+    #[test]
+    fn unsafe_code_bad_fixture_is_rejected() {
+        let diagnostics = lint_source(include_str!(
+            "../../../fixtures/anti-slop/unsafe-code/bad.rs"
+        ))
+        .expect("bad fixture parses");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "no-unsafe-code"));
+    }
+
+    #[test]
+    fn unsafe_code_good_fixture_is_accepted() {
+        let diagnostics = lint_source(include_str!(
+            "../../../fixtures/anti-slop/unsafe-code/good.rs"
+        ))
+        .expect("good fixture parses");
+        assert!(diagnostics.is_empty());
     }
 }
