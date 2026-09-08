@@ -31,8 +31,9 @@ cargo test --manifest-path rust\tools\soda-lints\Cargo.toml
 - `rustfmt` is pinned to the crate edition. No unmeasured width or layout
   limits are added.
 - Semantic anti-slop checks remain dev-only work. The `soda-lints` checker now
-  covers unsafe code, production output, and unchecked failure against declared
-  source files and fixtures without adding a product runtime dependency.
+  covers unsafe code, dynamic payloads, production output, and unchecked failure
+  against declared source files and fixtures without adding a product runtime
+  dependency.
 
 ## Anti-slop provenance and license boundary
 
@@ -58,6 +59,5 @@ The first fixture set covers four high-value boundaries:
 - unvalidated dynamic payloads
 - unchecked failure in test or production paths
 
-The checker currently leaves dynamic-payload boundary rules as fixture
-contracts. Architecture checks, product-source CI wiring, and the remaining
-semantic rules are deferred to later slices.
+Architecture checks, product-source CI wiring, and the remaining semantic rules
+are deferred to later slices.

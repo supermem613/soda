@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::process::ExitCode;
@@ -13,6 +14,7 @@ struct Diagnostic {
 #[derive(Default)]
 struct LintVisitor {
     diagnostics: Vec<Diagnostic>,
+    serde_json_value_aliases: HashSet<String>,
 }
 
 impl<'ast> Visit<'ast> for LintVisitor {
@@ -22,6 +24,34 @@ impl<'ast> Visit<'ast> for LintVisitor {
             message: "use safe Rust instead of introducing an unsafe block",
         });
         visit::visit_expr_unsafe(self, node);
+    }
+
+    fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
+        collect_serde_json_value_aliases(
+            &node.tree,
+            &mut Vec::new(),
+            &mut self.serde_json_value_aliases,
+        );
+        visit::visit_item_use(self, node);
+    }
+
+    fn visit_type_path(&mut self, node: &'ast syn::TypePath) {
+        let mut segments = node.path.segments.iter().rev();
+        let value = segments.next().map(|segment| segment.ident.to_string());
+        let module = segments.next().map(|segment| segment.ident.to_string());
+        let is_serde_json_value =
+            value.as_deref() == Some("Value") && module.as_deref() == Some("serde_json");
+        let is_imported_value = node.path.segments.len() == 1
+            && value
+                .as_deref()
+                .is_some_and(|name| self.serde_json_value_aliases.contains(name));
+        if is_serde_json_value || is_imported_value {
+            self.diagnostics.push(Diagnostic {
+                rule: "no-unvalidated-payload",
+                message: "deserialize into a typed payload instead of accepting serde_json::Value",
+            });
+        }
+        visit::visit_type_path(self, node);
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
@@ -51,6 +81,36 @@ impl<'ast> Visit<'ast> for LintVisitor {
             });
         }
         visit::visit_expr_method_call(self, node);
+    }
+}
+
+fn collect_serde_json_value_aliases(
+    tree: &syn::UseTree,
+    prefix: &mut Vec<String>,
+    aliases: &mut HashSet<String>,
+) {
+    match tree {
+        syn::UseTree::Path(path) => {
+            prefix.push(path.ident.to_string());
+            collect_serde_json_value_aliases(&path.tree, prefix, aliases);
+            prefix.pop();
+        }
+        syn::UseTree::Name(name) => {
+            if prefix.len() == 1 && prefix[0] == "serde_json" && name.ident == "Value" {
+                aliases.insert(name.ident.to_string());
+            }
+        }
+        syn::UseTree::Rename(rename) => {
+            if prefix.len() == 1 && prefix[0] == "serde_json" && rename.ident == "Value" {
+                aliases.insert(rename.rename.to_string());
+            }
+        }
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_serde_json_value_aliases(item, prefix, aliases);
+            }
+        }
+        syn::UseTree::Glob(_) => {}
     }
 }
 
@@ -172,6 +232,26 @@ mod tests {
     fn unsafe_code_good_fixture_is_accepted() {
         let diagnostics = lint_source(include_str!(
             "../../../fixtures/anti-slop/unsafe-code/good.rs"
+        ))
+        .expect("good fixture parses");
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn dynamic_boundary_bad_fixture_is_rejected() {
+        let diagnostics = lint_source(include_str!(
+            "../../../fixtures/anti-slop/dynamic-boundary/bad.rs"
+        ))
+        .expect("bad fixture parses");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "no-unvalidated-payload"));
+    }
+
+    #[test]
+    fn dynamic_boundary_good_fixture_is_accepted() {
+        let diagnostics = lint_source(include_str!(
+            "../../../fixtures/anti-slop/dynamic-boundary/good.rs"
         ))
         .expect("good fixture parses");
         assert!(diagnostics.is_empty());
