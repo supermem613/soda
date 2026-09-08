@@ -8,3 +8,4 @@ test-results/
 *.log
 /report.*.json
 rust/target/
+rust/tools/soda-lints/target/

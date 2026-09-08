@@ -17,6 +17,9 @@ policy before release work. Until then, validate the sidequest with:
 cargo fmt --manifest-path rust\Cargo.toml -- --check
 cargo clippy --manifest-path rust\Cargo.toml --all-targets --all-features -- -D warnings
 cargo test --manifest-path rust\Cargo.toml
+cargo fmt --manifest-path rust\tools\soda-lints\Cargo.toml -- --check
+cargo clippy --manifest-path rust\tools\soda-lints\Cargo.toml --all-targets --all-features -- -D warnings
+cargo test --manifest-path rust\tools\soda-lints\Cargo.toml
 ```
 
 ## Current policy
@@ -27,9 +30,9 @@ cargo test --manifest-path rust\Cargo.toml
 - `dbg_macro`, `todo`, and `unimplemented` are errors.
 - `rustfmt` is pinned to the crate edition. No unmeasured width or layout
   limits are added.
-- Semantic anti-slop checks remain dev-only work. The current fixture corpus
-  records the intended good and bad shapes without adding a product runtime
-  dependency.
+- Semantic anti-slop checks remain dev-only work. The `soda-lints` checker now
+  covers production output and unchecked failure against declared source files
+  and fixtures without adding a product runtime dependency.
 
 ## Anti-slop provenance and license boundary
 
@@ -55,6 +58,6 @@ The first fixture set covers four high-value boundaries:
 - unvalidated dynamic payloads
 - unchecked failure in test or production paths
 
-The custom `soda-lints` delivery shape and executable fixture harness are
-deferred to a later slice. These fixtures are contracts for that work, not
-evidence that the semantic rules already run.
+The checker currently leaves unsafe-code and dynamic-payload boundary rules as
+fixture contracts. Architecture checks, product-source CI wiring, and the
+remaining semantic rules are deferred to later slices.

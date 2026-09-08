@@ -1,0 +1,7 @@
+[package]
+name = "soda-lints"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+syn = { version = "3", features = ["full", "visit"] }
