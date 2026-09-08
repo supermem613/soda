@@ -2,12 +2,29 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::sidecar::{self, SidecarError};
 
 pub const UNDO_VERSION: u32 = 1;
 pub const SNAPSHOT_VERSION: u32 = 1;
 pub const SNAPSHOT_KIND: &str = "soda-undo-snapshot";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnapshotHashEntry {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+impl SnapshotHashEntry {
+    pub fn new(name: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
+        Self {
+            name: name.into(),
+            bytes: bytes.into(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UndoHistory {
@@ -266,6 +283,29 @@ pub fn validate_archive_path(rel: &str) -> Result<(), UndoError> {
     Ok(())
 }
 
+pub fn hash_snapshot_entries(
+    entries: impl AsRef<[SnapshotHashEntry]>,
+    state_info: Option<&str>,
+) -> String {
+    let mut ordered: Vec<&SnapshotHashEntry> = entries.as_ref().iter().collect();
+    ordered.sort_by(|left, right| left.name.cmp(&right.name));
+
+    let mut hasher = Sha256::new();
+    for entry in ordered {
+        hasher.update(entry.name.as_bytes());
+        hasher.update([0]);
+        hasher.update(entry_hash_bytes(entry));
+        hasher.update([0]);
+    }
+    if let Some(state) = state_info {
+        hasher.update(b"state");
+        hasher.update([0]);
+        hasher.update(state.as_bytes());
+        hasher.update([0]);
+    }
+    hex_digest(hasher.finalize())
+}
+
 pub fn read_history(path: impl AsRef<Path>) -> Result<UndoHistory, UndoError> {
     let path = path.as_ref();
     let (history, _) = sidecar::read_json_strict(path, UndoHistory::default())?;
@@ -444,6 +484,68 @@ fn unsafe_event_id(event_id: &str, reason: &str) -> UndoError {
 
 fn archive_path_error(rel: &str, reason: &str) -> UndoError {
     validation(Path::new(rel), "archivePath", reason.to_owned())
+}
+
+fn entry_hash_bytes(entry: &SnapshotHashEntry) -> Vec<u8> {
+    if entry.name.starts_with("workspace/") && entry.name.ends_with(".json") {
+        if let Ok(value) = serde_json::from_slice::<Value>(&entry.bytes) {
+            let mut canonical = String::new();
+            append_canonical_json(&value, &mut canonical);
+            return canonical.into_bytes();
+        }
+    }
+    entry.bytes.clone()
+}
+
+fn append_canonical_json(value: &Value, output: &mut String) {
+    match value {
+        Value::Null => output.push_str("null"),
+        Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
+        Value::Number(value) => {
+            output.push_str(&serde_json::to_string(value).expect("JSON number serializes"));
+        }
+        Value::String(value) => {
+            output.push_str(&serde_json::to_string(value).expect("JSON string serializes"));
+        }
+        Value::Array(values) => {
+            output.push('[');
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                append_canonical_json(value, output);
+            }
+            output.push(']');
+        }
+        Value::Object(values) => {
+            let mut fields: Vec<_> = values
+                .iter()
+                .filter(|(key, _)| *key != "createdAt" && *key != "updatedAt")
+                .collect();
+            fields.sort_by(|(left, _), (right, _)| left.cmp(right));
+            output.push('{');
+            for (index, (key, value)) in fields.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                output.push_str(&serde_json::to_string(key).expect("JSON key serializes"));
+                output.push(':');
+                append_canonical_json(value, output);
+            }
+            output.push('}');
+        }
+    }
+}
+
+fn hex_digest(digest: impl AsRef<[u8]>) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = digest.as_ref();
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
 }
 
 fn empty_manifest() -> SnapshotManifest {
@@ -668,5 +770,99 @@ mod tests {
         if cfg!(windows) {
             assert!(validate_archive_path(r"a\..\file").is_err());
         }
+    }
+
+    #[test]
+    fn snapshot_hash_empty_vector_matches_sha256() {
+        assert_eq!(
+            hash_snapshot_entries(&[], None),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn snapshot_hash_is_independent_of_entry_order() {
+        let first = vec![
+            SnapshotHashEntry::new("b", b"two".to_vec()),
+            SnapshotHashEntry::new("a", b"one".to_vec()),
+        ];
+        let second = vec![
+            SnapshotHashEntry::new("a", b"one".to_vec()),
+            SnapshotHashEntry::new("b", b"two".to_vec()),
+        ];
+        assert_eq!(
+            hash_snapshot_entries(&first, None),
+            hash_snapshot_entries(&second, None)
+        );
+    }
+
+    #[test]
+    fn snapshot_hash_uses_nul_delimited_name_and_data_framing() {
+        let entries = [SnapshotHashEntry::new("name", b"data".to_vec())];
+        let mut expected = Sha256::new();
+        expected.update(b"name");
+        expected.update([0]);
+        expected.update(b"data");
+        expected.update([0]);
+        assert_eq!(
+            hash_snapshot_entries(&entries, None),
+            hex_digest(expected.finalize())
+        );
+    }
+
+    #[test]
+    fn snapshot_hash_state_info_changes_the_result() {
+        let entries = [SnapshotHashEntry::new("name", b"data".to_vec())];
+        assert_ne!(
+            hash_snapshot_entries(&entries, None),
+            hash_snapshot_entries(&entries, Some("state"))
+        );
+    }
+
+    #[test]
+    fn workspace_json_hash_canonicalizes_keys_and_timestamps_recursively() {
+        let first = [SnapshotHashEntry::new(
+            "workspace/state.json",
+            br#"{"updatedAt":"later","b":2,"nested":{"createdAt":1,"z":true},"createdAt":"now","a":1}"#
+                .to_vec(),
+        )];
+        let second = [SnapshotHashEntry::new(
+            "workspace/state.json",
+            br#"{"a":1,"nested":{"z":true},"b":2}"#.to_vec(),
+        )];
+        assert_eq!(
+            hash_snapshot_entries(&first, None),
+            hash_snapshot_entries(&second, None)
+        );
+    }
+
+    #[test]
+    fn invalid_workspace_json_falls_back_to_raw_bytes() {
+        let entries = [SnapshotHashEntry::new(
+            "workspace/invalid.json",
+            b"{not-json".to_vec(),
+        )];
+        let actual = hash_snapshot_entries(&entries, None);
+        let mut expected = Sha256::new();
+        expected.update(b"workspace/invalid.json");
+        expected.update([0]);
+        expected.update(b"{not-json");
+        expected.update([0]);
+        assert_eq!(actual, hex_digest(expected.finalize()));
+    }
+
+    #[test]
+    fn non_workspace_json_remains_raw() {
+        let entries = [SnapshotHashEntry::new(
+            "worktree/state.json",
+            br#"{"b":2,"a":1,"createdAt":"now"}"#.to_vec(),
+        )];
+        let actual = hash_snapshot_entries(&entries, None);
+        let mut expected = Sha256::new();
+        expected.update(b"worktree/state.json");
+        expected.update([0]);
+        expected.update(br#"{"b":2,"a":1,"createdAt":"now"}"#);
+        expected.update([0]);
+        assert_eq!(actual, hex_digest(expected.finalize()));
     }
 }
