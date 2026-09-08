@@ -1,0 +1,616 @@
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::sidecar::{self, SidecarError};
+
+pub const UNDO_VERSION: u32 = 1;
+pub const SNAPSHOT_VERSION: u32 = 1;
+pub const SNAPSHOT_KIND: &str = "soda-undo-snapshot";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UndoHistory {
+    pub version: u32,
+    pub undo: Vec<UndoOperation>,
+    pub redo: Vec<UndoOperation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stashes: Option<Vec<UndoStashEntry>>,
+}
+
+impl Default for UndoHistory {
+    fn default() -> Self {
+        Self {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            stashes: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UndoOperation {
+    #[serde(rename = "eventId")]
+    pub event_id: String,
+    pub command: String,
+    pub argv: Vec<String>,
+    pub worktree: String,
+    pub status: UndoStatus,
+    #[serde(rename = "recordedAt")]
+    pub recorded_at: String,
+    pub before: UndoSnapshotRef,
+    pub after: UndoSnapshotRef,
+    #[serde(rename = "worktreeExtra", skip_serializing_if = "Option::is_none")]
+    pub worktree_extra: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stash: Option<UndoSnapshotRef>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UndoStatus {
+    Ok,
+    Error,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UndoStashEntry {
+    #[serde(rename = "eventId")]
+    pub event_id: String,
+    pub command: String,
+    #[serde(rename = "recordedAt")]
+    pub recorded_at: String,
+    #[serde(rename = "discardedAt")]
+    pub discarded_at: String,
+    pub stash: UndoSnapshotRef,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UndoSnapshotRef {
+    pub file: String,
+    pub rel: String,
+    #[serde(rename = "stateHash")]
+    pub state_hash: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SnapshotManifest {
+    pub version: u32,
+    pub kind: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    #[serde(rename = "repoRoot")]
+    pub repo_root: String,
+    pub worktree: String,
+    pub head: Option<String>,
+    #[serde(rename = "ref")]
+    pub ref_name: Option<String>,
+    #[serde(rename = "stateHash")]
+    pub state_hash: String,
+    #[serde(rename = "workspaceFiles")]
+    pub workspace_files: Vec<UndoSnapshotRef>,
+    #[serde(rename = "worktreeFiles")]
+    pub worktree_files: Vec<UndoSnapshotRef>,
+    pub sidequests: Vec<UndoSnapshotRef>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotLabel {
+    Before,
+    After,
+    Current,
+}
+
+impl SnapshotLabel {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Before => "before",
+            Self::After => "after",
+            Self::Current => "current",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum UndoError {
+    Sidecar(SidecarError),
+    Validation {
+        path: PathBuf,
+        field: &'static str,
+        reason: String,
+    },
+    UnsafeEventId {
+        event_id: String,
+        reason: String,
+    },
+    MissingSnapshotManifest {
+        path: PathBuf,
+    },
+}
+
+impl fmt::Display for UndoError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sidecar(error) => error.fmt(formatter),
+            Self::Validation {
+                path,
+                field,
+                reason,
+            } => write!(
+                formatter,
+                "invalid undo field {field} at {}: {reason}",
+                path.display()
+            ),
+            Self::UnsafeEventId { event_id, reason } => {
+                write!(formatter, "unsafe undo event id {event_id:?}: {reason}")
+            }
+            Self::MissingSnapshotManifest { path } => {
+                write!(
+                    formatter,
+                    "snapshot manifest is missing at {}",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for UndoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sidecar(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<SidecarError> for UndoError {
+    fn from(error: SidecarError) -> Self {
+        Self::Sidecar(error)
+    }
+}
+
+pub fn undo_history_path(workspace_root: impl AsRef<Path>) -> PathBuf {
+    workspace_root
+        .as_ref()
+        .join("journal")
+        .join("undo")
+        .join("history.json")
+}
+
+pub fn snapshot_root(workspace_root: impl AsRef<Path>) -> PathBuf {
+    workspace_root
+        .as_ref()
+        .join("journal")
+        .join("undo")
+        .join("snapshots")
+}
+
+pub fn snapshot_path(
+    workspace_root: impl AsRef<Path>,
+    event_id: &str,
+    label: SnapshotLabel,
+) -> Result<PathBuf, UndoError> {
+    validate_event_id(event_id)?;
+    Ok(snapshot_root(workspace_root).join(format!("{event_id}-{}", label.suffix())))
+}
+
+pub fn validate_event_id(event_id: &str) -> Result<(), UndoError> {
+    if event_id.is_empty() {
+        return Err(unsafe_event_id(event_id, "event id is empty"));
+    }
+    if event_id == "." || event_id == ".." {
+        return Err(unsafe_event_id(
+            event_id,
+            "dot path components are not allowed",
+        ));
+    }
+    if event_id.contains('\0') {
+        return Err(unsafe_event_id(event_id, "NUL is not allowed"));
+    }
+    if event_id
+        .chars()
+        .any(|character| matches!(character, '/' | '\\' | ':'))
+    {
+        return Err(unsafe_event_id(
+            event_id,
+            "path separators and drive prefixes are not allowed",
+        ));
+    }
+    let path = Path::new(event_id);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::RootDir | Component::Prefix(_)))
+    {
+        return Err(unsafe_event_id(event_id, "absolute paths are not allowed"));
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(unsafe_event_id(
+            event_id,
+            "traversal components are not allowed",
+        ));
+    }
+    Ok(())
+}
+
+pub fn read_history(path: impl AsRef<Path>) -> Result<UndoHistory, UndoError> {
+    let path = path.as_ref();
+    let (history, _) = sidecar::read_json_strict(path, UndoHistory::default())?;
+    validate_history(path, &history)?;
+    Ok(history)
+}
+
+pub fn write_history(path: impl AsRef<Path>, history: &UndoHistory) -> Result<(), UndoError> {
+    let path = path.as_ref();
+    validate_history(path, history)?;
+    sidecar::write_json_atomic(path, history)?;
+    Ok(())
+}
+
+pub fn snapshot_manifest_path(snapshot: impl AsRef<Path>) -> PathBuf {
+    let snapshot = snapshot.as_ref();
+    if snapshot
+        .file_name()
+        .is_some_and(|name| name == "manifest.json")
+    {
+        snapshot.to_path_buf()
+    } else {
+        snapshot.join("manifest.json")
+    }
+}
+
+pub fn read_snapshot_manifest(snapshot: impl AsRef<Path>) -> Result<SnapshotManifest, UndoError> {
+    let path = snapshot_manifest_path(snapshot);
+    let (manifest, existed) = sidecar::read_json_strict(&path, empty_manifest())?;
+    if !existed {
+        return Err(UndoError::MissingSnapshotManifest { path });
+    }
+    validate_manifest(&path, &manifest)?;
+    Ok(manifest)
+}
+
+pub fn write_snapshot_manifest(
+    snapshot: impl AsRef<Path>,
+    manifest: &SnapshotManifest,
+) -> Result<(), UndoError> {
+    let path = snapshot_manifest_path(snapshot);
+    validate_manifest(&path, manifest)?;
+    sidecar::write_json_atomic(&path, manifest)?;
+    Ok(())
+}
+
+fn validate_history(path: &Path, history: &UndoHistory) -> Result<(), UndoError> {
+    validate_version(path, history.version, UNDO_VERSION)?;
+    for operation in history.undo.iter().chain(history.redo.iter()) {
+        validate_operation(path, operation)?;
+    }
+    if let Some(stashes) = &history.stashes {
+        for stash in stashes {
+            validate_stash(path, stash)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_operation(path: &Path, operation: &UndoOperation) -> Result<(), UndoError> {
+    validate_non_empty(path, "eventId", &operation.event_id)?;
+    validate_non_empty(path, "command", &operation.command)?;
+    validate_non_empty(path, "worktree", &operation.worktree)?;
+    validate_non_empty(path, "recordedAt", &operation.recorded_at)?;
+    validate_snapshot_ref(path, "before", &operation.before)?;
+    validate_snapshot_ref(path, "after", &operation.after)?;
+    if let Some(stash) = &operation.stash {
+        validate_snapshot_ref(path, "stash", stash)?;
+    }
+    Ok(())
+}
+
+fn validate_stash(path: &Path, stash: &UndoStashEntry) -> Result<(), UndoError> {
+    validate_non_empty(path, "eventId", &stash.event_id)?;
+    validate_non_empty(path, "command", &stash.command)?;
+    validate_non_empty(path, "recordedAt", &stash.recorded_at)?;
+    validate_non_empty(path, "discardedAt", &stash.discarded_at)?;
+    validate_snapshot_ref(path, "stash", &stash.stash)
+}
+
+fn validate_manifest(path: &Path, manifest: &SnapshotManifest) -> Result<(), UndoError> {
+    validate_version(path, manifest.version, SNAPSHOT_VERSION)?;
+    if manifest.kind != SNAPSHOT_KIND {
+        return Err(validation(
+            path,
+            "kind",
+            format!("expected {SNAPSHOT_KIND:?}, found {:?}", manifest.kind),
+        ));
+    }
+    validate_non_empty(path, "createdAt", &manifest.created_at)?;
+    validate_non_empty(path, "repoRoot", &manifest.repo_root)?;
+    validate_non_empty(path, "worktree", &manifest.worktree)?;
+    validate_non_empty(path, "stateHash", &manifest.state_hash)?;
+    if let Some(head) = &manifest.head {
+        validate_non_empty(path, "head", head)?;
+    }
+    if let Some(ref_name) = &manifest.ref_name {
+        validate_non_empty(path, "ref", ref_name)?;
+    }
+    for snapshot_ref in manifest
+        .workspace_files
+        .iter()
+        .chain(manifest.worktree_files.iter())
+        .chain(manifest.sidequests.iter())
+    {
+        validate_snapshot_ref(path, "snapshotFile", snapshot_ref)?;
+    }
+    Ok(())
+}
+
+fn validate_snapshot_ref(
+    path: &Path,
+    field: &'static str,
+    snapshot_ref: &UndoSnapshotRef,
+) -> Result<(), UndoError> {
+    validate_non_empty(path, field, &snapshot_ref.file)?;
+    validate_non_empty(path, field, &snapshot_ref.rel)?;
+    validate_non_empty(path, field, &snapshot_ref.state_hash)?;
+    let rel_path = Path::new(&snapshot_ref.rel);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|component| matches!(component, Component::RootDir | Component::Prefix(_)))
+        || rel_path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(validation(
+            path,
+            field,
+            "rel must be a safe relative path".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_version(path: &Path, found: u32, expected: u32) -> Result<(), UndoError> {
+    if found == expected {
+        Ok(())
+    } else {
+        Err(SidecarError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            expected,
+            found,
+        }
+        .into())
+    }
+}
+
+fn validate_non_empty(path: &Path, field: &'static str, value: &str) -> Result<(), UndoError> {
+    if value.is_empty() {
+        Err(validation(
+            path,
+            field,
+            "value must not be empty".to_owned(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn validation(path: &Path, field: &'static str, reason: String) -> UndoError {
+    UndoError::Validation {
+        path: path.to_path_buf(),
+        field,
+        reason,
+    }
+}
+
+fn unsafe_event_id(event_id: &str, reason: &str) -> UndoError {
+    UndoError::UnsafeEventId {
+        event_id: event_id.to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
+fn empty_manifest() -> SnapshotManifest {
+    SnapshotManifest {
+        version: SNAPSHOT_VERSION,
+        kind: SNAPSHOT_KIND.to_owned(),
+        created_at: String::new(),
+        repo_root: String::new(),
+        worktree: String::new(),
+        head: None,
+        ref_name: None,
+        state_hash: String::new(),
+        workspace_files: Vec::new(),
+        worktree_files: Vec::new(),
+        sidequests: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn test_root(name: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = PathBuf::from("target")
+            .join("undo-tests")
+            .join(format!("{name}-{counter}"));
+        fs::create_dir_all(&root).expect("test root");
+        root
+    }
+
+    fn snapshot_ref() -> UndoSnapshotRef {
+        UndoSnapshotRef {
+            file: "/repo/file.txt".to_owned(),
+            rel: "file.txt".to_owned(),
+            state_hash: "hash".to_owned(),
+        }
+    }
+
+    fn operation() -> UndoOperation {
+        UndoOperation {
+            event_id: "event-1".to_owned(),
+            command: "edit".to_owned(),
+            argv: vec!["file.txt".to_owned()],
+            worktree: "default".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-01-02T03:04:05Z".to_owned(),
+            before: snapshot_ref(),
+            after: snapshot_ref(),
+            worktree_extra: Some(serde_json::json!({"mode": "normal"})),
+            stash: None,
+        }
+    }
+
+    fn manifest() -> SnapshotManifest {
+        SnapshotManifest {
+            version: SNAPSHOT_VERSION,
+            kind: SNAPSHOT_KIND.to_owned(),
+            created_at: "2026-01-02T03:04:05Z".to_owned(),
+            repo_root: "/repo".to_owned(),
+            worktree: "default".to_owned(),
+            head: Some("head".to_owned()),
+            ref_name: Some("refs/heads/main".to_owned()),
+            state_hash: "state".to_owned(),
+            workspace_files: vec![snapshot_ref()],
+            worktree_files: vec![snapshot_ref()],
+            sidequests: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn history_round_trip_uses_camel_case_and_preserves_optional_fields() {
+        let history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![operation()],
+            redo: Vec::new(),
+            stashes: None,
+        };
+        let json = serde_json::to_string(&history).expect("serialize history");
+        assert!(json.contains("\"eventId\""));
+        assert!(json.contains("\"recordedAt\""));
+        assert!(json.contains("\"worktreeExtra\""));
+        assert_eq!(
+            serde_json::from_str::<UndoHistory>(&json).expect("parse history"),
+            history
+        );
+    }
+
+    #[test]
+    fn missing_history_returns_empty_version_one_history() {
+        let root = test_root("missing-history");
+        let history = read_history(undo_history_path(&root)).expect("missing history");
+        assert_eq!(history, UndoHistory::default());
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn history_rejects_malformed_and_unsupported_json() {
+        let root = test_root("history-errors");
+        let path = undo_history_path(&root);
+        fs::create_dir_all(path.parent().expect("history parent")).expect("parent");
+        fs::write(&path, b"{not-json").expect("malformed");
+        assert!(matches!(
+            read_history(&path),
+            Err(UndoError::Sidecar(SidecarError::Parse { .. }))
+        ));
+        fs::write(&path, br#"{"version":2,"undo":[],"redo":[]}"#).expect("unsupported");
+        assert!(matches!(
+            read_history(&path),
+            Err(UndoError::Sidecar(SidecarError::UnsupportedVersion { .. }))
+        ));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn history_write_is_atomic_and_ends_with_one_newline() {
+        let root = test_root("history-write");
+        let path = undo_history_path(&root);
+        write_history(
+            &path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: vec![operation()],
+                redo: Vec::new(),
+                stashes: None,
+            },
+        )
+        .expect("write history");
+        let bytes = fs::read(&path).expect("read history");
+        assert!(bytes.ends_with(b"\n"));
+        assert!(!bytes[..bytes.len() - 1].ends_with(b"\n"));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn snapshot_manifest_round_trip_and_rejects_version_and_kind() {
+        let root = test_root("manifest");
+        let snapshot = snapshot_path(&root, "event-1", SnapshotLabel::Before).expect("path");
+        write_snapshot_manifest(&snapshot, &manifest()).expect("write manifest");
+        assert_eq!(
+            read_snapshot_manifest(&snapshot).expect("read manifest"),
+            manifest()
+        );
+        let path = snapshot_manifest_path(&snapshot);
+        let invalid_version = serde_json::to_string(&SnapshotManifest {
+            version: 2,
+            ..manifest()
+        })
+        .expect("serialize invalid version");
+        fs::write(&path, invalid_version).expect("write invalid version");
+        assert!(matches!(
+            read_snapshot_manifest(&snapshot),
+            Err(UndoError::Sidecar(SidecarError::UnsupportedVersion { .. }))
+        ));
+        let invalid_kind = serde_json::to_string(&SnapshotManifest {
+            kind: "other".to_owned(),
+            ..manifest()
+        })
+        .expect("serialize invalid kind");
+        fs::write(&path, invalid_kind).expect("write invalid kind");
+        assert!(matches!(
+            read_snapshot_manifest(&snapshot),
+            Err(UndoError::Validation { field: "kind", .. })
+        ));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn snapshot_paths_match_source_layout_and_labels() {
+        let root = Path::new(r"C:\workspace\.sd");
+        assert_eq!(
+            undo_history_path(root),
+            PathBuf::from(r"C:\workspace\.sd\journal\undo\history.json")
+        );
+        assert_eq!(
+            snapshot_root(root),
+            PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots")
+        );
+        assert_eq!(
+            snapshot_path(root, "event-1", SnapshotLabel::Before).expect("before"),
+            PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots\event-1-before")
+        );
+        assert_eq!(
+            snapshot_path(root, "event-1", SnapshotLabel::After).expect("after"),
+            PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots\event-1-after")
+        );
+        assert_eq!(
+            snapshot_path(root, "event-1", SnapshotLabel::Current).expect("current"),
+            PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots\event-1-current")
+        );
+    }
+
+    #[test]
+    fn event_ids_reject_unsafe_path_forms_before_joining() {
+        for event_id in ["", ".", "..", "a/b", r"a\b", "C:relative", "a\0b"] {
+            assert!(snapshot_path(Path::new("root"), event_id, SnapshotLabel::Before).is_err());
+        }
+    }
+}

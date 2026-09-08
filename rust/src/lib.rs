@@ -2,6 +2,7 @@ pub mod git_engine;
 pub mod journal;
 pub mod locks;
 pub mod sidecar;
+pub mod undo;
 pub mod workspace_paths;
 pub use git_engine::{
     GitErrorDetails, GitRepository, GitRepositoryError, ObjectFormat, RepositoryInfo,
