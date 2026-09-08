@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use git2::{
     ErrorCode, ObjectFormat as LibgitObjectFormat, Repository,
@@ -35,6 +35,8 @@ pub enum GitRepositoryError {
     Discover(GitErrorDetails),
     Head(GitErrorDetails),
     Status(GitErrorDetails),
+    Index(GitErrorDetails),
+    Rollback(GitErrorDetails),
     NonUtf8Path,
     UnsupportedObjectFormat { format: ObjectFormat },
 }
@@ -45,6 +47,10 @@ impl fmt::Display for GitRepositoryError {
             Self::Discover(error) => write!(formatter, "could not discover repository: {error}"),
             Self::Head(error) => write!(formatter, "could not read repository HEAD: {error}"),
             Self::Status(error) => write!(formatter, "could not read worktree status: {error}"),
+            Self::Index(error) => write!(formatter, "could not update repository index: {error}"),
+            Self::Rollback(error) => {
+                write!(formatter, "could not roll back repository index: {error}")
+            }
             Self::NonUtf8Path => write!(formatter, "repository returned a non-UTF-8 path"),
             Self::UnsupportedObjectFormat { format } => {
                 write!(
@@ -68,6 +74,14 @@ impl fmt::Display for GitErrorDetails {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{} ({})", self.message, self.code)
     }
+}
+
+#[derive(Debug)]
+pub struct IndexRollback {
+    path: PathBuf,
+    prior_entry: Option<git2::IndexEntry>,
+    repository_git_dir: PathBuf,
+    expected_entry: git2::IndexEntry,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -188,6 +202,77 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub fn stage_path<P: AsRef<Path>>(&self, path: P) -> Result<IndexRollback, GitRepositoryError> {
+        let path = path.as_ref();
+        validate_repository_relative_path(path)?;
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if (1..=3).any(|stage| index.get_path(path, stage).is_some()) {
+            return Err(index_input_error(
+                "cannot stage a path with unresolved index conflicts",
+            ));
+        }
+        let prior_entry = index.get_path(path, 0);
+        index
+            .add_path(path)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index.get_path(path, 0).ok_or_else(|| {
+            index_input_error("staging succeeded without creating an index entry")
+        })?;
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let expected_entry = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?
+            .get_path(path, 0)
+            .ok_or_else(|| {
+                index_input_error("staging succeeded without creating an index entry")
+            })?;
+        Ok(IndexRollback {
+            path: path.to_path_buf(),
+            prior_entry,
+            repository_git_dir: self._repository.path().to_path_buf(),
+            expected_entry,
+        })
+    }
+
+    pub fn rollback_stage(&self, rollback: IndexRollback) -> Result<(), GitRepositoryError> {
+        if rollback.repository_git_dir != self._repository.path() {
+            return Err(rollback_conflict_error(
+                "rollback token belongs to a different repository",
+            ));
+        }
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Rollback(error_details(error)))?;
+        let current_entry = index.get_path(&rollback.path, 0);
+        if current_entry
+            .as_ref()
+            .is_none_or(|entry| !same_index_entry(entry, &rollback.expected_entry))
+        {
+            return Err(rollback_conflict_error(
+                "repository index entry changed since staging",
+            ));
+        }
+        index
+            .remove_path(&rollback.path)
+            .map_err(|error| GitRepositoryError::Rollback(error_details(error)))?;
+        if let Some(entry) = rollback.prior_entry {
+            index
+                .add(&entry)
+                .map_err(|error| GitRepositoryError::Rollback(error_details(error)))?;
+        }
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Rollback(error_details(error)))?;
+        Ok(())
+    }
+
     fn validate_object_format(
         object_format: ObjectFormat,
     ) -> Result<ObjectFormat, GitRepositoryError> {
@@ -198,6 +283,51 @@ impl GitRepository {
             }),
         }
     }
+}
+
+fn validate_repository_relative_path(path: &Path) -> Result<(), GitRepositoryError> {
+    if path.as_os_str().is_empty()
+        || path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(index_input_error(
+            "path must be a non-empty repository-relative path",
+        ));
+    }
+    Ok(())
+}
+
+fn index_input_error(message: &str) -> GitRepositoryError {
+    GitRepositoryError::Index(GitErrorDetails {
+        code: "InvalidPath".to_owned(),
+        message: message.to_owned(),
+    })
+}
+
+fn rollback_conflict_error(message: &str) -> GitRepositoryError {
+    GitRepositoryError::Rollback(GitErrorDetails {
+        code: "RollbackConflict".to_owned(),
+        message: message.to_owned(),
+    })
+}
+
+fn same_index_entry(left: &git2::IndexEntry, right: &git2::IndexEntry) -> bool {
+    left.ctime == right.ctime
+        && left.mtime == right.mtime
+        && left.dev == right.dev
+        && left.ino == right.ino
+        && left.mode == right.mode
+        && left.uid == right.uid
+        && left.gid == right.gid
+        && left.file_size == right.file_size
+        && left.id == right.id
+        && left.flags == right.flags
+        && left.flags_extended == right.flags_extended
 }
 
 fn map_change_kinds(
@@ -518,6 +648,144 @@ mod tests {
             discovered.worktree_status().expect("read second status"),
             expected
         );
+        drop(repository);
+    }
+
+    #[test]
+    fn stages_and_rolls_back_an_untracked_file() {
+        let (test_repository, repository) = committed_test_repository("stage-untracked");
+        fs::write(test_repository.path().join("new.txt"), "new")
+            .expect("write untracked test file");
+        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+        assert_eq!(
+            discovered.worktree_status().expect("read initial status"),
+            vec![WorktreeEntry {
+                path: "new.txt".to_owned(),
+                staged: vec![],
+                worktree: vec![ChangeKind::New],
+                conflicted: false,
+                ignored: false,
+            }]
+        );
+
+        let rollback = discovered
+            .stage_path(Path::new("new.txt"))
+            .expect("stage file");
+        assert_eq!(
+            discovered.worktree_status().expect("read staged status"),
+            vec![WorktreeEntry {
+                path: "new.txt".to_owned(),
+                staged: vec![ChangeKind::New],
+                worktree: vec![],
+                conflicted: false,
+                ignored: false,
+            }]
+        );
+        discovered
+            .rollback_stage(rollback)
+            .expect("roll back staged file");
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .expect("read rolled back status"),
+            vec![WorktreeEntry {
+                path: "new.txt".to_owned(),
+                staged: vec![],
+                worktree: vec![ChangeKind::New],
+                conflicted: false,
+                ignored: false,
+            }]
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn rolls_back_a_staged_modification_to_the_prior_index_entry() {
+        let (test_repository, repository) = committed_test_repository("stage-modified");
+        commit_file(&repository, "tracked.txt", "before");
+        fs::write(test_repository.path().join("tracked.txt"), "after")
+            .expect("modify tracked test file");
+        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+
+        let rollback = discovered
+            .stage_path(Path::new("tracked.txt"))
+            .expect("stage modified file");
+        assert_eq!(
+            discovered.worktree_status().expect("read staged status"),
+            vec![WorktreeEntry {
+                path: "tracked.txt".to_owned(),
+                staged: vec![ChangeKind::Modified],
+                worktree: vec![],
+                conflicted: false,
+                ignored: false,
+            }]
+        );
+        discovered
+            .rollback_stage(rollback)
+            .expect("roll back staged modification");
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .expect("read rolled back status"),
+            vec![WorktreeEntry {
+                path: "tracked.txt".to_owned(),
+                staged: vec![],
+                worktree: vec![ChangeKind::Modified],
+                conflicted: false,
+                ignored: false,
+            }]
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn refuses_to_roll_back_after_an_intervening_stage() {
+        let (test_repository, repository) = committed_test_repository("stage-drift");
+        commit_file(&repository, "tracked.txt", "before");
+        fs::write(test_repository.path().join("tracked.txt"), "first")
+            .expect("write first test modification");
+        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+
+        let first_rollback = discovered
+            .stage_path(Path::new("tracked.txt"))
+            .expect("stage first modification");
+        fs::write(test_repository.path().join("tracked.txt"), "second")
+            .expect("write second test modification");
+        let second_rollback = discovered
+            .stage_path(Path::new("tracked.txt"))
+            .expect("stage second modification");
+        let second_entry_id = second_rollback.expected_entry.id;
+
+        let error = discovered
+            .rollback_stage(first_rollback)
+            .expect_err("intervening stage must block rollback");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Rollback(details) if details.code == "RollbackConflict"
+        ));
+        let current_entry = discovered
+            ._repository
+            .index()
+            .expect("read current test index")
+            .get_path(Path::new("tracked.txt"), 0)
+            .expect("second staged entry remains present");
+        assert_eq!(current_entry.id, second_entry_id);
+        drop(repository);
+    }
+
+    #[test]
+    fn failed_stage_returns_an_index_error_without_a_rollback_token() {
+        let (test_repository, repository) = committed_test_repository("stage-failed");
+        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+
+        let result = discovered.stage_path(Path::new("missing.txt"));
+
+        assert!(matches!(result, Err(GitRepositoryError::Index(_))));
+        assert!(discovered
+            .worktree_status()
+            .expect("read status after failed stage")
+            .is_empty());
         drop(repository);
     }
 }
