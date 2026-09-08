@@ -3,8 +3,26 @@ use std::path::{Path, PathBuf};
 
 use git2::{
     ErrorCode, ObjectFormat as LibgitObjectFormat, Repository,
-    RepositoryState as LibgitRepositoryState,
+    RepositoryState as LibgitRepositoryState, Status as LibgitStatus, StatusOptions,
 };
+
+#[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ChangeKind {
+    New,
+    Modified,
+    Deleted,
+    Renamed,
+    TypeChanged,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct WorktreeEntry {
+    pub path: String,
+    pub staged: Vec<ChangeKind>,
+    pub worktree: Vec<ChangeKind>,
+    pub conflicted: bool,
+    pub ignored: bool,
+}
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum ObjectFormat {
@@ -16,6 +34,8 @@ pub enum ObjectFormat {
 pub enum GitRepositoryError {
     Discover(GitErrorDetails),
     Head(GitErrorDetails),
+    Status(GitErrorDetails),
+    NonUtf8Path,
     UnsupportedObjectFormat { format: ObjectFormat },
 }
 
@@ -24,6 +44,8 @@ impl fmt::Display for GitRepositoryError {
         match self {
             Self::Discover(error) => write!(formatter, "could not discover repository: {error}"),
             Self::Head(error) => write!(formatter, "could not read repository HEAD: {error}"),
+            Self::Status(error) => write!(formatter, "could not read worktree status: {error}"),
+            Self::NonUtf8Path => write!(formatter, "repository returned a non-UTF-8 path"),
             Self::UnsupportedObjectFormat { format } => {
                 write!(
                     formatter,
@@ -111,6 +133,61 @@ impl GitRepository {
         &self.info
     }
 
+    pub fn worktree_status(&self) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
+        let mut options = StatusOptions::new();
+        options
+            .include_untracked(true)
+            .include_ignored(true)
+            .recurse_untracked_dirs(true);
+        let statuses = self
+            ._repository
+            .statuses(Some(&mut options))
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        let mut entries = Vec::new();
+
+        for status_entry in statuses.iter() {
+            let status = status_entry.status();
+            let path = std::str::from_utf8(status_entry.path_bytes())
+                .map_err(|_| GitRepositoryError::NonUtf8Path)?
+                .to_owned();
+            let staged = map_change_kinds(
+                status,
+                LibgitStatus::INDEX_NEW,
+                LibgitStatus::INDEX_MODIFIED,
+                LibgitStatus::INDEX_DELETED,
+                LibgitStatus::INDEX_RENAMED,
+                LibgitStatus::INDEX_TYPECHANGE,
+            );
+            let worktree = map_change_kinds(
+                status,
+                LibgitStatus::WT_NEW,
+                LibgitStatus::WT_MODIFIED,
+                LibgitStatus::WT_DELETED,
+                LibgitStatus::WT_RENAMED,
+                LibgitStatus::WT_TYPECHANGE,
+            );
+            let conflicted = status.contains(LibgitStatus::CONFLICTED);
+            let ignored = status.contains(LibgitStatus::IGNORED);
+
+            if staged.is_empty() && worktree.is_empty() && !conflicted {
+                continue;
+            }
+            if ignored && staged.is_empty() && worktree.is_empty() && !conflicted {
+                continue;
+            }
+            entries.push(WorktreeEntry {
+                path,
+                staged,
+                worktree,
+                conflicted,
+                ignored,
+            });
+        }
+
+        entries.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(entries)
+    }
+
     fn validate_object_format(
         object_format: ObjectFormat,
     ) -> Result<ObjectFormat, GitRepositoryError> {
@@ -121,6 +198,33 @@ impl GitRepository {
             }),
         }
     }
+}
+
+fn map_change_kinds(
+    status: LibgitStatus,
+    new: LibgitStatus,
+    modified: LibgitStatus,
+    deleted: LibgitStatus,
+    renamed: LibgitStatus,
+    type_changed: LibgitStatus,
+) -> Vec<ChangeKind> {
+    let mut changes = Vec::new();
+    if status.contains(new) {
+        changes.push(ChangeKind::New);
+    }
+    if status.contains(modified) {
+        changes.push(ChangeKind::Modified);
+    }
+    if status.contains(deleted) {
+        changes.push(ChangeKind::Deleted);
+    }
+    if status.contains(renamed) {
+        changes.push(ChangeKind::Renamed);
+    }
+    if status.contains(type_changed) {
+        changes.push(ChangeKind::TypeChanged);
+    }
+    changes
 }
 
 fn error_details(error: git2::Error) -> GitErrorDetails {
@@ -149,7 +253,10 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 
 #[cfg(test)]
 mod tests {
-    use super::{GitRepository, GitRepositoryError, ObjectFormat, RepositoryInfo, RepositoryState};
+    use super::{
+        ChangeKind, GitRepository, GitRepositoryError, ObjectFormat, RepositoryInfo,
+        RepositoryState, WorktreeEntry,
+    };
     use git2::{Repository, Signature};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -192,6 +299,48 @@ mod tests {
         repository
             .commit(Some("HEAD"), &signature, &signature, "test", &tree, &[])
             .expect("create test commit");
+    }
+
+    fn commit_file(repository: &Repository, path: &str, contents: &str) {
+        fs::write(
+            repository
+                .workdir()
+                .expect("test repository has a worktree")
+                .join(path),
+            contents,
+        )
+        .expect("write tracked test file");
+        let mut index = repository.index().expect("read test index");
+        index
+            .add_path(Path::new(path))
+            .expect("stage tracked test file");
+        let tree_id = index.write_tree().expect("write test tree");
+        index.write().expect("write tracked test index");
+        let tree = repository.find_tree(tree_id).expect("find test tree");
+        let parent = repository
+            .head()
+            .expect("read test HEAD")
+            .peel_to_commit()
+            .expect("find test parent commit");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .expect("create test signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "test",
+                &tree,
+                &[&parent],
+            )
+            .expect("create test commit");
+    }
+
+    fn committed_test_repository(name: &str) -> (TestRepository, Repository) {
+        let test_repository = TestRepository::new(name);
+        let repository = Repository::init(test_repository.path()).expect("initialize repository");
+        commit(&repository);
+        (test_repository, repository)
     }
 
     fn normalized_path(path: &Path) -> String {
@@ -258,5 +407,117 @@ mod tests {
                 format: ObjectFormat::Sha256
             }
         ));
+    }
+
+    #[test]
+    fn clean_committed_repository_has_empty_worktree_status() {
+        let (test_repository, repository) = committed_test_repository("status-clean");
+        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+
+        assert!(discovered
+            .worktree_status()
+            .expect("read worktree status")
+            .is_empty());
+        drop(repository);
+    }
+
+    #[test]
+    fn tracked_file_modification_is_reported_as_worktree_modified() {
+        let (test_repository, repository) = committed_test_repository("status-modified");
+        commit_file(&repository, "tracked.txt", "before");
+        fs::write(test_repository.path().join("tracked.txt"), "after")
+            .expect("modify tracked test file");
+        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+
+        assert_eq!(
+            discovered.worktree_status().expect("read worktree status"),
+            vec![WorktreeEntry {
+                path: "tracked.txt".to_owned(),
+                staged: vec![],
+                worktree: vec![ChangeKind::Modified],
+                conflicted: false,
+                ignored: false,
+            }]
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn untracked_file_is_reported_as_worktree_new() {
+        let (test_repository, repository) = committed_test_repository("status-untracked");
+        fs::write(test_repository.path().join("untracked.txt"), "new")
+            .expect("write untracked test file");
+        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+
+        assert_eq!(
+            discovered.worktree_status().expect("read worktree status"),
+            vec![WorktreeEntry {
+                path: "untracked.txt".to_owned(),
+                staged: vec![],
+                worktree: vec![ChangeKind::New],
+                conflicted: false,
+                ignored: false,
+            }]
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn staged_new_file_is_reported_as_index_new() {
+        let (test_repository, repository) = committed_test_repository("status-staged-new");
+        fs::write(test_repository.path().join("staged.txt"), "staged")
+            .expect("write staged test file");
+        let mut index = repository.index().expect("read test index");
+        index
+            .add_path(Path::new("staged.txt"))
+            .expect("stage new test file");
+        index.write().expect("write test index");
+        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+
+        assert_eq!(
+            discovered.worktree_status().expect("read worktree status"),
+            vec![WorktreeEntry {
+                path: "staged.txt".to_owned(),
+                staged: vec![ChangeKind::New],
+                worktree: vec![],
+                conflicted: false,
+                ignored: false,
+            }]
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn worktree_status_paths_and_entries_are_sorted_and_repeatable() {
+        let (test_repository, repository) = committed_test_repository("status-order");
+        fs::write(test_repository.path().join("z.txt"), "z").expect("write z test file");
+        fs::write(test_repository.path().join("a.txt"), "a").expect("write a test file");
+        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+        let expected = vec![
+            WorktreeEntry {
+                path: "a.txt".to_owned(),
+                staged: vec![],
+                worktree: vec![ChangeKind::New],
+                conflicted: false,
+                ignored: false,
+            },
+            WorktreeEntry {
+                path: "z.txt".to_owned(),
+                staged: vec![],
+                worktree: vec![ChangeKind::New],
+                conflicted: false,
+                ignored: false,
+            },
+        ];
+
+        assert_eq!(
+            discovered.worktree_status().expect("read first status"),
+            expected
+        );
+        assert_eq!(
+            discovered.worktree_status().expect("read second status"),
+            expected
+        );
+        drop(repository);
     }
 }
