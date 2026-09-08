@@ -522,7 +522,7 @@ fn append_canonical_json(value: &Value, output: &mut String) {
                 .iter()
                 .filter(|(key, _)| *key != "createdAt" && *key != "updatedAt")
                 .collect();
-            fields.sort_by(|(left, _), (right, _)| left.cmp(right));
+            fields.sort_by_key(|(key, _)| *key);
             output.push('{');
             for (index, (key, value)) in fields.iter().enumerate() {
                 if index > 0 {

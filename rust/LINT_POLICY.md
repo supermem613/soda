@@ -1,0 +1,60 @@
+# Rust lint policy
+
+This is the first bounded lint-policy slice for the native Soda sidequest. It
+constrains new Rust code before more product surface lands.
+
+## Toolchain and gates
+
+The measured local toolchain on September 8, 2026 is:
+
+- `rustc 1.97.0`
+- `cargo clippy 0.1.97`
+
+This slice makes no minimum-supported-Rust claim. CI must choose and record that
+policy before release work. Until then, validate the sidequest with:
+
+```text
+cargo fmt --manifest-path rust\Cargo.toml -- --check
+cargo clippy --manifest-path rust\Cargo.toml --all-targets --all-features -- -D warnings
+cargo test --manifest-path rust\Cargo.toml
+```
+
+## Current policy
+
+- `unsafe_code` is forbidden in product and test code.
+- Clippy's complete `all` group is enabled as warnings and promoted to errors
+  by the gate command.
+- `dbg_macro`, `todo`, and `unimplemented` are errors.
+- `rustfmt` is pinned to the crate edition. No unmeasured width or layout
+  limits are added.
+- Semantic anti-slop checks remain dev-only work. The current fixture corpus
+  records the intended good and bad shapes without adding a product runtime
+  dependency.
+
+## Anti-slop provenance and license boundary
+
+The TypeScript anti-slop implementation in the main repository is vendored from
+`https://github.com/dmmulroy/anti-slop` at commit
+`6d538555cb151d4121ed51a27db81890eacf8ae9` under the MIT license. That source
+and its license remain unchanged while the TypeScript product is still the
+behavioral oracle.
+
+The Rust conversion must be a clean-room, Rust-native reimplementation of the
+observed rule contracts. Do not copy, line-translate, or mechanically port the
+vendored implementation. Before removing the vendor attribution or license,
+perform a provenance audit that proves no vendor-derived code remains in the
+Rust lint tooling or fixtures. A compatible license basis is required for any
+code that is not independently rewritten.
+
+## Deferred semantic rules
+
+The first fixture set covers four high-value boundaries:
+
+- unsafe code
+- production stdout
+- unvalidated dynamic payloads
+- unchecked failure in test or production paths
+
+The custom `soda-lints` delivery shape and executable fixture harness are
+deferred to a later slice. These fixtures are contracts for that work, not
+evidence that the semantic rules already run.

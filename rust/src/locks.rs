@@ -357,10 +357,7 @@ impl LockGuard {
                 reason: "heartbeat refresh failed".to_owned(),
             });
         }
-        match verify_lease(&self.lease_dir, &self.owner_token, self.stale_after) {
-            Ok(()) => None,
-            Err(error) => Some(error),
-        }
+        verify_lease(&self.lease_dir, &self.owner_token, self.stale_after).err()
     }
 
     fn stop_heartbeat(&mut self) {
@@ -407,6 +404,7 @@ pub fn acquire_lock_with_options(
     let sentinel = lock_dir.join(".lock");
     OpenOptions::new()
         .create(true)
+        .truncate(false)
         .write(true)
         .open(&sentinel)
         .map_err(|source| LockError::Io {
