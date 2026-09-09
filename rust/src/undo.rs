@@ -1,4 +1,6 @@
 use std::fmt;
+use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +12,7 @@ use crate::sidecar::{self, SidecarError};
 pub const UNDO_VERSION: u32 = 1;
 pub const SNAPSHOT_VERSION: u32 = 1;
 pub const SNAPSHOT_KIND: &str = "soda-undo-snapshot";
+pub const HISTORY_RESTORE_JOURNAL_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotHashEntry {
@@ -144,6 +147,14 @@ pub enum UndoError {
     MissingSnapshotManifest {
         path: PathBuf,
     },
+    MissingHistoryRestoreJournal {
+        path: PathBuf,
+    },
+    JournalIo {
+        path: PathBuf,
+        operation: &'static str,
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for UndoError {
@@ -169,6 +180,22 @@ impl fmt::Display for UndoError {
                     path.display()
                 )
             }
+            Self::MissingHistoryRestoreJournal { path } => {
+                write!(
+                    formatter,
+                    "history restore journal is missing at {}",
+                    path.display()
+                )
+            }
+            Self::JournalIo {
+                path,
+                operation,
+                source,
+            } => write!(
+                formatter,
+                "could not {operation} history restore journal {}: {source}",
+                path.display()
+            ),
         }
     }
 }
@@ -177,6 +204,7 @@ impl std::error::Error for UndoError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sidecar(error) => Some(error),
+            Self::JournalIo { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -320,10 +348,112 @@ pub fn write_history(path: impl AsRef<Path>, history: &UndoHistory) -> Result<()
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum HistoryDirection {
     Undo,
     Redo,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HistoryRestoreJournalPhase {
+    Prepared,
+    PayloadApplied,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HistoryRestoreJournal {
+    pub version: u32,
+    pub direction: HistoryDirection,
+    #[serde(rename = "eventId")]
+    pub event_id: String,
+    #[serde(rename = "historyPath")]
+    pub history_path: String,
+    #[serde(rename = "snapshotDir")]
+    pub snapshot_dir: String,
+    pub phase: HistoryRestoreJournalPhase,
+    #[serde(rename = "historyBefore")]
+    pub history_before: UndoHistory,
+    #[serde(rename = "historyAfter")]
+    pub history_after: UndoHistory,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryRestoreRecoveryOutcome {
+    Completed,
+    AlreadyCompleted,
+}
+
+pub fn history_restore_journal_path(history_path: impl AsRef<Path>) -> PathBuf {
+    history_path
+        .as_ref()
+        .with_file_name("restore-transaction.json")
+}
+
+pub fn read_history_restore_journal(
+    path: impl AsRef<Path>,
+) -> Result<HistoryRestoreJournal, UndoError> {
+    let path = path.as_ref();
+    let (journal, existed) = sidecar::read_json_strict(path, empty_history_restore_journal())?;
+    if !existed {
+        return Err(UndoError::MissingHistoryRestoreJournal {
+            path: path.to_path_buf(),
+        });
+    }
+    validate_history_restore_journal(path, &journal)?;
+    Ok(journal)
+}
+
+pub fn write_history_restore_journal(
+    path: impl AsRef<Path>,
+    journal: &HistoryRestoreJournal,
+) -> Result<(), UndoError> {
+    let path = path.as_ref();
+    validate_history_restore_journal(path, journal)?;
+    sidecar::write_json_atomic(path, journal)?;
+    Ok(())
+}
+
+pub fn recover_history_restore(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+) -> Result<HistoryRestoreRecoveryOutcome, HistoryRestoreTransactionError> {
+    let mut lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
+    let history_path = history_path.as_ref().to_path_buf();
+    let journal_path = history_restore_journal_path(&history_path);
+    let journal = read_history_restore_journal(&journal_path)
+        .map_err(HistoryRestoreTransactionError::Journal)?;
+    let history = read_history(&history_path).map_err(HistoryRestoreTransactionError::History)?;
+
+    if history == journal.history_after {
+        remove_history_restore_journal(&journal_path)
+            .map_err(HistoryRestoreTransactionError::Cleanup)?;
+        lock.release()
+            .map_err(HistoryRestoreTransactionError::Release)?;
+        return Ok(HistoryRestoreRecoveryOutcome::AlreadyCompleted);
+    }
+
+    if journal.phase != HistoryRestoreJournalPhase::PayloadApplied {
+        return Err(HistoryRestoreTransactionError::RecoveryConflict {
+            path: journal_path,
+            reason: "payload completion was not durably recorded",
+        });
+    }
+    if history != journal.history_before {
+        return Err(HistoryRestoreTransactionError::RecoveryConflict {
+            path: history_path,
+            reason: "history changed outside the recorded restore transaction",
+        });
+    }
+
+    write_history(&history_path, &journal.history_after)
+        .map_err(HistoryRestoreTransactionError::Write)?;
+    remove_history_restore_journal(&journal_path)
+        .map_err(HistoryRestoreTransactionError::Cleanup)?;
+    lock.release()
+        .map_err(HistoryRestoreTransactionError::Release)?;
+    Ok(HistoryRestoreRecoveryOutcome::Completed)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -416,7 +546,9 @@ impl From<UndoError> for HistoryRestorePlanError {
 pub struct HistoryRestoreTransaction {
     lock: LockGuard,
     history_path: PathBuf,
+    journal_path: PathBuf,
     history: UndoHistory,
+    history_after: UndoHistory,
     plan: HistoryRestorePlan,
 }
 
@@ -428,6 +560,9 @@ pub enum HistoryRestoreTransactionError {
     Refresh(LockError),
     Move(HistoryMoveError),
     Write(UndoError),
+    Journal(UndoError),
+    Cleanup(UndoError),
+    RecoveryConflict { path: PathBuf, reason: &'static str },
     Release(LockReleaseError),
 }
 
@@ -436,8 +571,16 @@ impl fmt::Display for HistoryRestoreTransactionError {
         match self {
             Self::Acquire(error) | Self::Refresh(error) => error.fmt(formatter),
             Self::History(error) | Self::Write(error) => error.fmt(formatter),
+            Self::Journal(error) | Self::Cleanup(error) => error.fmt(formatter),
             Self::Plan(error) => error.fmt(formatter),
             Self::Move(error) => error.fmt(formatter),
+            Self::RecoveryConflict { path, reason } => {
+                write!(
+                    formatter,
+                    "history restore recovery conflict at {}: {reason}",
+                    path.display()
+                )
+            }
             Self::Release(error) => error.fmt(formatter),
         }
     }
@@ -448,8 +591,10 @@ impl std::error::Error for HistoryRestoreTransactionError {
         match self {
             Self::Acquire(error) | Self::Refresh(error) => Some(error),
             Self::History(error) | Self::Write(error) => Some(error),
+            Self::Journal(error) | Self::Cleanup(error) => Some(error),
             Self::Plan(error) => Some(error),
             Self::Move(error) => Some(error),
+            Self::RecoveryConflict { .. } => None,
             Self::Release(error) => Some(error),
         }
     }
@@ -466,10 +611,30 @@ pub fn begin_history_restore(
     let history = read_history(&history_path).map_err(HistoryRestoreTransactionError::History)?;
     let plan = prepare_history_restore(&history, direction, event_id)
         .map_err(HistoryRestoreTransactionError::Plan)?;
+    let mut history_after = history.clone();
+    move_history_entry(&mut history_after, direction, event_id)
+        .map_err(HistoryRestoreTransactionError::Move)?;
+    let journal_path = history_restore_journal_path(&history_path);
+    write_history_restore_journal(
+        &journal_path,
+        &HistoryRestoreJournal {
+            version: HISTORY_RESTORE_JOURNAL_VERSION,
+            direction,
+            event_id: event_id.to_owned(),
+            history_path: history_path.to_string_lossy().into_owned(),
+            snapshot_dir: plan.snapshot_dir.to_string_lossy().into_owned(),
+            phase: HistoryRestoreJournalPhase::Prepared,
+            history_before: history.clone(),
+            history_after: history_after.clone(),
+        },
+    )
+    .map_err(HistoryRestoreTransactionError::Journal)?;
     Ok(HistoryRestoreTransaction {
         lock,
         history_path,
+        journal_path,
         history,
+        history_after,
         plan,
     })
 }
@@ -485,18 +650,26 @@ impl HistoryRestoreTransaction {
         self.lock
             .refresh()
             .map_err(HistoryRestoreTransactionError::Refresh)?;
-        let operation = move_history_entry(
-            &mut self.history,
-            self.plan.direction,
-            &self.plan.operation.event_id,
-        )
-        .map_err(HistoryRestoreTransactionError::Move)?;
-        write_history(&self.history_path, &self.history)
+        let journal = HistoryRestoreJournal {
+            version: HISTORY_RESTORE_JOURNAL_VERSION,
+            direction: self.plan.direction,
+            event_id: self.plan.operation.event_id.clone(),
+            history_path: self.history_path.to_string_lossy().into_owned(),
+            snapshot_dir: self.plan.snapshot_dir.to_string_lossy().into_owned(),
+            phase: HistoryRestoreJournalPhase::PayloadApplied,
+            history_before: self.history.clone(),
+            history_after: self.history_after.clone(),
+        };
+        write_history_restore_journal(&self.journal_path, &journal)
+            .map_err(HistoryRestoreTransactionError::Journal)?;
+        write_history(&self.history_path, &self.history_after)
             .map_err(HistoryRestoreTransactionError::Write)?;
+        remove_history_restore_journal(&self.journal_path)
+            .map_err(HistoryRestoreTransactionError::Cleanup)?;
         self.lock
             .release()
             .map_err(HistoryRestoreTransactionError::Release)?;
-        Ok(operation)
+        Ok(self.plan.operation)
     }
 }
 
@@ -725,6 +898,44 @@ fn validation(path: &Path, field: &'static str, reason: String) -> UndoError {
         path: path.to_path_buf(),
         field,
         reason,
+    }
+}
+
+fn empty_history_restore_journal() -> HistoryRestoreJournal {
+    HistoryRestoreJournal {
+        version: HISTORY_RESTORE_JOURNAL_VERSION,
+        direction: HistoryDirection::Undo,
+        event_id: String::new(),
+        history_path: String::new(),
+        snapshot_dir: String::new(),
+        phase: HistoryRestoreJournalPhase::Prepared,
+        history_before: UndoHistory::default(),
+        history_after: UndoHistory::default(),
+    }
+}
+
+fn validate_history_restore_journal(
+    path: &Path,
+    journal: &HistoryRestoreJournal,
+) -> Result<(), UndoError> {
+    validate_version(path, journal.version, HISTORY_RESTORE_JOURNAL_VERSION)?;
+    validate_non_empty(path, "eventId", &journal.event_id)?;
+    validate_non_empty(path, "historyPath", &journal.history_path)?;
+    validate_non_empty(path, "snapshotDir", &journal.snapshot_dir)?;
+    validate_history(path, &journal.history_before)?;
+    validate_history(path, &journal.history_after)?;
+    Ok(())
+}
+
+fn remove_history_restore_journal(path: &Path) -> Result<(), UndoError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(UndoError::JournalIo {
+            path: path.to_path_buf(),
+            operation: "remove",
+            source,
+        }),
     }
 }
 
@@ -1118,6 +1329,56 @@ mod tests {
             &lock_dir,
             crate::locks::LockOptions::default().stale_after
         ));
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn history_restore_recovers_after_payload_success_history_write_failure() {
+        let root = test_root("restore-transaction-recovery");
+        let lock_dir = root.join("lock");
+        let history_path = root.join("history.json");
+        let snapshot =
+            snapshot_path(&root, "event-1", SnapshotLabel::Before).required("snapshot path");
+        write_snapshot_manifest(&snapshot, &manifest()).required("write manifest");
+
+        let mut operation = operation();
+        operation.before.file = snapshot.to_string_lossy().into_owned();
+        let history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![operation.clone()],
+            redo: Vec::new(),
+            stashes: None,
+        };
+        write_history(&history_path, &history).required("write history");
+
+        let transaction =
+            begin_history_restore(&history_path, &lock_dir, HistoryDirection::Undo, "event-1")
+                .required("begin restore transaction");
+        fs::remove_file(&history_path).required("remove history file");
+        fs::create_dir(&history_path).required("block history replacement");
+
+        let error = transaction
+            .complete_after_restore()
+            .required_err("history write failure must be returned");
+        assert!(matches!(
+            error,
+            HistoryRestoreTransactionError::Write(UndoError::Sidecar(SidecarError::Rename { .. }))
+        ));
+        assert!(history_restore_journal_path(&history_path).exists());
+
+        assert!(matches!(
+            read_history(&history_path).required_err("history directory must not parse"),
+            UndoError::Sidecar(SidecarError::Read { .. })
+        ));
+
+        fs::remove_dir_all(&history_path).required("remove blocking directory");
+        write_history(&history_path, &history).required("restore history after simulated failure");
+        let outcome = recover_history_restore(&history_path, &lock_dir).required("recover restore");
+        assert_eq!(outcome, HistoryRestoreRecoveryOutcome::Completed);
+        let completed = read_history(&history_path).required("read recovered history");
+        assert!(completed.undo.is_empty());
+        assert_eq!(completed.redo, vec![operation]);
+        assert!(!history_restore_journal_path(&history_path).exists());
         fs::remove_dir_all(root).required("cleanup");
     }
 
