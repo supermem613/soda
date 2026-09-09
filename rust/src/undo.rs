@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::locks::{LockError, LockGuard, LockReleaseError};
 use crate::sidecar::{self, SidecarError};
 pub const UNDO_VERSION: u32 = 1;
 pub const SNAPSHOT_VERSION: u32 = 1;
@@ -412,6 +413,93 @@ impl From<UndoError> for HistoryRestorePlanError {
     }
 }
 
+pub struct HistoryRestoreTransaction {
+    lock: LockGuard,
+    history_path: PathBuf,
+    history: UndoHistory,
+    plan: HistoryRestorePlan,
+}
+
+#[derive(Debug)]
+pub enum HistoryRestoreTransactionError {
+    Acquire(LockError),
+    History(UndoError),
+    Plan(HistoryRestorePlanError),
+    Refresh(LockError),
+    Move(HistoryMoveError),
+    Write(UndoError),
+    Release(LockReleaseError),
+}
+
+impl fmt::Display for HistoryRestoreTransactionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Acquire(error) | Self::Refresh(error) => error.fmt(formatter),
+            Self::History(error) | Self::Write(error) => error.fmt(formatter),
+            Self::Plan(error) => error.fmt(formatter),
+            Self::Move(error) => error.fmt(formatter),
+            Self::Release(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for HistoryRestoreTransactionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Acquire(error) | Self::Refresh(error) => Some(error),
+            Self::History(error) | Self::Write(error) => Some(error),
+            Self::Plan(error) => Some(error),
+            Self::Move(error) => Some(error),
+            Self::Release(error) => Some(error),
+        }
+    }
+}
+
+pub fn begin_history_restore(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    direction: HistoryDirection,
+    event_id: &str,
+) -> Result<HistoryRestoreTransaction, HistoryRestoreTransactionError> {
+    let lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
+    let history_path = history_path.as_ref().to_path_buf();
+    let history = read_history(&history_path).map_err(HistoryRestoreTransactionError::History)?;
+    let plan = prepare_history_restore(&history, direction, event_id)
+        .map_err(HistoryRestoreTransactionError::Plan)?;
+    Ok(HistoryRestoreTransaction {
+        lock,
+        history_path,
+        history,
+        plan,
+    })
+}
+
+impl HistoryRestoreTransaction {
+    pub fn plan(&self) -> &HistoryRestorePlan {
+        &self.plan
+    }
+
+    pub fn complete_after_restore(
+        mut self,
+    ) -> Result<UndoOperation, HistoryRestoreTransactionError> {
+        self.lock
+            .refresh()
+            .map_err(HistoryRestoreTransactionError::Refresh)?;
+        let operation = move_history_entry(
+            &mut self.history,
+            self.plan.direction,
+            &self.plan.operation.event_id,
+        )
+        .map_err(HistoryRestoreTransactionError::Move)?;
+        write_history(&self.history_path, &self.history)
+            .map_err(HistoryRestoreTransactionError::Write)?;
+        self.lock
+            .release()
+            .map_err(HistoryRestoreTransactionError::Release)?;
+        Ok(operation)
+    }
+}
+
 pub fn prepare_history_restore(
     history: &UndoHistory,
     direction: HistoryDirection,
@@ -739,7 +827,7 @@ fn empty_manifest() -> SnapshotManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Required;
+    use crate::test_support::{Required, RequiredErr};
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -978,6 +1066,58 @@ mod tests {
             HistoryRestorePlanError::Manifest(UndoError::MissingSnapshotManifest { .. })
         ));
         assert_eq!(history, original);
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn history_restore_transaction_holds_lock_until_durable_completion() {
+        let root = test_root("restore-transaction");
+        let lock_dir = root.join("lock");
+        let history_path = root.join("history.json");
+        let snapshot =
+            snapshot_path(&root, "event-1", SnapshotLabel::Before).required("snapshot path");
+        let expected_manifest = manifest();
+        write_snapshot_manifest(&snapshot, &expected_manifest).required("write manifest");
+
+        let mut operation = operation();
+        operation.before.file = snapshot.to_string_lossy().into_owned();
+        let history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![operation.clone()],
+            redo: Vec::new(),
+            stashes: None,
+        };
+        write_history(&history_path, &history).required("write history");
+
+        let transaction =
+            begin_history_restore(&history_path, &lock_dir, HistoryDirection::Undo, "event-1")
+                .required("begin restore transaction");
+        assert_eq!(transaction.plan().operation, operation);
+        assert_eq!(
+            read_history(&history_path).required("read preflight history"),
+            history
+        );
+
+        let contention = crate::locks::LockGuard::acquire_with_options(
+            &lock_dir,
+            crate::locks::LockOptions::default().with_max_retries(0),
+        )
+        .required_err("transaction must hold the lock");
+        assert!(matches!(
+            contention,
+            crate::locks::LockError::Contended { .. }
+        ));
+
+        transaction
+            .complete_after_restore()
+            .required("complete restore transaction");
+        let completed = read_history(&history_path).required("read completed history");
+        assert!(completed.undo.is_empty());
+        assert_eq!(completed.redo, vec![operation]);
+        assert!(!crate::locks::is_lock_held(
+            &lock_dir,
+            crate::locks::LockOptions::default().stale_after
+        ));
         fs::remove_dir_all(root).required("cleanup");
     }
 
