@@ -9,7 +9,10 @@ use serde::Deserialize;
 use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::sidecar::PendingState;
 use crate::snapshot::{collect_workspace_entries, SnapshotCaptureError};
-use crate::undo::{read_snapshot_manifest, validate_archive_path, UndoError};
+use crate::undo::{
+    read_snapshot_manifest, validate_archive_path, HistoryRestoreTransaction,
+    HistoryRestoreTransactionError, UndoError, UndoOperation,
+};
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct SnapshotRestoreInput<'a> {
@@ -108,6 +111,38 @@ impl From<SnapshotCaptureError> for SnapshotRestoreError {
     }
 }
 
+#[derive(Debug)]
+pub enum HistoryRestoreExecutionError {
+    SnapshotPathMismatch { expected: PathBuf, actual: PathBuf },
+    Snapshot(SnapshotRestoreError),
+    History(HistoryRestoreTransactionError),
+}
+
+impl fmt::Display for HistoryRestoreExecutionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SnapshotPathMismatch { expected, actual } => write!(
+                formatter,
+                "restore snapshot path {} does not match prepared path {}",
+                actual.display(),
+                expected.display()
+            ),
+            Self::Snapshot(error) => error.fmt(formatter),
+            Self::History(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for HistoryRestoreExecutionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Snapshot(error) => Some(error),
+            Self::History(error) => Some(error),
+            Self::SnapshotPathMismatch { .. } => None,
+        }
+    }
+}
+
 pub fn restore_snapshot_payload(
     input: &SnapshotRestoreInput<'_>,
 ) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
@@ -202,6 +237,24 @@ pub fn restore_snapshot_payload(
         git_state_restored,
         stream_refs_restored,
     })
+}
+
+pub fn restore_history_transaction(
+    transaction: HistoryRestoreTransaction,
+    input: &SnapshotRestoreInput<'_>,
+) -> Result<(SnapshotRestoreReport, UndoOperation), HistoryRestoreExecutionError> {
+    let expected_snapshot = transaction.plan().snapshot_dir.clone();
+    if input.snapshot_dir != expected_snapshot {
+        return Err(HistoryRestoreExecutionError::SnapshotPathMismatch {
+            expected: expected_snapshot,
+            actual: input.snapshot_dir.to_path_buf(),
+        });
+    }
+    let report = restore_snapshot_payload(input).map_err(HistoryRestoreExecutionError::Snapshot)?;
+    let operation = transaction
+        .complete_after_restore()
+        .map_err(HistoryRestoreExecutionError::History)?;
+    Ok((report, operation))
 }
 
 fn copy_payload_ref(
@@ -341,10 +394,16 @@ fn io_error(path: &Path, source: io::Error) -> SnapshotRestoreError {
 
 #[cfg(test)]
 mod tests {
-    use super::{restore_snapshot_payload, SnapshotRestoreInput, SnapshotRestoreReport};
+    use super::{
+        restore_history_transaction, restore_snapshot_payload, SnapshotRestoreInput,
+        SnapshotRestoreReport,
+    };
     use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
     use crate::test_support::{Required, RequiredErr};
-    use crate::undo::{write_snapshot_manifest, SnapshotManifest, UndoSnapshotRef};
+    use crate::undo::{
+        write_history, write_snapshot_manifest, HistoryDirection, SnapshotManifest, UndoHistory,
+        UndoOperation, UndoSnapshotRef, UndoStatus, UNDO_VERSION,
+    };
     use git2::{Oid, Repository, Signature};
     use std::collections::BTreeMap;
     use std::fs;
@@ -416,6 +475,94 @@ mod tests {
                 state_hash: "sidequests".to_owned(),
             }],
         }
+    }
+
+    #[test]
+    fn restore_history_transaction_applies_payload_before_moving_history() {
+        let root = test_root("transaction-payload");
+        let snapshot = root.join("snapshot");
+        let workspace = root.join("workspace");
+        let repo = root.join("repo");
+        let history_path = root.join("history.json");
+        let lock_dir = root.join("lock");
+        fs::create_dir_all(snapshot.join("workspace")).required("create snapshot workspace");
+        fs::create_dir_all(snapshot.join("worktree").join("src"))
+            .required("create snapshot worktree");
+        fs::create_dir_all(&workspace).required("create restore workspace");
+        fs::create_dir_all(&repo).required("create restore repo");
+        fs::write(
+            snapshot.join("workspace").join("streams.json"),
+            br#"{"streams":{"default":{"name":"default","createdAt":"1970-01-01T00:00:00.000Z"}}}"#,
+        )
+        .required("write transaction snapshot streams");
+        fs::write(
+            snapshot.join("worktree").join("src").join("main.rs"),
+            b"restored",
+        )
+        .required("write transaction snapshot worktree");
+        let snapshot_manifest = manifest(&snapshot);
+        write_snapshot_manifest(&snapshot, &snapshot_manifest)
+            .required("write transaction manifest");
+
+        let snapshot_ref = UndoSnapshotRef {
+            file: snapshot.to_string_lossy().into_owned(),
+            rel: "snapshot".to_owned(),
+            state_hash: "snapshot".to_owned(),
+        };
+        let operation = UndoOperation {
+            event_id: "event-1".to_owned(),
+            command: "edit".to_owned(),
+            argv: Vec::new(),
+            worktree: "default".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-09T00:00:00Z".to_owned(),
+            before: snapshot_ref.clone(),
+            after: snapshot_ref,
+            worktree_extra: None,
+            stash: None,
+        };
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: vec![operation.clone()],
+                redo: Vec::new(),
+                stashes: None,
+            },
+        )
+        .required("write transaction history");
+
+        let transaction = crate::undo::begin_history_restore(
+            &history_path,
+            &lock_dir,
+            HistoryDirection::Undo,
+            "event-1",
+        )
+        .required("begin transaction restore");
+        let (report, moved) = restore_history_transaction(
+            transaction,
+            &SnapshotRestoreInput {
+                snapshot_dir: &snapshot,
+                workspace_root: &workspace,
+                repo_root: &repo,
+                pending: &empty_pending(),
+                sidequests_path: None,
+            },
+        )
+        .required("restore history transaction");
+
+        assert_eq!(report.workspace_files, 1);
+        assert_eq!(report.worktree_files, 1);
+        assert_eq!(moved, operation);
+        assert_eq!(
+            fs::read(repo.join("src").join("main.rs")).required("read restored transaction file"),
+            b"restored"
+        );
+        let history =
+            crate::undo::read_history(&history_path).required("read moved transaction history");
+        assert!(history.undo.is_empty());
+        assert_eq!(history.redo, vec![operation]);
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
