@@ -319,6 +319,93 @@ pub fn write_history(path: impl AsRef<Path>, history: &UndoHistory) -> Result<()
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryDirection {
+    Undo,
+    Redo,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum HistoryMoveError {
+    MissingEventId {
+        direction: HistoryDirection,
+    },
+    EmptyHistory {
+        direction: HistoryDirection,
+    },
+    EventMismatch {
+        direction: HistoryDirection,
+        requested: String,
+        expected: String,
+    },
+}
+
+impl fmt::Display for HistoryMoveError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingEventId { direction } => {
+                write!(
+                    formatter,
+                    "{} requires an event id",
+                    direction_name(*direction)
+                )
+            }
+            Self::EmptyHistory { direction } => {
+                write!(formatter, "nothing to {}", direction_name(*direction))
+            }
+            Self::EventMismatch {
+                direction,
+                requested,
+                expected,
+            } => write!(
+                formatter,
+                "event id {requested:?} does not match the next {}able event {expected:?}",
+                direction_name(*direction)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for HistoryMoveError {}
+
+pub fn move_history_entry(
+    history: &mut UndoHistory,
+    direction: HistoryDirection,
+    event_id: &str,
+) -> Result<UndoOperation, HistoryMoveError> {
+    if event_id.is_empty() {
+        return Err(HistoryMoveError::MissingEventId { direction });
+    }
+
+    let (from, to) = match direction {
+        HistoryDirection::Undo => (&mut history.undo, &mut history.redo),
+        HistoryDirection::Redo => (&mut history.redo, &mut history.undo),
+    };
+    let expected = from
+        .last()
+        .ok_or(HistoryMoveError::EmptyHistory { direction })?;
+    if expected.event_id != event_id {
+        return Err(HistoryMoveError::EventMismatch {
+            direction,
+            requested: event_id.to_owned(),
+            expected: expected.event_id.clone(),
+        });
+    }
+
+    let Some(operation) = from.pop() else {
+        return Err(HistoryMoveError::EmptyHistory { direction });
+    };
+    to.push(operation.clone());
+    Ok(operation)
+}
+
+fn direction_name(direction: HistoryDirection) -> &'static str {
+    match direction {
+        HistoryDirection::Undo => "undo",
+        HistoryDirection::Redo => "redo",
+    }
+}
+
 pub fn snapshot_manifest_path(snapshot: impl AsRef<Path>) -> PathBuf {
     let snapshot = snapshot.as_ref();
     if snapshot
@@ -688,6 +775,79 @@ mod tests {
         assert!(bytes.ends_with(b"\n"));
         assert!(!bytes[..bytes.len() - 1].ends_with(b"\n"));
         fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn history_move_requires_the_stack_top_and_moves_one_operation() {
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![
+                UndoOperation {
+                    event_id: "event-1".to_owned(),
+                    ..operation()
+                },
+                UndoOperation {
+                    event_id: "event-2".to_owned(),
+                    ..operation()
+                },
+            ],
+            redo: Vec::new(),
+            stashes: None,
+        };
+
+        let moved = move_history_entry(&mut history, HistoryDirection::Undo, "event-2")
+            .required("move undo entry");
+
+        assert_eq!(moved.event_id, "event-2");
+        assert_eq!(
+            history
+                .undo
+                .iter()
+                .map(|entry| entry.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["event-1"]
+        );
+        assert_eq!(
+            history
+                .redo
+                .iter()
+                .map(|entry| entry.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["event-2"]
+        );
+
+        let restored = move_history_entry(&mut history, HistoryDirection::Redo, "event-2")
+            .required("move redo entry");
+        assert_eq!(restored.event_id, "event-2");
+        assert_eq!(history.undo.len(), 2);
+        assert!(history.redo.is_empty());
+    }
+
+    #[test]
+    fn history_move_rejects_missing_or_non_top_event_without_mutating() {
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![operation()],
+            redo: Vec::new(),
+            stashes: None,
+        };
+
+        assert_eq!(
+            move_history_entry(&mut history, HistoryDirection::Undo, ""),
+            Err(HistoryMoveError::MissingEventId {
+                direction: HistoryDirection::Undo
+            })
+        );
+        assert_eq!(
+            move_history_entry(&mut history, HistoryDirection::Undo, "event-2"),
+            Err(HistoryMoveError::EventMismatch {
+                direction: HistoryDirection::Undo,
+                requested: "event-2".to_owned(),
+                expected: "event-1".to_owned()
+            })
+        );
+        assert_eq!(history.undo.len(), 1);
+        assert!(history.redo.is_empty());
     }
 
     #[test]
