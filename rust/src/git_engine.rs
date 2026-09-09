@@ -1,8 +1,9 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use git2::{
-    ErrorCode, ObjectFormat as LibgitObjectFormat, Oid, Repository,
+    ErrorCode, ObjectFormat as LibgitObjectFormat, Oid, Reference, Repository,
     RepositoryState as LibgitRepositoryState, ResetType, Status as LibgitStatus, StatusOptions,
 };
 
@@ -37,6 +38,7 @@ pub enum GitRepositoryError {
     Status(GitErrorDetails),
     Index(GitErrorDetails),
     Rollback(GitErrorDetails),
+    Reference(GitErrorDetails),
     NonUtf8Path,
     UnsupportedObjectFormat { format: ObjectFormat },
 }
@@ -50,6 +52,9 @@ impl fmt::Display for GitRepositoryError {
             Self::Index(error) => write!(formatter, "could not update repository index: {error}"),
             Self::Rollback(error) => {
                 write!(formatter, "could not roll back repository index: {error}")
+            }
+            Self::Reference(error) => {
+                write!(formatter, "could not update repository references: {error}")
             }
             Self::NonUtf8Path => write!(formatter, "repository returned a non-UTF-8 path"),
             Self::UnsupportedObjectFormat { format } => {
@@ -182,6 +187,69 @@ impl GitRepository {
             .reset(commit.as_object(), ResetType::Hard, None)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
         Ok(())
+    }
+
+    pub fn validate_stream_refs(
+        &self,
+        streams: &BTreeMap<String, String>,
+    ) -> Result<(), GitRepositoryError> {
+        for (name, tip) in streams {
+            stream_reference_name(name)?;
+            let oid = Oid::from_str(tip).map_err(|error| {
+                GitRepositoryError::Reference(GitErrorDetails {
+                    code: "InvalidObjectId".to_owned(),
+                    message: error.message().to_owned(),
+                })
+            })?;
+            self._repository
+                .find_commit(oid)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        }
+        Ok(())
+    }
+
+    pub fn restore_stream_refs(
+        &self,
+        current: &BTreeMap<String, String>,
+        restored: &BTreeMap<String, String>,
+    ) -> Result<usize, GitRepositoryError> {
+        self.validate_stream_refs(restored)?;
+        let mut changed = 0;
+
+        for name in current.keys() {
+            if restored.contains_key(name) {
+                continue;
+            }
+            let reference_name = stream_reference_name(name)?;
+            match self._repository.find_reference(&reference_name) {
+                Ok(mut reference) => {
+                    reference
+                        .delete()
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                    changed += 1;
+                }
+                Err(error) if error.code() == ErrorCode::NotFound => {}
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(error_details(error)));
+                }
+            }
+        }
+
+        for (name, tip) in restored {
+            let oid = Oid::from_str(tip).map_err(|error| {
+                GitRepositoryError::Reference(GitErrorDetails {
+                    code: "InvalidObjectId".to_owned(),
+                    message: error.message().to_owned(),
+                })
+            })?;
+            let reference_name = stream_reference_name(name)?;
+            self._repository
+                .reference(&reference_name, oid, true, "restore snapshot stream ref")
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            changed += 1;
+        }
+
+        Ok(changed)
     }
 
     pub fn worktree_status(&self) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
@@ -336,7 +404,25 @@ fn validate_repository_relative_path(path: &Path) -> Result<(), GitRepositoryErr
             "path must be a non-empty repository-relative path",
         ));
     }
+
     Ok(())
+}
+
+fn stream_reference_name(name: &str) -> Result<String, GitRepositoryError> {
+    if name.is_empty() || name == "default" {
+        return Err(GitRepositoryError::Reference(GitErrorDetails {
+            code: "InvalidStreamName".to_owned(),
+            message: "named stream must be non-empty and not default".to_owned(),
+        }));
+    }
+    let reference_name = format!("refs/sd/streams/{name}");
+    if !Reference::is_valid_name(&reference_name) {
+        return Err(GitRepositoryError::Reference(GitErrorDetails {
+            code: "InvalidStreamName".to_owned(),
+            message: format!("stream name produces an invalid Git reference: {name}"),
+        }));
+    }
+    Ok(reference_name)
 }
 
 fn index_input_error(message: &str) -> GitRepositoryError {

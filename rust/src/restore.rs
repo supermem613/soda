@@ -1,8 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::sidecar::PendingState;
@@ -25,6 +27,18 @@ pub struct SnapshotRestoreReport {
     pub deleted_worktree_files: usize,
     pub sidequests_restored: bool,
     pub git_state_restored: bool,
+    pub stream_refs_restored: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamsStateSnapshot {
+    #[serde(default)]
+    streams: BTreeMap<String, StreamStateSnapshot>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamStateSnapshot {
+    tip: Option<String>,
 }
 
 #[derive(Debug)]
@@ -33,6 +47,7 @@ pub enum SnapshotRestoreError {
     InvalidReference { rel: String, reason: &'static str },
     InvalidGitState { reason: &'static str },
     Git(GitRepositoryError),
+    StreamState { path: PathBuf, reason: String },
     Manifest(crate::undo::UndoError),
     Snapshot(SnapshotCaptureError),
 }
@@ -54,6 +69,13 @@ impl fmt::Display for SnapshotRestoreError {
                 write!(formatter, "invalid snapshot Git state: {reason}")
             }
             Self::Git(error) => error.fmt(formatter),
+            Self::StreamState { path, reason } => {
+                write!(
+                    formatter,
+                    "invalid snapshot stream state at {}: {reason}",
+                    path.display()
+                )
+            }
             Self::Manifest(error) => error.fmt(formatter),
             Self::Snapshot(error) => error.fmt(formatter),
         }
@@ -67,7 +89,9 @@ impl std::error::Error for SnapshotRestoreError {
             Self::Manifest(error) => Some(error),
             Self::Snapshot(error) => Some(error),
             Self::Git(error) => Some(error),
-            Self::InvalidReference { .. } | Self::InvalidGitState { .. } => None,
+            Self::InvalidReference { .. }
+            | Self::InvalidGitState { .. }
+            | Self::StreamState { .. } => None,
         }
     }
 }
@@ -88,10 +112,31 @@ pub fn restore_snapshot_payload(
     input: &SnapshotRestoreInput<'_>,
 ) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
     let manifest = read_snapshot_manifest(input.snapshot_dir)?;
+    let current_stream_refs = read_stream_refs(&input.workspace_root.join("streams.json"))?;
+    let restored_stream_refs = read_snapshot_stream_refs(input.snapshot_dir, &manifest)?;
+    let git_repository = if manifest.head.is_some()
+        || !current_stream_refs.is_empty()
+        || !restored_stream_refs.is_empty()
+    {
+        Some(GitRepository::discover(input.repo_root).map_err(SnapshotRestoreError::Git)?)
+    } else {
+        None
+    };
+    if let Some(repository) = &git_repository {
+        repository
+            .validate_stream_refs(&current_stream_refs)
+            .map_err(SnapshotRestoreError::Git)?;
+        repository
+            .validate_stream_refs(&restored_stream_refs)
+            .map_err(SnapshotRestoreError::Git)?;
+    }
     let git_state_restored = match (manifest.head.as_deref(), manifest.ref_name.as_deref()) {
         (Some(head), ref_name) => {
-            GitRepository::discover(input.repo_root)
-                .map_err(SnapshotRestoreError::Git)?
+            git_repository
+                .as_ref()
+                .ok_or(SnapshotRestoreError::InvalidGitState {
+                    reason: "a recorded HEAD requires a repository",
+                })?
                 .restore_head(head, ref_name)
                 .map_err(SnapshotRestoreError::Git)?;
             true
@@ -123,6 +168,12 @@ pub fn restore_snapshot_payload(
             input.workspace_root,
         )?;
     }
+    let stream_refs_restored = match &git_repository {
+        Some(repository) => repository
+            .restore_stream_refs(&current_stream_refs, &restored_stream_refs)
+            .map_err(SnapshotRestoreError::Git)?,
+        None => 0,
+    };
     for reference in &manifest.worktree_files {
         copy_payload_ref(input.snapshot_dir, reference, "worktree/", input.repo_root)?;
     }
@@ -149,6 +200,7 @@ pub fn restore_snapshot_payload(
         deleted_worktree_files,
         sidequests_restored,
         git_state_restored,
+        stream_refs_restored,
     })
 }
 
@@ -180,6 +232,53 @@ fn copy_payload_file(
     validate_archive_path(&reference.rel)?;
     let source = join_archive_path(snapshot_dir, &reference.rel);
     copy_bytes(&source, destination)
+}
+
+fn read_stream_refs(path: &Path) -> Result<BTreeMap<String, String>, SnapshotRestoreError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(source) => return Err(io_error(path, source)),
+    };
+    stream_refs_from_bytes(path, &bytes)
+}
+
+fn read_snapshot_stream_refs(
+    snapshot_dir: &Path,
+    manifest: &crate::undo::SnapshotManifest,
+) -> Result<BTreeMap<String, String>, SnapshotRestoreError> {
+    let Some(reference) = manifest
+        .workspace_files
+        .iter()
+        .find(|reference| reference.rel == "workspace/streams.json")
+    else {
+        return Ok(BTreeMap::new());
+    };
+    validate_archive_path(&reference.rel)?;
+    let source = join_archive_path(snapshot_dir, &reference.rel);
+    read_stream_refs(&source)
+}
+
+fn stream_refs_from_bytes(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<BTreeMap<String, String>, SnapshotRestoreError> {
+    let state = serde_json::from_slice::<StreamsStateSnapshot>(bytes).map_err(|source| {
+        SnapshotRestoreError::StreamState {
+            path: path.to_path_buf(),
+            reason: source.to_string(),
+        }
+    })?;
+    let mut refs = BTreeMap::new();
+    for (name, stream) in state.streams {
+        if name == "default" {
+            continue;
+        }
+        if let Some(tip) = stream.tip {
+            refs.insert(name, tip);
+        }
+    }
+    Ok(refs)
 }
 
 fn copy_bytes(source: &Path, destination: &Path) -> Result<(), SnapshotRestoreError> {
@@ -334,7 +433,7 @@ mod tests {
         fs::create_dir_all(repo.join("src")).required("create repo");
         fs::write(
             snapshot.join("workspace").join("streams.json"),
-            b"restored streams",
+            br#"{"streams":{"default":{"name":"default","createdAt":"1970-01-01T00:00:00.000Z"}}}"#,
         )
         .required("write snapshot streams");
         fs::write(
@@ -344,7 +443,8 @@ mod tests {
         .required("write snapshot main");
         fs::write(snapshot.join("sidequests.json"), b"restored sidequests")
             .required("write snapshot sidequests");
-        fs::write(workspace.join("streams.json"), b"stale streams").required("write stale streams");
+        fs::write(workspace.join("streams.json"), br#"{"streams":{}}"#)
+            .required("write stale streams");
         fs::write(workspace.join("old.json"), b"old").required("write old workspace");
         fs::write(workspace.join("meta.json"), b"identity").required("write identity");
         fs::write(workspace.join("journal").join("segment-1"), b"journal")
@@ -371,11 +471,12 @@ mod tests {
                 deleted_worktree_files: 1,
                 sidequests_restored: true,
                 git_state_restored: false,
+                stream_refs_restored: 0,
             }
         );
         assert_eq!(
             fs::read(workspace.join("streams.json")).required("read streams"),
-            b"restored streams"
+            br#"{"streams":{"default":{"name":"default","createdAt":"1970-01-01T00:00:00.000Z"}}}"#
         );
         assert!(!workspace.join("old.json").exists());
         assert_eq!(
@@ -496,6 +597,36 @@ mod tests {
             changelists: BTreeMap::new(),
             chunk_ownership: None,
         }
+    }
+
+    fn stream_state(name: &str, tip: &str) -> Vec<u8> {
+        format!(
+            r#"{{"schemaVersion":4,"streams":{{"default":{{"name":"default","createdAt":"1970-01-01T00:00:00.000Z"}},"{name}":{{"name":"{name}","createdAt":"1970-01-01T00:00:00.000Z","tip":"{tip}"}}}},"current":{{"main":"{name}"}}}}"#
+        )
+        .into_bytes()
+    }
+
+    fn stream_manifest(snapshot: &Path) -> SnapshotManifest {
+        let mut manifest = manifest(snapshot);
+        manifest.workspace_files = vec![UndoSnapshotRef {
+            file: snapshot.to_string_lossy().into_owned(),
+            rel: "workspace/streams.json".to_owned(),
+            state_hash: "streams".to_owned(),
+        }];
+        manifest.worktree_files.clear();
+        manifest.sidequests.clear();
+        manifest
+    }
+
+    fn write_stream_ref(repository: &Repository, name: &str, target: Oid) {
+        repository
+            .reference(
+                &format!("refs/sd/streams/{name}"),
+                target,
+                true,
+                "create stream fixture ref",
+            )
+            .required("write stream fixture ref");
     }
 
     #[test]
@@ -622,5 +753,190 @@ mod tests {
             fs::read(fixture.root.join("tracked.txt")).required("read unchanged file"),
             b"second"
         );
+    }
+
+    #[test]
+    fn restore_updates_named_stream_refs_from_restored_streams_state() {
+        let fixture = GitFixture::new("stream-refs");
+        let repository = Repository::open(&fixture.root).required("open stream repository");
+        write_stream_ref(&repository, "old", fixture.second_head);
+        write_stream_ref(&repository, "feature", fixture.second_head);
+        let workspace = fixture.root.join("workspace");
+        let snapshot = fixture.root.join("snapshot");
+        fs::create_dir_all(&workspace).required("create stream workspace");
+        fs::create_dir_all(snapshot.join("workspace")).required("create stream snapshot");
+        fs::write(
+            workspace.join("streams.json"),
+            stream_state("old", &fixture.second_head.to_string()),
+        )
+        .required("write current streams");
+        fs::write(
+            snapshot.join("workspace").join("streams.json"),
+            stream_state("feature", &fixture.first_head.to_string()),
+        )
+        .required("write restored streams");
+        write_snapshot_manifest(&snapshot, &stream_manifest(&snapshot))
+            .required("write stream manifest");
+
+        let report = restore_snapshot_payload(&SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &workspace,
+            repo_root: &fixture.root,
+            pending: &empty_pending(),
+            sidequests_path: None,
+        })
+        .required("restore stream refs");
+        assert_eq!(report.stream_refs_restored, 2);
+
+        let repository = Repository::open(&fixture.root).required("reopen stream repository");
+        assert!(repository.find_reference("refs/sd/streams/old").is_err());
+        assert_eq!(
+            repository
+                .find_reference("refs/sd/streams/feature")
+                .required("read restored stream ref")
+                .target()
+                .required("restored stream target exists"),
+            fixture.first_head
+        );
+        assert_eq!(
+            fs::read(workspace.join("streams.json")).required("read restored streams"),
+            stream_state("feature", &fixture.first_head.to_string())
+        );
+    }
+
+    #[test]
+    fn restore_rejects_missing_stream_tip_before_mutating_refs_or_workspace() {
+        let fixture = GitFixture::new("stream-invalid");
+        let repository = Repository::open(&fixture.root).required("open invalid stream repository");
+        write_stream_ref(&repository, "old", fixture.second_head);
+        let workspace = fixture.root.join("workspace");
+        let snapshot = fixture.root.join("snapshot");
+        fs::create_dir_all(&workspace).required("create invalid stream workspace");
+        fs::create_dir_all(snapshot.join("workspace")).required("create invalid stream snapshot");
+        let current_streams = stream_state("old", &fixture.second_head.to_string());
+        fs::write(workspace.join("streams.json"), &current_streams)
+            .required("write current invalid streams");
+        fs::write(
+            snapshot.join("workspace").join("streams.json"),
+            stream_state("feature", "0123456789012345678901234567890123456789"),
+        )
+        .required("write invalid restored streams");
+        write_snapshot_manifest(&snapshot, &stream_manifest(&snapshot))
+            .required("write invalid stream manifest");
+
+        let error = restore_snapshot_payload(&SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &workspace,
+            repo_root: &fixture.root,
+            pending: &empty_pending(),
+            sidequests_path: None,
+        })
+        .required_err("missing stream tip must fail");
+
+        assert!(format!("{error:?}").contains("Git"));
+        assert_eq!(
+            fs::read(workspace.join("streams.json")).required("read unchanged streams"),
+            current_streams
+        );
+        let repository =
+            Repository::open(&fixture.root).required("reopen invalid stream repository");
+        assert_eq!(
+            repository
+                .find_reference("refs/sd/streams/old")
+                .required("read unchanged stream ref")
+                .target()
+                .required("unchanged stream target exists"),
+            fixture.second_head
+        );
+        assert!(repository
+            .find_reference("refs/sd/streams/feature")
+            .is_err());
+    }
+
+    #[test]
+    fn restore_rejects_malformed_stream_state_before_mutation() {
+        let fixture = GitFixture::new("stream-malformed");
+        let repository =
+            Repository::open(&fixture.root).required("open malformed stream repository");
+        write_stream_ref(&repository, "old", fixture.second_head);
+        let workspace = fixture.root.join("workspace");
+        let snapshot = fixture.root.join("snapshot");
+        fs::create_dir_all(&workspace).required("create malformed stream workspace");
+        fs::create_dir_all(snapshot.join("workspace")).required("create malformed stream snapshot");
+        let current_streams = stream_state("old", &fixture.second_head.to_string());
+        fs::write(workspace.join("streams.json"), &current_streams)
+            .required("write current malformed streams");
+        fs::write(
+            snapshot.join("workspace").join("streams.json"),
+            b"{malformed",
+        )
+        .required("write malformed restored streams");
+        write_snapshot_manifest(&snapshot, &stream_manifest(&snapshot))
+            .required("write malformed stream manifest");
+
+        let error = restore_snapshot_payload(&SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &workspace,
+            repo_root: &fixture.root,
+            pending: &empty_pending(),
+            sidequests_path: None,
+        })
+        .required_err("malformed stream state must fail");
+
+        assert!(format!("{error:?}").contains("StreamState"));
+        assert_eq!(
+            fs::read(workspace.join("streams.json")).required("read unchanged malformed streams"),
+            current_streams
+        );
+        let repository =
+            Repository::open(&fixture.root).required("reopen malformed stream repository");
+        assert_eq!(
+            repository
+                .find_reference("refs/sd/streams/old")
+                .required("read unchanged malformed stream ref")
+                .target()
+                .required("unchanged malformed stream target exists"),
+            fixture.second_head
+        );
+    }
+
+    #[test]
+    fn restore_rejects_invalid_current_stream_name_before_mutation() {
+        let fixture = GitFixture::new("stream-current-name");
+        let workspace = fixture.root.join("workspace");
+        let snapshot = fixture.root.join("snapshot");
+        fs::create_dir_all(&workspace).required("create current-name workspace");
+        fs::create_dir_all(snapshot.join("workspace")).required("create current-name snapshot");
+        let current_streams = stream_state("bad..name", &fixture.second_head.to_string());
+        fs::write(workspace.join("streams.json"), &current_streams)
+            .required("write invalid current stream state");
+        let restored_streams = stream_state("feature", &fixture.first_head.to_string());
+        fs::write(
+            snapshot.join("workspace").join("streams.json"),
+            &restored_streams,
+        )
+        .required("write valid restored stream state");
+        write_snapshot_manifest(&snapshot, &stream_manifest(&snapshot))
+            .required("write current-name manifest");
+
+        let error = restore_snapshot_payload(&SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &workspace,
+            repo_root: &fixture.root,
+            pending: &empty_pending(),
+            sidequests_path: None,
+        })
+        .required_err("invalid current stream name must fail");
+
+        assert!(format!("{error:?}").contains("InvalidStreamName"));
+        assert_eq!(
+            fs::read(workspace.join("streams.json"))
+                .required("read unchanged current stream state"),
+            current_streams
+        );
+        let repository = Repository::open(&fixture.root).required("reopen current-name repository");
+        assert!(repository
+            .find_reference("refs/sd/streams/feature")
+            .is_err());
     }
 }
