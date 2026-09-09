@@ -6,7 +6,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::sidecar::{self, SidecarError};
-
 pub const UNDO_VERSION: u32 = 1;
 pub const SNAPSHOT_VERSION: u32 = 1;
 pub const SNAPSHOT_KIND: &str = "soda-undo-snapshot";
@@ -502,10 +501,10 @@ fn append_canonical_json(value: &Value, output: &mut String) {
         Value::Null => output.push_str("null"),
         Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
         Value::Number(value) => {
-            output.push_str(&serde_json::to_string(value).expect("JSON number serializes"));
+            output.push_str(&serialize_json_string(value));
         }
         Value::String(value) => {
-            output.push_str(&serde_json::to_string(value).expect("JSON string serializes"));
+            output.push_str(&serialize_json_string(value));
         }
         Value::Array(values) => {
             output.push('[');
@@ -528,12 +527,19 @@ fn append_canonical_json(value: &Value, output: &mut String) {
                 if index > 0 {
                     output.push(',');
                 }
-                output.push_str(&serde_json::to_string(key).expect("JSON key serializes"));
+                output.push_str(&serialize_json_string(key));
                 output.push(':');
                 append_canonical_json(value, output);
             }
             output.push('}');
         }
+    }
+}
+
+fn serialize_json_string<T: Serialize>(value: &T) -> String {
+    match serde_json::to_string(value) {
+        Ok(serialized) => serialized,
+        Err(error) => panic!("serializing an in-memory JSON value failed: {error}"),
     }
 }
 
@@ -567,6 +573,7 @@ fn empty_manifest() -> SnapshotManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Required;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -576,7 +583,7 @@ mod tests {
         let root = PathBuf::from("target")
             .join("undo-tests")
             .join(format!("{name}-{counter}"));
-        fs::create_dir_all(&root).expect("test root");
+        fs::create_dir_all(&root).required("test root");
         root
     }
 
@@ -627,12 +634,12 @@ mod tests {
             redo: Vec::new(),
             stashes: None,
         };
-        let json = serde_json::to_string(&history).expect("serialize history");
+        let json = serde_json::to_string(&history).required("serialize history");
         assert!(json.contains("\"eventId\""));
         assert!(json.contains("\"recordedAt\""));
         assert!(json.contains("\"worktreeExtra\""));
         assert_eq!(
-            serde_json::from_str::<UndoHistory>(&json).expect("parse history"),
+            serde_json::from_str::<UndoHistory>(&json).required("parse history"),
             history
         );
     }
@@ -640,27 +647,27 @@ mod tests {
     #[test]
     fn missing_history_returns_empty_version_one_history() {
         let root = test_root("missing-history");
-        let history = read_history(undo_history_path(&root)).expect("missing history");
+        let history = read_history(undo_history_path(&root)).required("missing history");
         assert_eq!(history, UndoHistory::default());
-        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
     fn history_rejects_malformed_and_unsupported_json() {
         let root = test_root("history-errors");
         let path = undo_history_path(&root);
-        fs::create_dir_all(path.parent().expect("history parent")).expect("parent");
-        fs::write(&path, b"{not-json").expect("malformed");
+        fs::create_dir_all(path.parent().required("history parent")).required("parent");
+        fs::write(&path, b"{not-json").required("malformed");
         assert!(matches!(
             read_history(&path),
             Err(UndoError::Sidecar(SidecarError::Parse { .. }))
         ));
-        fs::write(&path, br#"{"version":2,"undo":[],"redo":[]}"#).expect("unsupported");
+        fs::write(&path, br#"{"version":2,"undo":[],"redo":[]}"#).required("unsupported");
         assert!(matches!(
             read_history(&path),
             Err(UndoError::Sidecar(SidecarError::UnsupportedVersion { .. }))
         ));
-        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
@@ -676,20 +683,20 @@ mod tests {
                 stashes: None,
             },
         )
-        .expect("write history");
-        let bytes = fs::read(&path).expect("read history");
+        .required("write history");
+        let bytes = fs::read(&path).required("read history");
         assert!(bytes.ends_with(b"\n"));
         assert!(!bytes[..bytes.len() - 1].ends_with(b"\n"));
-        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
     fn snapshot_manifest_round_trip_and_rejects_version_and_kind() {
         let root = test_root("manifest");
-        let snapshot = snapshot_path(&root, "event-1", SnapshotLabel::Before).expect("path");
-        write_snapshot_manifest(&snapshot, &manifest()).expect("write manifest");
+        let snapshot = snapshot_path(&root, "event-1", SnapshotLabel::Before).required("path");
+        write_snapshot_manifest(&snapshot, &manifest()).required("write manifest");
         assert_eq!(
-            read_snapshot_manifest(&snapshot).expect("read manifest"),
+            read_snapshot_manifest(&snapshot).required("read manifest"),
             manifest()
         );
         let path = snapshot_manifest_path(&snapshot);
@@ -697,8 +704,8 @@ mod tests {
             version: 2,
             ..manifest()
         })
-        .expect("serialize invalid version");
-        fs::write(&path, invalid_version).expect("write invalid version");
+        .required("serialize invalid version");
+        fs::write(&path, invalid_version).required("write invalid version");
         assert!(matches!(
             read_snapshot_manifest(&snapshot),
             Err(UndoError::Sidecar(SidecarError::UnsupportedVersion { .. }))
@@ -707,13 +714,13 @@ mod tests {
             kind: "other".to_owned(),
             ..manifest()
         })
-        .expect("serialize invalid kind");
-        fs::write(&path, invalid_kind).expect("write invalid kind");
+        .required("serialize invalid kind");
+        fs::write(&path, invalid_kind).required("write invalid kind");
         assert!(matches!(
             read_snapshot_manifest(&snapshot),
             Err(UndoError::Validation { field: "kind", .. })
         ));
-        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
@@ -728,15 +735,15 @@ mod tests {
             PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots")
         );
         assert_eq!(
-            snapshot_path(root, "event-1", SnapshotLabel::Before).expect("before"),
+            snapshot_path(root, "event-1", SnapshotLabel::Before).required("before"),
             PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots\event-1-before")
         );
         assert_eq!(
-            snapshot_path(root, "event-1", SnapshotLabel::After).expect("after"),
+            snapshot_path(root, "event-1", SnapshotLabel::After).required("after"),
             PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots\event-1-after")
         );
         assert_eq!(
-            snapshot_path(root, "event-1", SnapshotLabel::Current).expect("current"),
+            snapshot_path(root, "event-1", SnapshotLabel::Current).required("current"),
             PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots\event-1-current")
         );
     }
@@ -751,7 +758,7 @@ mod tests {
     #[test]
     fn archive_paths_accept_valid_relative_names() {
         for path in ["workspace/state.json", "worktree/src/main.rs", r"a\b.txt"] {
-            validate_archive_path(path).expect("valid archive path");
+            validate_archive_path(path).required("valid archive path");
         }
     }
 

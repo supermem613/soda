@@ -389,6 +389,7 @@ fn invalid_data(error: impl std::fmt::Display) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Required;
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -396,10 +397,10 @@ mod tests {
     fn temp_dir(name: &str) -> PathBuf {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .expect("system clock is after Unix epoch")
+            .required("system clock is after Unix epoch")
             .as_nanos();
         let path = std::env::temp_dir().join(format!("soda-rs-journal-{name}-{nonce}"));
-        fs::create_dir_all(&path).expect("temporary directory can be created");
+        fs::create_dir_all(&path).required("temporary directory can be created");
         path
     }
 
@@ -470,12 +471,13 @@ mod tests {
             sentinel_record(),
         ];
         for record in records {
-            let json = serde_json::to_string(&record).expect("record serializes");
-            let restored: JournalRecord = serde_json::from_str(&json).expect("record deserializes");
+            let json = serde_json::to_string(&record).required("record serializes");
+            let restored: JournalRecord =
+                serde_json::from_str(&json).required("record deserializes");
             assert_eq!(restored, record);
         }
 
-        let begin_json = serde_json::to_string(&begin_record()).expect("begin serializes");
+        let begin_json = serde_json::to_string(&begin_record()).required("begin serializes");
         assert!(begin_json.contains("\"type\":\"begin\""));
         assert!(begin_json.contains("\"eventId\":\"event-1\""));
         assert!(begin_json.contains("\"sdVersion\":\"1.2.3\""));
@@ -502,7 +504,7 @@ mod tests {
     fn append_rotates_and_evicts_oldest_segments() {
         let dir = temp_dir("rotation");
         let record_bytes = serde_json::to_vec(&sentinel_record())
-            .expect("record serializes")
+            .required("record serializes")
             .len() as u64
             + 1;
         let limits = JournalLimits {
@@ -516,11 +518,11 @@ mod tests {
             assert!(outcome.persisted);
         }
 
-        let names = segment_names(&dir).expect("segments can be listed");
+        let names = segment_names(&dir).required("segments can be listed");
         assert!(names.len() < 4);
         assert_eq!(names.last().map(String::as_str), Some("0000000004.ndjson"));
         assert!(names.iter().all(|name| name != "0000000001.ndjson"));
-        fs::remove_dir_all(dir).expect("temporary directory can be removed");
+        fs::remove_dir_all(dir).required("temporary directory can be removed");
     }
 
     #[test]
@@ -542,15 +544,15 @@ mod tests {
         assert_eq!(report.records[1], sentinel_with_reason("second"));
         assert!(read_records(&dir, 0).records.is_empty());
         assert!(read_records(&dir, -1).records.is_empty());
-        fs::remove_dir_all(dir).expect("temporary directory can be removed");
+        fs::remove_dir_all(dir).required("temporary directory can be removed");
     }
 
     #[test]
     fn malformed_lines_are_isolated_and_missing_directory_is_empty() {
         let dir = temp_dir("malformed");
         let path = dir.join("0000000001.ndjson");
-        let valid = serde_json::to_string(&sentinel_record()).expect("record serializes");
-        fs::write(&path, format!("{valid}\nnot-json\n")).expect("fixture can be written");
+        let valid = serde_json::to_string(&sentinel_record()).required("record serializes");
+        fs::write(&path, format!("{valid}\nnot-json\n")).required("fixture can be written");
 
         let report = read_records(&dir, 10);
         assert_eq!(report.records.len(), 1);
@@ -561,19 +563,19 @@ mod tests {
         assert!(report.records.is_empty());
         assert_eq!(report.skipped_lines, 0);
         assert!(report.io_error.is_none());
-        fs::remove_dir_all(dir).expect("temporary directory can be removed");
+        fs::remove_dir_all(dir).required("temporary directory can be removed");
     }
 
     #[test]
     fn append_failure_is_reported_without_panicking() {
         let file_path = temp_dir("append-failure").join("not-a-directory");
-        fs::write(&file_path, b"file").expect("fixture can be written");
+        fs::write(&file_path, b"file").required("fixture can be written");
 
         let outcome = append_record(&file_path, &sentinel_record(), JournalLimits::default());
         assert!(!outcome.persisted);
         assert!(outcome.segment.is_none());
         assert!(outcome.error.is_some());
-        fs::remove_dir_all(file_path.parent().expect("file has a parent"))
-            .expect("temporary directory can be removed");
+        fs::remove_dir_all(file_path.parent().required("file has a parent"))
+            .required("temporary directory can be removed");
     }
 }

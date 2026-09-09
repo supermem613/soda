@@ -20,6 +20,8 @@ cargo test --manifest-path rust\Cargo.toml
 cargo fmt --manifest-path rust\tools\soda-lints\Cargo.toml -- --check
 cargo clippy --manifest-path rust\tools\soda-lints\Cargo.toml --all-targets --all-features -- -D warnings
 cargo test --manifest-path rust\tools\soda-lints\Cargo.toml
+$sources = Get-ChildItem rust\src -Recurse -Filter *.rs | ForEach-Object { $_.FullName }
+cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check $sources
 ```
 
 ## Current policy
@@ -34,6 +36,11 @@ cargo test --manifest-path rust\tools\soda-lints\Cargo.toml
   covers unsafe code, dynamic payloads, production output, and unchecked failure
   against declared source files and fixtures without adding a product runtime
   dependency.
+- The dynamic-payload rule rejects by-value `serde_json::Value` function inputs.
+  Borrowed JSON values used by internal canonicalization are allowed.
+- CI applies the semantic checker to every Rust source file under `rust/src`,
+  including test modules. The standalone checker source under `rust/tools` is
+  covered by its own fmt, Clippy, and test gates.
 
 ## Anti-slop provenance and license boundary
 
@@ -59,5 +66,5 @@ The first fixture set covers four high-value boundaries:
 - unvalidated dynamic payloads
 - unchecked failure in test or production paths
 
-Architecture checks, product-source CI wiring, and the remaining semantic rules
-are deferred to later slices.
+Architecture checks and the remaining semantic rules are deferred to later
+slices.

@@ -30,3 +30,23 @@ jobs:
           name: soda-test-results
           path: test-results/
           if-no-files-found: warn
+
+  windows-rust-lint:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Run Rust product and test gates
+        shell: pwsh
+        run: |
+          $sources = Get-ChildItem -Path rust\src -Recurse -Filter *.rs |
+            ForEach-Object { $_.FullName }
+          cargo fmt --manifest-path rust\Cargo.toml -- --check
+          cargo clippy --manifest-path rust\Cargo.toml --all-targets --all-features -- -D warnings
+          cargo test --manifest-path rust\Cargo.toml
+          cargo fmt --manifest-path rust\tools\soda-lints\Cargo.toml -- --check
+          cargo clippy --manifest-path rust\tools\soda-lints\Cargo.toml --all-targets --all-features -- -D warnings
+          cargo test --manifest-path rust\tools\soda-lints\Cargo.toml
+          cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check $sources

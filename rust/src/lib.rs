@@ -16,6 +16,46 @@ pub const INVALID_INPUT_EXIT_CODE: u8 = 2;
 
 use std::time::Instant;
 
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::fmt::Debug;
+
+    pub trait Required<T> {
+        fn required(self, message: &str) -> T;
+    }
+
+    impl<T, E: Debug> Required<T> for Result<T, E> {
+        fn required(self, message: &str) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("{message}: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Required<T> for Option<T> {
+        fn required(self, message: &str) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("{message}"),
+            }
+        }
+    }
+
+    pub trait RequiredErr<E> {
+        fn required_err(self, message: &str) -> E;
+    }
+
+    impl<T: Debug, E> RequiredErr<E> for Result<T, E> {
+        fn required_err(self, message: &str) -> E {
+            match self {
+                Ok(value) => panic!("{message}: unexpected Ok({value:?})"),
+                Err(error) => error,
+            }
+        }
+    }
+}
+
 const HELP_TEXT: &str = "\
 sd v0.1.0 (soda-rs)
 
@@ -134,6 +174,7 @@ mod tests {
         classify, render, Classification, CliOutput, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
         SUCCESS_EXIT_CODE, VERSION,
     };
+    use crate::test_support::Required;
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
@@ -228,7 +269,7 @@ mod tests {
             .split_once("\"timingMs\":")
             .and_then(|(_, rest)| rest.split_once(','))
             .map(|(timing_ms, _)| timing_ms)
-            .expect("timingMs field is present");
+            .required("timingMs field is present");
         assert!(!timing_ms.is_empty());
         assert!(timing_ms
             .chars()

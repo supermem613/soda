@@ -740,12 +740,13 @@ fn unix_millis() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{Required, RequiredErr};
     use std::fs;
     use std::path::PathBuf;
 
     fn test_root(name: &str) -> PathBuf {
         let root = PathBuf::from("target").join(format!("soda-lock-{name}-{}", unix_millis()));
-        fs::create_dir_all(&root).expect("test root");
+        fs::create_dir_all(&root).required("test root");
         root
     }
 
@@ -774,36 +775,37 @@ mod tests {
     #[test]
     fn acquire_release_and_held_probe() {
         let root = test_root("held");
-        let mut guard = LockGuard::acquire_with_options(&root, fast_options()).expect("acquire");
+        let mut guard = LockGuard::acquire_with_options(&root, fast_options()).required("acquire");
         assert!(root.join(".lock").is_file());
         assert!(is_lock_held(&root, Duration::from_secs(30)));
-        guard.release().expect("release");
+        guard.release().required("release");
         assert!(!is_lock_held(&root, Duration::from_secs(30)));
-        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
     fn contention_is_reported_without_blocking() {
         let root = test_root("contention");
-        let mut first = LockGuard::acquire_with_options(&root, fast_options()).expect("acquire");
-        let error = LockGuard::acquire_with_options(&root, fast_options()).expect_err("contention");
+        let mut first = LockGuard::acquire_with_options(&root, fast_options()).required("acquire");
+        let error =
+            LockGuard::acquire_with_options(&root, fast_options()).required_err("contention");
         assert!(matches!(error, LockError::Contended { .. }));
-        first.release().expect("release");
-        fs::remove_dir_all(root).expect("cleanup");
+        first.release().required("release");
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
     fn stale_lease_is_recovered() {
         let root = test_root("stale");
-        let mut stale = LockGuard::acquire_with_options(&root, fast_options()).expect("acquire");
+        let mut stale = LockGuard::acquire_with_options(&root, fast_options()).required("acquire");
         stale.stop_heartbeat_for_test();
-        fs::write(stale.lease_dir().join(HEARTBEAT_FILE), b"0").expect("stale marker");
+        fs::write(stale.lease_dir().join(HEARTBEAT_FILE), b"0").required("stale marker");
         let mut replacement =
-            LockGuard::acquire_with_options(&root, fast_options()).expect("recover");
+            LockGuard::acquire_with_options(&root, fast_options()).required("recover");
         assert_ne!(stale.owner_token(), replacement.owner_token());
-        replacement.release().expect("replacement release");
+        replacement.release().required("replacement release");
         drop(stale);
-        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
@@ -814,42 +816,43 @@ mod tests {
         });
         assert!(matches!(result, Err(GuardedError::Operation("operation"))));
         assert!(!is_lock_held(&root, Duration::from_secs(30)));
-        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
     fn compromise_is_reported_for_successful_operation() {
         let root = test_root("compromise");
         let result = run_guarded_with_guard(&root, fast_options(), |guard| {
-            fs::write(guard.lease_dir().join(OWNER_FILE), b"other").expect("owner mutation");
+            fs::write(guard.lease_dir().join(OWNER_FILE), b"other").required("owner mutation");
             Ok::<_, &str>(())
         });
         assert!(matches!(result, Err(GuardedError::Compromised(_))));
-        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
     fn safe_release_swallow_expected_outcomes() {
         let root = test_root("safe-release");
-        let mut released = LockGuard::acquire_with_options(&root, fast_options()).expect("acquire");
-        released.release().expect("release");
-        safe_release(&mut released).expect("already released");
+        let mut released =
+            LockGuard::acquire_with_options(&root, fast_options()).required("acquire");
+        released.release().required("release");
+        safe_release(&mut released).required("already released");
 
         let mut compromised =
-            LockGuard::acquire_with_options(&root, fast_options()).expect("acquire");
+            LockGuard::acquire_with_options(&root, fast_options()).required("acquire");
         compromised.stop_heartbeat_for_test();
-        fs::write(compromised.lease_dir().join(OWNER_FILE), b"other").expect("owner mutation");
-        safe_release(&mut compromised).expect("compromised release");
-        fs::remove_dir_all(root).expect("cleanup");
+        fs::write(compromised.lease_dir().join(OWNER_FILE), b"other").required("owner mutation");
+        safe_release(&mut compromised).required("compromised release");
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
     fn unexpected_release_failure_is_not_swallowed() {
         let root = test_root("release-error");
-        let mut guard = LockGuard::acquire_with_options(&root, fast_options()).expect("acquire");
-        fs::write(guard.lease_dir().join("blocker"), b"block").expect("blocker");
-        let error = safe_release(&mut guard).expect_err("release failure");
+        let mut guard = LockGuard::acquire_with_options(&root, fast_options()).required("acquire");
+        fs::write(guard.lease_dir().join("blocker"), b"block").required("blocker");
+        let error = safe_release(&mut guard).required_err("release failure");
         assert!(matches!(error, LockReleaseError::Io { .. }));
-        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(root).required("cleanup");
     }
 }

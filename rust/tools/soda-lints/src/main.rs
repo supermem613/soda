@@ -3,26 +3,42 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 #[derive(Debug, Eq, PartialEq)]
 struct Diagnostic {
     rule: &'static str,
     message: &'static str,
+    line: usize,
+    column: usize,
 }
 
 #[derive(Default)]
 struct LintVisitor {
     diagnostics: Vec<Diagnostic>,
     serde_json_value_aliases: HashSet<String>,
+    in_input_type: bool,
+    in_borrowed_type: bool,
+}
+
+fn diagnostic(rule: &'static str, message: &'static str, span: proc_macro2::Span) -> Diagnostic {
+    let start = span.start();
+    Diagnostic {
+        rule,
+        message,
+        line: start.line,
+        column: start.column + 1,
+    }
 }
 
 impl<'ast> Visit<'ast> for LintVisitor {
     fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) {
-        self.diagnostics.push(Diagnostic {
-            rule: "no-unsafe-code",
-            message: "use safe Rust instead of introducing an unsafe block",
-        });
+        self.diagnostics.push(diagnostic(
+            "no-unsafe-code",
+            "use safe Rust instead of introducing an unsafe block",
+            node.span(),
+        ));
         visit::visit_expr_unsafe(self, node);
     }
 
@@ -35,6 +51,23 @@ impl<'ast> Visit<'ast> for LintVisitor {
         visit::visit_item_use(self, node);
     }
 
+    fn visit_fn_arg(&mut self, node: &'ast syn::FnArg) {
+        if matches!(node, syn::FnArg::Typed(_)) {
+            self.in_input_type = true;
+            visit::visit_fn_arg(self, node);
+            self.in_input_type = false;
+        } else {
+            visit::visit_fn_arg(self, node);
+        }
+    }
+
+    fn visit_type_reference(&mut self, node: &'ast syn::TypeReference) {
+        let previous = self.in_borrowed_type;
+        self.in_borrowed_type = true;
+        visit::visit_type_reference(self, node);
+        self.in_borrowed_type = previous;
+    }
+
     fn visit_type_path(&mut self, node: &'ast syn::TypePath) {
         let mut segments = node.path.segments.iter().rev();
         let value = segments.next().map(|segment| segment.ident.to_string());
@@ -45,11 +78,15 @@ impl<'ast> Visit<'ast> for LintVisitor {
             && value
                 .as_deref()
                 .is_some_and(|name| self.serde_json_value_aliases.contains(name));
-        if is_serde_json_value || is_imported_value {
-            self.diagnostics.push(Diagnostic {
-                rule: "no-unvalidated-payload",
-                message: "deserialize into a typed payload instead of accepting serde_json::Value",
-            });
+        if self.in_input_type
+            && !self.in_borrowed_type
+            && (is_serde_json_value || is_imported_value)
+        {
+            self.diagnostics.push(diagnostic(
+                "no-unvalidated-payload",
+                "deserialize into a typed payload instead of accepting serde_json::Value",
+                node.span(),
+            ));
         }
         visit::visit_type_path(self, node);
     }
@@ -62,11 +99,11 @@ impl<'ast> Visit<'ast> for LintVisitor {
             .map(|segment| segment.ident.to_string())
         {
             if matches!(name.as_str(), "print" | "println" | "eprint" | "eprintln") {
-                self.diagnostics.push(Diagnostic {
-                    rule: "no-production-output",
-                    message:
-                        "return structured output instead of writing directly to stdout or stderr",
-                });
+                self.diagnostics.push(diagnostic(
+                    "no-production-output",
+                    "return structured output instead of writing directly to stdout or stderr",
+                    node.span(),
+                ));
             }
         }
         visit::visit_macro(self, node);
@@ -74,11 +111,11 @@ impl<'ast> Visit<'ast> for LintVisitor {
 
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
         if matches!(node.method.to_string().as_str(), "unwrap" | "expect") {
-            self.diagnostics.push(Diagnostic {
-                rule: "no-unchecked-failure",
-                message:
-                    "propagate or classify the failure instead of discarding its recovery path",
-            });
+            self.diagnostics.push(diagnostic(
+                "no-unchecked-failure",
+                "propagate or classify the failure instead of discarding its recovery path",
+                node.span(),
+            ));
         }
         visit::visit_expr_method_call(self, node);
     }
@@ -156,7 +193,10 @@ fn main() -> ExitCode {
         };
         for diagnostic in diagnostics {
             found_diagnostics = true;
-            println!("{path}: {}: {}", diagnostic.rule, diagnostic.message);
+            println!(
+                "{path}:{}:{}: {}: {}",
+                diagnostic.line, diagnostic.column, diagnostic.rule, diagnostic.message
+            );
         }
     }
 
@@ -255,5 +295,30 @@ mod tests {
         ))
         .expect("good fixture parses");
         assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn borrowed_dynamic_value_is_accepted() {
+        let diagnostics = lint_source(
+            r#"
+            use serde_json::Value;
+            fn canonicalize(value: &Value) {
+                let _ = value;
+            }
+            "#,
+        )
+        .expect("borrowed value source parses");
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn diagnostics_include_source_locations() {
+        let diagnostics =
+            lint_source("fn bad(value: serde_json::Value) { println!(\"{value:?}\"); }")
+                .expect("source parses");
+        assert_eq!(diagnostics[0].line, 1);
+        assert_eq!(diagnostics[0].column, 15);
+        assert_eq!(diagnostics[1].line, 1);
+        assert!(diagnostics[1].column > diagnostics[0].column);
     }
 }

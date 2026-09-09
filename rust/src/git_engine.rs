@@ -387,6 +387,7 @@ mod tests {
         ChangeKind, GitRepository, GitRepositoryError, ObjectFormat, RepositoryInfo,
         RepositoryState, WorktreeEntry,
     };
+    use crate::test_support::{Required, RequiredErr};
     use git2::{Repository, Signature};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -400,12 +401,12 @@ mod tests {
         fn new(name: &str) -> Self {
             let unique = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("system clock is before Unix epoch")
+                .required("system clock is before Unix epoch")
                 .as_nanos();
             let path = PathBuf::from("target")
                 .join("git-engine-tests")
                 .join(format!("{name}-{unique}"));
-            fs::create_dir_all(&path).expect("create test repository directory");
+            fs::create_dir_all(&path).required("create test repository directory");
             Self { path }
         }
 
@@ -416,44 +417,44 @@ mod tests {
 
     impl Drop for TestRepository {
         fn drop(&mut self) {
-            fs::remove_dir_all(&self.path).expect("remove test repository");
+            fs::remove_dir_all(&self.path).required("remove test repository");
         }
     }
 
     fn commit(repository: &Repository) {
         let signature = Signature::now("Soda Test", "soda-test@example.invalid")
-            .expect("create test signature");
-        let tree = repository.treebuilder(None).expect("create tree builder");
-        let tree_id = tree.write().expect("write empty tree");
-        let tree = repository.find_tree(tree_id).expect("find test tree");
+            .required("create test signature");
+        let tree = repository.treebuilder(None).required("create tree builder");
+        let tree_id = tree.write().required("write empty tree");
+        let tree = repository.find_tree(tree_id).required("find test tree");
         repository
             .commit(Some("HEAD"), &signature, &signature, "test", &tree, &[])
-            .expect("create test commit");
+            .required("create test commit");
     }
 
     fn commit_file(repository: &Repository, path: &str, contents: &str) {
         fs::write(
             repository
                 .workdir()
-                .expect("test repository has a worktree")
+                .required("test repository has a worktree")
                 .join(path),
             contents,
         )
-        .expect("write tracked test file");
-        let mut index = repository.index().expect("read test index");
+        .required("write tracked test file");
+        let mut index = repository.index().required("read test index");
         index
             .add_path(Path::new(path))
-            .expect("stage tracked test file");
-        let tree_id = index.write_tree().expect("write test tree");
-        index.write().expect("write tracked test index");
-        let tree = repository.find_tree(tree_id).expect("find test tree");
+            .required("stage tracked test file");
+        let tree_id = index.write_tree().required("write test tree");
+        index.write().required("write tracked test index");
+        let tree = repository.find_tree(tree_id).required("find test tree");
         let parent = repository
             .head()
-            .expect("read test HEAD")
+            .required("read test HEAD")
             .peel_to_commit()
-            .expect("find test parent commit");
+            .required("find test parent commit");
         let signature = Signature::now("Soda Test", "soda-test@example.invalid")
-            .expect("create test signature");
+            .required("create test signature");
         repository
             .commit(
                 Some("HEAD"),
@@ -463,12 +464,12 @@ mod tests {
                 &tree,
                 &[&parent],
             )
-            .expect("create test commit");
+            .required("create test commit");
     }
 
     fn committed_test_repository(name: &str) -> (TestRepository, Repository) {
         let test_repository = TestRepository::new(name);
-        let repository = Repository::init(test_repository.path()).expect("initialize repository");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
         (test_repository, repository)
     }
@@ -484,23 +485,23 @@ mod tests {
     #[test]
     fn discovers_nested_path_and_reports_committed_head_and_clean_state() {
         let test_repository = TestRepository::new("committed");
-        let repository = Repository::init(test_repository.path()).expect("initialize repository");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
         let nested_path = test_repository.path().join("nested");
-        fs::create_dir(&nested_path).expect("create nested path");
+        fs::create_dir(&nested_path).required("create nested path");
 
-        let discovered = GitRepository::discover(&nested_path).expect("discover repository");
+        let discovered = GitRepository::discover(&nested_path).required("discover repository");
         let info: &RepositoryInfo = discovered.info();
 
         assert_eq!(
             normalized_path(&info.git_dir),
             normalized_path(
                 &fs::canonicalize(test_repository.path().join(".git"))
-                    .expect("canonicalize git dir")
+                    .required("canonicalize git dir")
             )
         );
         let expected_worktree = normalized_path(
-            &fs::canonicalize(test_repository.path()).expect("canonicalize worktree"),
+            &fs::canonicalize(test_repository.path()).required("canonicalize worktree"),
         );
         assert_eq!(
             info.worktree.as_deref().map(normalized_path),
@@ -508,7 +509,7 @@ mod tests {
         );
         assert!(!info.bare);
         assert_eq!(info.object_format, ObjectFormat::Sha1);
-        let head = info.head.as_deref().expect("committed HEAD is present");
+        let head = info.head.as_deref().required("committed HEAD is present");
         assert_eq!(head.len(), 40);
         assert!(head.chars().all(|character| character.is_ascii_hexdigit()));
         assert_eq!(info.state, RepositoryState::Clean);
@@ -517,10 +518,10 @@ mod tests {
     #[test]
     fn discovers_unborn_head_without_error() {
         let test_repository = TestRepository::new("unborn");
-        Repository::init(test_repository.path()).expect("initialize repository");
+        Repository::init(test_repository.path()).required("initialize repository");
 
         let discovered =
-            GitRepository::discover(test_repository.path()).expect("discover repository");
+            GitRepository::discover(test_repository.path()).required("discover repository");
 
         assert_eq!(discovered.info().head, None);
         assert_eq!(discovered.info().state, RepositoryState::Clean);
@@ -529,7 +530,7 @@ mod tests {
     #[test]
     fn rejects_sha256_through_the_discovery_validation_guard() {
         let error = GitRepository::validate_object_format(ObjectFormat::Sha256)
-            .expect_err("SHA-256 must be rejected");
+            .required_err("SHA-256 must be rejected");
 
         assert!(matches!(
             error,
@@ -542,11 +543,11 @@ mod tests {
     #[test]
     fn clean_committed_repository_has_empty_worktree_status() {
         let (test_repository, repository) = committed_test_repository("status-clean");
-        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
         assert!(discovered
             .worktree_status()
-            .expect("read worktree status")
+            .required("read worktree status")
             .is_empty());
         drop(repository);
     }
@@ -556,11 +557,13 @@ mod tests {
         let (test_repository, repository) = committed_test_repository("status-modified");
         commit_file(&repository, "tracked.txt", "before");
         fs::write(test_repository.path().join("tracked.txt"), "after")
-            .expect("modify tracked test file");
-        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+            .required("modify tracked test file");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
         assert_eq!(
-            discovered.worktree_status().expect("read worktree status"),
+            discovered
+                .worktree_status()
+                .required("read worktree status"),
             vec![WorktreeEntry {
                 path: "tracked.txt".to_owned(),
                 staged: vec![],
@@ -576,11 +579,13 @@ mod tests {
     fn untracked_file_is_reported_as_worktree_new() {
         let (test_repository, repository) = committed_test_repository("status-untracked");
         fs::write(test_repository.path().join("untracked.txt"), "new")
-            .expect("write untracked test file");
-        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+            .required("write untracked test file");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
         assert_eq!(
-            discovered.worktree_status().expect("read worktree status"),
+            discovered
+                .worktree_status()
+                .required("read worktree status"),
             vec![WorktreeEntry {
                 path: "untracked.txt".to_owned(),
                 staged: vec![],
@@ -596,16 +601,18 @@ mod tests {
     fn staged_new_file_is_reported_as_index_new() {
         let (test_repository, repository) = committed_test_repository("status-staged-new");
         fs::write(test_repository.path().join("staged.txt"), "staged")
-            .expect("write staged test file");
-        let mut index = repository.index().expect("read test index");
+            .required("write staged test file");
+        let mut index = repository.index().required("read test index");
         index
             .add_path(Path::new("staged.txt"))
-            .expect("stage new test file");
-        index.write().expect("write test index");
-        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+            .required("stage new test file");
+        index.write().required("write test index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
         assert_eq!(
-            discovered.worktree_status().expect("read worktree status"),
+            discovered
+                .worktree_status()
+                .required("read worktree status"),
             vec![WorktreeEntry {
                 path: "staged.txt".to_owned(),
                 staged: vec![ChangeKind::New],
@@ -620,9 +627,9 @@ mod tests {
     #[test]
     fn worktree_status_paths_and_entries_are_sorted_and_repeatable() {
         let (test_repository, repository) = committed_test_repository("status-order");
-        fs::write(test_repository.path().join("z.txt"), "z").expect("write z test file");
-        fs::write(test_repository.path().join("a.txt"), "a").expect("write a test file");
-        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+        fs::write(test_repository.path().join("z.txt"), "z").required("write z test file");
+        fs::write(test_repository.path().join("a.txt"), "a").required("write a test file");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
         let expected = vec![
             WorktreeEntry {
                 path: "a.txt".to_owned(),
@@ -641,11 +648,11 @@ mod tests {
         ];
 
         assert_eq!(
-            discovered.worktree_status().expect("read first status"),
+            discovered.worktree_status().required("read first status"),
             expected
         );
         assert_eq!(
-            discovered.worktree_status().expect("read second status"),
+            discovered.worktree_status().required("read second status"),
             expected
         );
         drop(repository);
@@ -655,10 +662,10 @@ mod tests {
     fn stages_and_rolls_back_an_untracked_file() {
         let (test_repository, repository) = committed_test_repository("stage-untracked");
         fs::write(test_repository.path().join("new.txt"), "new")
-            .expect("write untracked test file");
-        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+            .required("write untracked test file");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
         assert_eq!(
-            discovered.worktree_status().expect("read initial status"),
+            discovered.worktree_status().required("read initial status"),
             vec![WorktreeEntry {
                 path: "new.txt".to_owned(),
                 staged: vec![],
@@ -670,9 +677,9 @@ mod tests {
 
         let rollback = discovered
             .stage_path(Path::new("new.txt"))
-            .expect("stage file");
+            .required("stage file");
         assert_eq!(
-            discovered.worktree_status().expect("read staged status"),
+            discovered.worktree_status().required("read staged status"),
             vec![WorktreeEntry {
                 path: "new.txt".to_owned(),
                 staged: vec![ChangeKind::New],
@@ -683,11 +690,11 @@ mod tests {
         );
         discovered
             .rollback_stage(rollback)
-            .expect("roll back staged file");
+            .required("roll back staged file");
         assert_eq!(
             discovered
                 .worktree_status()
-                .expect("read rolled back status"),
+                .required("read rolled back status"),
             vec![WorktreeEntry {
                 path: "new.txt".to_owned(),
                 staged: vec![],
@@ -704,14 +711,14 @@ mod tests {
         let (test_repository, repository) = committed_test_repository("stage-modified");
         commit_file(&repository, "tracked.txt", "before");
         fs::write(test_repository.path().join("tracked.txt"), "after")
-            .expect("modify tracked test file");
-        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+            .required("modify tracked test file");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
         let rollback = discovered
             .stage_path(Path::new("tracked.txt"))
-            .expect("stage modified file");
+            .required("stage modified file");
         assert_eq!(
-            discovered.worktree_status().expect("read staged status"),
+            discovered.worktree_status().required("read staged status"),
             vec![WorktreeEntry {
                 path: "tracked.txt".to_owned(),
                 staged: vec![ChangeKind::Modified],
@@ -722,11 +729,11 @@ mod tests {
         );
         discovered
             .rollback_stage(rollback)
-            .expect("roll back staged modification");
+            .required("roll back staged modification");
         assert_eq!(
             discovered
                 .worktree_status()
-                .expect("read rolled back status"),
+                .required("read rolled back status"),
             vec![WorktreeEntry {
                 path: "tracked.txt".to_owned(),
                 staged: vec![],
@@ -743,22 +750,22 @@ mod tests {
         let (test_repository, repository) = committed_test_repository("stage-drift");
         commit_file(&repository, "tracked.txt", "before");
         fs::write(test_repository.path().join("tracked.txt"), "first")
-            .expect("write first test modification");
-        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+            .required("write first test modification");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
         let first_rollback = discovered
             .stage_path(Path::new("tracked.txt"))
-            .expect("stage first modification");
+            .required("stage first modification");
         fs::write(test_repository.path().join("tracked.txt"), "second")
-            .expect("write second test modification");
+            .required("write second test modification");
         let second_rollback = discovered
             .stage_path(Path::new("tracked.txt"))
-            .expect("stage second modification");
+            .required("stage second modification");
         let second_entry_id = second_rollback.expected_entry.id;
 
         let error = discovered
             .rollback_stage(first_rollback)
-            .expect_err("intervening stage must block rollback");
+            .required_err("intervening stage must block rollback");
 
         assert!(matches!(
             error,
@@ -767,9 +774,9 @@ mod tests {
         let current_entry = discovered
             ._repository
             .index()
-            .expect("read current test index")
+            .required("read current test index")
             .get_path(Path::new("tracked.txt"), 0)
-            .expect("second staged entry remains present");
+            .required("second staged entry remains present");
         assert_eq!(current_entry.id, second_entry_id);
         drop(repository);
     }
@@ -777,14 +784,14 @@ mod tests {
     #[test]
     fn failed_stage_returns_an_index_error_without_a_rollback_token() {
         let (test_repository, repository) = committed_test_repository("stage-failed");
-        let discovered = GitRepository::discover(test_repository.path()).expect("discover");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
         let result = discovered.stage_path(Path::new("missing.txt"));
 
         assert!(matches!(result, Err(GitRepositoryError::Index(_))));
         assert!(discovered
             .worktree_status()
-            .expect("read status after failed stage")
+            .required("read status after failed stage")
             .is_empty());
         drop(repository);
     }

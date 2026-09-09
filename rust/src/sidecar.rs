@@ -364,6 +364,7 @@ fn next_temp_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{Required, RequiredErr};
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -434,23 +435,23 @@ mod tests {
     #[test]
     fn pending_and_state_round_trip_with_camel_case_names() {
         let pending = sample_pending();
-        let pending_json = serde_json::to_string(&pending).expect("serialize pending");
+        let pending_json = serde_json::to_string(&pending).required("serialize pending");
         assert!(pending_json.contains("\"createdAt\""));
         assert!(pending_json.contains("\"workspacePath\""));
         assert!(pending_json.contains("\"haveRev\""));
         assert!(pending_json.contains("\"chunkOwnership\""));
         assert_eq!(
-            serde_json::from_str::<PendingState>(&pending_json).expect("parse pending"),
+            serde_json::from_str::<PendingState>(&pending_json).required("parse pending"),
             pending
         );
 
         let state = sample_state();
-        let state_json = serde_json::to_string(&state).expect("serialize state");
+        let state_json = serde_json::to_string(&state).required("serialize state");
         assert!(state_json.contains("\"lastKnownHEAD\""));
         assert!(state_json.contains("\"lastReconcileAt\""));
         assert!(state_json.contains("\"staleCheckout\""));
         assert_eq!(
-            serde_json::from_str::<WorkspaceState>(&state_json).expect("parse state"),
+            serde_json::from_str::<WorkspaceState>(&state_json).required("parse state"),
             state
         );
     }
@@ -461,15 +462,15 @@ mod tests {
         let missing = root.join("missing.json");
         let fallback = sample_pending();
         let (value, existed) =
-            read_json_strict(&missing, fallback.clone()).expect("missing fallback");
+            read_json_strict(&missing, fallback.clone()).required("missing fallback");
         assert_eq!(value, fallback);
         assert!(!existed);
 
-        fs::create_dir_all(&root).expect("create test directory");
+        fs::create_dir_all(&root).required("create test directory");
         let malformed = root.join("malformed.json");
-        fs::write(&malformed, b"{not-json").expect("write malformed JSON");
+        fs::write(&malformed, b"{not-json").required("write malformed JSON");
         let error = read_json_strict::<PendingState>(&malformed, sample_pending())
-            .expect_err("malformed JSON must fail");
+            .required_err("malformed JSON must fail");
         assert!(matches!(error, SidecarError::Parse { path, .. } if path == malformed));
         remove_test_path(&root);
     }
@@ -477,11 +478,11 @@ mod tests {
     #[test]
     fn lenient_reads_fallback_with_warnings_for_malformed_and_old_versions() {
         let root = test_path("lenient");
-        fs::create_dir_all(&root).expect("create test directory");
+        fs::create_dir_all(&root).required("create test directory");
         let fallback = sample_state();
 
         let malformed = root.join("malformed.json");
-        fs::write(&malformed, b"{not-json").expect("write malformed JSON");
+        fs::write(&malformed, b"{not-json").required("write malformed JSON");
         let malformed_result = read_state(&malformed, fallback.clone());
         assert_eq!(malformed_result.value, fallback);
         assert!(malformed_result.existed);
@@ -493,11 +494,11 @@ mod tests {
   "lastKnownHEAD": null,
   "lastReconcileAt": null
 }"#;
-        fs::write(&unsupported, unsupported_json).expect("write unsupported JSON");
+        fs::write(&unsupported, unsupported_json).required("write unsupported JSON");
         let unsupported_result = read_state(&unsupported, fallback.clone());
         assert_eq!(unsupported_result.value, fallback);
         assert!(unsupported_result.existed);
-        let warning = unsupported_result.warning.expect("version warning");
+        let warning = unsupported_result.warning.required("version warning");
         assert!(warning.contains("unsupported sidecar version"));
         assert!(warning.contains(&unsupported.display().to_string()));
         remove_test_path(&root);
@@ -507,9 +508,9 @@ mod tests {
     fn atomic_write_creates_parents_adds_one_newline_and_replaces_file() {
         let root = test_path("atomic");
         let destination = root.join("nested").join("state.json");
-        write_json_atomic(&destination, &sample_state()).expect("first atomic write");
-        let first = fs::read(&destination).expect("read first write");
-        assert!(destination.parent().expect("parent").is_dir());
+        write_json_atomic(&destination, &sample_state()).required("first atomic write");
+        let first = fs::read(&destination).required("read first write");
+        assert!(destination.parent().required("parent").is_dir());
         assert!(first.ends_with(b"\n"));
         assert!(!first[..first.len() - 1].ends_with(b"\n"));
 
@@ -519,10 +520,10 @@ mod tests {
             last_reconcile_at: None,
             stale_checkout: None,
         };
-        write_json_atomic(&destination, &replacement).expect("replacement atomic write");
-        let second = fs::read_to_string(&destination).expect("read replacement");
+        write_json_atomic(&destination, &replacement).required("replacement atomic write");
+        let second = fs::read_to_string(&destination).required("read replacement");
         assert_eq!(
-            serde_json::from_str::<WorkspaceState>(&second).expect("parse replacement"),
+            serde_json::from_str::<WorkspaceState>(&second).required("parse replacement"),
             replacement
         );
         assert!(second.ends_with('\n'));
@@ -533,37 +534,37 @@ mod tests {
     #[test]
     fn write_wrappers_reject_unsupported_versions_before_touching_destination() {
         let root = test_path("version-rejection");
-        fs::create_dir_all(&root).expect("create test directory");
+        fs::create_dir_all(&root).required("create test directory");
         let pending_path = root.join("pending.json");
         let state_path = root.join("state.json");
-        fs::write(&pending_path, b"pending-original").expect("write pending sentinel");
-        fs::write(&state_path, b"state-original").expect("write state sentinel");
+        fs::write(&pending_path, b"pending-original").required("write pending sentinel");
+        fs::write(&state_path, b"state-original").required("write state sentinel");
 
         let mut invalid_pending = sample_pending();
         invalid_pending.version = 1;
         let pending_error = write_pending(&pending_path, &invalid_pending)
-            .expect_err("pending version must be rejected");
+            .required_err("pending version must be rejected");
         assert!(matches!(
             pending_error,
             SidecarError::UnsupportedVersion { path, expected: 2, found: 1 }
                 if path == pending_path
         ));
         assert_eq!(
-            fs::read(&pending_path).expect("read pending sentinel"),
+            fs::read(&pending_path).required("read pending sentinel"),
             b"pending-original"
         );
 
         let mut invalid_state = sample_state();
         invalid_state.version = 2;
         let state_error =
-            write_state(&state_path, &invalid_state).expect_err("state version must be rejected");
+            write_state(&state_path, &invalid_state).required_err("state version must be rejected");
         assert!(matches!(
             state_error,
             SidecarError::UnsupportedVersion { path, expected: 1, found: 2 }
                 if path == state_path
         ));
         assert_eq!(
-            fs::read(&state_path).expect("read state sentinel"),
+            fs::read(&state_path).required("read state sentinel"),
             b"state-original"
         );
         remove_test_path(&root);
@@ -595,7 +596,7 @@ mod tests {
             changelists,
             chunk_ownership: None,
         })
-        .expect("serialize optional pending fields");
+        .required("serialize optional pending fields");
         assert!(!pending_json.contains("chunkOwnership"));
         assert!(!pending_json.contains("\"blocks\""));
         assert!(!pending_json.contains("\"auto\""));
@@ -606,14 +607,14 @@ mod tests {
             cl: "default".to_owned(),
             sig: None,
         })
-        .expect("serialize optional assignment");
+        .required("serialize optional assignment");
         assert!(!assignment_json.contains("\"sig\""));
 
         let block_json = serde_json::to_string(&PendingChangelistBlock {
             op: "submit".to_owned(),
             reason: None,
         })
-        .expect("serialize optional block");
+        .required("serialize optional block");
         assert!(!block_json.contains("\"reason\""));
 
         let state_json = serde_json::to_string(&WorkspaceState {
@@ -622,7 +623,7 @@ mod tests {
             last_reconcile_at: None,
             stale_checkout: None,
         })
-        .expect("serialize optional state fields");
+        .required("serialize optional state fields");
         assert!(!state_json.contains("\"staleCheckout\""));
     }
 }
