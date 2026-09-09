@@ -368,20 +368,104 @@ impl fmt::Display for HistoryMoveError {
 
 impl std::error::Error for HistoryMoveError {}
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HistoryRestorePlan {
+    pub direction: HistoryDirection,
+    pub operation: UndoOperation,
+    pub snapshot_dir: PathBuf,
+    pub manifest: SnapshotManifest,
+}
+
+#[derive(Debug)]
+pub enum HistoryRestorePlanError {
+    History(HistoryMoveError),
+    Manifest(UndoError),
+}
+
+impl fmt::Display for HistoryRestorePlanError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::History(error) => error.fmt(formatter),
+            Self::Manifest(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for HistoryRestorePlanError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::History(error) => Some(error),
+            Self::Manifest(error) => Some(error),
+        }
+    }
+}
+
+impl From<HistoryMoveError> for HistoryRestorePlanError {
+    fn from(error: HistoryMoveError) -> Self {
+        Self::History(error)
+    }
+}
+
+impl From<UndoError> for HistoryRestorePlanError {
+    fn from(error: UndoError) -> Self {
+        Self::Manifest(error)
+    }
+}
+
+pub fn prepare_history_restore(
+    history: &UndoHistory,
+    direction: HistoryDirection,
+    event_id: &str,
+) -> Result<HistoryRestorePlan, HistoryRestorePlanError> {
+    let operation = history_top(history, direction, event_id)?.clone();
+    let snapshot_ref = match direction {
+        HistoryDirection::Undo => &operation.before,
+        HistoryDirection::Redo => &operation.after,
+    };
+    let snapshot_dir = PathBuf::from(&snapshot_ref.file);
+    let manifest = read_snapshot_manifest(&snapshot_dir)?;
+    Ok(HistoryRestorePlan {
+        direction,
+        operation,
+        snapshot_dir,
+        manifest,
+    })
+}
+
 pub fn move_history_entry(
     history: &mut UndoHistory,
     direction: HistoryDirection,
     event_id: &str,
 ) -> Result<UndoOperation, HistoryMoveError> {
-    if event_id.is_empty() {
-        return Err(HistoryMoveError::MissingEventId { direction });
-    }
+    let expected_id = history_top(history, direction, event_id)?.event_id.clone();
 
     let (from, to) = match direction {
         HistoryDirection::Undo => (&mut history.undo, &mut history.redo),
         HistoryDirection::Redo => (&mut history.redo, &mut history.undo),
     };
-    let expected = from
+
+    let Some(operation) = from.pop() else {
+        return Err(HistoryMoveError::EmptyHistory { direction });
+    };
+    debug_assert_eq!(operation.event_id, expected_id);
+    to.push(operation.clone());
+    Ok(operation)
+}
+
+fn history_top<'a>(
+    history: &'a UndoHistory,
+    direction: HistoryDirection,
+    event_id: &str,
+) -> Result<&'a UndoOperation, HistoryMoveError> {
+    if event_id.is_empty() {
+        return Err(HistoryMoveError::MissingEventId { direction });
+    }
+
+    let stack = match direction {
+        HistoryDirection::Undo => &history.undo,
+        HistoryDirection::Redo => &history.redo,
+    };
+    let expected = stack
         .last()
         .ok_or(HistoryMoveError::EmptyHistory { direction })?;
     if expected.event_id != event_id {
@@ -391,12 +475,7 @@ pub fn move_history_entry(
             expected: expected.event_id.clone(),
         });
     }
-
-    let Some(operation) = from.pop() else {
-        return Err(HistoryMoveError::EmptyHistory { direction });
-    };
-    to.push(operation.clone());
-    Ok(operation)
+    Ok(expected)
 }
 
 fn direction_name(direction: HistoryDirection) -> &'static str {
@@ -848,6 +927,58 @@ mod tests {
         );
         assert_eq!(history.undo.len(), 1);
         assert!(history.redo.is_empty());
+    }
+
+    #[test]
+    fn snapshot_restore_plan_selects_and_validates_the_target_manifest() {
+        let root = test_root("restore-plan");
+        let snapshot =
+            snapshot_path(&root, "event-1", SnapshotLabel::Before).required("snapshot path");
+        let expected_manifest = manifest();
+        write_snapshot_manifest(&snapshot, &expected_manifest).required("write manifest");
+
+        let mut operation = operation();
+        operation.before.file = snapshot.to_string_lossy().into_owned();
+        let history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![operation.clone()],
+            redo: Vec::new(),
+            stashes: None,
+        };
+
+        let plan = prepare_history_restore(&history, HistoryDirection::Undo, "event-1")
+            .required("prepare restore");
+
+        assert_eq!(plan.operation, operation);
+        assert_eq!(plan.snapshot_dir, snapshot);
+        assert_eq!(plan.manifest, expected_manifest);
+        assert_eq!(history.undo.len(), 1);
+        assert!(history.redo.is_empty());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn snapshot_restore_plan_rejects_missing_manifest_without_mutating_history() {
+        let root = test_root("restore-plan-missing");
+        let mut operation = operation();
+        operation.before.file = root.join("missing-snapshot").to_string_lossy().into_owned();
+        let history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![operation],
+            redo: Vec::new(),
+            stashes: None,
+        };
+        let original = history.clone();
+
+        let error = prepare_history_restore(&history, HistoryDirection::Undo, "event-1")
+            .expect_err("missing manifest must fail");
+
+        assert!(matches!(
+            error,
+            HistoryRestorePlanError::Manifest(UndoError::MissingSnapshotManifest { .. })
+        ));
+        assert_eq!(history, original);
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
