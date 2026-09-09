@@ -38,6 +38,9 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check $sou
   dependency.
 - The dynamic-payload rule rejects by-value `serde_json::Value` function inputs.
   Borrowed JSON values used by internal canonicalization are allowed.
+- The architecture rules reject child-process APIs and environment-variable
+  configuration access in product and test code. CLI argument parsing through
+  `std::env::args` remains allowed.
 - CI applies the semantic checker to every Rust source file under `rust/src`,
   including test modules. The standalone checker source under `rust/tools` is
   covered by its own fmt, Clippy, and test gates.
@@ -59,12 +62,14 @@ code that is not independently rewritten.
 
 ## Deferred semantic rules
 
-The first fixture set covers four high-value boundaries:
+The current fixture set covers six high-value boundaries:
 
 - unsafe code
 - production stdout
 - unvalidated dynamic payloads
 - unchecked failure in test or production paths
+- child-process execution
+- environment-variable configuration
 
-Architecture checks and the remaining semantic rules are deferred to later
-slices.
+The remaining semantic rules and broader compatibility evidence are deferred to
+later slices.

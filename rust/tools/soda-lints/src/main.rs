@@ -18,6 +18,9 @@ struct Diagnostic {
 struct LintVisitor {
     diagnostics: Vec<Diagnostic>,
     serde_json_value_aliases: HashSet<String>,
+    process_api_aliases: HashSet<String>,
+    environment_module_aliases: HashSet<String>,
+    environment_function_aliases: HashSet<String>,
     in_input_type: bool,
     in_borrowed_type: bool,
 }
@@ -47,6 +50,17 @@ impl<'ast> Visit<'ast> for LintVisitor {
             &node.tree,
             &mut Vec::new(),
             &mut self.serde_json_value_aliases,
+        );
+        collect_process_api_aliases(&node.tree, &mut Vec::new(), &mut self.process_api_aliases);
+        collect_environment_module_aliases(
+            &node.tree,
+            &mut Vec::new(),
+            &mut self.environment_module_aliases,
+        );
+        collect_environment_function_aliases(
+            &node.tree,
+            &mut Vec::new(),
+            &mut self.environment_function_aliases,
         );
         visit::visit_item_use(self, node);
     }
@@ -88,7 +102,42 @@ impl<'ast> Visit<'ast> for LintVisitor {
                 node.span(),
             ));
         }
+        if is_process_api_path(&node.path, &self.process_api_aliases) {
+            self.diagnostics.push(diagnostic(
+                "no-process-spawn",
+                "keep child-process execution out of the Rust product boundary",
+                node.span(),
+            ));
+        }
         visit::visit_type_path(self, node);
+    }
+
+    fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
+        if is_process_api_path(&node.path, &self.process_api_aliases) {
+            self.diagnostics.push(diagnostic(
+                "no-process-spawn",
+                "keep child-process execution out of the Rust product boundary",
+                node.span(),
+            ));
+        }
+        visit::visit_expr_path(self, node);
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = node.func.as_ref() {
+            if is_environment_function_path(
+                &path.path,
+                &self.environment_module_aliases,
+                &self.environment_function_aliases,
+            ) {
+                self.diagnostics.push(diagnostic(
+                    "no-environment-config",
+                    "read configuration through explicit inputs instead of process environment variables",
+                    node.span(),
+                ));
+            }
+        }
+        visit::visit_expr_call(self, node);
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
@@ -149,6 +198,132 @@ fn collect_serde_json_value_aliases(
         }
         syn::UseTree::Glob(_) => {}
     }
+}
+
+fn collect_process_api_aliases(
+    tree: &syn::UseTree,
+    prefix: &mut Vec<String>,
+    aliases: &mut HashSet<String>,
+) {
+    collect_named_aliases(
+        tree,
+        prefix,
+        &["std", "process"],
+        &[
+            "Command",
+            "Stdio",
+            "Child",
+            "ChildStdin",
+            "ChildStdout",
+            "ChildStderr",
+        ],
+        aliases,
+    );
+}
+
+fn collect_environment_module_aliases(
+    tree: &syn::UseTree,
+    prefix: &mut Vec<String>,
+    aliases: &mut HashSet<String>,
+) {
+    collect_named_aliases(tree, prefix, &["std"], &["env"], aliases);
+}
+
+fn collect_environment_function_aliases(
+    tree: &syn::UseTree,
+    prefix: &mut Vec<String>,
+    aliases: &mut HashSet<String>,
+) {
+    collect_named_aliases(
+        tree,
+        prefix,
+        &["std", "env"],
+        &["var", "var_os", "vars", "vars_os", "set_var", "remove_var"],
+        aliases,
+    );
+}
+
+fn collect_named_aliases(
+    tree: &syn::UseTree,
+    prefix: &mut Vec<String>,
+    expected_prefix: &[&str],
+    expected_names: &[&str],
+    aliases: &mut HashSet<String>,
+) {
+    match tree {
+        syn::UseTree::Path(path) => {
+            prefix.push(path.ident.to_string());
+            collect_named_aliases(&path.tree, prefix, expected_prefix, expected_names, aliases);
+            prefix.pop();
+        }
+        syn::UseTree::Name(name) => {
+            if prefix == expected_prefix
+                && expected_names
+                    .iter()
+                    .any(|expected| name.ident == *expected)
+            {
+                aliases.insert(name.ident.to_string());
+            }
+        }
+        syn::UseTree::Rename(rename) => {
+            if prefix == expected_prefix
+                && expected_names
+                    .iter()
+                    .any(|expected| rename.ident == *expected)
+            {
+                aliases.insert(rename.rename.to_string());
+            }
+        }
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_named_aliases(item, prefix, expected_prefix, expected_names, aliases);
+            }
+        }
+        syn::UseTree::Glob(_) => {}
+    }
+}
+
+fn is_process_api_path(path: &syn::Path, aliases: &HashSet<String>) -> bool {
+    let segments: Vec<_> = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    let is_process_type = |name: &str| {
+        matches!(
+            name,
+            "Command" | "Stdio" | "Child" | "ChildStdin" | "ChildStdout" | "ChildStderr"
+        )
+    };
+    segments.iter().any(|segment| aliases.contains(segment))
+        || segments.windows(3).any(|window| {
+            window[0] == "std" && window[1] == "process" && is_process_type(&window[2])
+        })
+}
+
+fn is_environment_function_path(
+    path: &syn::Path,
+    module_aliases: &HashSet<String>,
+    function_aliases: &HashSet<String>,
+) -> bool {
+    let segments: Vec<_> = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    let Some(name) = segments.last() else {
+        return false;
+    };
+    let is_forbidden_function = matches!(
+        name.as_str(),
+        "var" | "var_os" | "vars" | "vars_os" | "set_var" | "remove_var"
+    );
+    if !is_forbidden_function {
+        return false;
+    }
+    (segments.len() == 1 && function_aliases.contains(name))
+        || (segments.len() == 2 && module_aliases.contains(&segments[0]))
+        || (segments.len() == 3 && segments[0] == "std" && segments[1] == "env")
 }
 
 fn lint_source(source: &str) -> Result<Vec<Diagnostic>, String> {
@@ -275,6 +450,78 @@ mod tests {
         ))
         .expect("good fixture parses");
         assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn process_spawn_bad_fixture_is_rejected() {
+        let diagnostics = lint_source(include_str!(
+            "../../../fixtures/anti-slop/architecture/process-spawn/bad.rs"
+        ))
+        .expect("bad fixture parses");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "no-process-spawn"));
+    }
+
+    #[test]
+    fn process_spawn_good_fixture_is_accepted() {
+        let diagnostics = lint_source(include_str!(
+            "../../../fixtures/anti-slop/architecture/process-spawn/good.rs"
+        ))
+        .expect("good fixture parses");
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn environment_config_bad_fixture_is_rejected() {
+        let diagnostics = lint_source(include_str!(
+            "../../../fixtures/anti-slop/architecture/environment-config/bad.rs"
+        ))
+        .expect("bad fixture parses");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "no-environment-config"));
+    }
+
+    #[test]
+    fn environment_config_good_fixture_is_accepted() {
+        let diagnostics = lint_source(include_str!(
+            "../../../fixtures/anti-slop/architecture/environment-config/good.rs"
+        ))
+        .expect("good fixture parses");
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn aliased_process_spawn_is_rejected() {
+        let diagnostics = lint_source(
+            r#"
+            use std::process::Command as GitCommand;
+            fn run() {
+                let _ = GitCommand::new("git").status();
+            }
+            "#,
+        )
+        .expect("aliased process source parses");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "no-process-spawn"));
+    }
+
+    #[test]
+    fn aliased_environment_config_is_rejected() {
+        let diagnostics = lint_source(
+            r#"
+            use std::env as config;
+            fn read() -> Result<String, std::env::VarError> {
+                config::var("SODA_MODE")
+            }
+            "#,
+        )
+        .expect("aliased environment source parses");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "no-environment-config"));
     }
 
     #[test]
