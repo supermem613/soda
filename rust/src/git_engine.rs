@@ -2,8 +2,8 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use git2::{
-    ErrorCode, ObjectFormat as LibgitObjectFormat, Repository,
-    RepositoryState as LibgitRepositoryState, Status as LibgitStatus, StatusOptions,
+    ErrorCode, ObjectFormat as LibgitObjectFormat, Oid, Repository,
+    RepositoryState as LibgitRepositoryState, ResetType, Status as LibgitStatus, StatusOptions,
 };
 
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -145,6 +145,43 @@ impl GitRepository {
 
     pub fn info(&self) -> &RepositoryInfo {
         &self.info
+    }
+
+    pub fn restore_head(
+        &self,
+        head: &str,
+        ref_name: Option<&str>,
+    ) -> Result<(), GitRepositoryError> {
+        let oid = Oid::from_str(head).map_err(|error| {
+            GitRepositoryError::Head(GitErrorDetails {
+                code: "InvalidObjectId".to_owned(),
+                message: error.message().to_owned(),
+            })
+        })?;
+        let commit = self
+            ._repository
+            .find_commit(oid)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+
+        match ref_name {
+            Some(name) if name.starts_with("refs/heads/") && name.len() > "refs/heads/".len() => {
+                self._repository
+                    .reference(name, oid, true, "restore snapshot HEAD")
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                self._repository
+                    .set_head(name)
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            }
+            _ => self
+                ._repository
+                .set_head_detached(oid)
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?,
+        }
+
+        self._repository
+            .reset(commit.as_object(), ResetType::Hard, None)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        Ok(())
     }
 
     pub fn worktree_status(&self) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {

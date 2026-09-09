@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::sidecar::PendingState;
 use crate::snapshot::{collect_workspace_entries, SnapshotCaptureError};
 use crate::undo::{read_snapshot_manifest, validate_archive_path, UndoError};
@@ -23,12 +24,15 @@ pub struct SnapshotRestoreReport {
     pub worktree_files: usize,
     pub deleted_worktree_files: usize,
     pub sidequests_restored: bool,
+    pub git_state_restored: bool,
 }
 
 #[derive(Debug)]
 pub enum SnapshotRestoreError {
     Io { path: PathBuf, source: io::Error },
     InvalidReference { rel: String, reason: &'static str },
+    InvalidGitState { reason: &'static str },
+    Git(GitRepositoryError),
     Manifest(crate::undo::UndoError),
     Snapshot(SnapshotCaptureError),
 }
@@ -46,6 +50,10 @@ impl fmt::Display for SnapshotRestoreError {
             Self::InvalidReference { rel, reason } => {
                 write!(formatter, "invalid snapshot reference {rel:?}: {reason}")
             }
+            Self::InvalidGitState { reason } => {
+                write!(formatter, "invalid snapshot Git state: {reason}")
+            }
+            Self::Git(error) => error.fmt(formatter),
             Self::Manifest(error) => error.fmt(formatter),
             Self::Snapshot(error) => error.fmt(formatter),
         }
@@ -58,7 +66,8 @@ impl std::error::Error for SnapshotRestoreError {
             Self::Io { source, .. } => Some(source),
             Self::Manifest(error) => Some(error),
             Self::Snapshot(error) => Some(error),
-            Self::InvalidReference { .. } => None,
+            Self::Git(error) => Some(error),
+            Self::InvalidReference { .. } | Self::InvalidGitState { .. } => None,
         }
     }
 }
@@ -79,6 +88,21 @@ pub fn restore_snapshot_payload(
     input: &SnapshotRestoreInput<'_>,
 ) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
     let manifest = read_snapshot_manifest(input.snapshot_dir)?;
+    let git_state_restored = match (manifest.head.as_deref(), manifest.ref_name.as_deref()) {
+        (Some(head), ref_name) => {
+            GitRepository::discover(input.repo_root)
+                .map_err(SnapshotRestoreError::Git)?
+                .restore_head(head, ref_name)
+                .map_err(SnapshotRestoreError::Git)?;
+            true
+        }
+        (None, None) => false,
+        (None, Some(_)) => {
+            return Err(SnapshotRestoreError::InvalidGitState {
+                reason: "a reference name requires a recorded HEAD",
+            });
+        }
+    };
     let expected_workspace: HashSet<&str> = manifest
         .workspace_files
         .iter()
@@ -124,6 +148,7 @@ pub fn restore_snapshot_payload(
         worktree_files: manifest.worktree_files.len(),
         deleted_worktree_files,
         sidequests_restored,
+        git_state_restored,
     })
 }
 
@@ -221,6 +246,7 @@ mod tests {
     use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
     use crate::test_support::{Required, RequiredErr};
     use crate::undo::{write_snapshot_manifest, SnapshotManifest, UndoSnapshotRef};
+    use git2::{Oid, Repository, Signature};
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -272,8 +298,8 @@ mod tests {
             created_at: "2026-09-09T00:00:00Z".to_owned(),
             repo_root: "repo".to_owned(),
             worktree: "default".to_owned(),
-            head: Some("abc".to_owned()),
-            ref_name: Some("refs/heads/main".to_owned()),
+            head: None,
+            ref_name: None,
             state_hash: "state".to_owned(),
             workspace_files: vec![UndoSnapshotRef {
                 file: file.clone(),
@@ -344,6 +370,7 @@ mod tests {
                 worktree_files: 1,
                 deleted_worktree_files: 1,
                 sidequests_restored: true,
+                git_state_restored: false,
             }
         );
         assert_eq!(
@@ -398,5 +425,202 @@ mod tests {
         .required_err("unsafe manifest must fail");
 
         assert!(format!("{error:?}").contains("safe relative path"));
+    }
+
+    struct GitFixture {
+        root: PathBuf,
+        first_head: Oid,
+        second_head: Oid,
+    }
+
+    impl GitFixture {
+        fn new(name: &str) -> Self {
+            let root = test_root(name).join("repo");
+            fs::create_dir_all(&root).required("create git fixture root");
+            let repository = Repository::init(&root).required("initialize git fixture");
+            repository
+                .set_head("refs/heads/main")
+                .required("set fixture branch");
+            let first_head = commit_file(&repository, "first");
+            let second_head = commit_file(&repository, "second");
+            Self {
+                root,
+                first_head,
+                second_head,
+            }
+        }
+    }
+
+    fn commit_file(repository: &Repository, contents: &str) -> Oid {
+        let worktree = repository.workdir().required("fixture has worktree");
+        fs::write(worktree.join("tracked.txt"), contents).required("write fixture file");
+        let mut index = repository.index().required("read fixture index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage fixture file");
+        let tree_id = index.write_tree().required("write fixture tree");
+        index.write().required("write fixture index");
+        let tree = repository.find_tree(tree_id).required("find fixture tree");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").required("create signature");
+        let parent = repository.head().ok().and_then(|head| head.target());
+        let parents = parent
+            .as_ref()
+            .map(|oid| repository.find_commit(*oid).required("find fixture parent"));
+        let parent_refs = parents.iter().collect::<Vec<_>>();
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "fixture",
+                &tree,
+                &parent_refs,
+            )
+            .required("create fixture commit")
+    }
+
+    fn git_manifest(snapshot: &Path, head: &str, ref_name: Option<&str>) -> SnapshotManifest {
+        let mut manifest = manifest(snapshot);
+        manifest.head = Some(head.to_owned());
+        manifest.ref_name = ref_name.map(str::to_owned);
+        manifest.workspace_files.clear();
+        manifest.worktree_files.clear();
+        manifest.sidequests.clear();
+        manifest
+    }
+
+    fn empty_pending() -> PendingState {
+        PendingState {
+            version: 2,
+            changelists: BTreeMap::new(),
+            chunk_ownership: None,
+        }
+    }
+
+    #[test]
+    fn restore_moves_named_branch_and_worktree_to_recorded_head() {
+        let fixture = GitFixture::new("git-branch");
+        let snapshot = fixture.root.join("snapshot");
+        fs::create_dir_all(&snapshot).required("create git snapshot");
+        write_snapshot_manifest(
+            &snapshot,
+            &git_manifest(
+                &snapshot,
+                &fixture.first_head.to_string(),
+                Some("refs/heads/main"),
+            ),
+        )
+        .required("write git manifest");
+
+        let report = restore_snapshot_payload(&SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &fixture.root.join("workspace"),
+            repo_root: &fixture.root,
+            pending: &empty_pending(),
+            sidequests_path: None,
+        })
+        .required("restore named branch");
+        assert!(report.git_state_restored);
+
+        let repository = Repository::open(&fixture.root).required("open restored repository");
+        assert_eq!(
+            repository
+                .head()
+                .required("read restored head")
+                .name()
+                .required("read restored reference name"),
+            "refs/heads/main"
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read restored target")
+                .target()
+                .required("restored target exists"),
+            fixture.first_head
+        );
+        assert_eq!(
+            fs::read(fixture.root.join("tracked.txt")).required("read restored file"),
+            b"first"
+        );
+    }
+
+    #[test]
+    fn restore_detaches_head_without_moving_existing_branch_ref() {
+        let fixture = GitFixture::new("git-detached");
+        let snapshot = fixture.root.join("snapshot");
+        fs::create_dir_all(&snapshot).required("create detached snapshot");
+        write_snapshot_manifest(
+            &snapshot,
+            &git_manifest(&snapshot, &fixture.first_head.to_string(), None),
+        )
+        .required("write detached manifest");
+
+        let report = restore_snapshot_payload(&SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &fixture.root.join("workspace"),
+            repo_root: &fixture.root,
+            pending: &empty_pending(),
+            sidequests_path: None,
+        })
+        .required("restore detached head");
+        assert!(report.git_state_restored);
+
+        let repository = Repository::open(&fixture.root).required("open detached repository");
+        assert!(repository.head_detached().required("read detached state"));
+        assert_eq!(
+            repository
+                .head()
+                .required("read detached target")
+                .target()
+                .required("detached target exists"),
+            fixture.first_head
+        );
+        assert_eq!(
+            repository
+                .find_reference("refs/heads/main")
+                .required("read existing branch")
+                .target()
+                .required("existing branch target exists"),
+            fixture.second_head
+        );
+    }
+
+    #[test]
+    fn restore_rejects_missing_git_target_before_mutation() {
+        let fixture = GitFixture::new("git-invalid");
+        let snapshot = fixture.root.join("snapshot");
+        fs::create_dir_all(&snapshot).required("create invalid snapshot");
+        let missing_head = "0123456789012345678901234567890123456789";
+        write_snapshot_manifest(
+            &snapshot,
+            &git_manifest(&snapshot, missing_head, Some("refs/heads/main")),
+        )
+        .required("write invalid git manifest");
+
+        let error = restore_snapshot_payload(&SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &fixture.root.join("workspace"),
+            repo_root: &fixture.root,
+            pending: &empty_pending(),
+            sidequests_path: None,
+        })
+        .required_err("missing git target must fail");
+
+        assert!(format!("{error:?}").contains("Git"));
+        let repository = Repository::open(&fixture.root).required("open unchanged repository");
+        assert_eq!(
+            repository
+                .head()
+                .required("read unchanged head")
+                .target()
+                .required("unchanged target exists"),
+            fixture.second_head
+        );
+        assert_eq!(
+            fs::read(fixture.root.join("tracked.txt")).required("read unchanged file"),
+            b"second"
+        );
     }
 }
