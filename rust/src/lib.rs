@@ -1,6 +1,7 @@
 pub mod git_engine;
 pub mod journal;
 pub mod locks;
+pub mod restore;
 pub mod sidecar;
 pub mod snapshot;
 pub mod undo;
