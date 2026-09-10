@@ -25,6 +25,13 @@ pub struct WorktreeEntry {
     pub ignored: bool,
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitReference {
+    pub name: String,
+    pub target: Option<Oid>,
+    pub symbolic_target: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum ObjectFormat {
     Sha1,
@@ -150,6 +157,50 @@ impl GitRepository {
 
     pub fn info(&self) -> &RepositoryInfo {
         &self.info
+    }
+
+    pub fn list_references(&self, prefix: &str) -> Result<Vec<GitReference>, GitRepositoryError> {
+        if prefix.is_empty() {
+            return Err(empty_reference_input_error(
+                "EmptyReferencePrefix",
+                "reference prefix must not be empty",
+            ));
+        }
+
+        let references = self
+            ._repository
+            .references()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut result = Vec::new();
+        for reference in references {
+            let reference =
+                reference.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let name = reference_name(&reference)?;
+            if name.starts_with(prefix) {
+                result.push(reference_value(&reference, name)?);
+            }
+        }
+        result.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(result)
+    }
+
+    pub fn resolve_reference(&self, name: &str) -> Result<GitReference, GitRepositoryError> {
+        if name.is_empty() {
+            return Err(empty_reference_input_error(
+                "EmptyReferenceName",
+                "reference name must not be empty",
+            ));
+        }
+
+        let reference = self._repository.find_reference(name).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_reference_error(name)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        let reference_name = reference_name(&reference)?;
+        reference_value(&reference, reference_name)
     }
 
     pub fn restore_head(
@@ -408,6 +459,42 @@ fn validate_repository_relative_path(path: &Path) -> Result<(), GitRepositoryErr
     Ok(())
 }
 
+fn reference_name(reference: &Reference<'_>) -> Result<String, GitRepositoryError> {
+    std::str::from_utf8(reference.name_bytes())
+        .map(str::to_owned)
+        .map_err(|_| GitRepositoryError::NonUtf8Path)
+}
+
+fn reference_value(
+    reference: &Reference<'_>,
+    name: String,
+) -> Result<GitReference, GitRepositoryError> {
+    let symbolic_target = reference
+        .symbolic_target_bytes()
+        .map(|target| std::str::from_utf8(target).map(str::to_owned))
+        .transpose()
+        .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+    Ok(GitReference {
+        name,
+        target: reference.target(),
+        symbolic_target,
+    })
+}
+
+fn empty_reference_input_error(code: &str, message: &str) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: code.to_owned(),
+        message: message.to_owned(),
+    })
+}
+
+fn missing_reference_error(name: &str) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "NotFound".to_owned(),
+        message: format!("reference not found: {name}"),
+    })
+}
+
 fn stream_reference_name(name: &str) -> Result<String, GitRepositoryError> {
     if name.is_empty() || name == "default" {
         return Err(GitRepositoryError::Reference(GitErrorDetails {
@@ -595,6 +682,111 @@ mod tests {
         let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
         (test_repository, repository)
+    }
+
+    #[test]
+    fn lists_and_resolves_sorted_references_without_mutating_repository() {
+        let (test_repository, repository) = committed_test_repository("references");
+        let head = repository.head().required("read test HEAD");
+        let oid = head.target().required("read test HEAD target");
+        let base_name = head.name().required("read test HEAD name").to_owned();
+        drop(head);
+        repository
+            .reference(
+                "refs/heads/z-branch",
+                oid,
+                false,
+                "create test branch reference",
+            )
+            .required("create test branch reference");
+        repository
+            .reference_symbolic(
+                "refs/heads/alias",
+                &base_name,
+                false,
+                "create test symbolic reference",
+            )
+            .required("create test symbolic reference");
+        repository
+            .reference("refs/tags/a-tag", oid, false, "create test tag reference")
+            .required("create test tag reference");
+
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = discovered.info().head.clone();
+        let heads = discovered
+            .list_references("refs/heads/")
+            .required("list branch references");
+        assert_eq!(
+            heads
+                .iter()
+                .map(|reference| reference.name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "refs/heads/alias",
+                base_name.as_str(),
+                "refs/heads/z-branch",
+            ]
+        );
+        let tags = discovered
+            .list_references("refs/tags/")
+            .required("list tag references");
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].name, "refs/tags/a-tag");
+        assert_eq!(tags[0].target, Some(oid));
+        assert_eq!(tags[0].symbolic_target, None);
+
+        let symbolic = discovered
+            .resolve_reference("refs/heads/alias")
+            .required("resolve symbolic reference");
+        assert_eq!(symbolic.name, "refs/heads/alias");
+        assert_eq!(symbolic.target, None);
+        assert_eq!(
+            symbolic.symbolic_target.as_deref(),
+            Some(base_name.as_str())
+        );
+
+        let direct = discovered
+            .resolve_reference("refs/tags/a-tag")
+            .required("resolve direct reference");
+        assert_eq!(direct.target, Some(oid));
+        assert_eq!(direct.symbolic_target, None);
+        assert_eq!(discovered.info().head, before_head);
+        assert_eq!(
+            discovered
+                .list_references("refs/tags/")
+                .required("repeat tag reference listing"),
+            tags
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn rejects_empty_reference_inputs_and_reports_missing_references() {
+        let (test_repository, repository) = committed_test_repository("reference-errors");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let empty_prefix = discovered
+            .list_references("")
+            .required_err("empty reference prefix must fail");
+        assert!(matches!(
+            empty_prefix,
+            GitRepositoryError::Reference(details) if details.code == "EmptyReferencePrefix"
+        ));
+        let empty_name = discovered
+            .resolve_reference("")
+            .required_err("empty reference name must fail");
+        assert!(matches!(
+            empty_name,
+            GitRepositoryError::Reference(details) if details.code == "EmptyReferenceName"
+        ));
+        let missing = discovered
+            .resolve_reference("refs/heads/missing")
+            .required_err("missing reference must fail");
+        assert!(matches!(
+            missing,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        drop(repository);
     }
 
     fn normalized_path(path: &Path) -> String {
