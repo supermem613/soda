@@ -234,6 +234,54 @@ impl GitRepository {
         reference_value(&reference, reference_name)
     }
 
+    pub fn update_reference_cas(
+        &self,
+        name: &str,
+        new_target: Oid,
+        expected_old: Option<Oid>,
+    ) -> Result<GitReference, GitRepositoryError> {
+        let reference_name = cas_reference_name(name)?;
+        let target = self
+            ._repository
+            .find_object(new_target, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_reference_target_error(new_target)
+                } else {
+                    invalid_reference_target_error(new_target, error.message())
+                }
+            })?;
+        if target.kind() != Some(git2::ObjectType::Commit) {
+            return Err(invalid_reference_target_error(
+                new_target,
+                "object is not a commit",
+            ));
+        }
+
+        let reference = match expected_old {
+            Some(expected_old) => self
+                ._repository
+                .reference_matching(
+                    &reference_name,
+                    new_target,
+                    true,
+                    expected_old,
+                    "compare-and-swap reference update",
+                )
+                .map_err(|error| map_reference_cas_error(&reference_name, error))?,
+            None => self
+                ._repository
+                .reference(
+                    &reference_name,
+                    new_target,
+                    false,
+                    "create absent reference",
+                )
+                .map_err(|error| map_reference_cas_error(&reference_name, error))?,
+        };
+        reference_value(&reference, reference_name)
+    }
+
     pub fn create_lightweight_tag(
         &self,
         name: &str,
@@ -745,6 +793,49 @@ fn missing_branch_target_error(target: Oid) -> GitRepositoryError {
     })
 }
 
+fn missing_reference_target_error(target: Oid) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "NotFound".to_owned(),
+        message: format!("reference target commit not found: {target}"),
+    })
+}
+
+fn invalid_reference_target_error(target: Oid, detail: &str) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "InvalidReferenceTarget".to_owned(),
+        message: format!("reference target is not a commit: {target} ({detail})"),
+    })
+}
+
+fn cas_reference_name(name: &str) -> Result<String, GitRepositoryError> {
+    if name.is_empty() || !Reference::is_valid_name(name) {
+        return Err(GitRepositoryError::Reference(GitErrorDetails {
+            code: "InvalidReferenceName".to_owned(),
+            message: format!("invalid Git reference name: {name}"),
+        }));
+    }
+    Ok(name.to_owned())
+}
+
+fn map_reference_cas_error(name: &str, error: git2::Error) -> GitRepositoryError {
+    let details = match error.code() {
+        ErrorCode::Exists => GitErrorDetails {
+            code: "AlreadyExists".to_owned(),
+            message: format!("reference already exists: {name}"),
+        },
+        ErrorCode::Modified => GitErrorDetails {
+            code: "StaleReference".to_owned(),
+            message: format!("reference target no longer matches the expected target: {name}"),
+        },
+        ErrorCode::NotFound => GitErrorDetails {
+            code: "NotFound".to_owned(),
+            message: format!("reference not found: {name}"),
+        },
+        _ => return GitRepositoryError::Reference(error_details(error)),
+    };
+    GitRepositoryError::Reference(details)
+}
+
 fn tag_reference_name(name: &str) -> Result<String, GitRepositoryError> {
     if name.is_empty() {
         return Err(GitRepositoryError::Reference(GitErrorDetails {
@@ -1121,6 +1212,88 @@ mod tests {
         assert!(matches!(
             missing,
             GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn reference_cas_validates_and_updates_atomically() {
+        let (test_repository, repository) = committed_test_repository("reference-cas");
+        let first_target = repository
+            .head()
+            .required("read first test HEAD")
+            .target()
+            .required("read first test HEAD target");
+        commit_file(&repository, "tracked.txt", "second");
+        let second_target = repository
+            .head()
+            .required("read second test HEAD")
+            .target()
+            .required("read second test HEAD target");
+        let non_commit_target = repository
+            .blob(b"not a commit")
+            .required("create non-commit target");
+        repository
+            .reference(
+                "refs/heads/cas",
+                first_target,
+                false,
+                "create CAS test reference",
+            )
+            .required("create CAS test reference");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let updated = discovered
+            .update_reference_cas("refs/heads/cas", second_target, Some(first_target))
+            .required("update expected existing reference");
+        assert_eq!(updated.target, Some(second_target));
+
+        let created = discovered
+            .update_reference_cas("refs/heads/new-cas", first_target, None)
+            .required("create expected-absent reference");
+        assert_eq!(created.target, Some(first_target));
+
+        let stale = discovered
+            .update_reference_cas("refs/heads/cas", first_target, Some(first_target))
+            .required_err("stale expectation must fail");
+        assert!(matches!(
+            stale,
+            GitRepositoryError::Reference(details) if details.code == "StaleReference"
+        ));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/cas")
+                .required("resolve unchanged stale reference")
+                .target,
+            Some(second_target)
+        );
+
+        let invalid_target = discovered
+            .update_reference_cas("refs/heads/cas", non_commit_target, Some(second_target))
+            .required_err("non-commit target must fail");
+        assert!(matches!(
+            invalid_target,
+            GitRepositoryError::Reference(details) if details.code == "InvalidReferenceTarget"
+        ));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/cas")
+                .required("resolve unchanged invalid-target reference")
+                .target,
+            Some(second_target)
+        );
+
+        let invalid_name = discovered
+            .update_reference_cas("refs/heads/bad name", second_target, None)
+            .required_err("invalid reference name must fail");
+        assert!(matches!(
+            invalid_name,
+            GitRepositoryError::Reference(details) if details.code == "InvalidReferenceName"
+        ));
+        let invalid_lookup = discovered.resolve_reference("refs/heads/bad name");
+        assert!(matches!(
+            invalid_lookup,
+            Err(GitRepositoryError::Reference(details)) if details.code == "InvalidSpec"
         ));
         drop(repository);
     }
