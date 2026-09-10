@@ -14,6 +14,7 @@ pub const UNDO_VERSION: u32 = 1;
 pub const SNAPSHOT_VERSION: u32 = 1;
 pub const SNAPSHOT_KIND: &str = "soda-undo-snapshot";
 pub const HISTORY_RESTORE_JOURNAL_VERSION: u32 = 1;
+pub const REDO_RETENTION_JOURNAL_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotHashEntry {
@@ -160,7 +161,15 @@ pub enum UndoError {
     MissingHistoryRestoreJournal {
         path: PathBuf,
     },
+    MissingRedoRetentionJournal {
+        path: PathBuf,
+    },
     JournalIo {
+        path: PathBuf,
+        operation: &'static str,
+        source: io::Error,
+    },
+    RedoRetentionJournalIo {
         path: PathBuf,
         operation: &'static str,
         source: io::Error,
@@ -169,6 +178,10 @@ pub enum UndoError {
         path: PathBuf,
         operation: &'static str,
         source: io::Error,
+    },
+    RedoRetentionRecoveryConflict {
+        path: PathBuf,
+        reason: &'static str,
     },
 }
 
@@ -205,6 +218,13 @@ impl fmt::Display for UndoError {
                     path.display()
                 )
             }
+            Self::MissingRedoRetentionJournal { path } => {
+                write!(
+                    formatter,
+                    "redo retention journal is missing at {}",
+                    path.display()
+                )
+            }
             Self::JournalIo {
                 path,
                 operation,
@@ -212,6 +232,15 @@ impl fmt::Display for UndoError {
             } => write!(
                 formatter,
                 "could not {operation} history restore journal {}: {source}",
+                path.display()
+            ),
+            Self::RedoRetentionJournalIo {
+                path,
+                operation,
+                source,
+            } => write!(
+                formatter,
+                "could not {operation} redo retention journal {}: {source}",
                 path.display()
             ),
             Self::SnapshotCleanupIo {
@@ -223,6 +252,13 @@ impl fmt::Display for UndoError {
                 "could not {operation} snapshot cleanup root {}: {source}",
                 path.display()
             ),
+            Self::RedoRetentionRecoveryConflict { path, reason } => {
+                write!(
+                    formatter,
+                    "redo retention recovery conflict at {}: {reason}",
+                    path.display()
+                )
+            }
         }
     }
 }
@@ -231,7 +267,9 @@ impl std::error::Error for UndoError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sidecar(error) => Some(error),
-            Self::JournalIo { source, .. } | Self::SnapshotCleanupIo { source, .. } => Some(source),
+            Self::JournalIo { source, .. }
+            | Self::RedoRetentionJournalIo { source, .. }
+            | Self::SnapshotCleanupIo { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -908,6 +946,82 @@ pub fn move_history_entry_with_drift(
     })
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RedoRetentionJournalPhase {
+    Prepared,
+    HistoryApplied,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RedoRetentionJournal {
+    pub version: u32,
+    #[serde(rename = "historyPath")]
+    pub history_path: String,
+    pub phase: RedoRetentionJournalPhase,
+    #[serde(rename = "historyBefore")]
+    pub history_before: UndoHistory,
+    #[serde(rename = "historyAfter")]
+    pub history_after: UndoHistory,
+    #[serde(rename = "cleanupRoots")]
+    pub cleanup_roots: Vec<PathBuf>,
+}
+
+pub fn redo_retention_journal_path(history_path: impl AsRef<Path>) -> PathBuf {
+    history_path
+        .as_ref()
+        .with_file_name("redo-retention-transaction.json")
+}
+
+pub fn read_redo_retention_journal(
+    path: impl AsRef<Path>,
+) -> Result<RedoRetentionJournal, UndoError> {
+    let path = path.as_ref();
+    let (journal, existed) = sidecar::read_json_strict(path, empty_redo_retention_journal())?;
+    if !existed {
+        return Err(UndoError::MissingRedoRetentionJournal {
+            path: path.to_path_buf(),
+        });
+    }
+    validate_redo_retention_journal(path, &journal)?;
+    Ok(journal)
+}
+
+pub fn write_redo_retention_journal(
+    path: impl AsRef<Path>,
+    journal: &RedoRetentionJournal,
+) -> Result<(), UndoError> {
+    let path = path.as_ref();
+    validate_redo_retention_journal(path, journal)?;
+    sidecar::write_json_atomic(path, journal)?;
+    Ok(())
+}
+
+pub fn recover_redo_retaining_stashes(
+    history_path: impl AsRef<Path>,
+) -> Result<Vec<PathBuf>, UndoError> {
+    let history_path = history_path.as_ref().to_path_buf();
+    let journal_path = redo_retention_journal_path(&history_path);
+    let journal = read_redo_retention_journal(&journal_path)?;
+    let history = read_history(&history_path)?;
+
+    if history == journal.history_after {
+        remove_redo_retention_journal(&journal_path)?;
+        return Ok(journal.cleanup_roots);
+    }
+
+    if history != journal.history_before {
+        return Err(UndoError::RedoRetentionRecoveryConflict {
+            path: history_path,
+            reason: "history changed outside the recorded redo retention transaction",
+        });
+    }
+
+    write_history(&history_path, &journal.history_after)?;
+    remove_redo_retention_journal(&journal_path)?;
+    Ok(journal.cleanup_roots)
+}
+
 pub fn discard_redo_retaining_stashes(
     history: &mut UndoHistory,
     discarded_at: &str,
@@ -976,10 +1090,56 @@ pub fn discard_redo_retaining_stashes_at_path(
     max_entries: usize,
 ) -> Result<Vec<PathBuf>, UndoError> {
     let history_path = history_path.as_ref();
-    let mut history = read_history(history_path)?;
-    let cleanup_roots = discard_redo_retaining_stashes(&mut history, discarded_at, max_entries)?;
+    let mut cleanup_roots = match recover_redo_retaining_stashes(history_path) {
+        Ok(cleanup_roots) => cleanup_roots,
+        Err(UndoError::MissingRedoRetentionJournal { .. }) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let history_before = read_history(history_path)?;
+    let mut history = history_before.clone();
+    let mut current_cleanup_roots =
+        discard_redo_retaining_stashes(&mut history, discarded_at, max_entries)?;
+    let mut cleanup_paths = cleanup_roots.iter().cloned().collect();
+    for cleanup_root in current_cleanup_roots.drain(..) {
+        add_cleanup_root(&mut cleanup_roots, &mut cleanup_paths, cleanup_root);
+    }
+    let journal_path = redo_retention_journal_path(history_path);
+    write_redo_retention_journal(
+        &journal_path,
+        &RedoRetentionJournal {
+            version: REDO_RETENTION_JOURNAL_VERSION,
+            history_path: history_path.to_string_lossy().into_owned(),
+            phase: RedoRetentionJournalPhase::Prepared,
+            history_before: history_before.clone(),
+            history_after: history.clone(),
+            cleanup_roots: cleanup_roots.clone(),
+        },
+    )?;
     write_history(history_path, &history)?;
+    write_redo_retention_journal(
+        &journal_path,
+        &RedoRetentionJournal {
+            version: REDO_RETENTION_JOURNAL_VERSION,
+            history_path: history_path.to_string_lossy().into_owned(),
+            phase: RedoRetentionJournalPhase::HistoryApplied,
+            history_before,
+            history_after: history.clone(),
+            cleanup_roots: cleanup_roots.clone(),
+        },
+    )?;
+    remove_redo_retention_journal(&journal_path)?;
     Ok(cleanup_roots)
+}
+
+pub fn discard_redo_retaining_stashes_and_cleanup_at_path(
+    history_path: impl AsRef<Path>,
+    snapshot_root: impl AsRef<Path>,
+    discarded_at: &str,
+    max_entries: usize,
+) -> Result<(), UndoError> {
+    let cleanup_roots =
+        discard_redo_retaining_stashes_at_path(history_path, discarded_at, max_entries)?;
+    cleanup_snapshot_roots(snapshot_root, &cleanup_roots)
 }
 
 pub fn cleanup_snapshot_roots(
@@ -1296,6 +1456,17 @@ fn empty_history_restore_journal() -> HistoryRestoreJournal {
     }
 }
 
+fn empty_redo_retention_journal() -> RedoRetentionJournal {
+    RedoRetentionJournal {
+        version: REDO_RETENTION_JOURNAL_VERSION,
+        history_path: String::new(),
+        phase: RedoRetentionJournalPhase::Prepared,
+        history_before: UndoHistory::default(),
+        history_after: UndoHistory::default(),
+        cleanup_roots: Vec::new(),
+    }
+}
+
 fn validate_history_restore_journal(
     path: &Path,
     journal: &HistoryRestoreJournal,
@@ -1309,11 +1480,47 @@ fn validate_history_restore_journal(
     Ok(())
 }
 
+fn validate_redo_retention_journal(
+    path: &Path,
+    journal: &RedoRetentionJournal,
+) -> Result<(), UndoError> {
+    validate_version(path, journal.version, REDO_RETENTION_JOURNAL_VERSION)?;
+    validate_non_empty(path, "historyPath", &journal.history_path)?;
+    validate_history(path, &journal.history_before)?;
+    validate_history(path, &journal.history_after)?;
+    for cleanup_root in &journal.cleanup_roots {
+        let cleanup_root = cleanup_root.to_str().ok_or_else(|| {
+            validation(path, "cleanupRoot", "path must be valid UTF-8".to_owned())
+        })?;
+        validate_non_empty(path, "cleanupRoot", cleanup_root)?;
+        if cleanup_root.contains('\0') {
+            return Err(validation(
+                path,
+                "cleanupRoot",
+                "path must not contain NUL".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn remove_history_restore_journal(path: &Path) -> Result<(), UndoError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(UndoError::JournalIo {
+            path: path.to_path_buf(),
+            operation: "remove",
+            source,
+        }),
+    }
+}
+
+fn remove_redo_retention_journal(path: &Path) -> Result<(), UndoError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(UndoError::RedoRetentionJournalIo {
             path: path.to_path_buf(),
             operation: "remove",
             source,
@@ -1724,6 +1931,166 @@ mod tests {
         for path in [&before, &shared, &after, &stash] {
             assert!(path.exists(), "cleanup roots must not be deleted");
         }
+        assert!(!redo_retention_journal_path(&history_path).exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn redo_retention_recovers_prepared_journal_after_history_write_failure() {
+        let root = test_root("redo-retention-recovery-prepared");
+        let history_path = root.join("history.json");
+        let before = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![operation()],
+            stashes: None,
+        };
+        let mut after = before.clone();
+        let cleanup_roots = discard_redo_retaining_stashes(&mut after, "2026-02-05T00:00:00Z", 0)
+            .required("prepare retained history");
+        write_history(&history_path, &before).required("write before history");
+        write_redo_retention_journal(
+            redo_retention_journal_path(&history_path),
+            &RedoRetentionJournal {
+                version: REDO_RETENTION_JOURNAL_VERSION,
+                history_path: history_path.to_string_lossy().into_owned(),
+                phase: RedoRetentionJournalPhase::Prepared,
+                history_before: before,
+                history_after: after.clone(),
+                cleanup_roots: cleanup_roots.clone(),
+            },
+        )
+        .required("write prepared journal");
+
+        let recovered =
+            recover_redo_retaining_stashes(&history_path).required("recover prepared journal");
+
+        assert_eq!(recovered, cleanup_roots);
+        assert_eq!(
+            read_history(&history_path).required("read recovered history"),
+            after
+        );
+        assert!(!redo_retention_journal_path(&history_path).exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn redo_retention_recovery_accepts_already_applied_history_and_cleans_journal() {
+        let root = test_root("redo-retention-recovery-applied");
+        let history_path = root.join("history.json");
+        let before = UndoHistory::default();
+        let mut after = before.clone();
+        let cleanup_roots = discard_redo_retaining_stashes(&mut after, "2026-02-06T00:00:00Z", 0)
+            .required("prepare applied history");
+        write_history(&history_path, &after).required("write applied history");
+        write_redo_retention_journal(
+            redo_retention_journal_path(&history_path),
+            &RedoRetentionJournal {
+                version: REDO_RETENTION_JOURNAL_VERSION,
+                history_path: history_path.to_string_lossy().into_owned(),
+                phase: RedoRetentionJournalPhase::HistoryApplied,
+                history_before: before,
+                history_after: after,
+                cleanup_roots: cleanup_roots.clone(),
+            },
+        )
+        .required("write applied journal");
+
+        assert_eq!(
+            recover_redo_retaining_stashes(&history_path).required("recover applied journal"),
+            cleanup_roots
+        );
+        assert!(!redo_retention_journal_path(&history_path).exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn redo_retention_recovery_rejects_unrelated_history_without_journal_cleanup() {
+        let root = test_root("redo-retention-recovery-conflict");
+        let history_path = root.join("history.json");
+        let before = UndoHistory::default();
+        let mut after = before.clone();
+        let cleanup_roots = discard_redo_retaining_stashes(&mut after, "2026-02-07T00:00:00Z", 0)
+            .required("prepare conflicting history");
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: vec![operation()],
+                redo: Vec::new(),
+                stashes: None,
+            },
+        )
+        .required("write unrelated history");
+        write_redo_retention_journal(
+            redo_retention_journal_path(&history_path),
+            &RedoRetentionJournal {
+                version: REDO_RETENTION_JOURNAL_VERSION,
+                history_path: history_path.to_string_lossy().into_owned(),
+                phase: RedoRetentionJournalPhase::Prepared,
+                history_before: before,
+                history_after: after,
+                cleanup_roots,
+            },
+        )
+        .required("write conflicting journal");
+
+        let error = recover_redo_retaining_stashes(&history_path)
+            .expect_err("unrelated history must be rejected");
+
+        assert!(matches!(
+            error,
+            UndoError::RedoRetentionRecoveryConflict { .. }
+        ));
+        assert!(redo_retention_journal_path(&history_path).exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn redo_retention_cleanup_failure_is_reported_after_history_transition() {
+        let root = test_root("redo-retention-cleanup-failure");
+        let history_path = root.join("history.json");
+        let snapshot_root = root.join("snapshots");
+        let cleanup_file = snapshot_root.join("not-a-directory");
+        fs::create_dir_all(&snapshot_root).required("create snapshot root");
+        fs::write(&cleanup_file, b"payload").required("create cleanup failure");
+        let mut redo = operation();
+        redo.before = snapshot_ref_at(
+            &cleanup_file.to_string_lossy(),
+            "snapshots/not-a-directory",
+            "before",
+        );
+        redo.after = snapshot_ref_at(
+            &cleanup_file.to_string_lossy(),
+            "snapshots/not-a-directory",
+            "after",
+        );
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: Vec::new(),
+                redo: vec![redo],
+                stashes: None,
+            },
+        )
+        .required("write cleanup failure history");
+
+        let error = discard_redo_retaining_stashes_and_cleanup_at_path(
+            &history_path,
+            &snapshot_root,
+            "2026-02-08T00:00:00Z",
+            0,
+        )
+        .expect_err("cleanup failure must be returned");
+
+        assert!(matches!(error, UndoError::SnapshotCleanupIo { .. }));
+        assert!(read_history(&history_path)
+            .required("read transitioned history")
+            .redo
+            .is_empty());
+        assert!(!redo_retention_journal_path(&history_path).exists());
+        assert!(cleanup_file.exists());
         fs::remove_dir_all(root).required("cleanup");
     }
 
