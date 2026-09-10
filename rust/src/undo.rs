@@ -921,9 +921,9 @@ pub fn move_history_entry_with_drift(
         HistoryDirection::Undo => (&mut history.undo, &mut history.redo),
         HistoryDirection::Redo => (&mut history.redo, &mut history.undo),
     };
-    let mut operation = from
-        .pop()
-        .expect("history_top validated that the source stack is non-empty");
+    let Some(mut operation) = from.pop() else {
+        return Err(HistoryMoveError::EmptyHistory { direction });
+    };
     let restore_snapshot = match direction {
         HistoryDirection::Undo => {
             if drifted {
