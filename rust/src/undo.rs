@@ -679,6 +679,61 @@ pub fn begin_history_restore(
     })
 }
 
+pub fn begin_history_restore_with_drift(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    direction: HistoryDirection,
+    event_id: &str,
+    current_state_hash: &str,
+    current_snapshot: Option<UndoSnapshotRef>,
+) -> Result<HistoryRestoreTransaction, HistoryRestoreTransactionError> {
+    let lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
+    let history_path = history_path.as_ref().to_path_buf();
+    let history = read_history(&history_path).map_err(HistoryRestoreTransactionError::History)?;
+    let mut history_after = history.clone();
+    let transition = move_history_entry_with_drift(
+        &mut history_after,
+        direction,
+        event_id,
+        current_state_hash,
+        current_snapshot,
+    )
+    .map_err(HistoryRestoreTransactionError::Move)?;
+    let snapshot_dir = PathBuf::from(&transition.restore_snapshot.file);
+    let manifest = read_snapshot_manifest(&snapshot_dir)
+        .map_err(HistoryRestorePlanError::Manifest)
+        .map_err(HistoryRestoreTransactionError::Plan)?;
+    let plan = HistoryRestorePlan {
+        direction,
+        operation: transition.operation,
+        snapshot_dir,
+        manifest,
+    };
+    let journal_path = history_restore_journal_path(&history_path);
+    write_history_restore_journal(
+        &journal_path,
+        &HistoryRestoreJournal {
+            version: HISTORY_RESTORE_JOURNAL_VERSION,
+            direction,
+            event_id: event_id.to_owned(),
+            history_path: history_path.to_string_lossy().into_owned(),
+            snapshot_dir: plan.snapshot_dir.to_string_lossy().into_owned(),
+            phase: HistoryRestoreJournalPhase::Prepared,
+            history_before: history.clone(),
+            history_after: history_after.clone(),
+        },
+    )
+    .map_err(HistoryRestoreTransactionError::Journal)?;
+    Ok(HistoryRestoreTransaction {
+        lock,
+        history_path,
+        journal_path,
+        history,
+        history_after,
+        plan,
+    })
+}
+
 impl HistoryRestoreTransaction {
     pub fn plan(&self) -> &HistoryRestorePlan {
         &self.plan

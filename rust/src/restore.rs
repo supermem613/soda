@@ -401,8 +401,8 @@ mod tests {
     use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
     use crate::test_support::{Required, RequiredErr};
     use crate::undo::{
-        write_history, write_snapshot_manifest, HistoryDirection, SnapshotManifest, UndoHistory,
-        UndoOperation, UndoSnapshotRef, UndoStatus, UNDO_VERSION,
+        begin_history_restore_with_drift, write_history, write_snapshot_manifest, HistoryDirection,
+        SnapshotManifest, UndoHistory, UndoOperation, UndoSnapshotRef, UndoStatus, UNDO_VERSION,
     };
     use git2::{Oid, Repository, Signature};
     use std::collections::BTreeMap;
@@ -475,6 +475,155 @@ mod tests {
                 state_hash: "sidequests".to_owned(),
             }],
         }
+    }
+
+    fn transaction_snapshot(
+        root: &Path,
+        name: &str,
+        contents: &[u8],
+        state_hash: &str,
+    ) -> (PathBuf, UndoSnapshotRef) {
+        let snapshot = root.join(name);
+        fs::create_dir_all(snapshot.join("worktree")).required("create transaction snapshot");
+        fs::write(snapshot.join("worktree").join("state.txt"), contents)
+            .required("write transaction snapshot payload");
+        let reference = UndoSnapshotRef {
+            file: snapshot.to_string_lossy().into_owned(),
+            rel: "worktree/state.txt".to_owned(),
+            state_hash: state_hash.to_owned(),
+        };
+        write_snapshot_manifest(
+            &snapshot,
+            &SnapshotManifest {
+                version: crate::undo::SNAPSHOT_VERSION,
+                kind: crate::undo::SNAPSHOT_KIND.to_owned(),
+                created_at: "2026-09-09T00:00:00Z".to_owned(),
+                repo_root: root.to_string_lossy().into_owned(),
+                worktree: "default".to_owned(),
+                head: None,
+                ref_name: None,
+                state_hash: state_hash.to_owned(),
+                workspace_files: Vec::new(),
+                worktree_files: vec![reference.clone()],
+                sidequests: Vec::new(),
+            },
+        )
+        .required("write transaction snapshot manifest");
+        (snapshot, reference)
+    }
+
+    #[test]
+    fn history_restore_drift_uses_before_image_then_consumes_stash_for_redo() {
+        let root = test_root("transaction-drift");
+        let workspace = root.join("workspace");
+        let repo = root.join("repo");
+        let history_path = root.join("history.json");
+        let lock_dir = root.join("lock");
+        fs::create_dir_all(&workspace).required("create drift workspace");
+        fs::create_dir_all(&repo).required("create drift repo");
+        let (before_snapshot, before_ref) =
+            transaction_snapshot(&root, "before", b"before image", "recorded-before");
+        let (current_snapshot, current_ref) =
+            transaction_snapshot(&root, "current", b"current image", "current-drift");
+        let operation = UndoOperation {
+            event_id: "event-1".to_owned(),
+            command: "edit".to_owned(),
+            argv: Vec::new(),
+            worktree: "default".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-09T00:00:00Z".to_owned(),
+            before: before_ref,
+            after: UndoSnapshotRef {
+                file: current_snapshot.to_string_lossy().into_owned(),
+                rel: "worktree/state.txt".to_owned(),
+                state_hash: "recorded-after".to_owned(),
+            },
+            worktree_extra: None,
+            stash: None,
+        };
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: vec![operation],
+                redo: Vec::new(),
+                stashes: None,
+            },
+        )
+        .required("write drift history");
+
+        let (report, moved) = restore_history_transaction(
+            begin_history_restore_with_drift(
+                &history_path,
+                &lock_dir,
+                HistoryDirection::Undo,
+                "event-1",
+                "current-drift",
+                Some(current_ref.clone()),
+            )
+            .required("begin drifted undo"),
+            &SnapshotRestoreInput {
+                snapshot_dir: &before_snapshot,
+                workspace_root: &workspace,
+                repo_root: &repo,
+                pending: &empty_pending(),
+                sidequests_path: None,
+            },
+        )
+        .required("restore drifted undo");
+
+        assert_eq!(report.worktree_files, 1);
+        assert_eq!(
+            fs::read(repo.join("state.txt")).required("read undo payload"),
+            b"before image"
+        );
+        assert_eq!(moved.stash, Some(current_ref.clone()));
+        assert_eq!(
+            crate::undo::read_history(&history_path)
+                .required("read drifted undo history")
+                .redo[0]
+                .stash,
+            Some(current_ref.clone())
+        );
+
+        let (report, moved) = restore_history_transaction(
+            begin_history_restore_with_drift(
+                &history_path,
+                &lock_dir,
+                HistoryDirection::Redo,
+                "event-1",
+                "recorded-before",
+                None,
+            )
+            .required("begin stash redo"),
+            &SnapshotRestoreInput {
+                snapshot_dir: &current_snapshot,
+                workspace_root: &workspace,
+                repo_root: &repo,
+                pending: &empty_pending(),
+                sidequests_path: None,
+            },
+        )
+        .required("restore stash redo");
+
+        assert_eq!(report.worktree_files, 1);
+        assert_eq!(
+            fs::read(repo.join("state.txt")).required("read redo payload"),
+            b"current image"
+        );
+        assert!(moved.stash.is_none());
+        assert!(crate::undo::read_history(&history_path)
+            .required("read stash redo history")
+            .redo
+            .is_empty());
+        assert_eq!(
+            crate::undo::read_history(&history_path)
+                .required("read completed redo history")
+                .undo[0]
+                .stash,
+            None
+        );
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
