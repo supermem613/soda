@@ -34,6 +34,13 @@ pub struct GitReference {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitRemote {
+    pub name: String,
+    pub fetch_url: String,
+    pub push_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct TagSignature {
     pub name: String,
     pub email: String,
@@ -90,6 +97,7 @@ pub enum GitRepositoryError {
     Index(GitErrorDetails),
     Rollback(GitErrorDetails),
     Reference(GitErrorDetails),
+    Remote(GitErrorDetails),
     NonUtf8Path,
     UnsupportedObjectFormat { format: ObjectFormat },
 }
@@ -107,6 +115,7 @@ impl fmt::Display for GitRepositoryError {
             Self::Reference(error) => {
                 write!(formatter, "could not update repository references: {error}")
             }
+            Self::Remote(error) => write!(formatter, "could not read repository remotes: {error}"),
             Self::NonUtf8Path => write!(formatter, "repository returned a non-UTF-8 path"),
             Self::UnsupportedObjectFormat { format } => {
                 write!(
@@ -223,6 +232,37 @@ impl GitRepository {
             if name.starts_with(prefix) {
                 result.push(reference_value(&reference, name)?);
             }
+        }
+        result.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(result)
+    }
+
+    pub fn list_remotes(&self) -> Result<Vec<GitRemote>, GitRepositoryError> {
+        let remote_names = self
+            ._repository
+            .remotes()
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        let mut result = Vec::new();
+        for remote_name in remote_names.iter() {
+            let remote_name = remote_name
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?
+                .ok_or_else(|| {
+                    non_utf8_remote_metadata_error("name", "remote name is not valid UTF-8")
+                })?;
+            let remote = self
+                ._repository
+                .find_remote(remote_name)
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+            let fetch_url = remote_metadata_text(remote.url_bytes(), "fetch URL", remote_name)?;
+            let push_url = remote
+                .pushurl_bytes()
+                .map(|push_url| remote_metadata_text(push_url, "push URL", remote_name))
+                .transpose()?;
+            result.push(GitRemote {
+                name: remote_name.to_owned(),
+                fetch_url,
+                push_url,
+            });
         }
         result.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(result)
@@ -1365,6 +1405,26 @@ fn invalid_commit_metadata_error(oid: Oid, field: &str) -> GitRepositoryError {
     })
 }
 
+fn remote_metadata_text(
+    value: &[u8],
+    field: &str,
+    remote_name: &str,
+) -> Result<String, GitRepositoryError> {
+    std::str::from_utf8(value).map(str::to_owned).map_err(|_| {
+        non_utf8_remote_metadata_error(
+            field,
+            &format!("remote {remote_name} has invalid UTF-8 in {field}"),
+        )
+    })
+}
+
+fn non_utf8_remote_metadata_error(field: &str, message: &str) -> GitRepositoryError {
+    GitRepositoryError::Remote(GitErrorDetails {
+        code: "NonUtf8RemoteMetadata".to_owned(),
+        message: format!("{message} ({field})"),
+    })
+}
+
 fn error_details(error: git2::Error) -> GitErrorDetails {
     GitErrorDetails {
         code: format!("{:?}", error.code()),
@@ -1392,7 +1452,7 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChangeKind, GitRepository, GitRepositoryError, ObjectFormat, RepositoryInfo,
+        ChangeKind, GitRemote, GitRepository, GitRepositoryError, ObjectFormat, RepositoryInfo,
         RepositoryState, TagSignature, WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
@@ -1480,6 +1540,53 @@ mod tests {
         let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
         (test_repository, repository)
+    }
+
+    #[test]
+    fn remote_listing_returns_sorted_names_and_url_metadata() {
+        let test_repository = TestRepository::new("remote-listing");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        let zeta = repository
+            .remote("zeta", "https://example.invalid/zeta.git")
+            .required("create zeta remote");
+        drop(zeta);
+        let mut config = repository.config().required("read repository config");
+        config
+            .set_str("remote.zeta.pushurl", "ssh://example.invalid/zeta.git")
+            .required("set zeta push URL");
+        drop(config);
+        repository
+            .remote("alpha", "https://example.invalid/alpha.git")
+            .required("create alpha remote");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered.list_remotes().required("list remotes"),
+            vec![
+                GitRemote {
+                    name: "alpha".to_owned(),
+                    fetch_url: "https://example.invalid/alpha.git".to_owned(),
+                    push_url: None,
+                },
+                GitRemote {
+                    name: "zeta".to_owned(),
+                    fetch_url: "https://example.invalid/zeta.git".to_owned(),
+                    push_url: Some("ssh://example.invalid/zeta.git".to_owned()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn remote_listing_returns_empty_for_a_repository_without_remotes() {
+        let test_repository = TestRepository::new("remote-listing-empty");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert!(discovered
+            .list_remotes()
+            .required("list empty remotes")
+            .is_empty());
     }
 
     #[test]
