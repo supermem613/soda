@@ -203,6 +203,62 @@ impl GitRepository {
         reference_value(&reference, reference_name)
     }
 
+    pub fn create_lightweight_tag(
+        &self,
+        name: &str,
+        target: Option<Oid>,
+    ) -> Result<GitReference, GitRepositoryError> {
+        let reference_name = tag_reference_name(name)?;
+        let target = match target {
+            Some(target) => target,
+            None => {
+                let head = self._repository.head().map_err(|error| {
+                    if error.code() == ErrorCode::UnbornBranch {
+                        unborn_head_error()
+                    } else {
+                        GitRepositoryError::Reference(error_details(error))
+                    }
+                })?;
+                head.target().ok_or_else(unborn_head_error)?
+            }
+        };
+
+        let reference = self
+            ._repository
+            .reference(
+                &reference_name,
+                target,
+                false,
+                "create lightweight tag reference",
+            )
+            .map_err(|error| {
+                if error.code() == ErrorCode::Exists {
+                    duplicate_reference_error(&reference_name)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        reference_value(&reference, reference_name)
+    }
+
+    pub fn delete_lightweight_tag(&self, name: &str) -> Result<(), GitRepositoryError> {
+        let reference_name = tag_reference_name(name)?;
+        let mut reference = self
+            ._repository
+            .find_reference(&reference_name)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_reference_error(&reference_name)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        reference
+            .delete()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(())
+    }
+
     pub fn restore_head(
         &self,
         head: &str,
@@ -493,6 +549,37 @@ fn missing_reference_error(name: &str) -> GitRepositoryError {
         code: "NotFound".to_owned(),
         message: format!("reference not found: {name}"),
     })
+}
+
+fn duplicate_reference_error(name: &str) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "AlreadyExists".to_owned(),
+        message: format!("reference already exists: {name}"),
+    })
+}
+
+fn unborn_head_error() -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "UnbornHead".to_owned(),
+        message: "cannot create a tag without a committed HEAD".to_owned(),
+    })
+}
+
+fn tag_reference_name(name: &str) -> Result<String, GitRepositoryError> {
+    if name.is_empty() {
+        return Err(GitRepositoryError::Reference(GitErrorDetails {
+            code: "InvalidTagName".to_owned(),
+            message: "tag name must not be empty".to_owned(),
+        }));
+    }
+    let reference_name = format!("refs/tags/{name}");
+    if !Reference::is_valid_name(&reference_name) {
+        return Err(GitRepositoryError::Reference(GitErrorDetails {
+            code: "InvalidTagName".to_owned(),
+            message: format!("tag name produces an invalid Git reference: {name}"),
+        }));
+    }
+    Ok(reference_name)
 }
 
 fn stream_reference_name(name: &str) -> Result<String, GitRepositoryError> {
@@ -787,6 +874,158 @@ mod tests {
             GitRepositoryError::Reference(details) if details.code == "NotFound"
         ));
         drop(repository);
+    }
+
+    #[test]
+    fn tag_reference_creates_a_lightweight_tag_at_committed_head() {
+        let (test_repository, repository) = committed_test_repository("tag-head");
+        let head = repository.head().required("read test HEAD");
+        let head_oid = head.target().required("read test HEAD target");
+        drop(head);
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let created = discovered
+            .create_lightweight_tag("v1.0.0", None)
+            .required("create lightweight tag at HEAD");
+
+        assert_eq!(created.name, "refs/tags/v1.0.0");
+        assert_eq!(created.target, Some(head_oid));
+        assert_eq!(created.symbolic_target, None);
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/tags/v1.0.0")
+                .required("resolve created tag"),
+            created
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn tag_reference_creates_a_lightweight_tag_at_an_explicit_target() {
+        let (test_repository, repository) = committed_test_repository("tag-target");
+        let first_head = repository.head().required("read first test HEAD");
+        let first_target = first_head.target().required("read first test HEAD target");
+        drop(first_head);
+        commit_file(&repository, "tracked.txt", "second");
+        let second_target = repository
+            .head()
+            .required("read second test HEAD")
+            .target()
+            .required("read second test HEAD target");
+        assert_ne!(first_target, second_target);
+
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let created = discovered
+            .create_lightweight_tag("before-second-commit", Some(first_target))
+            .required("create lightweight tag at explicit target");
+
+        assert_eq!(created.target, Some(first_target));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/tags/before-second-commit")
+                .required("resolve explicit-target tag")
+                .target,
+            Some(first_target)
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn tag_reference_rejects_duplicate_creation_without_mutating_the_target() {
+        let (test_repository, repository) = committed_test_repository("tag-duplicate");
+        let target = repository
+            .head()
+            .required("read test HEAD")
+            .target()
+            .required("read test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        discovered
+            .create_lightweight_tag("stable", Some(target))
+            .required("create initial lightweight tag");
+
+        let error = discovered
+            .create_lightweight_tag("stable", Some(target))
+            .required_err("duplicate lightweight tag must fail");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "AlreadyExists"
+        ));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/tags/stable")
+                .required("resolve original tag")
+                .target,
+            Some(target)
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn tag_reference_deletes_a_lightweight_tag_and_reports_missing_delete() {
+        let (test_repository, repository) = committed_test_repository("tag-delete");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        discovered
+            .create_lightweight_tag("temporary", None)
+            .required("create tag to delete");
+
+        discovered
+            .delete_lightweight_tag("temporary")
+            .required("delete lightweight tag");
+        let missing = discovered
+            .delete_lightweight_tag("temporary")
+            .required_err("deleting a missing tag must fail");
+
+        assert!(matches!(
+            missing,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert!(discovered
+            .list_references("refs/tags/")
+            .required("list tags after delete")
+            .is_empty());
+        drop(repository);
+    }
+
+    #[test]
+    fn tag_reference_rejects_invalid_names_before_repository_mutation() {
+        let (test_repository, repository) = committed_test_repository("tag-invalid-name");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        for name in ["", "bad tag", "../unsafe"] {
+            let error = discovered
+                .create_lightweight_tag(name, None)
+                .required_err("invalid tag name must fail");
+            assert!(matches!(
+                error,
+                GitRepositoryError::Reference(details) if details.code == "InvalidTagName"
+            ));
+        }
+        assert!(discovered
+            .list_references("refs/tags/")
+            .required("list tags after invalid names")
+            .is_empty());
+        drop(repository);
+    }
+
+    #[test]
+    fn tag_reference_rejects_an_unborn_head_when_no_target_is_supplied() {
+        let test_repository = TestRepository::new("tag-unborn");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .create_lightweight_tag("future", None)
+            .required_err("unborn HEAD must reject implicit tag target");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "UnbornHead"
+        ));
+        assert!(discovered
+            .list_references("refs/tags/")
+            .required("list tags after unborn-head rejection")
+            .is_empty());
     }
 
     fn normalized_path(path: &Path) -> String {
