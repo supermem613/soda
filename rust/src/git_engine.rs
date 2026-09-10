@@ -291,6 +291,55 @@ impl GitRepository {
         }))
     }
 
+    pub fn local_config_entries(&self) -> Result<Vec<GitConfigEntry>, GitRepositoryError> {
+        let source_path = self._repository.commondir().join("config");
+        let metadata = std::fs::metadata(&source_path)
+            .map_err(|error| config_file_error(&source_path, error))?;
+        if !metadata.is_file() {
+            return Err(invalid_config_entry_error(
+                "repository config path is not a regular file",
+            ));
+        }
+        let config = git2::Config::open(&source_path)
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let entries = config
+            .entries(None)
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let mut entries_by_key = BTreeMap::new();
+
+        let mut entries = entries;
+        while let Some(entry) = entries.next() {
+            let entry = entry.map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+            let entry_key = entry.name_bytes();
+            if entry_key.is_empty() {
+                return Err(invalid_config_entry_error("entry key is missing"));
+            }
+            let key = std::str::from_utf8(entry_key)
+                .map(str::to_ascii_lowercase)
+                .map_err(|_| invalid_config_entry_error("entry key is not valid UTF-8"))?;
+            let value = if entry.has_value() {
+                Some(
+                    entry
+                        .value()
+                        .map_err(|error| GitRepositoryError::Config(error_details(error)))?
+                        .to_owned(),
+                )
+            } else {
+                None
+            };
+            entries_by_key.insert(
+                key.clone(),
+                GitConfigEntry {
+                    key,
+                    value,
+                    source_path: source_path.clone(),
+                },
+            );
+        }
+
+        Ok(entries_by_key.into_values().collect())
+    }
+
     pub fn list_references(&self, prefix: &str) -> Result<Vec<GitReference>, GitRepositoryError> {
         if prefix.is_empty() {
             return Err(empty_reference_input_error(
@@ -1886,6 +1935,16 @@ fn invalid_config_entry_error(message: &str) -> GitRepositoryError {
     })
 }
 
+fn config_file_error(path: &Path, error: std::io::Error) -> GitRepositoryError {
+    GitRepositoryError::Config(GitErrorDetails {
+        code: format!("Io({:?})", error.kind()),
+        message: format!(
+            "could not read repository config {}: {error}",
+            path.display()
+        ),
+    })
+}
+
 fn error_details(error: git2::Error) -> GitErrorDetails {
     GitErrorDetails {
         code: format!("{:?}", error.code()),
@@ -2285,6 +2344,81 @@ mod tests {
         let error = discovered
             .local_config_value("soda.local.test")
             .required_err("invalid repository config must fail");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Config(details) if !details.message.is_empty()
+        ));
+    }
+
+    #[test]
+    fn local_config_entries_returns_sorted_last_wins_values_and_value_states() {
+        let test_repository = TestRepository::new("local-config-entries-values");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        let source_path = repository.commondir().join("config");
+        fs::write(
+            &source_path,
+            "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n[soda]\n\tZeta = zeta-value\n\talpha = alpha-value\n\tDuplicate = first-value\n\tduplicate = second-value\n\tempty =\n\tvalueless\n",
+        )
+        .required("write local config entries");
+        drop(repository);
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let entries = discovered
+            .local_config_entries()
+            .required("read local config entries");
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.key.as_str(), entry.value.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("core.bare", Some("false")),
+                ("core.filemode", Some("true")),
+                ("core.logallrefupdates", Some("true")),
+                ("core.repositoryformatversion", Some("0")),
+                ("soda.alpha", Some("alpha-value")),
+                ("soda.duplicate", Some("second-value")),
+                ("soda.empty", Some("")),
+                ("soda.valueless", None),
+                ("soda.zeta", Some("zeta-value")),
+            ]
+        );
+        assert!(entries.iter().all(|entry| entry.source_path == source_path));
+    }
+
+    #[test]
+    fn local_config_entries_returns_a_config_error_for_a_missing_file() {
+        let test_repository = TestRepository::new("local-config-entries-missing");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        let source_path = repository.commondir().join("config");
+        drop(repository);
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        fs::remove_file(source_path).required("remove local config");
+
+        let error = discovered
+            .local_config_entries()
+            .required_err("missing local config must fail");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Config(details) if !details.message.is_empty()
+        ));
+    }
+
+    #[test]
+    fn local_config_entries_returns_a_config_error_for_an_invalid_file() {
+        let test_repository = TestRepository::new("local-config-entries-invalid");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        let source_path = repository.commondir().join("config");
+        drop(repository);
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        fs::write(source_path, "[core\n").required("write invalid local config");
+
+        let error = discovered
+            .local_config_entries()
+            .required_err("invalid local config must fail");
 
         assert!(matches!(
             error,
