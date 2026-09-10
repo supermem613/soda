@@ -340,6 +340,41 @@ impl GitRepository {
         Ok(entries_by_key.into_values().collect())
     }
 
+    pub fn set_local_config_value(&self, key: &str, value: &str) -> Result<(), GitRepositoryError> {
+        let source_path = self._repository.commondir().join("config");
+        let metadata = std::fs::metadata(&source_path)
+            .map_err(|error| config_file_error(&source_path, error))?;
+        if !metadata.is_file() {
+            return Err(invalid_config_entry_error(
+                "repository config path is not a regular file",
+            ));
+        }
+        let mut config = git2::Config::open(&source_path)
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        config
+            .set_str(key, value)
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        Ok(())
+    }
+
+    pub fn unset_local_config_value(&self, key: &str) -> Result<(), GitRepositoryError> {
+        let source_path = self._repository.commondir().join("config");
+        let metadata = std::fs::metadata(&source_path)
+            .map_err(|error| config_file_error(&source_path, error))?;
+        if !metadata.is_file() {
+            return Err(invalid_config_entry_error(
+                "repository config path is not a regular file",
+            ));
+        }
+        let mut config = git2::Config::open(&source_path)
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        match config.remove(key) {
+            Ok(()) => Ok(()),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(()),
+            Err(error) => Err(GitRepositoryError::Config(error_details(error))),
+        }
+    }
+
     pub fn list_references(&self, prefix: &str) -> Result<Vec<GitReference>, GitRepositoryError> {
         if prefix.is_empty() {
             return Err(empty_reference_input_error(
@@ -2060,6 +2095,87 @@ mod tests {
         let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
         (test_repository, repository)
+    }
+
+    #[test]
+    fn local_config_write_sets_values_including_an_explicit_empty_value() {
+        let (test_repository, repository) = committed_test_repository("local-config-write-set");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .set_local_config_value("soda.write.value", "configured")
+            .required("set local config value");
+        discovered
+            .set_local_config_value("soda.write.empty", "")
+            .required("set explicit empty local config value");
+
+        assert_eq!(
+            discovered
+                .local_config_value("soda.write.value")
+                .required("read set local config value"),
+            Some("configured".to_owned())
+        );
+        assert_eq!(
+            discovered
+                .local_config_value("soda.write.empty")
+                .required("read explicit empty local config value"),
+            Some(String::new())
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn local_config_write_unsets_existing_and_absent_values_idempotently() {
+        let (test_repository, repository) = committed_test_repository("local-config-write-unset");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        discovered
+            .set_local_config_value("soda.write.value", "configured")
+            .required("set local config value to unset");
+
+        discovered
+            .unset_local_config_value("soda.write.value")
+            .required("unset existing local config value");
+        discovered
+            .unset_local_config_value("soda.write.value")
+            .required("unset absent local config value");
+
+        assert_eq!(
+            discovered
+                .local_config_value("soda.write.value")
+                .required("read unset local config value"),
+            None
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn local_config_write_rejects_malformed_missing_and_non_file_config() {
+        let (test_repository, repository) = committed_test_repository("local-config-write-errors");
+        let config_path = repository.path().join("config");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        fs::write(&config_path, "[malformed").required("write malformed local config");
+        let malformed = discovered
+            .set_local_config_value("soda.write.value", "configured")
+            .required_err("malformed local config must fail");
+        assert!(matches!(malformed, GitRepositoryError::Config(_)));
+
+        fs::remove_file(&config_path).required("remove local config");
+        let missing = discovered
+            .unset_local_config_value("soda.write.value")
+            .required_err("missing local config must fail");
+        assert!(matches!(missing, GitRepositoryError::Config(_)));
+
+        fs::create_dir(&config_path).required("create non-file local config path");
+        let non_file = discovered
+            .set_local_config_value("soda.write.value", "configured")
+            .required_err("non-file local config must fail");
+        assert!(matches!(
+            non_file,
+            GitRepositoryError::Config(details)
+                if details.code == "InvalidConfigEntry"
+        ));
+        drop(repository);
     }
 
     #[test]
