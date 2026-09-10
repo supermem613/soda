@@ -41,6 +41,13 @@ pub struct GitRemote {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitConfigEntry {
+    pub key: String,
+    pub value: Option<String>,
+    pub source_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct TagSignature {
     pub name: String,
     pub email: String,
@@ -245,6 +252,43 @@ impl GitRepository {
             Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
             Err(error) => Err(GitRepositoryError::Config(error_details(error))),
         }
+    }
+
+    pub fn local_config_entry(
+        &self,
+        key: &str,
+    ) -> Result<Option<GitConfigEntry>, GitRepositoryError> {
+        let source_path = self._repository.commondir().join("config");
+        let config = git2::Config::open(&source_path)
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let entry = match config.get_entry(key) {
+            Ok(entry) => entry,
+            Err(error) if error.code() == ErrorCode::NotFound => return Ok(None),
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
+        };
+        let entry_key = entry.name_bytes();
+        if entry_key.is_empty() {
+            return Err(invalid_config_entry_error("entry key is missing"));
+        }
+        let entry_key = std::str::from_utf8(entry_key)
+            .map(str::to_owned)
+            .map_err(|_| invalid_config_entry_error("entry key is not valid UTF-8"))?;
+        let value = if entry.has_value() {
+            Some(
+                entry
+                    .value()
+                    .map_err(|error| GitRepositoryError::Config(error_details(error)))?
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+
+        Ok(Some(GitConfigEntry {
+            key: entry_key,
+            value,
+            source_path,
+        }))
     }
 
     pub fn list_references(&self, prefix: &str) -> Result<Vec<GitReference>, GitRepositoryError> {
@@ -1835,6 +1879,13 @@ fn non_utf8_remote_metadata_error(field: &str, message: &str) -> GitRepositoryEr
     })
 }
 
+fn invalid_config_entry_error(message: &str) -> GitRepositoryError {
+    GitRepositoryError::Config(GitErrorDetails {
+        code: "InvalidConfigEntry".to_owned(),
+        message: message.to_owned(),
+    })
+}
+
 fn error_details(error: git2::Error) -> GitErrorDetails {
     GitErrorDetails {
         code: format!("{:?}", error.code()),
@@ -1862,8 +1913,8 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChangeKind, GitIndexEntry, GitRemote, GitRepository, GitRepositoryError, ObjectFormat,
-        RepositoryInfo, RepositoryState, TagSignature, WorktreeEntry,
+        ChangeKind, GitConfigEntry, GitIndexEntry, GitRemote, GitRepository, GitRepositoryError,
+        ObjectFormat, RepositoryInfo, RepositoryState, TagSignature, WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{Oid, Repository, Signature};
@@ -2135,6 +2186,87 @@ mod tests {
             discovered
                 .local_config_value("soda.local.missing")
                 .required("read missing local config value"),
+            None
+        );
+    }
+
+    #[test]
+    fn local_config_entry_returns_value_and_common_directory_origin() {
+        let test_repository = TestRepository::new("local-config-entry-present");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        repository
+            .config()
+            .required("read repository config")
+            .set_str("soda.local.entry", "entry-value")
+            .required("set local config entry");
+        let source_path = repository.commondir().join("config");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .local_config_entry("soda.local.entry")
+                .required("read local config entry"),
+            Some(GitConfigEntry {
+                key: "soda.local.entry".to_owned(),
+                value: Some("entry-value".to_owned()),
+                source_path,
+            })
+        );
+    }
+
+    #[test]
+    fn local_config_entry_preserves_an_explicit_empty_value() {
+        let test_repository = TestRepository::new("local-config-entry-empty");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        repository
+            .config()
+            .required("read repository config")
+            .set_str("soda.local.entry.empty", "")
+            .required("set empty local config entry");
+        let source_path = repository.commondir().join("config");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .local_config_entry("soda.local.entry.empty")
+                .required("read empty local config entry"),
+            Some(GitConfigEntry {
+                key: "soda.local.entry.empty".to_owned(),
+                value: Some(String::new()),
+                source_path,
+            })
+        );
+    }
+
+    #[test]
+    fn local_config_entry_returns_none_for_a_valueless_key() {
+        let test_repository = TestRepository::new("local-config-entry-valueless");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        let config_path = repository.commondir().join("config");
+        let mut config = fs::read_to_string(&config_path).required("read repository config");
+        config.push_str("\n[soda]\n\tvalueless\n");
+        fs::write(&config_path, config).required("write valueless local config entry");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .local_config_entry("soda.valueless")
+                .required("read valueless local config entry")
+                .map(|entry| entry.value),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn local_config_entry_returns_none_for_a_missing_key() {
+        let test_repository = TestRepository::new("local-config-entry-missing");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .local_config_entry("soda.local.entry.missing")
+                .required("read missing local config entry"),
             None
         );
     }
