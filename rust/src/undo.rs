@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::locks::{LockError, LockGuard, LockReleaseError};
+use crate::locks::{LockError, LockGuard, LockOptions, LockReleaseError};
 use crate::sidecar::{self, SidecarError};
 pub const UNDO_VERSION: u32 = 1;
 pub const SNAPSHOT_VERSION: u32 = 1;
@@ -1022,6 +1022,42 @@ pub fn recover_redo_retaining_stashes(
     Ok(journal.cleanup_roots)
 }
 
+#[derive(Debug)]
+pub enum RedoRetentionTransactionError {
+    Acquire(LockError),
+    Operation(Box<UndoError>),
+    Release(LockReleaseError),
+    OperationAndRelease {
+        operation: Box<UndoError>,
+        release: LockReleaseError,
+    },
+}
+
+impl fmt::Display for RedoRetentionTransactionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Acquire(error) => error.fmt(formatter),
+            Self::Operation(error) => error.fmt(formatter),
+            Self::Release(error) => error.fmt(formatter),
+            Self::OperationAndRelease { operation, release } => write!(
+                formatter,
+                "redo retention operation failed: {operation}; lock release failed: {release}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RedoRetentionTransactionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Acquire(error) => Some(error),
+            Self::Operation(error) => Some(error),
+            Self::Release(error) => Some(error),
+            Self::OperationAndRelease { operation, .. } => Some(operation),
+        }
+    }
+}
+
 pub fn discard_redo_retaining_stashes(
     history: &mut UndoHistory,
     discarded_at: &str,
@@ -1084,17 +1120,20 @@ pub fn discard_redo_retaining_stashes(
     Ok(cleanup_roots)
 }
 
-pub fn discard_redo_retaining_stashes_at_path(
-    history_path: impl AsRef<Path>,
+fn recover_redo_retention_if_present(history_path: &Path) -> Result<Vec<PathBuf>, UndoError> {
+    match recover_redo_retaining_stashes(history_path) {
+        Ok(cleanup_roots) => Ok(cleanup_roots),
+        Err(UndoError::MissingRedoRetentionJournal { .. }) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn persist_redo_retaining_stashes_at_path(
+    history_path: &Path,
     discarded_at: &str,
     max_entries: usize,
+    mut cleanup_roots: Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>, UndoError> {
-    let history_path = history_path.as_ref();
-    let mut cleanup_roots = match recover_redo_retaining_stashes(history_path) {
-        Ok(cleanup_roots) => cleanup_roots,
-        Err(UndoError::MissingRedoRetentionJournal { .. }) => Vec::new(),
-        Err(error) => return Err(error),
-    };
     let history_before = read_history(history_path)?;
     let mut history = history_before.clone();
     let mut current_cleanup_roots =
@@ -1129,6 +1168,69 @@ pub fn discard_redo_retaining_stashes_at_path(
     )?;
     remove_redo_retention_journal(&journal_path)?;
     Ok(cleanup_roots)
+}
+
+pub fn discard_redo_retaining_stashes_at_path(
+    history_path: impl AsRef<Path>,
+    discarded_at: &str,
+    max_entries: usize,
+) -> Result<Vec<PathBuf>, UndoError> {
+    let history_path = history_path.as_ref();
+    let cleanup_roots = recover_redo_retention_if_present(history_path)?;
+    persist_redo_retaining_stashes_at_path(history_path, discarded_at, max_entries, cleanup_roots)
+}
+
+pub fn discard_redo_retaining_stashes_and_cleanup_with_lock(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    snapshot_root: impl AsRef<Path>,
+    discarded_at: &str,
+    max_entries: usize,
+) -> Result<(), RedoRetentionTransactionError> {
+    discard_redo_retaining_stashes_and_cleanup_with_lock_options(
+        history_path,
+        lock_dir,
+        snapshot_root,
+        discarded_at,
+        max_entries,
+        LockOptions::default(),
+    )
+}
+
+fn discard_redo_retaining_stashes_and_cleanup_with_lock_options(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    snapshot_root: impl AsRef<Path>,
+    discarded_at: &str,
+    max_entries: usize,
+    lock_options: impl Into<LockOptions>,
+) -> Result<(), RedoRetentionTransactionError> {
+    let mut lock = LockGuard::acquire_with_options(lock_dir, lock_options)
+        .map_err(RedoRetentionTransactionError::Acquire)?;
+    let operation_result = (|| {
+        let history_path = history_path.as_ref();
+        let cleanup_roots = recover_redo_retention_if_present(history_path)?;
+        let cleanup_roots = persist_redo_retaining_stashes_at_path(
+            history_path,
+            discarded_at,
+            max_entries,
+            cleanup_roots,
+        )?;
+        cleanup_snapshot_roots(snapshot_root, &cleanup_roots)?;
+        Ok(())
+    })();
+    let release_result = lock.release();
+    match (operation_result, release_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(operation), Ok(())) => Err(RedoRetentionTransactionError::Operation(Box::new(
+            operation,
+        ))),
+        (Ok(()), Err(release)) => Err(RedoRetentionTransactionError::Release(release)),
+        (Err(operation), Err(release)) => Err(RedoRetentionTransactionError::OperationAndRelease {
+            operation: Box::new(operation),
+            release,
+        }),
+    }
 }
 
 pub fn discard_redo_retaining_stashes_and_cleanup_at_path(
@@ -2091,6 +2193,147 @@ mod tests {
             .is_empty());
         assert!(!redo_retention_journal_path(&history_path).exists());
         assert!(cleanup_file.exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn redo_retention_lock_normal_path_releases_after_cleanup() {
+        let root = test_root("redo-retention-lock-normal");
+        let history_path = root.join("history.json");
+        let lock_dir = root.join("lock");
+        let snapshot_root = root.join("snapshots");
+        let before = snapshot_root.join("before");
+        let after = snapshot_root.join("after");
+        fs::create_dir_all(&before).required("create before snapshot");
+        fs::create_dir_all(&after).required("create after snapshot");
+
+        let mut redo = operation();
+        redo.before = snapshot_ref_at(&before.to_string_lossy(), "before", "before");
+        redo.after = snapshot_ref_at(&after.to_string_lossy(), "after", "after");
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: Vec::new(),
+                redo: vec![redo],
+                stashes: None,
+            },
+        )
+        .required("write normal-path history");
+
+        discard_redo_retaining_stashes_and_cleanup_with_lock_options(
+            &history_path,
+            &lock_dir,
+            &snapshot_root,
+            "2026-02-09T00:00:00Z",
+            0,
+            LockOptions::default().with_max_retries(0),
+        )
+        .required("run locked redo retention");
+
+        assert!(read_history(&history_path)
+            .required("read locked history")
+            .redo
+            .is_empty());
+        assert!(!before.exists());
+        assert!(!after.exists());
+        assert!(!redo_retention_journal_path(&history_path).exists());
+        assert!(!crate::locks::is_lock_held(
+            &lock_dir,
+            LockOptions::default().stale_after
+        ));
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn redo_retention_lock_contention_does_not_mutate_history() {
+        let root = test_root("redo-retention-lock-contention");
+        let history_path = root.join("history.json");
+        let lock_dir = root.join("lock");
+        let snapshot_root = root.join("snapshots");
+        let history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![operation()],
+            stashes: None,
+        };
+        write_history(&history_path, &history).required("write contended history");
+        let original_bytes = fs::read(&history_path).required("read original history");
+        let mut held =
+            LockGuard::acquire_with_options(&lock_dir, LockOptions::default().with_max_retries(0))
+                .required("hold lock");
+
+        let error = discard_redo_retaining_stashes_and_cleanup_with_lock_options(
+            &history_path,
+            &lock_dir,
+            &snapshot_root,
+            "2026-02-10T00:00:00Z",
+            0,
+            LockOptions::default().with_max_retries(0),
+        )
+        .expect_err("contention must prevent the transaction");
+
+        assert!(matches!(
+            error,
+            RedoRetentionTransactionError::Acquire(LockError::Contended { .. })
+        ));
+        assert_eq!(
+            fs::read(&history_path).required("read unchanged history"),
+            original_bytes
+        );
+        assert!(!redo_retention_journal_path(&history_path).exists());
+        held.release().required("release held lock");
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn redo_retention_lock_cleanup_failure_releases_after_durable_transition() {
+        let root = test_root("redo-retention-lock-cleanup-failure");
+        let history_path = root.join("history.json");
+        let lock_dir = root.join("lock");
+        let snapshot_root = root.join("snapshots");
+        let cleanup_file = snapshot_root.join("not-a-directory");
+        fs::create_dir_all(&snapshot_root).required("create snapshot root");
+        fs::write(&cleanup_file, b"payload").required("create cleanup failure");
+        let mut redo = operation();
+        redo.before = snapshot_ref_at(&cleanup_file.to_string_lossy(), "not-a-directory", "before");
+        redo.after = snapshot_ref_at(&cleanup_file.to_string_lossy(), "not-a-directory", "after");
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: Vec::new(),
+                redo: vec![redo],
+                stashes: None,
+            },
+        )
+        .required("write cleanup failure history");
+
+        let error = discard_redo_retaining_stashes_and_cleanup_with_lock_options(
+            &history_path,
+            &lock_dir,
+            &snapshot_root,
+            "2026-02-11T00:00:00Z",
+            0,
+            LockOptions::default().with_max_retries(0),
+        )
+        .expect_err("cleanup failure must be returned");
+
+        assert!(matches!(
+            error,
+            RedoRetentionTransactionError::Operation(error)
+                if matches!(error.as_ref(), UndoError::SnapshotCleanupIo { .. })
+        ));
+        assert!(read_history(&history_path)
+            .required("read durably transitioned history")
+            .redo
+            .is_empty());
+        assert!(!redo_retention_journal_path(&history_path).exists());
+        assert!(cleanup_file.exists());
+        assert!(!crate::locks::is_lock_held(
+            &lock_dir,
+            LockOptions::default().stale_after
+        ));
         fs::remove_dir_all(root).required("cleanup");
     }
 
