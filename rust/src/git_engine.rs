@@ -193,6 +193,28 @@ impl GitRepository {
         Ok(result)
     }
 
+    pub fn list_tags(&self, pattern: Option<&str>) -> Result<Vec<String>, GitRepositoryError> {
+        let glob = match pattern {
+            Some(pattern) => format!("refs/tags/{pattern}"),
+            None => "refs/tags/*".to_owned(),
+        };
+        let references = self
+            ._repository
+            .references_glob(&glob)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut result = Vec::new();
+        for reference in references {
+            let reference =
+                reference.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let name = reference_name(&reference)?;
+            if let Some(short_name) = name.strip_prefix("refs/tags/") {
+                result.push(short_name.to_owned());
+            }
+        }
+        result.sort();
+        Ok(result)
+    }
+
     pub fn resolve_reference(&self, name: &str) -> Result<GitReference, GitRepositoryError> {
         if name.is_empty() {
             return Err(empty_reference_input_error(
@@ -1015,6 +1037,58 @@ mod tests {
                 .required("repeat tag reference listing"),
             tags
         );
+        drop(repository);
+    }
+
+    #[test]
+    fn tag_list_returns_all_tags_and_git_glob_matches_in_stable_order() {
+        let (test_repository, repository) = committed_test_repository("tag-list");
+        let target = repository
+            .head()
+            .required("read test HEAD")
+            .target()
+            .required("read test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        discovered
+            .create_lightweight_tag("z-release", Some(target))
+            .required("create z release tag");
+        discovered
+            .create_lightweight_tag("a-release", Some(target))
+            .required("create a release tag");
+        discovered
+            .create_annotated_tag(
+                "v1.0.0",
+                Some(target),
+                &TagSignature {
+                    name: "Soda Test".to_owned(),
+                    email: "soda-test@example.invalid".to_owned(),
+                    timestamp_seconds: 0,
+                    offset_minutes: 0,
+                },
+                "release v1.0.0",
+            )
+            .required("create annotated release tag");
+
+        assert_eq!(
+            discovered.list_tags(None).required("list all tags"),
+            vec!["a-release", "v1.0.0", "z-release"]
+        );
+        assert_eq!(
+            discovered
+                .list_tags(Some("v1.0.0"))
+                .required("list exact tag match"),
+            vec!["v1.0.0"]
+        );
+        assert_eq!(
+            discovered
+                .list_tags(Some("*-release"))
+                .required("list wildcard tag matches"),
+            vec!["a-release", "z-release"]
+        );
+        assert!(discovered
+            .list_tags(Some("missing*"))
+            .required("list tags with no matches")
+            .is_empty());
         drop(repository);
     }
 
