@@ -329,6 +329,69 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn create_local_branch(
+        &self,
+        name: &str,
+        target: Option<Oid>,
+    ) -> Result<GitReference, GitRepositoryError> {
+        let reference_name = local_branch_reference_name(name)?;
+        let target = match target {
+            Some(target) => target,
+            None => {
+                let head = self._repository.head().map_err(|error| {
+                    if error.code() == ErrorCode::UnbornBranch {
+                        unborn_branch_head_error()
+                    } else {
+                        GitRepositoryError::Reference(error_details(error))
+                    }
+                })?;
+                head.target().ok_or_else(unborn_branch_head_error)?
+            }
+        };
+        self._repository.find_commit(target).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_branch_target_error(target)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+
+        let reference = self
+            ._repository
+            .reference(
+                &reference_name,
+                target,
+                false,
+                "create local branch reference",
+            )
+            .map_err(|error| {
+                if error.code() == ErrorCode::Exists {
+                    duplicate_reference_error(&reference_name)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        reference_value(&reference, reference_name)
+    }
+
+    pub fn delete_local_branch(&self, name: &str) -> Result<(), GitRepositoryError> {
+        let reference_name = local_branch_reference_name(name)?;
+        let mut reference = self
+            ._repository
+            .find_reference(&reference_name)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_reference_error(&reference_name)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        reference
+            .delete()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(())
+    }
+
     pub fn restore_head(
         &self,
         head: &str,
@@ -635,10 +698,24 @@ fn unborn_head_error() -> GitRepositoryError {
     })
 }
 
+fn unborn_branch_head_error() -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "UnbornHead".to_owned(),
+        message: "cannot create a branch without a committed HEAD".to_owned(),
+    })
+}
+
 fn missing_tag_target_error(target: Oid) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "NotFound".to_owned(),
         message: format!("tag target object not found: {target}"),
+    })
+}
+
+fn missing_branch_target_error(target: Oid) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "NotFound".to_owned(),
+        message: format!("branch target commit not found: {target}"),
     })
 }
 
@@ -654,6 +731,23 @@ fn tag_reference_name(name: &str) -> Result<String, GitRepositoryError> {
         return Err(GitRepositoryError::Reference(GitErrorDetails {
             code: "InvalidTagName".to_owned(),
             message: format!("tag name produces an invalid Git reference: {name}"),
+        }));
+    }
+    Ok(reference_name)
+}
+
+fn local_branch_reference_name(name: &str) -> Result<String, GitRepositoryError> {
+    if name.is_empty() {
+        return Err(GitRepositoryError::Reference(GitErrorDetails {
+            code: "InvalidBranchName".to_owned(),
+            message: "branch name must not be empty".to_owned(),
+        }));
+    }
+    let reference_name = format!("refs/heads/{name}");
+    if !Reference::is_valid_name(&reference_name) {
+        return Err(GitRepositoryError::Reference(GitErrorDetails {
+            code: "InvalidBranchName".to_owned(),
+            message: format!("branch name produces an invalid Git reference: {name}"),
         }));
     }
     Ok(reference_name)
@@ -1102,6 +1196,182 @@ mod tests {
         assert!(discovered
             .list_references("refs/tags/")
             .required("list tags after unborn-head rejection")
+            .is_empty());
+    }
+
+    #[test]
+    fn branch_reference_creates_a_local_branch_at_committed_head_without_changing_head() {
+        let (test_repository, repository) = committed_test_repository("branch-head");
+        let before_head = repository.head().required("read test HEAD");
+        let before_name = before_head
+            .name()
+            .required("read test HEAD name")
+            .to_owned();
+        let head_oid = before_head.target().required("read test HEAD target");
+        drop(before_head);
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let created = discovered
+            .create_local_branch("feature", None)
+            .required("create local branch at HEAD");
+
+        assert_eq!(created.name, "refs/heads/feature");
+        assert_eq!(created.target, Some(head_oid));
+        assert_eq!(created.symbolic_target, None);
+        let after_head = repository.head().required("read unchanged test HEAD");
+        assert_eq!(
+            after_head.name().required("read unchanged test HEAD name"),
+            before_name.as_str()
+        );
+        assert_eq!(after_head.target(), Some(head_oid));
+        assert_eq!(discovered.info().head, Some(head_oid.to_string()));
+        drop(after_head);
+        drop(repository);
+    }
+
+    #[test]
+    fn branch_reference_creates_a_local_branch_at_an_explicit_target() {
+        let (test_repository, repository) = committed_test_repository("branch-target");
+        let first_target = repository
+            .head()
+            .required("read first test HEAD")
+            .target()
+            .required("read first test HEAD target");
+        commit_file(&repository, "tracked.txt", "second");
+        let second_target = repository
+            .head()
+            .required("read second test HEAD")
+            .target()
+            .required("read second test HEAD target");
+        assert_ne!(first_target, second_target);
+
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let created = discovered
+            .create_local_branch("before-second-commit", Some(first_target))
+            .required("create local branch at explicit target");
+
+        assert_eq!(created.name, "refs/heads/before-second-commit");
+        assert_eq!(created.target, Some(first_target));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/before-second-commit")
+                .required("resolve explicit-target branch")
+                .target,
+            Some(first_target)
+        );
+        assert_eq!(discovered.info().head, Some(second_target.to_string()));
+        drop(repository);
+    }
+
+    #[test]
+    fn branch_reference_rejects_duplicate_creation_without_mutating_the_target() {
+        let (test_repository, repository) = committed_test_repository("branch-duplicate");
+        let first_target = repository
+            .head()
+            .required("read first test HEAD")
+            .target()
+            .required("read first test HEAD target");
+        commit_file(&repository, "tracked.txt", "second");
+        let second_target = repository
+            .head()
+            .required("read second test HEAD")
+            .target()
+            .required("read second test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        discovered
+            .create_local_branch("stable", Some(first_target))
+            .required("create initial local branch");
+
+        let error = discovered
+            .create_local_branch("stable", Some(second_target))
+            .required_err("duplicate local branch must fail");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "AlreadyExists"
+        ));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/stable")
+                .required("resolve original local branch")
+                .target,
+            Some(first_target)
+        );
+        assert_eq!(discovered.info().head, Some(second_target.to_string()));
+        drop(repository);
+    }
+
+    #[test]
+    fn branch_reference_deletes_a_local_branch_and_reports_missing_delete() {
+        let (test_repository, repository) = committed_test_repository("branch-delete");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        discovered
+            .create_local_branch("temporary", None)
+            .required("create local branch to delete");
+
+        discovered
+            .delete_local_branch("temporary")
+            .required("delete local branch");
+        let missing = discovered
+            .delete_local_branch("temporary")
+            .required_err("deleting a missing local branch must fail");
+
+        assert!(matches!(
+            missing,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert!(matches!(
+            discovered.resolve_reference("refs/heads/temporary"),
+            Err(GitRepositoryError::Reference(details)) if details.code == "NotFound"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn branch_reference_rejects_invalid_names_before_repository_mutation() {
+        let (test_repository, repository) = committed_test_repository("branch-invalid-name");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        for name in ["", "bad branch", "../unsafe"] {
+            let create_error = discovered
+                .create_local_branch(name, None)
+                .required_err("invalid branch name must fail creation");
+            assert!(matches!(
+                create_error,
+                GitRepositoryError::Reference(details) if details.code == "InvalidBranchName"
+            ));
+            let delete_error = discovered
+                .delete_local_branch(name)
+                .required_err("invalid branch name must fail deletion");
+            assert!(matches!(
+                delete_error,
+                GitRepositoryError::Reference(details) if details.code == "InvalidBranchName"
+            ));
+        }
+        assert!(!discovered
+            .list_references("refs/heads/")
+            .required("list branches after invalid names")
+            .is_empty());
+        drop(repository);
+    }
+
+    #[test]
+    fn branch_reference_rejects_an_unborn_head_when_no_target_is_supplied() {
+        let test_repository = TestRepository::new("branch-unborn");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .create_local_branch("future", None)
+            .required_err("unborn HEAD must reject implicit branch target");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "UnbornHead"
+        ));
+        assert!(discovered
+            .list_references("refs/heads/")
+            .required("list branches after unborn-head rejection")
             .is_empty());
     }
 
