@@ -3,7 +3,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use git2::{
-    ErrorCode, ObjectFormat as LibgitObjectFormat, Oid, Reference, Repository,
+    DiffOptions, ErrorCode, ObjectFormat as LibgitObjectFormat, Oid, Reference, Repository,
     RepositoryState as LibgitRepositoryState, ResetType, Signature, Sort, Status as LibgitStatus,
     StatusOptions, Time,
 };
@@ -446,6 +446,50 @@ impl GitRepository {
                 let new_path = diff_path(delta.new_file().path())?;
                 let (old_path, new_path) = match delta.status() {
                     git2::Delta::Added => (None, new_path),
+                    git2::Delta::Deleted => (old_path, None),
+                    _ => (old_path, new_path),
+                };
+                Ok(GitDiffEntry {
+                    status: delta.status(),
+                    old_path,
+                    new_path,
+                    old_oid: diff_oid(delta.old_file().id()),
+                    new_oid: diff_oid(delta.new_file().id()),
+                })
+            })
+            .collect::<Result<Vec<_>, GitRepositoryError>>()?;
+        entries.sort_by(|left, right| {
+            left.new_path
+                .as_deref()
+                .or(left.old_path.as_deref())
+                .cmp(&right.new_path.as_deref().or(right.old_path.as_deref()))
+                .then_with(|| left.old_path.cmp(&right.old_path))
+                .then_with(|| left.new_path.cmp(&right.new_path))
+        });
+        Ok(entries)
+    }
+
+    pub fn diff_commit_to_worktree(
+        &self,
+        start: Oid,
+    ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
+        let commit = self.commit_start(start)?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut options = DiffOptions::new();
+        options.include_untracked(true).recurse_untracked_dirs(true);
+        let diff = self
+            ._repository
+            .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut options))
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut entries = diff
+            .deltas()
+            .map(|delta| {
+                let old_path = diff_path(delta.old_file().path())?;
+                let new_path = diff_path(delta.new_file().path())?;
+                let (old_path, new_path) = match delta.status() {
+                    git2::Delta::Added | git2::Delta::Untracked => (None, new_path),
                     git2::Delta::Deleted => (old_path, None),
                     _ => (old_path, new_path),
                 };
@@ -1890,6 +1934,108 @@ mod tests {
             .required_err("non-commit new commit-diff start must fail");
         assert!(matches!(
             non_commit_new,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn worktree_diff_reports_tracked_and_recursive_untracked_changes_in_order() {
+        let (test_repository, repository) = committed_test_repository("worktree-diff");
+        commit_file(&repository, "modified.txt", "before");
+        commit_file(&repository, "deleted.txt", "deleted");
+        let start = repository
+            .head()
+            .required("read worktree-diff start HEAD")
+            .target()
+            .required("read worktree-diff start");
+        fs::write(test_repository.path().join("modified.txt"), "after")
+            .required("modify worktree-diff tracked file");
+        fs::remove_file(test_repository.path().join("deleted.txt"))
+            .required("delete worktree-diff tracked file");
+        let untracked_path = test_repository
+            .path()
+            .join("untracked")
+            .join("nested")
+            .join("new.txt");
+        fs::create_dir_all(untracked_path.parent().required("find untracked parent"))
+            .required("create untracked directory");
+        fs::write(&untracked_path, "new").required("write untracked worktree file");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let entries = discovered
+            .diff_commit_to_worktree(start)
+            .required("diff commit to worktree");
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry
+                    .new_path
+                    .as_deref()
+                    .or(entry.old_path.as_deref())
+                    .required("worktree diff entry has a path"))
+                .collect::<Vec<_>>(),
+            vec!["deleted.txt", "modified.txt", "untracked/nested/new.txt"]
+        );
+        assert_eq!(entries[0].status, git2::Delta::Deleted);
+        assert_eq!(entries[0].old_path.as_deref(), Some("deleted.txt"));
+        assert_eq!(entries[0].new_path, None);
+        assert_eq!(
+            entries[0].old_oid,
+            Some(
+                repository
+                    .blob(b"deleted")
+                    .required("create expected deleted worktree blob")
+            )
+        );
+        assert_eq!(entries[0].new_oid, None);
+        assert_eq!(entries[1].status, git2::Delta::Modified);
+        assert_eq!(entries[1].old_path.as_deref(), Some("modified.txt"));
+        assert_eq!(entries[1].new_path.as_deref(), Some("modified.txt"));
+        assert_eq!(
+            entries[1].old_oid,
+            Some(
+                repository
+                    .blob(b"before")
+                    .required("create expected original worktree blob")
+            )
+        );
+        assert_eq!(entries[1].new_oid, None);
+        assert_eq!(entries[2].status, git2::Delta::Untracked);
+        assert_eq!(entries[2].old_path, None);
+        assert_eq!(
+            entries[2].new_path.as_deref(),
+            Some("untracked/nested/new.txt")
+        );
+        assert_eq!(entries[2].old_oid, None);
+        assert_eq!(entries[2].new_oid, None);
+        drop(repository);
+    }
+
+    #[test]
+    fn worktree_diff_rejects_missing_and_non_commit_starts() {
+        let (test_repository, repository) = committed_test_repository("worktree-diff-invalid");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing worktree-diff object ID");
+
+        let missing_error = discovered
+            .diff_commit_to_worktree(missing)
+            .required_err("missing worktree-diff start must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit worktree-diff object");
+        let non_commit_error = discovered
+            .diff_commit_to_worktree(blob)
+            .required_err("non-commit worktree-diff start must fail");
+        assert!(matches!(
+            non_commit_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
         ));
         drop(repository);
