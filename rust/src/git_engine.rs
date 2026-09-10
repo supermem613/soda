@@ -120,6 +120,7 @@ pub enum GitRepositoryError {
     Rollback(GitErrorDetails),
     Reference(GitErrorDetails),
     Remote(GitErrorDetails),
+    Config(GitErrorDetails),
     NonUtf8Path,
     UnsupportedObjectFormat { format: ObjectFormat },
 }
@@ -138,6 +139,7 @@ impl fmt::Display for GitRepositoryError {
                 write!(formatter, "could not update repository references: {error}")
             }
             Self::Remote(error) => write!(formatter, "could not read repository remotes: {error}"),
+            Self::Config(error) => write!(formatter, "could not read repository config: {error}"),
             Self::NonUtf8Path => write!(formatter, "repository returned a non-UTF-8 path"),
             Self::UnsupportedObjectFormat { format } => {
                 write!(
@@ -232,6 +234,17 @@ impl GitRepository {
 
     pub fn info(&self) -> &RepositoryInfo {
         &self.info
+    }
+
+    pub fn local_config_value(&self, key: &str) -> Result<Option<String>, GitRepositoryError> {
+        let config_path = self._repository.commondir().join("config");
+        let config = git2::Config::open(&config_path)
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        match config.get_string(key) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+            Err(error) => Err(GitRepositoryError::Config(error_details(error))),
+        }
     }
 
     pub fn list_references(&self, prefix: &str) -> Result<Vec<GitReference>, GitRepositoryError> {
@@ -2091,6 +2104,60 @@ mod tests {
             .list_remotes()
             .required("list empty remotes")
             .is_empty());
+    }
+
+    #[test]
+    fn local_config_returns_a_value_from_the_repository_common_directory() {
+        let test_repository = TestRepository::new("local-config-present");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        repository
+            .config()
+            .required("read repository config")
+            .set_str("soda.local.test", "local-value")
+            .required("set local config value");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .local_config_value("soda.local.test")
+                .required("read local config value"),
+            Some("local-value".to_owned())
+        );
+    }
+
+    #[test]
+    fn local_config_returns_none_for_a_missing_key() {
+        let test_repository = TestRepository::new("local-config-missing");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .local_config_value("soda.local.missing")
+                .required("read missing local config value"),
+            None
+        );
+    }
+
+    #[test]
+    fn local_config_reports_an_invalid_repository_config() {
+        let test_repository = TestRepository::new("local-config-invalid");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        fs::write(
+            test_repository.path().join(".git").join("config"),
+            "[core\n",
+        )
+        .required("write invalid repository config");
+
+        let error = discovered
+            .local_config_value("soda.local.test")
+            .required_err("invalid repository config must fail");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Config(details) if !details.message.is_empty()
+        ));
     }
 
     #[test]
