@@ -67,6 +67,14 @@ pub struct GitCommit {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitBlameEntry {
+    pub line: usize,
+    pub commit: Oid,
+    pub author: GitSignature,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct GitTreeEntry {
     pub path: String,
     pub oid: Oid,
@@ -373,6 +381,97 @@ impl GitRepository {
                 commit_value(&commit)
             })
             .collect()
+    }
+
+    pub fn blame<P: AsRef<Path>>(
+        &self,
+        path: P,
+        revision: Option<Oid>,
+    ) -> Result<Vec<GitBlameEntry>, GitRepositoryError> {
+        let path = path.as_ref();
+        let path_string = path
+            .to_str()
+            .ok_or(GitRepositoryError::NonUtf8Path)?
+            .to_owned();
+        let revision = match revision {
+            Some(revision) => revision,
+            None => self
+                ._repository
+                .head()
+                .map_err(|error| {
+                    if error.code() == ErrorCode::UnbornBranch {
+                        unborn_blame_head_error()
+                    } else {
+                        GitRepositoryError::Reference(error_details(error))
+                    }
+                })?
+                .target()
+                .ok_or_else(unborn_blame_head_error)?,
+        };
+        let object = self
+            ._repository
+            .find_object(revision, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_commit_start_error(revision)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(non_commit_start_error(revision));
+        }
+
+        let commit = self
+            ._repository
+            .find_commit(revision)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let entry = match tree.get_path(path) {
+            Ok(entry) => entry,
+            Err(error) if error.code() == ErrorCode::NotFound => {
+                return Err(missing_blame_path_error(&path_string));
+            }
+            Err(error) => {
+                return Err(GitRepositoryError::Reference(error_details(error)));
+            }
+        };
+        if entry.kind() != Some(git2::ObjectType::Blob) {
+            return Err(non_blob_object_error(entry.id()));
+        }
+        let blob = self
+            ._repository
+            .find_blob(entry.id())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut options = git2::BlameOptions::new();
+        options.newest_commit(revision);
+        let blame = self
+            ._repository
+            .blame_file(path, Some(&mut options))
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let blame = blame
+            .blame_buffer(blob.content())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut entries = Vec::new();
+        for hunk in blame.iter() {
+            let commit = self
+                ._repository
+                .find_commit(hunk.final_commit_id())
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let author = signature_value(hunk.final_commit_id(), "author", &commit.author())?;
+            let summary = commit_summary(&commit)?;
+            for line in hunk.final_start_line()..hunk.final_start_line() + hunk.lines_in_hunk() {
+                entries.push(GitBlameEntry {
+                    line,
+                    commit: hunk.final_commit_id(),
+                    author: author.clone(),
+                    summary: summary.clone(),
+                });
+            }
+        }
+        Ok(entries)
     }
 
     pub fn list_tree(&self, commit: Oid) -> Result<Vec<GitTreeEntry>, GitRepositoryError> {
@@ -1286,6 +1385,13 @@ fn unborn_commit_head_error() -> GitRepositoryError {
     })
 }
 
+fn unborn_blame_head_error() -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "UnbornHead".to_owned(),
+        message: "cannot blame a file without a committed HEAD".to_owned(),
+    })
+}
+
 fn missing_tag_target_error(target: Oid) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "NotFound".to_owned(),
@@ -1311,6 +1417,13 @@ fn missing_commit_start_error(start: Oid) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "NotFound".to_owned(),
         message: format!("commit start not found: {start}"),
+    })
+}
+
+fn missing_blame_path_error(path: &str) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "NotFound".to_owned(),
+        message: format!("blame path not found: {path}"),
     })
 }
 
@@ -1676,6 +1789,113 @@ mod tests {
         let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
         (test_repository, repository)
+    }
+
+    #[test]
+    fn blame_returns_committed_line_metadata_and_ignores_worktree_changes() {
+        let (test_repository, repository) = committed_test_repository("blame-metadata");
+        commit_file(&repository, "tracked.txt", "first\nsecond\n");
+        let first = repository
+            .head()
+            .required("read first blame commit")
+            .target()
+            .required("read first blame commit target");
+        commit_file(&repository, "tracked.txt", "first\nchanged\nthird\n");
+        let second = repository
+            .head()
+            .required("read second blame commit")
+            .target()
+            .required("read second blame commit target");
+        fs::write(
+            test_repository.path().join("tracked.txt"),
+            "unsaved\ncontent\n",
+        )
+        .required("write unsaved blame content");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let entries = discovered
+            .blame("tracked.txt", None)
+            .required("blame committed file");
+
+        assert_eq!(
+            entries.iter().map(|entry| entry.line).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            entries.iter().map(|entry| entry.commit).collect::<Vec<_>>(),
+            vec![first, second, second]
+        );
+        assert_eq!(entries[0].author.name, "Soda Test");
+        assert_eq!(entries[0].author.email, "soda-test@example.invalid");
+        assert!(entries[0].author.timestamp_seconds > 0);
+        assert_eq!(entries[0].summary, "test");
+        drop(repository);
+    }
+
+    #[test]
+    fn blame_honors_selected_revision() {
+        let (test_repository, repository) = committed_test_repository("blame-revision");
+        commit_file(&repository, "tracked.txt", "first\nsecond\n");
+        let first = repository
+            .head()
+            .required("read selected blame commit")
+            .target()
+            .required("read selected blame commit target");
+        commit_file(&repository, "tracked.txt", "first\nchanged\nthird\n");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let entries = discovered
+            .blame("tracked.txt", Some(first))
+            .required("blame selected revision");
+
+        assert_eq!(
+            entries.iter().map(|entry| entry.line).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(
+            entries.iter().map(|entry| entry.commit).collect::<Vec<_>>(),
+            vec![first, first]
+        );
+        assert!(entries.iter().all(|entry| entry.summary == "test"));
+        drop(repository);
+    }
+
+    #[test]
+    fn blame_translates_missing_path_error() {
+        let (test_repository, repository) = committed_test_repository("blame-missing-path");
+        commit_file(&repository, "tracked.txt", "content\n");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .blame("missing.txt", None)
+            .required_err("missing blame path must fail");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details)
+                if details.code == "NotFound"
+                    && details.message == "blame path not found: missing.txt"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn blame_rejects_invalid_revision() {
+        let (test_repository, repository) = committed_test_repository("blame-invalid-revision");
+        commit_file(&repository, "tracked.txt", "content\n");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing blame revision");
+
+        let error = discovered
+            .blame("tracked.txt", Some(missing))
+            .required_err("missing blame revision must fail");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        drop(repository);
     }
 
     #[test]
