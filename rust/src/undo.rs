@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -150,6 +151,9 @@ pub enum UndoError {
         event_id: String,
         reason: String,
     },
+    DuplicateStashIdentity {
+        identity: String,
+    },
     MissingSnapshotManifest {
         path: PathBuf,
     },
@@ -178,6 +182,9 @@ impl fmt::Display for UndoError {
             ),
             Self::UnsafeEventId { event_id, reason } => {
                 write!(formatter, "unsafe undo event id {event_id:?}: {reason}")
+            }
+            Self::DuplicateStashIdentity { identity } => {
+                write!(formatter, "duplicate retained stash identity {identity:?}")
             }
             Self::MissingSnapshotManifest { path } => {
                 write!(
@@ -887,6 +894,97 @@ pub fn move_history_entry_with_drift(
     })
 }
 
+pub fn discard_redo_retaining_stashes(
+    history: &mut UndoHistory,
+    discarded_at: &str,
+    max_entries: usize,
+) -> Result<Vec<PathBuf>, UndoError> {
+    let existing_stashes = history.stashes.clone().unwrap_or_default();
+    let mut retained = existing_stashes.clone();
+    let mut seen_event_ids = HashSet::new();
+    let mut seen_stash_paths = HashSet::new();
+
+    for entry in &existing_stashes {
+        register_stash_identity(&mut seen_event_ids, &mut seen_stash_paths, entry)?;
+    }
+    for operation in &history.redo {
+        if let Some(stash) = &operation.stash {
+            let entry = UndoStashEntry {
+                event_id: operation.event_id.clone(),
+                command: operation.command.clone(),
+                recorded_at: operation.recorded_at.clone(),
+                discarded_at: discarded_at.to_owned(),
+                stash: stash.clone(),
+            };
+            register_stash_identity(&mut seen_event_ids, &mut seen_stash_paths, &entry)?;
+            retained.push(entry);
+        }
+    }
+
+    let mut cleanup_roots = Vec::new();
+    let mut cleanup_paths = HashSet::new();
+    for operation in &history.redo {
+        if operation.stash.is_none() {
+            add_cleanup_root(
+                &mut cleanup_roots,
+                &mut cleanup_paths,
+                PathBuf::from(&operation.before.file),
+            );
+            add_cleanup_root(
+                &mut cleanup_roots,
+                &mut cleanup_paths,
+                PathBuf::from(&operation.after.file),
+            );
+        }
+    }
+
+    let evicted_count = retained.len().saturating_sub(max_entries);
+    for entry in retained.drain(..evicted_count) {
+        add_cleanup_root(
+            &mut cleanup_roots,
+            &mut cleanup_paths,
+            PathBuf::from(&entry.stash.file),
+        );
+    }
+
+    history.redo.clear();
+    history.stashes = if retained.is_empty() {
+        None
+    } else {
+        Some(retained)
+    };
+    Ok(cleanup_roots)
+}
+
+fn register_stash_identity(
+    event_ids: &mut HashSet<String>,
+    stash_paths: &mut HashSet<PathBuf>,
+    entry: &UndoStashEntry,
+) -> Result<(), UndoError> {
+    if !event_ids.insert(entry.event_id.clone()) {
+        return Err(UndoError::DuplicateStashIdentity {
+            identity: format!("eventId:{}", entry.event_id),
+        });
+    }
+    let stash_path = PathBuf::from(&entry.stash.file);
+    if !stash_paths.insert(stash_path) {
+        return Err(UndoError::DuplicateStashIdentity {
+            identity: format!("stash:{}", entry.stash.file),
+        });
+    }
+    Ok(())
+}
+
+fn add_cleanup_root(
+    cleanup_roots: &mut Vec<PathBuf>,
+    cleanup_paths: &mut HashSet<PathBuf>,
+    path: PathBuf,
+) {
+    if cleanup_paths.insert(path.clone()) {
+        cleanup_roots.push(path);
+    }
+}
+
 fn history_top<'a>(
     history: &'a UndoHistory,
     direction: HistoryDirection,
@@ -1268,6 +1366,14 @@ mod tests {
         }
     }
 
+    fn snapshot_ref_at(file: &str, rel: &str, state_hash: &str) -> UndoSnapshotRef {
+        UndoSnapshotRef {
+            file: file.to_owned(),
+            rel: rel.to_owned(),
+            state_hash: state_hash.to_owned(),
+        }
+    }
+
     fn operation() -> UndoOperation {
         UndoOperation {
             event_id: "event-1".to_owned(),
@@ -1316,6 +1422,192 @@ mod tests {
             serde_json::from_str::<UndoHistory>(&json).required("parse history"),
             history
         );
+    }
+
+    #[test]
+    fn redo_retention_preserves_stash_metadata_clears_redo_and_leaves_undo_unchanged() {
+        let mut undo_operation = operation();
+        undo_operation.event_id = "undo-event".to_owned();
+        let mut redo_operation = operation();
+        redo_operation.event_id = "redo-event".to_owned();
+        redo_operation.stash = Some(snapshot_ref_at(
+            "/repo/snapshots/redo-stash",
+            "snapshots/redo-stash",
+            "drift-hash",
+        ));
+        let expected_undo = vec![undo_operation.clone()];
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: expected_undo.clone(),
+            redo: vec![redo_operation.clone()],
+            stashes: None,
+        };
+
+        let cleanup = discard_redo_retaining_stashes(&mut history, "2026-02-03T04:05:06Z", 1)
+            .required("retain redo stash");
+
+        assert!(cleanup.is_empty());
+        assert_eq!(history.undo, expected_undo);
+        assert!(history.redo.is_empty());
+        assert_eq!(
+            history.stashes,
+            Some(vec![UndoStashEntry {
+                event_id: redo_operation.event_id,
+                command: redo_operation.command,
+                recorded_at: redo_operation.recorded_at,
+                discarded_at: "2026-02-03T04:05:06Z".to_owned(),
+                stash: redo_operation.stash.required("stash"),
+            }])
+        );
+    }
+
+    #[test]
+    fn redo_retention_evicts_oldest_stashes_in_stable_order() {
+        let old = UndoStashEntry {
+            event_id: "old-event".to_owned(),
+            command: "old".to_owned(),
+            recorded_at: "2026-01-01T00:00:00Z".to_owned(),
+            discarded_at: "2026-01-02T00:00:00Z".to_owned(),
+            stash: snapshot_ref_at("/repo/snapshots/old", "snapshots/old", "old"),
+        };
+        let middle = UndoStashEntry {
+            event_id: "middle-event".to_owned(),
+            command: "middle".to_owned(),
+            recorded_at: "2026-01-03T00:00:00Z".to_owned(),
+            discarded_at: "2026-01-04T00:00:00Z".to_owned(),
+            stash: snapshot_ref_at("/repo/snapshots/middle", "snapshots/middle", "middle"),
+        };
+        let mut redo_operation = operation();
+        redo_operation.event_id = "new-event".to_owned();
+        redo_operation.stash = Some(snapshot_ref_at(
+            "/repo/snapshots/new",
+            "snapshots/new",
+            "new",
+        ));
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![redo_operation],
+            stashes: Some(vec![old, middle.clone()]),
+        };
+
+        let cleanup = discard_redo_retaining_stashes(&mut history, "2026-01-05T00:00:00Z", 2)
+            .required("evict oldest stash");
+
+        assert_eq!(cleanup, vec![PathBuf::from("/repo/snapshots/old")]);
+        assert_eq!(
+            history
+                .stashes
+                .as_ref()
+                .required("retained stashes")
+                .iter()
+                .map(|entry| entry.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["middle-event", "new-event"]
+        );
+    }
+
+    #[test]
+    fn redo_retention_reports_deduplicated_unstashed_and_evicted_roots() {
+        let mut first = operation();
+        first.event_id = "first".to_owned();
+        first.before = snapshot_ref_at("/repo/snapshots/before", "snapshots/before", "before");
+        first.after = snapshot_ref_at("/repo/snapshots/shared", "snapshots/shared", "shared");
+        let mut second = operation();
+        second.event_id = "second".to_owned();
+        second.before = snapshot_ref_at("/repo/snapshots/shared", "snapshots/shared", "shared");
+        second.after = snapshot_ref_at("/repo/snapshots/after", "snapshots/after", "after");
+        let mut stashed = operation();
+        stashed.event_id = "stashed".to_owned();
+        stashed.stash = Some(snapshot_ref_at(
+            "/repo/snapshots/stash",
+            "snapshots/stash",
+            "stash",
+        ));
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![first, second, stashed],
+            stashes: None,
+        };
+
+        let cleanup = discard_redo_retaining_stashes(&mut history, "2026-01-05T00:00:00Z", 0)
+            .required("report cleanup roots");
+
+        assert_eq!(
+            cleanup,
+            vec![
+                PathBuf::from("/repo/snapshots/before"),
+                PathBuf::from("/repo/snapshots/shared"),
+                PathBuf::from("/repo/snapshots/after"),
+                PathBuf::from("/repo/snapshots/stash"),
+            ]
+        );
+        assert!(history.redo.is_empty());
+        assert!(history.stashes.is_none());
+    }
+
+    #[test]
+    fn redo_retention_zero_bound_discards_stashes_without_mutating_undo() {
+        let mut undo_operation = operation();
+        undo_operation.event_id = "undo-event".to_owned();
+        let mut redo_operation = operation();
+        redo_operation.event_id = "redo-event".to_owned();
+        redo_operation.stash = Some(snapshot_ref_at(
+            "/repo/snapshots/zero",
+            "snapshots/zero",
+            "zero",
+        ));
+        let expected_undo = vec![undo_operation.clone()];
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: expected_undo.clone(),
+            redo: vec![redo_operation],
+            stashes: None,
+        };
+
+        let cleanup = discard_redo_retaining_stashes(&mut history, "2026-01-06T00:00:00Z", 0)
+            .required("discard zero retained stashes");
+
+        assert_eq!(cleanup, vec![PathBuf::from("/repo/snapshots/zero")]);
+        assert_eq!(history.undo, expected_undo);
+        assert!(history.redo.is_empty());
+        assert!(history.stashes.is_none());
+    }
+
+    #[test]
+    fn redo_retention_rejects_duplicate_stash_identity_without_mutating_history() {
+        let existing = UndoStashEntry {
+            event_id: "same-event".to_owned(),
+            command: "existing".to_owned(),
+            recorded_at: "2026-01-01T00:00:00Z".to_owned(),
+            discarded_at: "2026-01-02T00:00:00Z".to_owned(),
+            stash: snapshot_ref_at("/repo/snapshots/same", "snapshots/same", "same"),
+        };
+        let mut redo_operation = operation();
+        redo_operation.event_id = "same-event".to_owned();
+        redo_operation.stash = Some(snapshot_ref_at(
+            "/repo/snapshots/other",
+            "snapshots/other",
+            "other",
+        ));
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![redo_operation],
+            stashes: Some(vec![existing]),
+        };
+        let original = history.clone();
+
+        let error = discard_redo_retaining_stashes(&mut history, "2026-01-07T00:00:00Z", 1)
+            .expect_err("duplicate stash identity must fail closed");
+
+        assert!(matches!(
+            error,
+            UndoError::DuplicateStashIdentity { identity }
+                if identity == "eventId:same-event"
+        ));
+        assert_eq!(history, original);
     }
 
     #[test]
