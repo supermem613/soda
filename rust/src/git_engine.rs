@@ -366,6 +366,35 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub fn object_kind(&self, oid: Oid) -> Result<git2::ObjectType, GitRepositoryError> {
+        let object = self._repository.find_object(oid, None).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_object_error(oid)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        object.kind().ok_or_else(|| unknown_object_kind_error(oid))
+    }
+
+    pub fn read_blob(&self, oid: Oid) -> Result<Vec<u8>, GitRepositoryError> {
+        let object = self._repository.find_object(oid, None).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_object_error(oid)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        if object.kind() != Some(git2::ObjectType::Blob) {
+            return Err(non_blob_object_error(oid));
+        }
+        let blob = self
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(blob.content().to_vec())
+    }
+
     pub fn update_reference_cas(
         &self,
         name: &str,
@@ -946,6 +975,27 @@ fn missing_commit_start_error(start: Oid) -> GitRepositoryError {
     })
 }
 
+fn missing_object_error(oid: Oid) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "NotFound".to_owned(),
+        message: format!("object not found: {oid}"),
+    })
+}
+
+fn unknown_object_kind_error(oid: Oid) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "UnknownObjectKind".to_owned(),
+        message: format!("object kind is unavailable: {oid}"),
+    })
+}
+
+fn non_blob_object_error(oid: Oid) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "InvalidBlob".to_owned(),
+        message: format!("object is not a blob: {oid}"),
+    })
+}
+
 fn non_commit_start_error(start: Oid) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "InvalidCommitStart".to_owned(),
@@ -1446,6 +1496,79 @@ mod tests {
         assert!(matches!(
             non_commit_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn object_blob_read_return_complete_native_object_data() {
+        let (test_repository, repository) = committed_test_repository("object-blob-read");
+        let payload = (0..(32 * 1024 + 17))
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        let blob = repository
+            .blob(&payload)
+            .required("create large blob object");
+        let commit = repository
+            .head()
+            .required("read object-blob test HEAD")
+            .target()
+            .required("read object-blob test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .object_kind(blob)
+                .required("look up blob object kind"),
+            git2::ObjectType::Blob
+        );
+        assert_eq!(
+            discovered
+                .object_kind(commit)
+                .required("look up commit object kind"),
+            git2::ObjectType::Commit
+        );
+        assert_eq!(
+            discovered
+                .read_blob(blob)
+                .required("read complete blob object"),
+            payload
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn object_blob_read_reject_missing_and_non_blob_objects() {
+        let (test_repository, repository) = committed_test_repository("object-blob-invalid");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing object ID");
+        let commit = repository
+            .head()
+            .required("read object-blob invalidation HEAD")
+            .target()
+            .required("read object-blob invalidation HEAD target");
+
+        let missing_kind = discovered
+            .object_kind(missing)
+            .required_err("missing object kind must fail");
+        assert!(matches!(
+            missing_kind,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        let missing_blob = discovered
+            .read_blob(missing)
+            .required_err("missing blob must fail");
+        assert!(matches!(
+            missing_blob,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        let non_blob = discovered
+            .read_blob(commit)
+            .required_err("non-blob object must fail");
+        assert!(matches!(
+            non_blob,
+            GitRepositoryError::Reference(details) if details.code == "InvalidBlob"
         ));
         drop(repository);
     }
