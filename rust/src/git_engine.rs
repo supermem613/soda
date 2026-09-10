@@ -4,7 +4,8 @@ use std::path::{Component, Path, PathBuf};
 
 use git2::{
     ErrorCode, ObjectFormat as LibgitObjectFormat, Oid, Reference, Repository,
-    RepositoryState as LibgitRepositoryState, ResetType, Status as LibgitStatus, StatusOptions,
+    RepositoryState as LibgitRepositoryState, ResetType, Signature, Status as LibgitStatus,
+    StatusOptions, Time,
 };
 
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -30,6 +31,14 @@ pub struct GitReference {
     pub name: String,
     pub target: Option<Oid>,
     pub symbolic_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct TagSignature {
+    pub name: String,
+    pub email: String,
+    pub timestamp_seconds: i64,
+    pub offset_minutes: i32,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -238,6 +247,67 @@ impl GitRepository {
                     GitRepositoryError::Reference(error_details(error))
                 }
             })?;
+        reference_value(&reference, reference_name)
+    }
+
+    pub fn create_annotated_tag(
+        &self,
+        name: &str,
+        target: Option<Oid>,
+        signature: &TagSignature,
+        message: &str,
+    ) -> Result<GitReference, GitRepositoryError> {
+        let reference_name = tag_reference_name(name)?;
+        let target = match target {
+            Some(target) => target,
+            None => {
+                let head = self._repository.head().map_err(|error| {
+                    if error.code() == ErrorCode::UnbornBranch {
+                        unborn_head_error()
+                    } else {
+                        GitRepositoryError::Reference(error_details(error))
+                    }
+                })?;
+                head.target().ok_or_else(unborn_head_error)?
+            }
+        };
+        let target = self
+            ._repository
+            .find_object(target, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_tag_target_error(target)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        let tagger = Signature::new(
+            &signature.name,
+            &signature.email,
+            &Time::new(signature.timestamp_seconds, signature.offset_minutes),
+        )
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        let tag_oid = self
+            ._repository
+            .tag(name, &target, &tagger, message, false)
+            .map_err(|error| {
+                if error.code() == ErrorCode::Exists {
+                    duplicate_reference_error(&reference_name)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        let reference = self
+            ._repository
+            .find_reference(&reference_name)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        if reference.target() != Some(tag_oid) {
+            return Err(GitRepositoryError::Reference(GitErrorDetails {
+                code: "ReferenceTargetMismatch".to_owned(),
+                message: format!("created tag reference has unexpected target: {reference_name}"),
+            }));
+        }
         reference_value(&reference, reference_name)
     }
 
@@ -565,6 +635,13 @@ fn unborn_head_error() -> GitRepositoryError {
     })
 }
 
+fn missing_tag_target_error(target: Oid) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "NotFound".to_owned(),
+        message: format!("tag target object not found: {target}"),
+    })
+}
+
 fn tag_reference_name(name: &str) -> Result<String, GitRepositoryError> {
     if name.is_empty() {
         return Err(GitRepositoryError::Reference(GitErrorDetails {
@@ -682,7 +759,7 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 mod tests {
     use super::{
         ChangeKind, GitRepository, GitRepositoryError, ObjectFormat, RepositoryInfo,
-        RepositoryState, WorktreeEntry,
+        RepositoryState, TagSignature, WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{Repository, Signature};
@@ -1017,6 +1094,169 @@ mod tests {
         let error = discovered
             .create_lightweight_tag("future", None)
             .required_err("unborn HEAD must reject implicit tag target");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "UnbornHead"
+        ));
+        assert!(discovered
+            .list_references("refs/tags/")
+            .required("list tags after unborn-head rejection")
+            .is_empty());
+    }
+
+    #[test]
+    fn annotated_tag_creates_a_tag_object_at_committed_head() {
+        let (test_repository, repository) = committed_test_repository("annotated-tag-head");
+        let head_oid = repository
+            .head()
+            .required("read test HEAD")
+            .target()
+            .required("read test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let signature = TagSignature {
+            name: "Release Bot".to_owned(),
+            email: "release@example.invalid".to_owned(),
+            timestamp_seconds: 1_725_000_000,
+            offset_minutes: -240,
+        };
+
+        let created = discovered
+            .create_annotated_tag("v1.0.0", None, &signature, "release v1.0.0")
+            .required("create annotated tag");
+
+        assert_eq!(created.name, "refs/tags/v1.0.0");
+        let tag_oid = created.target.required("read annotated tag object target");
+        let tag = repository
+            .find_tag(tag_oid)
+            .required("read annotated tag object");
+        assert_eq!(
+            tag.target()
+                .required("read annotated tag target")
+                .peel_to_commit()
+                .required("peel annotated tag target to commit")
+                .id(),
+            head_oid
+        );
+        assert_eq!(
+            tag.message().required("read annotated tag message"),
+            Some("release v1.0.0")
+        );
+        let tagger = tag.tagger().required("read annotated tag signature");
+        assert_eq!(
+            tagger.name().required("read annotated tagger name"),
+            signature.name
+        );
+        assert_eq!(
+            tagger.email().required("read annotated tagger email"),
+            signature.email
+        );
+        assert_eq!(tagger.when().seconds(), signature.timestamp_seconds);
+        assert_eq!(tagger.when().offset_minutes(), signature.offset_minutes);
+    }
+
+    #[test]
+    fn annotated_tag_preserves_an_explicit_target_and_signature() {
+        let (test_repository, repository) = committed_test_repository("annotated-tag-target");
+        let target = repository
+            .head()
+            .required("read test HEAD")
+            .target()
+            .required("read test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let signature = TagSignature {
+            name: "Snapshot Publisher".to_owned(),
+            email: "publisher@example.invalid".to_owned(),
+            timestamp_seconds: 1_700_000_123,
+            offset_minutes: 330,
+        };
+
+        let created = discovered
+            .create_annotated_tag(
+                "before-release",
+                Some(target),
+                &signature,
+                "annotated target",
+            )
+            .required("create annotated tag at explicit target");
+        let tag_oid = created.target.required("read annotated tag object target");
+        let tag = repository
+            .find_tag(tag_oid)
+            .required("read annotated tag object");
+
+        assert_eq!(
+            tag.target()
+                .required("read annotated tag target")
+                .peel_to_commit()
+                .required("peel annotated tag target to commit")
+                .id(),
+            target
+        );
+        let tagger = tag.tagger().required("read annotated tag signature");
+        assert_eq!(
+            tagger.name().required("read annotated tagger name"),
+            signature.name
+        );
+        assert_eq!(
+            tagger.email().required("read annotated tagger email"),
+            signature.email
+        );
+        assert_eq!(tagger.when().seconds(), signature.timestamp_seconds);
+        assert_eq!(tagger.when().offset_minutes(), signature.offset_minutes);
+    }
+
+    #[test]
+    fn annotated_tag_rejects_duplicate_creation_without_overwriting_the_original() {
+        let (test_repository, repository) = committed_test_repository("annotated-tag-duplicate");
+        let target = repository
+            .head()
+            .required("read test HEAD")
+            .target()
+            .required("read test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let signature = TagSignature {
+            name: "Release Bot".to_owned(),
+            email: "release@example.invalid".to_owned(),
+            timestamp_seconds: 1_725_000_000,
+            offset_minutes: 0,
+        };
+        let created = discovered
+            .create_annotated_tag("stable", Some(target), &signature, "first")
+            .required("create initial annotated tag");
+
+        let error = discovered
+            .create_annotated_tag("stable", Some(target), &signature, "second")
+            .required_err("duplicate annotated tag must fail");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "AlreadyExists"
+        ));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/tags/stable")
+                .required("resolve original annotated tag")
+                .target,
+            created.target
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn annotated_tag_rejects_an_unborn_head_when_no_target_is_supplied() {
+        let test_repository = TestRepository::new("annotated-tag-unborn");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let signature = TagSignature {
+            name: "Release Bot".to_owned(),
+            email: "release@example.invalid".to_owned(),
+            timestamp_seconds: 1_725_000_000,
+            offset_minutes: 0,
+        };
+
+        let error = discovered
+            .create_annotated_tag("future", None, &signature, "future release")
+            .required_err("unborn HEAD must reject implicit annotated tag target");
 
         assert!(matches!(
             error,
