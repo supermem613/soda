@@ -165,6 +165,11 @@ pub enum UndoError {
         operation: &'static str,
         source: io::Error,
     },
+    SnapshotCleanupIo {
+        path: PathBuf,
+        operation: &'static str,
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for UndoError {
@@ -209,6 +214,15 @@ impl fmt::Display for UndoError {
                 "could not {operation} history restore journal {}: {source}",
                 path.display()
             ),
+            Self::SnapshotCleanupIo {
+                path,
+                operation,
+                source,
+            } => write!(
+                formatter,
+                "could not {operation} snapshot cleanup root {}: {source}",
+                path.display()
+            ),
         }
     }
 }
@@ -217,7 +231,7 @@ impl std::error::Error for UndoError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sidecar(error) => Some(error),
-            Self::JournalIo { source, .. } => Some(source),
+            Self::JournalIo { source, .. } | Self::SnapshotCleanupIo { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -968,6 +982,57 @@ pub fn discard_redo_retaining_stashes_at_path(
     Ok(cleanup_roots)
 }
 
+pub fn cleanup_snapshot_roots(
+    snapshot_root: impl AsRef<Path>,
+    cleanup_roots: &[PathBuf],
+) -> Result<(), UndoError> {
+    let snapshot_root = snapshot_root.as_ref();
+    let mut validated_roots = Vec::with_capacity(cleanup_roots.len());
+
+    for cleanup_root in cleanup_roots {
+        let relative = cleanup_root.strip_prefix(snapshot_root).map_err(|_| {
+            validation(
+                cleanup_root,
+                "cleanupRoot",
+                "path must be a non-empty child of snapshot root".to_owned(),
+            )
+        })?;
+        if relative.as_os_str().is_empty()
+            || relative.components().any(|component| {
+                matches!(
+                    component,
+                    Component::CurDir
+                        | Component::ParentDir
+                        | Component::RootDir
+                        | Component::Prefix(_)
+                )
+            })
+        {
+            return Err(validation(
+                cleanup_root,
+                "cleanupRoot",
+                "path must be a non-empty child of snapshot root".to_owned(),
+            ));
+        }
+        validated_roots.push(cleanup_root.clone());
+    }
+
+    for cleanup_root in validated_roots {
+        match fs::remove_dir_all(&cleanup_root) {
+            Ok(()) => {}
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(UndoError::SnapshotCleanupIo {
+                    path: cleanup_root,
+                    operation: "remove",
+                    source,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn register_stash_identity(
     event_ids: &mut HashSet<String>,
     stash_paths: &mut HashSet<PathBuf>,
@@ -1659,6 +1724,67 @@ mod tests {
         for path in [&before, &shared, &after, &stash] {
             assert!(path.exists(), "cleanup roots must not be deleted");
         }
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn cleanup_snapshot_roots_deletes_validated_children() {
+        let root = test_root("cleanup-snapshot-roots");
+        let snapshot_root = root.join("snapshots");
+        let first = snapshot_root.join("first");
+        let second = snapshot_root.join("second/nested");
+        fs::create_dir_all(&first).required("create first snapshot root");
+        fs::create_dir_all(&second).required("create second snapshot root");
+        fs::write(first.join("payload"), b"first").required("write first payload");
+        fs::write(second.join("payload"), b"second").required("write second payload");
+
+        cleanup_snapshot_roots(&snapshot_root, &[first.clone(), second.clone()])
+            .required("cleanup snapshot roots");
+
+        assert!(!first.exists());
+        assert!(!second.exists());
+        assert!(snapshot_root.exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn cleanup_snapshot_roots_is_idempotent_for_missing_roots() {
+        let root = test_root("cleanup-snapshot-roots-missing");
+        let snapshot_root = root.join("snapshots");
+        let missing = snapshot_root.join("missing");
+        fs::create_dir_all(&snapshot_root).required("create snapshot root");
+
+        cleanup_snapshot_roots(&snapshot_root, std::slice::from_ref(&missing))
+            .required("missing snapshot root cleanup");
+        cleanup_snapshot_roots(&snapshot_root, std::slice::from_ref(&missing))
+            .required("repeated missing snapshot root cleanup");
+
+        assert!(snapshot_root.exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn cleanup_snapshot_roots_rejects_outside_or_traversal_without_partial_cleanup() {
+        let root = test_root("cleanup-snapshot-roots-rejects");
+        let snapshot_root = root.join("snapshots");
+        let valid = snapshot_root.join("valid");
+        let outside = root.join("outside");
+        fs::create_dir_all(&valid).required("create valid snapshot root");
+        fs::create_dir_all(&outside).required("create outside root");
+
+        let traversal = snapshot_root.join("../outside");
+        let error = cleanup_snapshot_roots(&snapshot_root, &[valid.clone(), traversal])
+            .expect_err("traversal cleanup root must be rejected");
+
+        assert!(matches!(
+            error,
+            UndoError::Validation {
+                field: "cleanupRoot",
+                ..
+            }
+        ));
+        assert!(valid.exists());
+        assert!(outside.exists());
         fs::remove_dir_all(root).required("cleanup");
     }
 
