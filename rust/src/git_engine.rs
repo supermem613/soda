@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
@@ -80,6 +80,12 @@ pub struct GitTreeEntry {
     pub oid: Oid,
     pub mode: i32,
     pub kind: Option<git2::ObjectType>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitObjectEntry {
+    pub oid: Oid,
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -692,6 +698,75 @@ impl GitRepository {
             sizes.insert(oid, object.data().len());
         }
         Ok(sizes)
+    }
+
+    pub fn list_objects(
+        &self,
+        base: Oid,
+        head: Oid,
+    ) -> Result<Vec<GitObjectEntry>, GitRepositoryError> {
+        self.commit_start(base)?;
+        self.commit_start(head)?;
+
+        let mut excluded_objects = BTreeMap::new();
+        let no_exclusions = BTreeSet::new();
+        let mut base_walk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        base_walk
+            .set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        base_walk
+            .push(base)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        for result in base_walk {
+            let oid =
+                result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let commit = self
+                ._repository
+                .find_commit(oid)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            excluded_objects.entry(oid).or_insert(None);
+            let tree = commit
+                .tree()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            self.collect_tree_objects(&tree, &no_exclusions, &mut excluded_objects)?;
+        }
+        let excluded_oids = excluded_objects.into_keys().collect::<BTreeSet<_>>();
+
+        let mut objects = BTreeMap::new();
+        let mut head_walk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        head_walk
+            .set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        head_walk
+            .push(head)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        head_walk
+            .hide(base)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        for result in head_walk {
+            let oid =
+                result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let commit = self
+                ._repository
+                .find_commit(oid)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            objects.entry(oid).or_insert(None);
+            let tree = commit
+                .tree()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            self.collect_tree_objects(&tree, &excluded_oids, &mut objects)?;
+        }
+
+        Ok(objects
+            .into_iter()
+            .map(|(oid, path)| GitObjectEntry { oid, path })
+            .collect())
     }
 
     pub fn read_blob(&self, oid: Oid) -> Result<Vec<u8>, GitRepositoryError> {
@@ -1323,6 +1398,56 @@ impl GitRepository {
         self._repository
             .find_commit(start)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+    }
+
+    fn collect_tree_objects(
+        &self,
+        tree: &git2::Tree<'_>,
+        excluded: &BTreeSet<Oid>,
+        objects: &mut BTreeMap<Oid, Option<String>>,
+    ) -> Result<(), GitRepositoryError> {
+        if !excluded.contains(&tree.id()) {
+            objects.entry(tree.id()).or_insert(None);
+        }
+
+        let mut path_error = None;
+        let walk_result = tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
+            let name = match entry.name() {
+                Ok(name) => name,
+                Err(_) => {
+                    path_error = Some(GitRepositoryError::NonUtf8Path);
+                    return git2::TreeWalkResult::Abort;
+                }
+            };
+            if excluded.contains(&entry.id()) {
+                return git2::TreeWalkResult::Ok;
+            }
+
+            match entry.kind() {
+                Some(git2::ObjectType::Blob) => {
+                    let path = format!("{root}{name}");
+                    if let Some(existing) = objects.get_mut(&entry.id()) {
+                        if existing
+                            .as_deref()
+                            .is_none_or(|current| path.as_str() < current)
+                        {
+                            *existing = Some(path);
+                        }
+                    } else {
+                        objects.insert(entry.id(), Some(path));
+                    }
+                }
+                _ => {
+                    objects.entry(entry.id()).or_insert(None);
+                }
+            }
+            git2::TreeWalkResult::Ok
+        });
+        if let Some(error) = path_error {
+            return Err(error);
+        }
+        walk_result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(())
     }
 }
 
@@ -2635,6 +2760,138 @@ mod tests {
         assert_eq!(sizes.get(&blob), Some(&payload.len()));
         assert_eq!(sizes.get(&commit), Some(&commit_size));
         assert_eq!(sizes.keys().copied().collect::<Vec<_>>(), expected_keys);
+        drop(repository);
+    }
+
+    #[test]
+    fn object_listing_returns_base_excluded_unique_objects_with_blob_paths() {
+        let (test_repository, repository) = committed_test_repository("object-listing");
+        commit_file(&repository, "base.txt", "base");
+        let base = repository
+            .head()
+            .required("read object-listing base HEAD")
+            .target()
+            .required("read object-listing base HEAD target");
+        fs::create_dir_all(
+            repository
+                .workdir()
+                .required("object-listing test repository has a worktree")
+                .join("nested"),
+        )
+        .required("create object-listing nested directory");
+        commit_file(&repository, "nested/z.txt", "head blob");
+        let first_head = repository
+            .head()
+            .required("read first object-listing head")
+            .target()
+            .required("read first object-listing head target");
+        commit_file(&repository, "nested/a.txt", "head blob");
+        let head = repository
+            .head()
+            .required("read final object-listing head")
+            .target()
+            .required("read final object-listing head target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let first_tree = repository
+            .find_commit(first_head)
+            .required("find first object-listing head commit")
+            .tree()
+            .required("read first object-listing head tree");
+        let final_tree = repository
+            .find_commit(head)
+            .required("find final object-listing head commit")
+            .tree()
+            .required("read final object-listing head tree");
+        let new_blob = final_tree
+            .get_path(Path::new("nested/a.txt"))
+            .required("find object-listing blob")
+            .id();
+        let mut expected_oids = vec![
+            first_head,
+            head,
+            first_tree.id(),
+            final_tree.id(),
+            first_tree
+                .get_path(Path::new("nested"))
+                .required("find first object-listing nested tree")
+                .id(),
+            final_tree
+                .get_path(Path::new("nested"))
+                .required("find final object-listing nested tree")
+                .id(),
+            new_blob,
+        ];
+        expected_oids.sort_unstable();
+
+        let objects = discovered
+            .list_objects(base, head)
+            .required("list object-listing range");
+        assert_eq!(
+            objects.iter().map(|object| object.oid).collect::<Vec<_>>(),
+            expected_oids
+        );
+        assert_eq!(
+            objects
+                .iter()
+                .filter_map(|object| (object.oid == new_blob).then_some(object.path.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![Some("nested/a.txt")]
+        );
+        assert_eq!(
+            objects,
+            discovered
+                .list_objects(base, head)
+                .required("repeat object-listing range")
+        );
+        drop(first_tree);
+        drop(final_tree);
+        drop(repository);
+    }
+
+    #[test]
+    fn object_listing_rejects_missing_and_non_commit_starts() {
+        let (test_repository, repository) = committed_test_repository("object-listing-invalid");
+        let head = repository
+            .head()
+            .required("read invalid object-listing HEAD")
+            .target()
+            .required("read invalid object-listing HEAD target");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing object-listing ID");
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit object-listing object");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let missing_base = discovered
+            .list_objects(missing, head)
+            .required_err("missing object-listing base must fail");
+        assert!(matches!(
+            missing_base,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        let missing_head = discovered
+            .list_objects(head, missing)
+            .required_err("missing object-listing head must fail");
+        assert!(matches!(
+            missing_head,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        let non_commit_base = discovered
+            .list_objects(blob, head)
+            .required_err("non-commit object-listing base must fail");
+        assert!(matches!(
+            non_commit_base,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        let non_commit_head = discovered
+            .list_objects(head, blob)
+            .required_err("non-commit object-listing head must fail");
+        assert!(matches!(
+            non_commit_head,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
         drop(repository);
     }
 
