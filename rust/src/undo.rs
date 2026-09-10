@@ -112,6 +112,12 @@ pub struct SnapshotManifest {
     pub workspace_files: Vec<UndoSnapshotRef>,
     #[serde(rename = "worktreeFiles")]
     pub worktree_files: Vec<UndoSnapshotRef>,
+    #[serde(
+        rename = "deletedWorktreeFiles",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub deleted_worktree_files: Vec<String>,
     pub sidequests: Vec<UndoSnapshotRef>,
 }
 
@@ -1007,6 +1013,39 @@ fn validate_manifest(path: &Path, manifest: &SnapshotManifest) -> Result<(), Und
     {
         validate_snapshot_ref(path, "snapshotFile", snapshot_ref)?;
     }
+    for deleted_path in &manifest.deleted_worktree_files {
+        validate_deleted_worktree_path(path, deleted_path)?;
+    }
+    Ok(())
+}
+
+fn validate_deleted_worktree_path(path: &Path, relative: &str) -> Result<(), UndoError> {
+    if relative.is_empty() || relative.contains('\0') {
+        return Err(validation(
+            path,
+            "deletedWorktreeFile",
+            "path must be a safe relative path".to_owned(),
+        ));
+    }
+    let relative_path = Path::new(relative);
+    if relative == "."
+        || relative_path.is_absolute()
+        || relative_path.components().any(|component| {
+            matches!(
+                component,
+                Component::CurDir
+                    | Component::ParentDir
+                    | Component::RootDir
+                    | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(validation(
+            path,
+            "deletedWorktreeFile",
+            "path must be a safe relative path".to_owned(),
+        ));
+    }
     Ok(())
 }
 
@@ -1199,6 +1238,7 @@ fn empty_manifest() -> SnapshotManifest {
         state_hash: String::new(),
         workspace_files: Vec::new(),
         worktree_files: Vec::new(),
+        deleted_worktree_files: Vec::new(),
         sidequests: Vec::new(),
     }
 }
@@ -1255,6 +1295,7 @@ mod tests {
             state_hash: "state".to_owned(),
             workspace_files: vec![snapshot_ref()],
             worktree_files: vec![snapshot_ref()],
+            deleted_worktree_files: Vec::new(),
             sidequests: Vec::new(),
         }
     }
@@ -1675,6 +1716,29 @@ mod tests {
             read_snapshot_manifest(&snapshot),
             Err(UndoError::Validation { field: "kind", .. })
         ));
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn snapshot_drift_old_manifest_defaults_deleted_paths_and_omits_empty_list() {
+        let root = test_root("snapshot-drift-manifest");
+        let snapshot = snapshot_path(&root, "event-1", SnapshotLabel::Before).required("path");
+        let path = snapshot_manifest_path(&snapshot);
+        let mut json = serde_json::to_value(manifest()).required("serialize old manifest");
+        json.as_object_mut()
+            .required("manifest object")
+            .remove("deletedWorktreeFiles");
+        fs::create_dir_all(&snapshot).required("create snapshot");
+        fs::write(
+            &path,
+            serde_json::to_vec(&json).required("encode old manifest"),
+        )
+        .required("write old manifest");
+
+        let parsed = read_snapshot_manifest(&snapshot).required("read old manifest");
+        assert!(parsed.deleted_worktree_files.is_empty());
+        let serialized = serde_json::to_string(&parsed).required("serialize parsed manifest");
+        assert!(!serialized.contains("deletedWorktreeFiles"));
         fs::remove_dir_all(root).required("cleanup");
     }
 

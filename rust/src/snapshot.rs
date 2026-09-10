@@ -1,16 +1,19 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::git_engine::{ChangeKind, GitRepository, GitRepositoryError};
 use crate::sidecar::PendingState;
 use crate::undo::{
-    hash_snapshot_entries, write_snapshot_manifest, SnapshotHashEntry, SnapshotManifest, UndoError,
-    UndoSnapshotRef,
+    hash_snapshot_entries, validate_archive_path, write_snapshot_manifest, SnapshotHashEntry,
+    SnapshotManifest, UndoError, UndoSnapshotRef,
 };
 
 const WORKSPACE_PREFIX: &str = "workspace/";
 const WORKTREE_PREFIX: &str = "worktree/";
+const WORKTREE_DELETED_PREFIX: &str = "worktree-deleted/";
 const SIDEQUESTS_FILE: &str = "sidequests.json";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -23,6 +26,7 @@ pub struct SnapshotEntry {
 pub enum SnapshotCaptureError {
     Io { path: PathBuf, source: io::Error },
     NonUtf8Path { path: PathBuf },
+    Git(GitRepositoryError),
     Undo(UndoError),
 }
 
@@ -43,6 +47,7 @@ impl fmt::Display for SnapshotCaptureError {
                     path.display()
                 )
             }
+            Self::Git(error) => error.fmt(formatter),
             Self::Undo(error) => error.fmt(formatter),
         }
     }
@@ -52,6 +57,7 @@ impl std::error::Error for SnapshotCaptureError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
+            Self::Git(error) => Some(error),
             Self::Undo(error) => Some(error),
             Self::NonUtf8Path { .. } => None,
         }
@@ -149,12 +155,27 @@ pub fn capture_snapshot(
     fs::create_dir_all(snapshot_dir).map_err(|source| io_error(snapshot_dir, source))?;
 
     let workspace_entries = collect_workspace_entries(input.workspace_root)?;
-    let worktree_entries = collect_pending_worktree_entries(input.repo_root, input.pending)?;
+    let (native_worktree_entries, mut deleted_worktree_files) =
+        collect_native_worktree_entries(input.repo_root)?;
+    let pending_worktree_entries =
+        collect_pending_worktree_entries(input.repo_root, input.pending)?;
+    let mut worktree_entries = BTreeMap::new();
+    for entry in native_worktree_entries
+        .into_iter()
+        .chain(pending_worktree_entries)
+    {
+        worktree_entries.entry(entry.name.clone()).or_insert(entry);
+    }
+    deleted_worktree_files
+        .retain(|relative| !worktree_entries.contains_key(&format!("{WORKTREE_PREFIX}{relative}")));
     let mut hash_entries = Vec::new();
     let mut workspace_files = Vec::new();
     let mut worktree_files = Vec::new();
 
-    for entry in workspace_entries.into_iter().chain(worktree_entries) {
+    for entry in workspace_entries
+        .into_iter()
+        .chain(worktree_entries.into_values())
+    {
         let bytes = match fs::read(&entry.source_path) {
             Ok(bytes) => bytes,
             Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
@@ -181,6 +202,12 @@ pub fn capture_snapshot(
             worktree_files.push(reference);
         }
         hash_entries.push(SnapshotHashEntry::new(entry.name, bytes));
+    }
+    for relative in &deleted_worktree_files {
+        hash_entries.push(SnapshotHashEntry::new(
+            format!("{WORKTREE_DELETED_PREFIX}{relative}"),
+            Vec::new(),
+        ));
     }
 
     let sidequests_path = snapshot_dir.join(SIDEQUESTS_FILE);
@@ -209,10 +236,73 @@ pub fn capture_snapshot(
         state_hash: hash_snapshot_entries(hash_entries, input.state_info),
         workspace_files,
         worktree_files,
+        deleted_worktree_files,
         sidequests,
     };
     write_snapshot_manifest(snapshot_dir, &manifest)?;
     Ok(manifest)
+}
+
+fn collect_native_worktree_entries(
+    repo_root: &Path,
+) -> Result<(Vec<SnapshotEntry>, Vec<String>), SnapshotCaptureError> {
+    let repository = match GitRepository::discover(repo_root) {
+        Ok(repository) => repository,
+        Err(GitRepositoryError::Discover(details)) if details.code == "NotFound" => {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        Err(error) => return Err(SnapshotCaptureError::Git(error)),
+    };
+    let Some(worktree_root) = repository.info().worktree.as_deref() else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let canonical_root =
+        fs::canonicalize(repo_root).map_err(|source| io_error(repo_root, source))?;
+    let canonical_worktree =
+        fs::canonicalize(worktree_root).map_err(|source| io_error(worktree_root, source))?;
+    if canonical_root != canonical_worktree {
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    let mut entries = Vec::new();
+    let mut deleted = Vec::new();
+    for status in repository
+        .worktree_status()
+        .map_err(SnapshotCaptureError::Git)?
+    {
+        let has_deleted = status
+            .staged
+            .iter()
+            .chain(status.worktree.iter())
+            .any(|kind| *kind == ChangeKind::Deleted);
+        let has_present_change = status
+            .staged
+            .iter()
+            .chain(status.worktree.iter())
+            .any(|kind| {
+                matches!(
+                    kind,
+                    ChangeKind::New
+                        | ChangeKind::Modified
+                        | ChangeKind::Renamed
+                        | ChangeKind::TypeChanged
+                )
+            });
+        validate_archive_path(&status.path)?;
+        let source_path = repo_root.join(&status.path);
+        if has_present_change && source_path.is_file() {
+            entries.push(SnapshotEntry {
+                name: format!("{WORKTREE_PREFIX}{}", status.path),
+                source_path,
+            });
+        } else if has_deleted {
+            deleted.push(status.path);
+        }
+    }
+    entries.sort_by(|left, right| left.name.cmp(&right.name));
+    deleted.sort();
+    deleted.dedup();
+    Ok((entries, deleted))
 }
 
 fn walk_workspace(
@@ -301,9 +391,10 @@ mod tests {
     use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
     use crate::test_support::Required;
     use crate::undo::read_snapshot_manifest;
+    use git2::{Repository, Signature};
     use std::collections::BTreeMap;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn test_root(name: &str) -> PathBuf {
@@ -479,11 +570,89 @@ mod tests {
         assert_eq!(manifest.kind, "soda-undo-snapshot");
         assert_eq!(manifest.workspace_files.len(), 1);
         assert_eq!(manifest.worktree_files.len(), 1);
+        assert!(manifest.deleted_worktree_files.is_empty());
         assert_eq!(manifest.sidequests.len(), 1);
         assert!(!manifest.state_hash.is_empty());
         assert_eq!(
             read_snapshot_manifest(&snapshot).required("read snapshot manifest"),
             manifest
         );
+    }
+
+    #[test]
+    fn snapshot_drift_capture_records_native_modified_new_and_deleted_entries() {
+        let root = test_root("snapshot-drift-capture");
+        let workspace = root.join("workspace");
+        let repo = root.join("repo");
+        let snapshot = root.join("snapshot");
+        fs::create_dir_all(&workspace).required("create workspace");
+        fs::create_dir_all(&repo).required("create repo");
+
+        let repository = Repository::init(&repo).required("initialize repository");
+        repository
+            .set_head("refs/heads/main")
+            .required("set repository branch");
+        fs::write(repo.join("modified.rs"), b"before").required("write modified baseline");
+        fs::write(repo.join("deleted.rs"), b"deleted baseline").required("write deleted baseline");
+        let mut index = repository.index().required("read repository index");
+        index
+            .add_path(Path::new("modified.rs"))
+            .required("stage modified baseline");
+        index
+            .add_path(Path::new("deleted.rs"))
+            .required("stage deleted baseline");
+        let tree_id = index.write_tree().required("write repository tree");
+        index.write().required("write repository index");
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find repository tree");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").required("create signature");
+        repository
+            .commit(Some("HEAD"), &signature, &signature, "baseline", &tree, &[])
+            .required("commit repository baseline");
+        drop(tree);
+        drop(repository);
+
+        fs::write(repo.join("modified.rs"), b"after").required("write modified drift");
+        fs::remove_file(repo.join("deleted.rs")).required("remove deleted drift");
+        fs::write(repo.join("new.rs"), b"new").required("write new drift");
+
+        let pending = PendingState {
+            version: 2,
+            changelists: BTreeMap::new(),
+            chunk_ownership: None,
+        };
+        let manifest = capture_snapshot(
+            &snapshot,
+            &SnapshotCaptureInput {
+                workspace_root: &workspace,
+                repo_root: &repo,
+                worktree: "default",
+                head: None,
+                ref_name: None,
+                created_at: "2026-09-09T00:00:00Z",
+                pending: &pending,
+                sidequests_json: br#"{"version":1,"sidequests":{}}"#,
+                state_info: None,
+            },
+        )
+        .required("capture drift snapshot");
+
+        assert_eq!(
+            fs::read(snapshot.join("worktree").join("modified.rs"))
+                .required("read modified snapshot"),
+            b"after"
+        );
+        assert_eq!(
+            fs::read(snapshot.join("worktree").join("new.rs")).required("read new snapshot"),
+            b"new"
+        );
+        assert_eq!(
+            manifest.deleted_worktree_files,
+            vec!["deleted.rs".to_owned()]
+        );
+        assert!(!manifest.state_hash.is_empty());
+        fs::remove_dir_all(root).required("cleanup");
     }
 }

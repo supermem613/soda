@@ -183,6 +183,8 @@ pub fn restore_snapshot_payload(
             });
         }
     };
+    let manifest_deleted_worktree_files =
+        remove_manifest_deletes(input.repo_root, &manifest.deleted_worktree_files)?;
     let expected_workspace: HashSet<&str> = manifest
         .workspace_files
         .iter()
@@ -213,7 +215,8 @@ pub fn restore_snapshot_payload(
         copy_payload_ref(input.snapshot_dir, reference, "worktree/", input.repo_root)?;
     }
 
-    let deleted_worktree_files = remove_pending_deletes(input.repo_root, input.pending)?;
+    let deleted_worktree_files =
+        manifest_deleted_worktree_files + remove_pending_deletes(input.repo_root, input.pending)?;
     let sidequests_restored = match input.sidequests_path {
         Some(destination) => match manifest
             .sidequests
@@ -379,6 +382,33 @@ fn remove_pending_deletes(
     Ok(removed)
 }
 
+fn remove_manifest_deletes(
+    repo_root: &Path,
+    deleted_paths: &[String],
+) -> Result<usize, SnapshotRestoreError> {
+    let canonical_root =
+        fs::canonicalize(repo_root).map_err(|source| io_error(repo_root, source))?;
+    let mut removed = 0;
+    for relative in deleted_paths {
+        validate_archive_path(relative)?;
+        let candidate = join_archive_path(repo_root, relative);
+        if !candidate.exists() {
+            continue;
+        }
+        let canonical =
+            fs::canonicalize(&candidate).map_err(|source| io_error(&candidate, source))?;
+        let Ok(relative_canonical) = canonical.strip_prefix(&canonical_root) else {
+            continue;
+        };
+        if relative_canonical.as_os_str().is_empty() {
+            continue;
+        }
+        fs::remove_file(&candidate).map_err(|source| io_error(&candidate, source))?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 fn join_archive_path(root: &Path, relative: &str) -> PathBuf {
     relative
         .split('/')
@@ -469,6 +499,7 @@ mod tests {
                 rel: "worktree/src/main.rs".to_owned(),
                 state_hash: "main".to_owned(),
             }],
+            deleted_worktree_files: Vec::new(),
             sidequests: vec![UndoSnapshotRef {
                 file,
                 rel: "sidequests.json".to_owned(),
@@ -505,6 +536,7 @@ mod tests {
                 state_hash: state_hash.to_owned(),
                 workspace_files: Vec::new(),
                 worktree_files: vec![reference.clone()],
+                deleted_worktree_files: Vec::new(),
                 sidequests: Vec::new(),
             },
         )
@@ -792,6 +824,71 @@ mod tests {
             fs::read(&sidequests).required("read sidequests"),
             b"restored sidequests"
         );
+    }
+
+    #[test]
+    fn snapshot_drift_restore_removes_manifest_deleted_paths_before_payload_copy() {
+        let root = test_root("snapshot-drift-restore");
+        let snapshot = root.join("snapshot");
+        let workspace = root.join("workspace");
+        let repo = root.join("repo");
+        fs::create_dir_all(snapshot.join("worktree").join("src"))
+            .required("create snapshot worktree");
+        fs::create_dir_all(&workspace).required("create workspace");
+        fs::create_dir_all(repo.join("src")).required("create repo");
+        fs::write(
+            snapshot.join("worktree").join("src").join("modified.rs"),
+            b"restored modified",
+        )
+        .required("write modified payload");
+        fs::write(
+            snapshot.join("worktree").join("src").join("new.rs"),
+            b"restored new",
+        )
+        .required("write new payload");
+        fs::write(repo.join("src").join("modified.rs"), b"stale modified")
+            .required("write stale modified");
+        fs::write(repo.join("src").join("deleted.rs"), b"stale deleted")
+            .required("write stale deleted");
+
+        let snapshot_file = snapshot.to_string_lossy().into_owned();
+        let mut snapshot_manifest = manifest(&snapshot);
+        snapshot_manifest.workspace_files.clear();
+        snapshot_manifest.worktree_files = vec![
+            UndoSnapshotRef {
+                file: snapshot_file.clone(),
+                rel: "worktree/src/modified.rs".to_owned(),
+                state_hash: "modified".to_owned(),
+            },
+            UndoSnapshotRef {
+                file: snapshot_file,
+                rel: "worktree/src/new.rs".to_owned(),
+                state_hash: "new".to_owned(),
+            },
+        ];
+        snapshot_manifest.deleted_worktree_files = vec!["src/deleted.rs".to_owned()];
+        write_snapshot_manifest(&snapshot, &snapshot_manifest).required("write drift manifest");
+
+        let report = restore_snapshot_payload(&SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &workspace,
+            repo_root: &repo,
+            pending: &empty_pending(),
+            sidequests_path: None,
+        })
+        .required("restore drift payload");
+
+        assert_eq!(report.deleted_worktree_files, 1);
+        assert_eq!(
+            fs::read(repo.join("src").join("modified.rs")).required("read restored modified"),
+            b"restored modified"
+        );
+        assert_eq!(
+            fs::read(repo.join("src").join("new.rs")).required("read restored new"),
+            b"restored new"
+        );
+        assert!(!repo.join("src").join("deleted.rs").exists());
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
