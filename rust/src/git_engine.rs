@@ -75,6 +75,14 @@ pub struct GitTreeEntry {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitIndexEntry {
+    pub path: String,
+    pub oid: Oid,
+    pub mode: i32,
+    pub stage: i32,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct GitDiffEntry {
     pub status: git2::Delta,
     pub old_path: Option<String>,
@@ -969,6 +977,33 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub fn list_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut entries = index
+            .iter()
+            .map(|entry| {
+                let path = std::str::from_utf8(&entry.path)
+                    .map(str::to_owned)
+                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+                Ok(GitIndexEntry {
+                    path,
+                    oid: entry.id,
+                    mode: entry.mode as i32,
+                    stage: ((entry.flags >> 12) & 0x3) as i32,
+                })
+            })
+            .collect::<Result<Vec<_>, GitRepositoryError>>()?;
+        entries.sort_by(|left, right| {
+            left.path
+                .cmp(&right.path)
+                .then_with(|| left.stage.cmp(&right.stage))
+        });
+        Ok(entries)
+    }
+
     pub fn stage_path<P: AsRef<Path>>(&self, path: P) -> Result<IndexRollback, GitRepositoryError> {
         let path = path.as_ref();
         validate_repository_relative_path(path)?;
@@ -1452,8 +1487,8 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChangeKind, GitRemote, GitRepository, GitRepositoryError, ObjectFormat, RepositoryInfo,
-        RepositoryState, TagSignature, WorktreeEntry,
+        ChangeKind, GitIndexEntry, GitRemote, GitRepository, GitRepositoryError, ObjectFormat,
+        RepositoryInfo, RepositoryState, TagSignature, WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{Oid, Repository, Signature};
@@ -3302,6 +3337,155 @@ mod tests {
             .worktree_status()
             .required("read status after failed stage")
             .is_empty());
+        drop(repository);
+    }
+
+    #[test]
+    fn index_listing_returns_staged_entries_sorted_with_metadata() {
+        let (test_repository, repository) = committed_test_repository("index-listing-order");
+        fs::create_dir_all(test_repository.path().join("nested"))
+            .required("create nested index-listing directory");
+        fs::write(test_repository.path().join("z.txt"), "z").required("write z index-listing file");
+        fs::write(test_repository.path().join("nested").join("a.txt"), "a")
+            .required("write nested index-listing file");
+        let mut index = repository.index().required("read index-listing index");
+        index
+            .add_path(Path::new("z.txt"))
+            .required("stage z index-listing file");
+        index
+            .add_path(Path::new("nested/a.txt"))
+            .required("stage nested index-listing file");
+        index.write().required("write index-listing index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let entries = discovered
+            .list_index_entries()
+            .required("list index entries");
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["nested/a.txt", "z.txt"]
+        );
+        assert_eq!(
+            entries,
+            vec![
+                GitIndexEntry {
+                    path: "nested/a.txt".to_owned(),
+                    oid: repository
+                        .blob(b"a")
+                        .required("create expected nested index blob"),
+                    mode: 0o100644,
+                    stage: 0,
+                },
+                GitIndexEntry {
+                    path: "z.txt".to_owned(),
+                    oid: repository
+                        .blob(b"z")
+                        .required("create expected z index blob"),
+                    mode: 0o100644,
+                    stage: 0,
+                },
+            ]
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn index_listing_preserves_conflict_stages_in_path_order() {
+        let (test_repository, repository) = committed_test_repository("index-listing-conflict");
+        commit_file(&repository, "conflict.txt", "base");
+        let mut index = repository.index().required("read conflict index");
+        let ancestor_entry = index
+            .get_path(Path::new("conflict.txt"), 0)
+            .required("read conflict base entry");
+        let ours_entry = index
+            .get_path(Path::new("conflict.txt"), 0)
+            .required("read conflict ours entry");
+        let theirs_entry = index
+            .get_path(Path::new("conflict.txt"), 0)
+            .required("read conflict theirs entry");
+        index
+            .remove_path(Path::new("conflict.txt"))
+            .required("remove conflict stage-zero entry");
+
+        let mut ancestor = ancestor_entry;
+        ancestor.id = repository
+            .blob(b"ancestor")
+            .required("create ancestor conflict blob");
+        ancestor.flags = (ancestor.flags & !0x3000) | (1 << 12);
+        let mut ours = ours_entry;
+        ours.id = repository
+            .blob(b"ours")
+            .required("create ours conflict blob");
+        ours.flags = (ours.flags & !0x3000) | (2 << 12);
+        let mut theirs = theirs_entry;
+        theirs.id = repository
+            .blob(b"theirs")
+            .required("create theirs conflict blob");
+        theirs.flags = (theirs.flags & !0x3000) | (3 << 12);
+        index.add(&theirs).required("add theirs conflict entry");
+        index.add(&ancestor).required("add ancestor conflict entry");
+        index.add(&ours).required("add ours conflict entry");
+        index.write().required("write conflict index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let entries = discovered
+            .list_index_entries()
+            .required("list conflict index entries");
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.path.as_str(), entry.stage))
+                .collect::<Vec<_>>(),
+            vec![
+                ("conflict.txt", 1),
+                ("conflict.txt", 2),
+                ("conflict.txt", 3),
+            ]
+        );
+        assert_eq!(entries[0].oid, ancestor.id);
+        assert_eq!(entries[1].oid, ours.id);
+        assert_eq!(entries[2].oid, theirs.id);
+        drop(repository);
+    }
+
+    #[test]
+    fn index_listing_returns_empty_for_an_empty_index() {
+        let test_repository = TestRepository::new("index-listing-empty");
+        Repository::init(test_repository.path()).required("initialize empty repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert!(discovered
+            .list_index_entries()
+            .required("list empty index")
+            .is_empty());
+    }
+
+    #[test]
+    fn index_listing_rejects_non_utf8_paths() {
+        let (test_repository, repository) = committed_test_repository("index-listing-path");
+        commit_file(&repository, "valid.txt", "valid");
+        let mut index = repository.index().required("read non-UTF-8 index");
+        let mut entry = index
+            .get_path(Path::new("valid.txt"), 0)
+            .required("read valid index entry");
+        entry.path = vec![0xff];
+        index
+            .remove_path(Path::new("valid.txt"))
+            .required("remove valid index entry");
+        index.add(&entry).required("add non-UTF-8 index entry");
+        index.write().required("write non-UTF-8 index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .list_index_entries()
+            .required_err("non-UTF-8 index path must fail");
+
+        assert!(matches!(error, GitRepositoryError::NonUtf8Path));
         drop(repository);
     }
 }
