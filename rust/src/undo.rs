@@ -469,6 +469,20 @@ pub enum HistoryMoveError {
         requested: String,
         expected: String,
     },
+    MissingDriftSnapshot {
+        direction: HistoryDirection,
+        expected: String,
+        actual: String,
+    },
+    DriftSnapshotMismatch {
+        direction: HistoryDirection,
+        expected: String,
+        actual: String,
+    },
+    DriftSnapshotConflict {
+        direction: HistoryDirection,
+        event_id: String,
+    },
 }
 
 impl fmt::Display for HistoryMoveError {
@@ -491,6 +505,32 @@ impl fmt::Display for HistoryMoveError {
             } => write!(
                 formatter,
                 "event id {requested:?} does not match the next {}able event {expected:?}",
+                direction_name(*direction)
+            ),
+            Self::MissingDriftSnapshot {
+                direction,
+                expected,
+                actual,
+            } => write!(
+                formatter,
+                "{} detected workspace drift from {expected:?} to {actual:?}, but no current snapshot was provided",
+                direction_name(*direction)
+            ),
+            Self::DriftSnapshotMismatch {
+                direction,
+                expected,
+                actual,
+            } => write!(
+                formatter,
+                "{} current snapshot hash {actual:?} does not match the current state hash {expected:?}",
+                direction_name(*direction)
+            ),
+            Self::DriftSnapshotConflict {
+                direction,
+                event_id,
+            } => write!(
+                formatter,
+                "{} cannot preserve another drift snapshot for event {event_id:?}",
                 direction_name(*direction)
             ),
         }
@@ -711,6 +751,79 @@ pub fn move_history_entry(
     debug_assert_eq!(operation.event_id, expected_id);
     to.push(operation.clone());
     Ok(operation)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HistoryMoveTransition {
+    pub operation: UndoOperation,
+    pub restore_snapshot: UndoSnapshotRef,
+}
+
+pub fn move_history_entry_with_drift(
+    history: &mut UndoHistory,
+    direction: HistoryDirection,
+    event_id: &str,
+    current_state_hash: &str,
+    current_snapshot: Option<UndoSnapshotRef>,
+) -> Result<HistoryMoveTransition, HistoryMoveError> {
+    let top = history_top(history, direction, event_id)?;
+    let expected_state_hash = match direction {
+        HistoryDirection::Undo => &top.after.state_hash,
+        HistoryDirection::Redo => &top.before.state_hash,
+    };
+    let drifted = current_state_hash != expected_state_hash;
+
+    if drifted {
+        let snapshot =
+            current_snapshot
+                .as_ref()
+                .ok_or_else(|| HistoryMoveError::MissingDriftSnapshot {
+                    direction,
+                    expected: expected_state_hash.clone(),
+                    actual: current_state_hash.to_owned(),
+                })?;
+        if snapshot.state_hash != current_state_hash {
+            return Err(HistoryMoveError::DriftSnapshotMismatch {
+                direction,
+                expected: current_state_hash.to_owned(),
+                actual: snapshot.state_hash.clone(),
+            });
+        }
+        if top.stash.is_some() {
+            return Err(HistoryMoveError::DriftSnapshotConflict {
+                direction,
+                event_id: event_id.to_owned(),
+            });
+        }
+    }
+
+    let (from, to) = match direction {
+        HistoryDirection::Undo => (&mut history.undo, &mut history.redo),
+        HistoryDirection::Redo => (&mut history.redo, &mut history.undo),
+    };
+    let mut operation = from
+        .pop()
+        .expect("history_top validated that the source stack is non-empty");
+    let restore_snapshot = match direction {
+        HistoryDirection::Undo => {
+            if drifted {
+                operation.stash = current_snapshot;
+            }
+            operation.before.clone()
+        }
+        HistoryDirection::Redo => {
+            let stash = operation.stash.take();
+            if drifted {
+                operation.stash = current_snapshot;
+            }
+            stash.unwrap_or_else(|| operation.after.clone())
+        }
+    };
+    to.push(operation.clone());
+    Ok(HistoryMoveTransition {
+        operation,
+        restore_snapshot,
+    })
 }
 
 fn history_top<'a>(
@@ -1225,6 +1338,101 @@ mod tests {
             })
         );
         assert_eq!(history.undo.len(), 1);
+        assert!(history.redo.is_empty());
+    }
+
+    #[test]
+    fn history_move_drift_requires_current_snapshot_without_mutating() {
+        let mut moved_operation = operation();
+        moved_operation.after.state_hash = "recorded-after".to_owned();
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![moved_operation],
+            redo: Vec::new(),
+            stashes: None,
+        };
+        let original = history.clone();
+
+        let error = move_history_entry_with_drift(
+            &mut history,
+            HistoryDirection::Undo,
+            "event-1",
+            "current-drift",
+            None,
+        )
+        .expect_err("drift without a snapshot must fail");
+
+        assert_eq!(
+            error,
+            HistoryMoveError::MissingDriftSnapshot {
+                direction: HistoryDirection::Undo,
+                expected: "recorded-after".to_owned(),
+                actual: "current-drift".to_owned(),
+            }
+        );
+        assert_eq!(history, original);
+    }
+
+    #[test]
+    fn history_move_drift_attaches_snapshot_and_selects_undo_target() {
+        let mut moved_operation = operation();
+        moved_operation.before.state_hash = "recorded-before".to_owned();
+        moved_operation.after.state_hash = "recorded-after".to_owned();
+        let current_snapshot = UndoSnapshotRef {
+            state_hash: "current-drift".to_owned(),
+            ..snapshot_ref()
+        };
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![moved_operation.clone()],
+            redo: Vec::new(),
+            stashes: None,
+        };
+
+        let transition = move_history_entry_with_drift(
+            &mut history,
+            HistoryDirection::Undo,
+            "event-1",
+            "current-drift",
+            Some(current_snapshot.clone()),
+        )
+        .required("move drifted undo entry");
+
+        assert_eq!(transition.restore_snapshot, moved_operation.before);
+        assert_eq!(transition.operation.stash, Some(current_snapshot.clone()));
+        assert_eq!(history.redo, vec![transition.operation]);
+        assert!(history.undo.is_empty());
+    }
+
+    #[test]
+    fn history_move_drift_redo_consumes_stash_and_selects_it() {
+        let mut moved_operation = operation();
+        moved_operation.before.state_hash = "recorded-before".to_owned();
+        moved_operation.after.state_hash = "recorded-after".to_owned();
+        let current_snapshot = UndoSnapshotRef {
+            state_hash: "current-drift".to_owned(),
+            ..snapshot_ref()
+        };
+        moved_operation.stash = Some(current_snapshot.clone());
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![moved_operation],
+            stashes: None,
+        };
+
+        let transition = move_history_entry_with_drift(
+            &mut history,
+            HistoryDirection::Redo,
+            "event-1",
+            "recorded-before",
+            None,
+        )
+        .required("move redo entry");
+
+        assert_eq!(transition.restore_snapshot, current_snapshot);
+        assert!(transition.operation.stash.is_none());
+        assert_eq!(history.undo, vec![transition.operation]);
         assert!(history.redo.is_empty());
     }
 
