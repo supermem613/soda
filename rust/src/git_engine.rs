@@ -1004,6 +1004,107 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub fn read_tree(&self, tree: Oid) -> Result<(), GitRepositoryError> {
+        let tree = self
+            ._repository
+            .find_tree(tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        Ok(())
+    }
+
+    pub fn write_tree(&self) -> Result<Oid, GitRepositoryError> {
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .write_tree()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
+    pub fn add_cacheinfo<P: AsRef<Path>>(
+        &self,
+        mode: i32,
+        oid: Oid,
+        path: P,
+    ) -> Result<(), GitRepositoryError> {
+        let path = path.as_ref();
+        validate_repository_relative_path(path)?;
+        if mode <= 0 {
+            return Err(GitRepositoryError::Index(GitErrorDetails {
+                code: "InvalidMode".to_owned(),
+                message: "index mode must be positive".to_owned(),
+            }));
+        }
+        let path = path.to_str().ok_or(GitRepositoryError::NonUtf8Path)?;
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let prior_entry = index.get_path(Path::new(path), 0);
+        let has_entry = (0..=3).any(|stage| index.get_path(Path::new(path), stage).is_some());
+        if has_entry {
+            index
+                .remove_path(Path::new(path))
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        let mut entry = prior_entry.unwrap_or(git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id: oid,
+            flags: 0,
+            flags_extended: 0,
+            path: path.as_bytes().to_vec(),
+        });
+        entry.id = oid;
+        entry.mode = mode as u32;
+        entry.flags &= !0x3000;
+        entry.path = path.as_bytes().to_vec();
+        index
+            .add(&entry)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        Ok(())
+    }
+
+    pub fn remove_path<P: AsRef<Path>>(&self, path: P) -> Result<(), GitRepositoryError> {
+        let path = path.as_ref();
+        validate_repository_relative_path(path)?;
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let has_entry = (0..=3).any(|stage| index.get_path(path, stage).is_some());
+        if !has_entry {
+            return Ok(());
+        }
+        index
+            .remove_path(path)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        Ok(())
+    }
+
     pub fn stage_path<P: AsRef<Path>>(&self, path: P) -> Result<IndexRollback, GitRepositoryError> {
         let path = path.as_ref();
         validate_repository_relative_path(path)?;
@@ -3390,6 +3491,142 @@ mod tests {
                 },
             ]
         );
+        drop(repository);
+    }
+
+    #[test]
+    fn index_read_tree_replaces_the_current_index() {
+        let (test_repository, repository) = committed_test_repository("index-read-tree");
+        fs::write(test_repository.path().join("stale.txt"), "stale")
+            .required("write stale index file");
+        let mut index = repository.index().required("read stale index");
+        index
+            .add_path(Path::new("stale.txt"))
+            .required("stage stale index file");
+        index.write().required("write stale index");
+
+        let mut tree_builder = repository.treebuilder(None).required("create source tree");
+        let tree_blob = repository.blob(b"tree").required("create source tree blob");
+        tree_builder
+            .insert("tree.txt", tree_blob, 0o100644)
+            .required("add source tree entry");
+        let tree_id = tree_builder.write().required("write source tree");
+        drop(tree_builder);
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .read_tree(tree_id)
+            .required("read tree into index");
+
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("list index after read-tree"),
+            vec![GitIndexEntry {
+                path: "tree.txt".to_owned(),
+                oid: tree_blob,
+                mode: 0o100644,
+                stage: 0,
+            }]
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn index_write_tree_returns_the_current_index_tree() {
+        let (test_repository, repository) = committed_test_repository("index-write-tree");
+        fs::write(test_repository.path().join("written.txt"), "written")
+            .required("write current index file");
+        let mut index = repository.index().required("read current index");
+        index
+            .add_path(Path::new("written.txt"))
+            .required("stage current index file");
+        index.write().required("write current index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let tree_id = discovered.write_tree().required("write current index tree");
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find current index tree");
+
+        assert_eq!(
+            tree.get_path(Path::new("written.txt"))
+                .required("read current index tree entry")
+                .id(),
+            repository
+                .blob(b"written")
+                .required("create expected current index blob")
+        );
+        drop(tree);
+        drop(repository);
+    }
+
+    #[test]
+    fn index_add_cacheinfo_inserts_a_typed_entry() {
+        let (test_repository, repository) = committed_test_repository("index-cacheinfo");
+        let blob = repository
+            .blob(b"cacheinfo")
+            .required("create cacheinfo blob");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .add_cacheinfo(0o100644, blob, Path::new("cacheinfo.txt"))
+            .required("add cacheinfo entry");
+
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("list cacheinfo entry"),
+            vec![GitIndexEntry {
+                path: "cacheinfo.txt".to_owned(),
+                oid: blob,
+                mode: 0o100644,
+                stage: 0,
+            }]
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn index_remove_path_removes_the_requested_entry() {
+        let (test_repository, repository) = committed_test_repository("index-remove-path");
+        commit_file(&repository, "remove.txt", "remove");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .remove_path(Path::new("remove.txt"))
+            .required("remove index path");
+
+        assert!(discovered
+            .list_index_entries()
+            .required("list index after remove")
+            .is_empty());
+        drop(repository);
+    }
+
+    #[test]
+    fn index_helpers_reject_invalid_paths_and_translate_tree_errors() {
+        let (test_repository, repository) = committed_test_repository("index-invalid-input");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        for path in [
+            Path::new(""),
+            Path::new("../outside"),
+            Path::new("/absolute"),
+        ] {
+            let error = discovered
+                .remove_path(path)
+                .required_err("invalid index path must fail");
+            assert!(matches!(
+                error,
+                GitRepositoryError::Index(details) if details.code == "InvalidPath"
+            ));
+        }
+
+        let error = discovered
+            .read_tree(Oid::from_bytes(&[0; 20]).required("create missing tree oid"))
+            .required_err("missing tree must fail as an index error");
+        assert!(matches!(error, GitRepositoryError::Index(_)));
         drop(repository);
     }
 
