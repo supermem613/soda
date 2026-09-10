@@ -366,6 +366,53 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub fn tree_path<P: AsRef<Path>>(
+        &self,
+        commit: Oid,
+        path: P,
+    ) -> Result<Option<GitTreeEntry>, GitRepositoryError> {
+        let object = self
+            ._repository
+            .find_object(commit, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_commit_start_error(commit)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(non_commit_start_error(commit));
+        }
+
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let path = path.as_ref();
+        let path_string = path
+            .to_str()
+            .ok_or(GitRepositoryError::NonUtf8Path)?
+            .to_owned();
+        let entry = match tree.get_path(path) {
+            Ok(entry) => entry,
+            Err(error) if error.code() == ErrorCode::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(GitRepositoryError::Reference(error_details(error)));
+            }
+        };
+        entry.name().map_err(|_| GitRepositoryError::NonUtf8Path)?;
+        Ok(Some(GitTreeEntry {
+            path: path_string,
+            oid: entry.id(),
+            mode: entry.filemode(),
+            kind: entry.kind(),
+        }))
+    }
+
     pub fn object_kind(&self, oid: Oid) -> Result<git2::ObjectType, GitRepositoryError> {
         let object = self._repository.find_object(oid, None).map_err(|error| {
             if error.code() == ErrorCode::NotFound {
@@ -1493,6 +1540,93 @@ mod tests {
         let non_commit_error = discovered
             .list_tree(blob)
             .required_err("non-commit tree-listing start must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn tree_path_returns_nested_file_and_directory_entries() {
+        let (test_repository, repository) = committed_test_repository("tree-path-entries");
+        fs::create_dir_all(
+            repository
+                .workdir()
+                .required("test repository has a worktree")
+                .join("nested"),
+        )
+        .required("create nested test directory");
+        commit_file(&repository, "nested/file.txt", "contents");
+        let head = repository
+            .head()
+            .required("read tree-path test HEAD")
+            .target()
+            .required("read tree-path test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let file = discovered
+            .tree_path(head, Path::new("nested/file.txt"))
+            .required("look up nested file")
+            .required("nested file entry must exist");
+        assert_eq!(file.path, "nested/file.txt");
+        assert_eq!(
+            file.oid,
+            repository
+                .blob(b"contents")
+                .required("create expected blob")
+        );
+        assert_eq!(file.mode, 0o100644);
+        assert_eq!(file.kind, Some(git2::ObjectType::Blob));
+
+        let directory = discovered
+            .tree_path(head, Path::new("nested"))
+            .required("look up nested directory")
+            .required("nested directory entry must exist");
+        assert_eq!(directory.path, "nested");
+        assert_eq!(directory.mode, 0o040000);
+        assert_eq!(directory.kind, Some(git2::ObjectType::Tree));
+        drop(repository);
+    }
+
+    #[test]
+    fn tree_path_returns_none_for_a_missing_entry() {
+        let (test_repository, repository) = committed_test_repository("tree-path-missing");
+        let head = repository
+            .head()
+            .required("read tree-path missing-entry HEAD")
+            .target()
+            .required("read tree-path missing-entry HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert!(discovered
+            .tree_path(head, Path::new("missing/file.txt"))
+            .required("look up missing tree path")
+            .is_none());
+        drop(repository);
+    }
+
+    #[test]
+    fn tree_path_rejects_missing_and_non_commit_objects() {
+        let (test_repository, repository) = committed_test_repository("tree-path-invalid");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing object ID");
+
+        let missing_error = discovered
+            .tree_path(missing, Path::new("file.txt"))
+            .required_err("missing tree-path start must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit tree-path object");
+        let non_commit_error = discovered
+            .tree_path(blob, Path::new("file.txt"))
+            .required_err("non-commit tree-path start must fail");
         assert!(matches!(
             non_commit_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
