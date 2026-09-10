@@ -59,6 +59,14 @@ pub struct GitCommit {
     pub committer: GitSignature,
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitTreeEntry {
+    pub path: String,
+    pub oid: Oid,
+    pub mode: i32,
+    pub kind: Option<git2::ObjectType>,
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum ObjectFormat {
     Sha1,
@@ -308,6 +316,54 @@ impl GitRepository {
                 commit_value(&commit)
             })
             .collect()
+    }
+
+    pub fn list_tree(&self, commit: Oid) -> Result<Vec<GitTreeEntry>, GitRepositoryError> {
+        let object = self
+            ._repository
+            .find_object(commit, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_commit_start_error(commit)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(non_commit_start_error(commit));
+        }
+
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut entries = Vec::new();
+        let mut path_error = None;
+        let walk_result = tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
+            let name = match entry.name() {
+                Ok(name) => name,
+                Err(_) => {
+                    path_error = Some(GitRepositoryError::NonUtf8Path);
+                    return git2::TreeWalkResult::Abort;
+                }
+            };
+            entries.push(GitTreeEntry {
+                path: format!("{root}{name}"),
+                oid: entry.id(),
+                mode: entry.filemode(),
+                kind: entry.kind(),
+            });
+            git2::TreeWalkResult::Ok
+        });
+        if let Some(error) = path_error {
+            return Err(error);
+        }
+        walk_result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        entries.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(entries)
     }
 
     pub fn update_reference_cas(
@@ -1310,6 +1366,88 @@ mod tests {
             error,
             GitRepositoryError::Reference(details) if details.code == "UnbornHead"
         ));
+    }
+
+    #[test]
+    fn tree_listing_returns_all_nested_entries_in_path_order_with_metadata() {
+        let (test_repository, repository) = committed_test_repository("tree-listing-order");
+        commit_file(&repository, "z.txt", "z");
+        fs::create_dir_all(
+            repository
+                .workdir()
+                .required("test repository has a worktree")
+                .join("nested"),
+        )
+        .required("create nested test directory");
+        commit_file(&repository, "nested/b.txt", "b");
+        commit_file(&repository, "nested/a.txt", "a");
+        commit_file(&repository, "a.txt", "a-root");
+        let head = repository
+            .head()
+            .required("read tree-listing test HEAD")
+            .target()
+            .required("read tree-listing test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let entries = discovered.list_tree(head).required("list commit tree");
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a.txt", "nested", "nested/a.txt", "nested/b.txt", "z.txt",]
+        );
+        assert_eq!(entries[0].mode, 0o100644);
+        assert_eq!(entries[0].kind, Some(git2::ObjectType::Blob));
+        assert_eq!(entries[1].mode, 0o040000);
+        assert_eq!(entries[1].kind, Some(git2::ObjectType::Tree));
+        assert_eq!(entries[2].mode, 0o100644);
+        assert_eq!(entries[2].kind, Some(git2::ObjectType::Blob));
+        assert_eq!(entries[3].mode, 0o100644);
+        assert_eq!(entries[3].kind, Some(git2::ObjectType::Blob));
+        assert_eq!(entries[4].mode, 0o100644);
+        assert_eq!(entries[4].kind, Some(git2::ObjectType::Blob));
+
+        assert_eq!(
+            entries
+                .iter()
+                .find(|entry| entry.path == "nested/a.txt")
+                .required("find nested file entry")
+                .oid,
+            repository
+                .blob(b"a")
+                .required("create expected nested blob")
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn tree_listing_rejects_missing_and_non_commit_objects() {
+        let (test_repository, repository) = committed_test_repository("tree-listing-invalid");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing object ID");
+
+        let missing_error = discovered
+            .list_tree(missing)
+            .required_err("missing tree-listing start must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit tree-listing object");
+        let non_commit_error = discovered
+            .list_tree(blob)
+            .required_err("non-commit tree-listing start must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
     }
 
     #[test]
