@@ -671,6 +671,29 @@ impl GitRepository {
         object.kind().ok_or_else(|| unknown_object_kind_error(oid))
     }
 
+    pub fn object_sizes(&self, oids: &[Oid]) -> Result<BTreeMap<Oid, usize>, GitRepositoryError> {
+        let mut unique_oids = oids.to_vec();
+        unique_oids.sort_unstable();
+        unique_oids.dedup();
+
+        let odb = self
+            ._repository
+            .odb()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut sizes = BTreeMap::new();
+        for oid in unique_oids {
+            let object = match odb.read(oid) {
+                Ok(object) => object,
+                Err(error) if error.code() == ErrorCode::NotFound => continue,
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(error_details(error)));
+                }
+            };
+            sizes.insert(oid, object.data().len());
+        }
+        Ok(sizes)
+    }
+
     pub fn read_blob(&self, oid: Oid) -> Result<Vec<u8>, GitRepositoryError> {
         let object = self._repository.find_object(oid, None).map_err(|error| {
             if error.code() == ErrorCode::NotFound {
@@ -2574,6 +2597,44 @@ mod tests {
             non_blob,
             GitRepositoryError::Reference(details) if details.code == "InvalidBlob"
         ));
+        drop(repository);
+    }
+
+    #[test]
+    fn object_sizes_returns_sorted_unique_payload_lengths_and_omits_missing_objects() {
+        let (test_repository, repository) = committed_test_repository("object-sizes");
+        let payload = b"object size payload";
+        let blob = repository.blob(payload).required("create object-size blob");
+        let commit = repository
+            .head()
+            .required("read object-size test HEAD")
+            .target()
+            .required("read object-size test HEAD target");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing object-size ID");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert!(discovered
+            .object_sizes(&[])
+            .required("look up empty object-size input")
+            .is_empty());
+
+        let sizes = discovered
+            .object_sizes(&[commit, blob, commit, missing, blob])
+            .required("look up object sizes");
+        let commit_size = repository
+            .odb()
+            .required("read object-size test object database")
+            .read(commit)
+            .required("read commit object")
+            .data()
+            .len();
+        let mut expected_keys = [blob, commit];
+        expected_keys.sort_unstable();
+        assert_eq!(sizes.len(), 2);
+        assert_eq!(sizes.get(&blob), Some(&payload.len()));
+        assert_eq!(sizes.get(&commit), Some(&commit_size));
+        assert_eq!(sizes.keys().copied().collect::<Vec<_>>(), expected_keys);
         drop(repository);
     }
 
