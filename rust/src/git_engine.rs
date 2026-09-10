@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use git2::{
     ErrorCode, ObjectFormat as LibgitObjectFormat, Oid, Reference, Repository,
-    RepositoryState as LibgitRepositoryState, ResetType, Signature, Status as LibgitStatus,
+    RepositoryState as LibgitRepositoryState, ResetType, Signature, Sort, Status as LibgitStatus,
     StatusOptions, Time,
 };
 
@@ -39,6 +39,24 @@ pub struct TagSignature {
     pub email: String,
     pub timestamp_seconds: i64,
     pub offset_minutes: i32,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitSignature {
+    pub name: String,
+    pub email: String,
+    pub timestamp_seconds: i64,
+    pub offset_minutes: i32,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitCommit {
+    pub oid: Oid,
+    pub parent_oids: Vec<Oid>,
+    pub message: String,
+    pub summary: String,
+    pub author: GitSignature,
+    pub committer: GitSignature,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -232,6 +250,64 @@ impl GitRepository {
         })?;
         let reference_name = reference_name(&reference)?;
         reference_value(&reference, reference_name)
+    }
+
+    pub fn list_commits(
+        &self,
+        start: Option<Oid>,
+        limit: usize,
+    ) -> Result<Vec<GitCommit>, GitRepositoryError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let start = match start {
+            Some(start) => start,
+            None => {
+                let head = self._repository.head().map_err(|error| {
+                    if error.code() == ErrorCode::UnbornBranch {
+                        unborn_commit_head_error()
+                    } else {
+                        GitRepositoryError::Reference(error_details(error))
+                    }
+                })?;
+                head.target().ok_or_else(unborn_commit_head_error)?
+            }
+        };
+        let object = self._repository.find_object(start, None).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_commit_start_error(start)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(non_commit_start_error(start));
+        }
+
+        let mut revwalk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .push(start)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        revwalk
+            .take(limit)
+            .map(|result| {
+                let oid =
+                    result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                let commit = self
+                    ._repository
+                    .find_commit(oid)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                commit_value(&commit)
+            })
+            .collect()
     }
 
     pub fn update_reference_cas(
@@ -779,6 +855,13 @@ fn unborn_branch_head_error() -> GitRepositoryError {
     })
 }
 
+fn unborn_commit_head_error() -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "UnbornHead".to_owned(),
+        message: "cannot list commits without a committed HEAD".to_owned(),
+    })
+}
+
 fn missing_tag_target_error(target: Oid) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "NotFound".to_owned(),
@@ -797,6 +880,20 @@ fn missing_reference_target_error(target: Oid) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "NotFound".to_owned(),
         message: format!("reference target commit not found: {target}"),
+    })
+}
+
+fn missing_commit_start_error(start: Oid) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "NotFound".to_owned(),
+        message: format!("commit start not found: {start}"),
+    })
+}
+
+fn non_commit_start_error(start: Oid) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "InvalidCommitStart".to_owned(),
+        message: format!("commit start is not a commit: {start}"),
     })
 }
 
@@ -942,6 +1039,50 @@ fn map_change_kinds(
     changes
 }
 
+fn commit_value(commit: &git2::Commit<'_>) -> Result<GitCommit, GitRepositoryError> {
+    Ok(GitCommit {
+        oid: commit.id(),
+        parent_oids: commit.parent_ids().collect(),
+        message: commit_text(commit.id(), "message", commit.message_bytes())?,
+        summary: commit_summary(commit)?,
+        author: signature_value(commit.id(), "author", &commit.author())?,
+        committer: signature_value(commit.id(), "committer", &commit.committer())?,
+    })
+}
+
+fn commit_summary(commit: &git2::Commit<'_>) -> Result<String, GitRepositoryError> {
+    match commit.summary_bytes() {
+        Some(summary) => commit_text(commit.id(), "summary", summary),
+        None => Ok(String::new()),
+    }
+}
+
+fn commit_text(oid: Oid, field: &str, value: &[u8]) -> Result<String, GitRepositoryError> {
+    std::str::from_utf8(value)
+        .map(str::to_owned)
+        .map_err(|_| invalid_commit_metadata_error(oid, field))
+}
+
+fn signature_value(
+    oid: Oid,
+    field: &str,
+    signature: &Signature<'_>,
+) -> Result<GitSignature, GitRepositoryError> {
+    Ok(GitSignature {
+        name: commit_text(oid, &format!("{field} name"), signature.name_bytes())?,
+        email: commit_text(oid, &format!("{field} email"), signature.email_bytes())?,
+        timestamp_seconds: signature.when().seconds(),
+        offset_minutes: signature.when().offset_minutes(),
+    })
+}
+
+fn invalid_commit_metadata_error(oid: Oid, field: &str) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "InvalidCommitMetadata".to_owned(),
+        message: format!("commit {oid} has invalid UTF-8 in {field}"),
+    })
+}
+
 fn error_details(error: git2::Error) -> GitErrorDetails {
     GitErrorDetails {
         code: format!("{:?}", error.code()),
@@ -973,7 +1114,7 @@ mod tests {
         RepositoryState, TagSignature, WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
-    use git2::{Repository, Signature};
+    use git2::{Oid, Repository, Signature};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1057,6 +1198,118 @@ mod tests {
         let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
         (test_repository, repository)
+    }
+
+    #[test]
+    fn commit_log_orders_commits_and_honors_start_and_limit() {
+        let (test_repository, repository) = committed_test_repository("commit-log-order");
+        let first = repository
+            .head()
+            .required("read first test HEAD")
+            .target()
+            .required("read first test HEAD target");
+        commit_file(&repository, "tracked.txt", "second");
+        let second = repository
+            .head()
+            .required("read second test HEAD")
+            .target()
+            .required("read second test HEAD target");
+        commit_file(&repository, "tracked.txt", "third");
+        let third = repository
+            .head()
+            .required("read third test HEAD")
+            .target()
+            .required("read third test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let commits = discovered
+            .list_commits(None, 10)
+            .required("list commits from HEAD");
+        assert_eq!(
+            commits.iter().map(|commit| commit.oid).collect::<Vec<_>>(),
+            vec![third, second, first]
+        );
+        assert_eq!(commits[0].parent_oids, vec![second]);
+        assert_eq!(commits[0].message, "test");
+        assert_eq!(commits[0].summary, "test");
+        assert_eq!(commits[0].author.name, "Soda Test");
+        assert_eq!(commits[0].author.email, "soda-test@example.invalid");
+        assert_eq!(commits[0].committer.name, "Soda Test");
+        assert_eq!(commits[0].committer.email, "soda-test@example.invalid");
+
+        let from_second = discovered
+            .list_commits(Some(second), 10)
+            .required("list commits from explicit start");
+        assert_eq!(
+            from_second
+                .iter()
+                .map(|commit| commit.oid)
+                .collect::<Vec<_>>(),
+            vec![second, first]
+        );
+        let limited = discovered
+            .list_commits(None, 2)
+            .required("list commits with a limit");
+        assert_eq!(
+            limited.iter().map(|commit| commit.oid).collect::<Vec<_>>(),
+            vec![third, second]
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn commit_log_zero_limit_returns_empty_without_reading_head() {
+        let test_repository = TestRepository::new("commit-log-zero-limit");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert!(discovered
+            .list_commits(None, 0)
+            .required("list zero commits")
+            .is_empty());
+    }
+
+    #[test]
+    fn commit_log_rejects_missing_and_non_commit_starts() {
+        let (test_repository, repository) = committed_test_repository("commit-log-invalid-start");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing object ID");
+
+        let missing_error = discovered
+            .list_commits(Some(missing), 1)
+            .required_err("missing commit start must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create blob object");
+        let non_commit_error = discovered
+            .list_commits(Some(blob), 1)
+            .required_err("non-commit start must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn commit_log_rejects_an_unborn_head() {
+        let test_repository = TestRepository::new("commit-log-unborn");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .list_commits(None, 1)
+            .required_err("unborn HEAD must fail");
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "UnbornHead"
+        ));
     }
 
     #[test]
