@@ -333,7 +333,7 @@ impl GitRepository {
         reference_value(&reference, reference_name)
     }
 
-    pub fn delete_lightweight_tag(&self, name: &str) -> Result<(), GitRepositoryError> {
+    pub fn delete_tag(&self, name: &str) -> Result<(), GitRepositoryError> {
         let reference_name = tag_reference_name(name)?;
         let mut reference = self
             ._repository
@@ -349,6 +349,10 @@ impl GitRepository {
             .delete()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         Ok(())
+    }
+
+    pub fn delete_lightweight_tag(&self, name: &str) -> Result<(), GitRepositoryError> {
+        self.delete_tag(name)
     }
 
     pub fn create_local_branch(
@@ -1228,6 +1232,38 @@ mod tests {
         assert!(discovered
             .list_references("refs/tags/")
             .required("list tags after delete")
+            .is_empty());
+        drop(repository);
+    }
+
+    #[test]
+    fn tag_deletion_handles_an_annotated_tag_and_reports_missing_delete() {
+        let (test_repository, repository) = committed_test_repository("annotated-tag-delete");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let signature = TagSignature {
+            name: "Release Bot".to_owned(),
+            email: "release@example.invalid".to_owned(),
+            timestamp_seconds: 1_725_000_000,
+            offset_minutes: 0,
+        };
+        discovered
+            .create_annotated_tag("temporary", None, &signature, "temporary release")
+            .required("create annotated tag to delete");
+
+        discovered
+            .delete_tag("temporary")
+            .required("delete annotated tag");
+        let missing = discovered
+            .delete_tag("temporary")
+            .required_err("deleting a missing annotated tag must fail");
+
+        assert!(matches!(
+            missing,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert!(discovered
+            .list_references("refs/tags/")
+            .required("list tags after annotated tag delete")
             .is_empty());
         drop(repository);
     }
