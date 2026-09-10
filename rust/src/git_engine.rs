@@ -67,6 +67,15 @@ pub struct GitTreeEntry {
     pub kind: Option<git2::ObjectType>,
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitDiffEntry {
+    pub status: git2::Delta,
+    pub old_path: Option<String>,
+    pub new_path: Option<String>,
+    pub old_oid: Option<Oid>,
+    pub new_oid: Option<Oid>,
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum ObjectFormat {
     Sha1,
@@ -411,6 +420,53 @@ impl GitRepository {
             mode: entry.filemode(),
             kind: entry.kind(),
         }))
+    }
+
+    pub fn diff_commits(
+        &self,
+        old: Oid,
+        new: Oid,
+    ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
+        let old_commit = self.commit_start(old)?;
+        let new_commit = self.commit_start(new)?;
+        let old_tree = old_commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let new_tree = new_commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let diff = self
+            ._repository
+            .diff_tree_to_tree(Some(&old_tree), Some(&new_tree), None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut entries = diff
+            .deltas()
+            .map(|delta| {
+                let old_path = diff_path(delta.old_file().path())?;
+                let new_path = diff_path(delta.new_file().path())?;
+                let (old_path, new_path) = match delta.status() {
+                    git2::Delta::Added => (None, new_path),
+                    git2::Delta::Deleted => (old_path, None),
+                    _ => (old_path, new_path),
+                };
+                Ok(GitDiffEntry {
+                    status: delta.status(),
+                    old_path,
+                    new_path,
+                    old_oid: diff_oid(delta.old_file().id()),
+                    new_oid: diff_oid(delta.new_file().id()),
+                })
+            })
+            .collect::<Result<Vec<_>, GitRepositoryError>>()?;
+        entries.sort_by(|left, right| {
+            left.new_path
+                .as_deref()
+                .or(left.old_path.as_deref())
+                .cmp(&right.new_path.as_deref().or(right.old_path.as_deref()))
+                .then_with(|| left.old_path.cmp(&right.old_path))
+                .then_with(|| left.new_path.cmp(&right.new_path))
+        });
+        Ok(entries)
     }
 
     pub fn object_kind(&self, oid: Oid) -> Result<git2::ObjectType, GitRepositoryError> {
@@ -910,6 +966,22 @@ impl GitRepository {
             }),
         }
     }
+
+    fn commit_start(&self, start: Oid) -> Result<git2::Commit<'_>, GitRepositoryError> {
+        let object = self._repository.find_object(start, None).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_commit_start_error(start)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(non_commit_start_error(start));
+        }
+        self._repository
+            .find_commit(start)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+    }
 }
 
 fn validate_repository_relative_path(path: &Path) -> Result<(), GitRepositoryError> {
@@ -1048,6 +1120,19 @@ fn non_commit_start_error(start: Oid) -> GitRepositoryError {
         code: "InvalidCommitStart".to_owned(),
         message: format!("commit start is not a commit: {start}"),
     })
+}
+
+fn diff_path(path: Option<&Path>) -> Result<Option<String>, GitRepositoryError> {
+    path.map(|path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or(GitRepositoryError::NonUtf8Path)
+    })
+    .transpose()
+}
+
+fn diff_oid(oid: Oid) -> Option<Oid> {
+    (oid != Oid::ZERO_SHA1).then_some(oid)
 }
 
 fn invalid_reference_target_error(target: Oid, detail: &str) -> GitRepositoryError {
@@ -1629,6 +1714,182 @@ mod tests {
             .required_err("non-commit tree-path start must fail");
         assert!(matches!(
             non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn commit_diff_returns_sorted_added_deleted_and_modified_metadata() {
+        let (test_repository, repository) = committed_test_repository("commit-diff-metadata");
+        commit_file(&repository, "modified.txt", "before");
+        commit_file(&repository, "deleted.txt", "deleted");
+        let base = repository
+            .head()
+            .required("read commit-diff base HEAD")
+            .target()
+            .required("read commit-diff base target");
+        fs::write(
+            repository
+                .workdir()
+                .required("test repository has a worktree")
+                .join("modified.txt"),
+            "after",
+        )
+        .required("write modified test file");
+        fs::remove_file(
+            repository
+                .workdir()
+                .required("test repository has a worktree")
+                .join("deleted.txt"),
+        )
+        .required("remove deleted test file");
+        fs::write(
+            repository
+                .workdir()
+                .required("test repository has a worktree")
+                .join("added.txt"),
+            "added",
+        )
+        .required("write added test file");
+        let mut index = repository.index().required("read commit-diff index");
+        index
+            .add_path(Path::new("modified.txt"))
+            .required("stage modified test file");
+        index
+            .remove_path(Path::new("deleted.txt"))
+            .required("stage deleted test file");
+        index
+            .add_path(Path::new("added.txt"))
+            .required("stage added test file");
+        let tree_id = index.write_tree().required("write commit-diff tree");
+        index.write().required("write commit-diff index");
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find commit-diff tree");
+        let parent = repository
+            .find_commit(base)
+            .required("find commit-diff parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create commit-diff signature");
+        let target = repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "commit diff",
+                &tree,
+                &[&parent],
+            )
+            .required("create commit-diff target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let entries = discovered
+            .diff_commits(base, target)
+            .required("diff commit trees");
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry
+                    .new_path
+                    .as_deref()
+                    .or(entry.old_path.as_deref())
+                    .required("diff entry has a path"))
+                .collect::<Vec<_>>(),
+            vec!["added.txt", "deleted.txt", "modified.txt"]
+        );
+        assert_eq!(entries[0].status, git2::Delta::Added);
+        assert_eq!(entries[0].old_path, None);
+        assert_eq!(entries[0].new_path.as_deref(), Some("added.txt"));
+        assert_eq!(entries[0].old_oid, None);
+        assert_eq!(
+            entries[0].new_oid,
+            Some(
+                repository
+                    .blob(b"added")
+                    .required("create expected added blob")
+            )
+        );
+        assert_eq!(entries[1].status, git2::Delta::Deleted);
+        assert_eq!(entries[1].old_path.as_deref(), Some("deleted.txt"));
+        assert_eq!(entries[1].new_path, None);
+        assert_eq!(
+            entries[1].old_oid,
+            Some(
+                repository
+                    .blob(b"deleted")
+                    .required("create expected deleted blob")
+            )
+        );
+        assert_eq!(entries[1].new_oid, None);
+        assert_eq!(entries[2].status, git2::Delta::Modified);
+        assert_eq!(entries[2].old_path.as_deref(), Some("modified.txt"));
+        assert_eq!(entries[2].new_path.as_deref(), Some("modified.txt"));
+        assert_eq!(
+            entries[2].old_oid,
+            Some(
+                repository
+                    .blob(b"before")
+                    .required("create expected original blob")
+            )
+        );
+        assert_eq!(
+            entries[2].new_oid,
+            Some(
+                repository
+                    .blob(b"after")
+                    .required("create expected modified blob")
+            )
+        );
+        assert_ne!(entries[2].old_oid, entries[2].new_oid);
+        drop(parent);
+        drop(tree);
+        drop(repository);
+    }
+
+    #[test]
+    fn commit_diff_rejects_missing_and_non_commit_starts() {
+        let (test_repository, repository) = committed_test_repository("commit-diff-invalid");
+        let target = repository
+            .head()
+            .required("read commit-diff target HEAD")
+            .target()
+            .required("read commit-diff target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing commit-diff object ID");
+
+        let missing_old = discovered
+            .diff_commits(missing, target)
+            .required_err("missing old commit-diff start must fail");
+        assert!(matches!(
+            missing_old,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        let missing_new = discovered
+            .diff_commits(target, missing)
+            .required_err("missing new commit-diff start must fail");
+        assert!(matches!(
+            missing_new,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit commit-diff object");
+        let non_commit_old = discovered
+            .diff_commits(blob, target)
+            .required_err("non-commit old commit-diff start must fail");
+        assert!(matches!(
+            non_commit_old,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        let non_commit_new = discovered
+            .diff_commits(target, blob)
+            .required_err("non-commit new commit-diff start must fail");
+        assert!(matches!(
+            non_commit_new,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
         ));
         drop(repository);
