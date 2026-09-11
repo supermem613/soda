@@ -3,9 +3,9 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use git2::{
-    build::CheckoutBuilder, DiffOptions, ErrorCode, ObjectFormat as LibgitObjectFormat, Oid,
-    Reference, Repository, RepositoryState as LibgitRepositoryState, ResetType, Signature, Sort,
-    Status as LibgitStatus, StatusOptions, Time,
+    build::CheckoutBuilder, DiffOptions, Direction, ErrorCode, ObjectFormat as LibgitObjectFormat,
+    Oid, Reference, Repository, RepositoryState as LibgitRepositoryState, ResetType, Signature,
+    Sort, Status as LibgitStatus, StatusOptions, Time,
 };
 
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -561,6 +561,27 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
         remote
             .push(refspecs, None)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        Ok(())
+    }
+
+    pub fn prune_remote(&self, remote_name: &str) -> Result<(), GitRepositoryError> {
+        if remote_name.is_empty() {
+            return Err(empty_remote_name_error());
+        }
+
+        let mut remote = self
+            ._repository
+            .find_remote(remote_name)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        remote
+            .connect(Direction::Fetch)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        remote
+            .prune(None)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        remote
+            .disconnect()
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
         Ok(())
     }
@@ -3953,6 +3974,152 @@ mod tests {
                 .find_reference("refs/heads/published")
                 .required("read preservation published branch")
                 .target(),
+            Some(before_head_target)
+        );
+
+        drop(after_head);
+        drop(discovered);
+        drop(local);
+        drop(remote);
+    }
+
+    #[test]
+    fn prune_remote_rejects_missing_and_empty_remotes_through_typed_remote_errors() {
+        let (test_repository, repository) = committed_test_repository("prune-invalid-remote");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let missing = discovered
+            .prune_remote("missing")
+            .required_err("missing remote must fail");
+        assert!(matches!(missing, GitRepositoryError::Remote(_)));
+
+        let empty = discovered
+            .prune_remote("")
+            .required_err("empty remote name must fail");
+        assert!(matches!(
+            empty,
+            GitRepositoryError::Remote(details) if details.code == "EmptyRemoteName"
+        ));
+
+        drop(discovered);
+        drop(repository);
+    }
+
+    #[test]
+    fn prune_remote_removes_stale_remote_tracking_ref_and_preserves_local_state() {
+        let remote_test_repository = TestRepository::new("prune-preservation-remote");
+        let remote = Repository::init_bare(remote_test_repository.path())
+            .required("initialize bare prune remote repository");
+        let remote_tip = bare_commit(&remote, "main");
+        let (local_test_repository, local) = committed_test_repository("prune-preservation-local");
+        let before_head = local.head().required("read prune HEAD before prune");
+        let before_head_name = before_head
+            .name()
+            .required("read prune HEAD name before prune")
+            .to_owned();
+        let before_head_target = before_head
+            .target()
+            .required("read prune HEAD target before prune");
+        drop(before_head);
+        local
+            .reference(
+                "refs/heads/unrelated",
+                before_head_target,
+                false,
+                "create prune unrelated branch",
+            )
+            .required("create prune unrelated branch");
+        fs::write(
+            local_test_repository.path().join("tracked.txt"),
+            b"preserved prune worktree bytes",
+        )
+        .required("write prune worktree bytes");
+        fs::write(
+            local_test_repository.path().join("staged.txt"),
+            b"preserved prune staged bytes",
+        )
+        .required("write prune staged bytes");
+        let mut index = local.index().required("read prune index");
+        index
+            .add_path(Path::new("staged.txt"))
+            .required("stage prune file");
+        index.write().required("write prune index");
+        let remote_url = remote_test_repository
+            .path()
+            .to_str()
+            .required("read prune remote path");
+        local
+            .remote_with_fetch("origin", remote_url, "+refs/heads/*:refs/remotes/origin/*")
+            .required("configure prune remote");
+        let mut configured_remote = local.find_remote("origin").required("find prune remote");
+        configured_remote
+            .fetch::<&str>(&[], None, None)
+            .required("establish prune remote-tracking ref");
+        drop(configured_remote);
+        assert_eq!(
+            local
+                .find_reference("refs/remotes/origin/main")
+                .required("read established prune remote-tracking ref")
+                .target(),
+            Some(remote_tip)
+        );
+
+        let discovered = GitRepository::discover(local_test_repository.path()).required("discover");
+        let before_index = discovered
+            .list_index_entries()
+            .required("read prune index entries before prune");
+        let before_status = discovered
+            .worktree_status()
+            .required("read prune worktree status before prune");
+        let before_worktree_bytes = fs::read(local_test_repository.path().join("tracked.txt"))
+            .required("read prune worktree bytes before prune");
+
+        let mut remote_branch = remote
+            .find_reference("refs/heads/main")
+            .required("find prune remote branch");
+        remote_branch
+            .delete()
+            .required("remove prune remote branch");
+        drop(remote_branch);
+
+        discovered
+            .prune_remote("origin")
+            .required("prune stale remote-tracking ref");
+
+        assert!(matches!(
+            local.find_reference("refs/remotes/origin/main"),
+            Err(error) if error.code() == git2::ErrorCode::NotFound
+        ));
+        let after_head = local.head().required("read prune HEAD after prune");
+        assert_eq!(
+            after_head
+                .name()
+                .required("read prune HEAD name after prune"),
+            before_head_name
+        );
+        assert_eq!(after_head.target(), Some(before_head_target));
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("read prune index entries after prune"),
+            before_index
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read prune worktree status after prune"),
+            before_status
+        );
+        assert_eq!(
+            fs::read(local_test_repository.path().join("tracked.txt"))
+                .required("read prune worktree bytes after prune"),
+            before_worktree_bytes
+        );
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/unrelated")
+                .required("resolve prune unrelated branch")
+                .target,
             Some(before_head_target)
         );
 
