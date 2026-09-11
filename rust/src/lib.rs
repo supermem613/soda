@@ -1,3 +1,4 @@
+pub mod checkout_form;
 pub mod chunks;
 pub mod git_engine;
 pub mod journal;
