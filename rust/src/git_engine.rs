@@ -500,6 +500,33 @@ impl GitRepository {
         reference_value(&reference, reference_name)
     }
 
+    pub fn delete_reference(
+        &self,
+        name: &str,
+        expected_old: Option<Oid>,
+    ) -> Result<(), GitRepositoryError> {
+        let reference_name = cas_reference_name(name)?;
+        let mut reference = self
+            ._repository
+            .find_reference(&reference_name)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_reference_error(&reference_name)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        if let Some(expected_old) = expected_old {
+            if reference.target() != Some(expected_old) {
+                return Err(stale_reference_error(&reference_name));
+            }
+        }
+        reference
+            .delete()
+            .map_err(|error| map_reference_cas_error(&reference_name, error))?;
+        Ok(())
+    }
+
     pub fn list_commits(
         &self,
         start: Option<Oid>,
@@ -1852,10 +1879,7 @@ fn map_reference_cas_error(name: &str, error: git2::Error) -> GitRepositoryError
             code: "AlreadyExists".to_owned(),
             message: format!("reference already exists: {name}"),
         },
-        ErrorCode::Modified => GitErrorDetails {
-            code: "StaleReference".to_owned(),
-            message: format!("reference target no longer matches the expected target: {name}"),
-        },
+        ErrorCode::Modified => return stale_reference_error(name),
         ErrorCode::NotFound => GitErrorDetails {
             code: "NotFound".to_owned(),
             message: format!("reference not found: {name}"),
@@ -1863,6 +1887,13 @@ fn map_reference_cas_error(name: &str, error: git2::Error) -> GitRepositoryError
         _ => return GitRepositoryError::Reference(error_details(error)),
     };
     GitRepositoryError::Reference(details)
+}
+
+fn stale_reference_error(name: &str) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "StaleReference".to_owned(),
+        message: format!("reference target no longer matches the expected target: {name}"),
+    })
 }
 
 fn tag_reference_name(name: &str) -> Result<String, GitRepositoryError> {
@@ -3686,6 +3717,122 @@ mod tests {
             invalid_lookup,
             Err(GitRepositoryError::Reference(details)) if details.code == "InvalidSpec"
         ));
+        drop(repository);
+    }
+
+    #[test]
+    fn reference_deletion_removes_an_arbitrary_direct_reference_and_reports_missing() {
+        let (test_repository, repository) = committed_test_repository("reference-deletion");
+        let target = repository
+            .head()
+            .required("read reference-deletion test HEAD")
+            .target()
+            .required("read reference-deletion test HEAD target");
+        repository
+            .reference(
+                "refs/soda/arbitrary",
+                target,
+                false,
+                "create arbitrary reference",
+            )
+            .required("create arbitrary reference");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .delete_reference("refs/soda/arbitrary", None)
+            .required("delete arbitrary reference");
+        let missing = discovered
+            .delete_reference("refs/soda/arbitrary", None)
+            .required_err("deleting a missing arbitrary reference must fail");
+
+        assert!(matches!(
+            missing,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert!(matches!(
+            discovered.resolve_reference("refs/soda/arbitrary"),
+            Err(GitRepositoryError::Reference(details)) if details.code == "NotFound"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn reference_deletion_honors_a_matching_expected_old_target() {
+        let (test_repository, repository) = committed_test_repository("reference-deletion-cas");
+        let target = repository
+            .head()
+            .required("read reference-deletion-cas test HEAD")
+            .target()
+            .required("read reference-deletion-cas test HEAD target");
+        repository
+            .reference(
+                "refs/soda/expected-old",
+                target,
+                false,
+                "create expected-old reference",
+            )
+            .required("create expected-old reference");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .delete_reference("refs/soda/expected-old", Some(target))
+            .required("delete reference with matching expected old target");
+
+        assert!(matches!(
+            discovered.resolve_reference("refs/soda/expected-old"),
+            Err(GitRepositoryError::Reference(details)) if details.code == "NotFound"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn reference_deletion_rejects_invalid_names_and_stale_expected_old_without_mutation() {
+        let (test_repository, repository) = committed_test_repository("reference-deletion-stale");
+        let first_target = repository
+            .head()
+            .required("read first reference-deletion-stale test HEAD")
+            .target()
+            .required("read first reference-deletion-stale test HEAD target");
+        commit_file(&repository, "tracked.txt", "second");
+        let second_target = repository
+            .head()
+            .required("read second reference-deletion-stale test HEAD")
+            .target()
+            .required("read second reference-deletion-stale test HEAD target");
+        repository
+            .reference(
+                "refs/soda/stale",
+                second_target,
+                false,
+                "create stale-reference test reference",
+            )
+            .required("create stale-reference test reference");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        for name in ["", "refs/soda/bad name"] {
+            let error = discovered
+                .delete_reference(name, None)
+                .required_err("invalid reference name must fail");
+            assert!(matches!(
+                error,
+                GitRepositoryError::Reference(details) if details.code == "InvalidReferenceName"
+            ));
+        }
+
+        let stale = discovered
+            .delete_reference("refs/soda/stale", Some(first_target))
+            .required_err("stale expected old target must fail");
+        assert!(matches!(
+            stale,
+            GitRepositoryError::Reference(details) if details.code == "StaleReference"
+        ));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/soda/stale")
+                .required("resolve preserved stale reference")
+                .target,
+            Some(second_target)
+        );
         drop(repository);
     }
 
