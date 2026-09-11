@@ -992,6 +992,24 @@ impl GitRepository {
         }))
     }
 
+    pub fn lookup_tree_entries_at_batch(
+        &self,
+        commit: Oid,
+        paths: &[PathBuf],
+    ) -> Result<BTreeMap<PathBuf, Option<GitTreeEntry>>, GitRepositoryError> {
+        let mut unique_paths = paths.to_vec();
+        unique_paths.sort();
+        unique_paths.dedup();
+
+        unique_paths
+            .into_iter()
+            .map(|path| {
+                let entry = self.tree_path(commit, &path)?;
+                Ok((path, entry))
+            })
+            .collect()
+    }
+
     pub fn lookup_blob_at<P: AsRef<Path>>(
         &self,
         commit: Oid,
@@ -3321,8 +3339,8 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 mod tests {
     use super::{
         ChangeKind, GitConfigEntry, GitIndexEntry, GitRemote, GitRepository, GitRepositoryError,
-        GitSignature, GitWorktreeInfo, ObjectFormat, RepositoryInfo, RepositoryState, TagSignature,
-        WorktreeEntry,
+        GitSignature, GitTreeEntry, GitWorktreeInfo, ObjectFormat, RepositoryInfo, RepositoryState,
+        TagSignature, WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{
@@ -5346,6 +5364,127 @@ mod tests {
         let non_commit_error = discovered
             .tree_path(blob, Path::new("file.txt"))
             .required_err("non-commit tree-path start must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn lookup_tree_entries_at_batch_returns_sorted_unique_typed_entries_and_preserves_refs() {
+        let (test_repository, repository) =
+            committed_test_repository("lookup-tree-entries-at-batch");
+        fs::create_dir_all(
+            repository
+                .workdir()
+                .required("test repository has a worktree")
+                .join("nested"),
+        )
+        .required("create nested test directory");
+        commit_file(&repository, "nested/file.txt", "contents");
+        let head = repository
+            .head()
+            .required("read lookup-tree-entries-at-batch HEAD")
+            .target()
+            .required("read lookup-tree-entries-at-batch HEAD target");
+        let expected_blob = repository
+            .blob(b"contents")
+            .required("create expected lookup-tree-entries-at-batch blob");
+        let expected_directory = repository
+            .find_commit(head)
+            .required("find lookup-tree-entries-at-batch commit")
+            .tree()
+            .required("read lookup-tree-entries-at-batch tree")
+            .get_path(Path::new("nested"))
+            .required("find lookup-tree-entries-at-batch directory")
+            .id();
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = discovered.info().head.clone();
+        let before_head_name = discovered.info().head_name.clone();
+        let before_references = discovered
+            .list_references("refs/")
+            .required("read lookup-tree-entries-at-batch references before");
+
+        assert!(discovered
+            .lookup_tree_entries_at_batch(head, &[])
+            .required("look up an empty tree-entry batch")
+            .is_empty());
+
+        let paths = vec![
+            PathBuf::from("nested/file.txt"),
+            PathBuf::from("missing.txt"),
+            PathBuf::from("nested"),
+            PathBuf::from("nested/file.txt"),
+            PathBuf::from("a-missing.txt"),
+        ];
+        let result = discovered
+            .lookup_tree_entries_at_batch(head, &paths)
+            .required("look up tree entries at commit in a batch");
+
+        assert_eq!(
+            result.keys().cloned().collect::<Vec<_>>(),
+            vec![
+                PathBuf::from("a-missing.txt"),
+                PathBuf::from("missing.txt"),
+                PathBuf::from("nested"),
+                PathBuf::from("nested/file.txt"),
+            ]
+        );
+        assert_eq!(result.len(), 4);
+        assert_eq!(
+            result[Path::new("nested/file.txt")],
+            Some(GitTreeEntry {
+                path: "nested/file.txt".to_owned(),
+                oid: expected_blob,
+                mode: 0o100644,
+                kind: Some(git2::ObjectType::Blob),
+            })
+        );
+        assert_eq!(
+            result[Path::new("nested")],
+            Some(GitTreeEntry {
+                path: "nested".to_owned(),
+                oid: expected_directory,
+                mode: 0o040000,
+                kind: Some(git2::ObjectType::Tree),
+            })
+        );
+        assert_eq!(result[Path::new("missing.txt")], None);
+        assert_eq!(result[Path::new("a-missing.txt")], None);
+        assert_eq!(discovered.info().head, before_head);
+        assert_eq!(discovered.info().head_name, before_head_name);
+        assert_eq!(
+            discovered
+                .list_references("refs/")
+                .required("read lookup-tree-entries-at-batch references after"),
+            before_references
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn lookup_tree_entries_at_batch_rejects_missing_and_non_commit_objects() {
+        let (test_repository, repository) =
+            committed_test_repository("lookup-tree-entries-at-batch-invalid");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing lookup-tree-entries-at-batch object ID");
+
+        let missing_error = discovered
+            .lookup_tree_entries_at_batch(missing, &[PathBuf::from("file.txt")])
+            .required_err("missing lookup-tree-entries-at-batch commit must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit lookup-tree-entries-at-batch object");
+        let non_commit_error = discovered
+            .lookup_tree_entries_at_batch(blob, &[PathBuf::from("file.txt")])
+            .required_err("non-commit lookup-tree-entries-at-batch start must fail");
         assert!(matches!(
             non_commit_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
