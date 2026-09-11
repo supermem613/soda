@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::chunks::{change_segments, chunk_signature, chunk_views, ChunkView};
+use crate::chunks::{change_segments, chunk_signature, chunk_views, drop_assignments, ChunkView};
 use crate::git_engine::GitIndexEntry;
 use crate::sidecar::{ChunkAssignment, OpenedFile, PendingState};
 use crate::workspace::{
-    create_changelist as create_workspace_changelist, normalize_workspace_path, ChangelistError,
+    create_changelist as create_workspace_changelist, normalize_workspace_path,
+    prune_empty_named_changelists, ChangelistError,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -198,6 +199,72 @@ pub fn reopen_file(
     };
     destination_changelist.files.push(file);
     destination_changelist.updated_at = timestamp.to_owned();
+    Ok(())
+}
+
+pub fn assign_file(
+    state: &mut PendingState,
+    workspace_path: &str,
+    destination: &str,
+    timestamp: &str,
+) -> Result<(), WorkspaceOpError> {
+    let normalized_path = normalize_workspace_path(workspace_path);
+    let source = state.changelists.iter().find_map(|(name, changelist)| {
+        changelist
+            .files
+            .iter()
+            .any(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
+            .then_some(name.clone())
+    });
+    let Some(source) = source else {
+        return Err(WorkspaceOpError::FileNotOpened(workspace_path.to_owned()));
+    };
+    if source == destination {
+        return Ok(());
+    }
+
+    if !state.changelists.contains_key(destination) {
+        create_workspace_changelist(state, destination, "", timestamp)?;
+    }
+
+    let file = state
+        .changelists
+        .get_mut(&source)
+        .and_then(|changelist| {
+            changelist
+                .files
+                .iter()
+                .position(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
+                .map(|index| changelist.files.remove(index))
+        })
+        .ok_or_else(|| WorkspaceOpError::FileNotOpened(workspace_path.to_owned()))?;
+
+    if let Some(ownership) = state.chunk_ownership.as_mut() {
+        drop_assignments(ownership, &file.depot_path, &source);
+        if ownership.is_empty() {
+            state.chunk_ownership = None;
+        }
+    }
+
+    let mut file = file;
+    file.auto = Some(false);
+    state
+        .changelists
+        .get_mut(&source)
+        .ok_or_else(|| WorkspaceOpError::MissingChangelist(source.clone()))?
+        .updated_at = timestamp.to_owned();
+    state
+        .changelists
+        .get_mut(destination)
+        .ok_or_else(|| WorkspaceOpError::MissingChangelist(destination.to_owned()))?
+        .files
+        .push(file);
+    state
+        .changelists
+        .get_mut(destination)
+        .ok_or_else(|| WorkspaceOpError::MissingChangelist(destination.to_owned()))?
+        .updated_at = timestamp.to_owned();
+    prune_empty_named_changelists(state);
     Ok(())
 }
 
@@ -564,6 +631,106 @@ mod tests {
             "src/main.rs"
         );
         assert_eq!(state.changelists["feature"].updated_at, "moved");
+    }
+
+    #[test]
+    fn assign_file_creates_target_and_moves_normalized_file() {
+        let mut state = state();
+        let mut opened = file("src/main.rs", "//depot/src/main.rs");
+        opened.auto = Some(true);
+        open_file(&mut state, "default", opened, "opened").required("open file");
+
+        assign_file(&mut state, r"src\main.rs", "review", "assigned").required("assign file");
+
+        let review = state
+            .changelists
+            .get("review")
+            .required("review changelist");
+        assert_eq!(review.description, "");
+        assert_eq!(review.created_at, "assigned");
+        assert_eq!(review.updated_at, "assigned");
+        assert_eq!(review.files.len(), 1);
+        assert_eq!(review.files[0].workspace_path, "src/main.rs");
+        assert_eq!(review.files[0].auto, Some(false));
+        assert_eq!(state.changelists[DEFAULT_CHANGELIST].updated_at, "assigned");
+    }
+
+    #[test]
+    fn assign_file_same_changelist_is_a_no_op() {
+        let mut state = state();
+        open_file(
+            &mut state,
+            "feature",
+            file("src/main.rs", "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open file");
+        let before = state.clone();
+
+        assign_file(&mut state, r"src\main.rs", "feature", "ignored")
+            .required("assign already placed file");
+
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn assign_file_cleans_source_assignments_and_empty_named_source() {
+        let mut state = state();
+        let mut opened = file("src/main.rs", "//depot/src/main.rs");
+        opened.auto = Some(true);
+        open_file(&mut state, "feature", opened, "opened").required("open file");
+        state.chunk_ownership = Some(BTreeMap::from([(
+            "//depot/src/main.rs".to_owned(),
+            vec![
+                ChunkAssignment {
+                    head_start: 0,
+                    head_lines: 1,
+                    cl: "feature".to_owned(),
+                    sig: None,
+                },
+                ChunkAssignment {
+                    head_start: 1,
+                    head_lines: 1,
+                    cl: DEFAULT_CHANGELIST.to_owned(),
+                    sig: None,
+                },
+            ],
+        )]));
+
+        assign_file(&mut state, "src/main.rs", DEFAULT_CHANGELIST, "assigned")
+            .required("assign file");
+
+        assert_eq!(
+            state.changelists.keys().cloned().collect::<Vec<_>>(),
+            vec![DEFAULT_CHANGELIST.to_owned()]
+        );
+        assert_eq!(state.changelists[DEFAULT_CHANGELIST].files.len(), 1);
+        assert_eq!(
+            state.changelists[DEFAULT_CHANGELIST].files[0].auto,
+            Some(false)
+        );
+        assert_eq!(
+            state
+                .chunk_ownership
+                .as_ref()
+                .required("remaining assignments")["//depot/src/main.rs"]
+                .iter()
+                .map(|assignment| assignment.cl.as_str())
+                .collect::<Vec<_>>(),
+            vec![DEFAULT_CHANGELIST]
+        );
+    }
+
+    #[test]
+    fn assign_file_missing_preserves_state() {
+        let state_before = state();
+        let mut state = state_before.clone();
+
+        assert_eq!(
+            assign_file(&mut state, "src/missing.rs", "review", "rejected"),
+            Err(WorkspaceOpError::FileNotOpened("src/missing.rs".to_owned()))
+        );
+        assert_eq!(state, state_before);
     }
 
     #[test]

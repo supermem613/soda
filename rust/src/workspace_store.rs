@@ -178,6 +178,17 @@ impl WorkspaceStore {
         })
     }
 
+    pub fn assign_file(
+        &self,
+        workspace_path: &str,
+        destination: &str,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.mutate(timestamp, |state| {
+            workspace_ops::assign_file(state, workspace_path, destination, timestamp)
+        })
+    }
+
     pub fn assign_chunk(
         &self,
         request: ChunkAssignmentRequest<'_>,
@@ -330,6 +341,29 @@ mod tests {
                 .len(),
             1
         );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn assign_file_persists_target_creation_and_normalized_move() {
+        let (store, root) = test_store("assign-file");
+        store
+            .open_file(DEFAULT_CHANGELIST, opened_file(), "opened")
+            .required("open file");
+
+        store
+            .assign_file(r"src\main.rs", "feature", "assigned")
+            .required("assign file");
+
+        let state = store.read("ignored").required("read assigned state");
+        assert_eq!(state.changelists[DEFAULT_CHANGELIST].files.len(), 0);
+        assert_eq!(state.changelists["feature"].files.len(), 1);
+        assert_eq!(
+            state.changelists["feature"].files[0].workspace_path,
+            "src/main.rs"
+        );
+        assert_eq!(state.changelists["feature"].files[0].auto, Some(false));
+        assert_eq!(state.changelists["feature"].updated_at, "assigned");
         remove_test_workspace(root);
     }
 
