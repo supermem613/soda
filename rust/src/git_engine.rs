@@ -3,9 +3,9 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use git2::{
-    DiffOptions, ErrorCode, ObjectFormat as LibgitObjectFormat, Oid, Reference, Repository,
-    RepositoryState as LibgitRepositoryState, ResetType, Signature, Sort, Status as LibgitStatus,
-    StatusOptions, Time,
+    build::CheckoutBuilder, DiffOptions, ErrorCode, ObjectFormat as LibgitObjectFormat, Oid,
+    Reference, Repository, RepositoryState as LibgitRepositoryState, ResetType, Signature, Sort,
+    Status as LibgitStatus, StatusOptions, Time,
 };
 
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -1457,6 +1457,33 @@ impl GitRepository {
         let commit = self.commit_start(target)?;
         self._repository
             .reset(commit.as_object(), ResetType::Hard, None)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        Ok(())
+    }
+
+    pub fn checkout_detached(&self, target: Oid) -> Result<(), GitRepositoryError> {
+        let commit = self.commit_start(target)?;
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force();
+        checkout.update_index(false);
+        self._repository
+            .checkout_tree(commit.as_object(), Some(&mut checkout))
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        self._repository
+            .set_head_detached(target)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
         Ok(())
     }
@@ -6001,6 +6028,184 @@ mod tests {
         assert_eq!(
             fs::read_to_string(test_repository.path().join("tracked.txt"))
                 .required("read worktree after missing reset target"),
+            before_contents
+        );
+    }
+
+    #[test]
+    fn checkout_detached_updates_head_index_and_worktree_preserving_branch_reference() {
+        let (test_repository, repository) = committed_test_repository("checkout-detached-success");
+        commit_file(&repository, "tracked.txt", "base");
+        let base = repository
+            .head()
+            .required("read checkout base HEAD")
+            .target()
+            .required("checkout base HEAD has a target");
+        commit_file(&repository, "tracked.txt", "target");
+        let target = repository
+            .head()
+            .required("read checkout target HEAD")
+            .target()
+            .required("checkout target HEAD has a target");
+        let branch_name = repository
+            .head()
+            .required("read checkout attached HEAD")
+            .name()
+            .required("checkout attached HEAD has a name")
+            .to_owned();
+        fs::write(test_repository.path().join("tracked.txt"), "staged")
+            .required("write checkout staged change");
+        let mut index = repository.index().required("read checkout index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage checkout change");
+        index.write().required("write checkout index");
+        fs::write(test_repository.path().join("tracked.txt"), "working")
+            .required("write checkout working change");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .checkout_detached(base)
+            .required("checkout detached HEAD to base");
+
+        assert!(repository
+            .head_detached()
+            .required("read checkout detached HEAD state"));
+        assert_eq!(
+            repository
+                .head()
+                .required("read checkout detached HEAD")
+                .target(),
+            Some(base)
+        );
+        assert_eq!(
+            repository
+                .find_reference(&branch_name)
+                .required("read checkout original branch")
+                .target(),
+            Some(target)
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read checkout worktree"),
+            "base"
+        );
+        let base_tree = repository
+            .find_commit(base)
+            .required("read checkout base commit")
+            .tree()
+            .required("read checkout base tree");
+        let refreshed_index = GitRepository::discover(test_repository.path())
+            .required("rediscover checkout repository")
+            .list_index_entries()
+            .required("read checkout replaced index");
+        assert_eq!(
+            refreshed_index
+                .iter()
+                .find(|entry| entry.path == "tracked.txt" && entry.stage == 0)
+                .required("checkout replaced index has tracked file")
+                .oid,
+            base_tree
+                .get_path(Path::new("tracked.txt"))
+                .required("read checkout base tree file")
+                .id()
+        );
+        assert!(discovered
+            .worktree_status()
+            .required("read checkout status")
+            .is_empty());
+    }
+
+    #[test]
+    fn checkout_detached_rejects_invalid_and_missing_targets_without_changing_repository_state() {
+        let (test_repository, repository) = committed_test_repository("checkout-detached-invalid");
+        commit_file(&repository, "tracked.txt", "committed");
+        fs::write(test_repository.path().join("tracked.txt"), "staged")
+            .required("write rejected checkout change");
+        let mut index = repository.index().required("read rejected checkout index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage rejected checkout change");
+        index.write().required("write rejected checkout index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = repository
+            .head()
+            .required("read rejected checkout HEAD")
+            .target();
+        let before_branch = repository
+            .head()
+            .required("read rejected checkout branch")
+            .name()
+            .required("rejected checkout branch has a name")
+            .to_owned();
+        let before_status = discovered
+            .worktree_status()
+            .required("read rejected checkout status");
+        let before_contents = fs::read_to_string(test_repository.path().join("tracked.txt"))
+            .required("read rejected checkout worktree");
+        let invalid = repository
+            .blob(b"not a commit")
+            .required("create invalid checkout target");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing checkout target");
+
+        let invalid_error = discovered
+            .checkout_detached(invalid)
+            .required_err("non-commit checkout target must fail");
+        assert!(matches!(
+            invalid_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        assert_eq!(
+            repository
+                .head()
+                .required("read HEAD after invalid checkout target")
+                .target(),
+            before_head
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read branch after invalid checkout target")
+                .name()
+                .required("branch after invalid checkout target has a name"),
+            before_branch
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read status after invalid checkout target"),
+            before_status
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read worktree after invalid checkout target"),
+            before_contents
+        );
+
+        let missing_error = discovered
+            .checkout_detached(missing)
+            .required_err("missing checkout target must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert_eq!(
+            repository
+                .head()
+                .required("read HEAD after missing checkout target")
+                .target(),
+            before_head
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read status after missing checkout target"),
+            before_status
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read worktree after missing checkout target"),
             before_contents
         );
     }
