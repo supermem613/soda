@@ -1857,6 +1857,69 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn worktree_remove_force<P: AsRef<Path>>(&self, path: P) -> Result<(), GitRepositoryError> {
+        let path = path.as_ref();
+        let canonical_path = match path.canonicalize() {
+            Ok(path) => Some(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(GitRepositoryError::Reference(GitErrorDetails {
+                    code: format!("Io({:?})", error.kind()),
+                    message: format!(
+                        "could not resolve worktree path {}: {error}",
+                        path.display()
+                    ),
+                }));
+            }
+        };
+        let worktrees = self
+            ._repository
+            .worktrees()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        for name in &worktrees {
+            let name = name
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                .ok_or_else(|| {
+                    GitRepositoryError::Reference(GitErrorDetails {
+                        code: "InvalidWorktreeName".to_owned(),
+                        message: "worktree name is missing".to_owned(),
+                    })
+                })?;
+            let worktree = self
+                ._repository
+                .find_worktree(name)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let canonical_worktree_path = match worktree.path().canonicalize() {
+                Ok(path) => Some(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(GitErrorDetails {
+                        code: format!("Io({:?})", error.kind()),
+                        message: format!(
+                            "could not resolve linked worktree path {}: {error}",
+                            worktree.path().display()
+                        ),
+                    }));
+                }
+            };
+            if worktree.path() != path
+                && canonical_path.as_deref() != canonical_worktree_path.as_deref()
+            {
+                continue;
+            }
+
+            let mut prune_options = git2::WorktreePruneOptions::new();
+            prune_options.valid(true).locked(true).working_tree(true);
+            worktree
+                .prune(Some(&mut prune_options))
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            return Ok(());
+        }
+
+        Err(missing_worktree_error(path))
+    }
+
     pub fn list_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {
         let index = self
             ._repository
@@ -2229,6 +2292,13 @@ fn missing_reference_error(name: &str) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "NotFound".to_owned(),
         message: format!("reference not found: {name}"),
+    })
+}
+
+fn missing_worktree_error(path: &Path) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "NotFound".to_owned(),
+        message: format!("worktree not found: {}", path.display()),
     })
 }
 
@@ -7767,6 +7837,105 @@ mod tests {
             .worktrees()
             .required("list empty worktree set")
             .is_empty());
+    }
+
+    #[test]
+    fn worktree_remove_force_removes_a_valid_linked_worktree() {
+        let (test_repository, repository) = committed_test_repository("worktree-remove-force");
+        let linked_path = test_repository.path().with_file_name(format!(
+            "{}-linked",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+        let worktree = repository
+            .worktree("remove-force", &linked_path, None)
+            .required("create linked worktree");
+        drop(worktree);
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .worktree_remove_force(&linked_path)
+            .required("force-remove linked worktree");
+
+        assert!(!linked_path.exists());
+        assert!(repository
+            .worktrees()
+            .required("list worktrees after force removal")
+            .is_empty());
+    }
+
+    #[test]
+    fn worktree_remove_force_removes_a_populated_linked_worktree() {
+        let (test_repository, repository) =
+            committed_test_repository("worktree-remove-force-populated");
+        let linked_path = test_repository.path().with_file_name(format!(
+            "{}-linked",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+        let worktree = repository
+            .worktree("remove-force-populated", &linked_path, None)
+            .required("create linked worktree");
+        drop(worktree);
+        fs::write(linked_path.join("untracked.txt"), "untracked")
+            .required("populate linked worktree");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .worktree_remove_force(&linked_path)
+            .required("force-remove populated linked worktree");
+
+        assert!(!linked_path.exists());
+        assert!(repository
+            .worktrees()
+            .required("list worktrees after populated force removal")
+            .is_empty());
+    }
+
+    #[test]
+    fn worktree_remove_force_rejects_an_unknown_path_without_mutation() {
+        let (test_repository, repository) =
+            committed_test_repository("worktree-remove-force-unknown");
+        let linked_path = test_repository.path().with_file_name(format!(
+            "{}-linked",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+        let worktree = repository
+            .worktree("remove-force-unknown", &linked_path, None)
+            .required("create linked worktree");
+        drop(worktree);
+        let unknown_path = linked_path.with_file_name(format!(
+            "{}-missing",
+            linked_path
+                .file_name()
+                .required("linked worktree has a directory name")
+                .to_string_lossy()
+        ));
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .worktree_remove_force(&unknown_path)
+            .required_err("reject unknown worktree path");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details)
+                if details.code == "NotFound"
+                    && details.message.contains("worktree not found")
+        ));
+        assert!(linked_path.is_dir());
+        assert!(repository.find_worktree("remove-force-unknown").is_ok());
+        fs::remove_dir_all(&linked_path).required("remove linked worktree directory");
     }
 
     #[test]
