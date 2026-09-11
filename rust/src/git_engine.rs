@@ -2082,6 +2082,90 @@ impl GitRepository {
         Err(missing_worktree_error(path))
     }
 
+    pub fn sparse_checkout_init_cone(&self) -> Result<(), GitRepositoryError> {
+        self.set_local_config_value("core.sparseCheckout", "true")?;
+        self.set_local_config_value("core.sparseCheckoutCone", "true")?;
+
+        let info_path = self._repository.path().join("info");
+        std::fs::create_dir_all(&info_path).map_err(|error| {
+            sparse_checkout_file_error(&info_path, "create sparse-checkout directory", error)
+        })?;
+        let sparse_checkout_path = info_path.join("sparse-checkout");
+        std::fs::write(&sparse_checkout_path, sparse_checkout_patterns(&[])).map_err(|error| {
+            sparse_checkout_file_error(&sparse_checkout_path, "write sparse-checkout file", error)
+        })?;
+        Ok(())
+    }
+
+    pub fn sparse_checkout_set_cone(&self, paths: &[&str]) -> Result<(), GitRepositoryError> {
+        let paths = validate_sparse_checkout_paths(paths)?;
+        let head = self._repository.head().map_err(|error| {
+            if error.code() == ErrorCode::UnbornBranch {
+                unborn_commit_head_error()
+            } else {
+                GitRepositoryError::Head(error_details(error))
+            }
+        })?;
+        let target = head.target().ok_or_else(unborn_commit_head_error)?;
+        let commit = self.commit_start(target)?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let entries = index.iter().collect::<Vec<_>>();
+
+        let mut checkout_index =
+            git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        for entry in &entries {
+            if sparse_checkout_entry_selected(&entry.path, &paths) {
+                checkout_index
+                    .add(entry)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+        }
+
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force();
+        checkout.update_index(false);
+        self._repository
+            .checkout_index(Some(&mut checkout_index), Some(&mut checkout))
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+
+        for mut entry in entries {
+            if sparse_checkout_entry_selected(&entry.path, &paths) {
+                entry.flags_extended &= !git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
+                entry.flags &= !git2::IndexEntryFlag::EXTENDED.bits();
+            } else {
+                entry.flags |= git2::IndexEntryFlag::EXTENDED.bits();
+                entry.flags_extended |= git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
+            }
+            index
+                .add(&entry)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+
+        let sparse_checkout_path = self._repository.path().join("info").join("sparse-checkout");
+        std::fs::write(&sparse_checkout_path, sparse_checkout_patterns(&paths)).map_err(
+            |error| {
+                sparse_checkout_file_error(
+                    &sparse_checkout_path,
+                    "write sparse-checkout file",
+                    error,
+                )
+            },
+        )?;
+        Ok(())
+    }
+
     pub fn list_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {
         let index = self
             ._repository
@@ -2419,6 +2503,65 @@ fn validate_repository_relative_path(path: &Path) -> Result<(), GitRepositoryErr
     }
 
     Ok(())
+}
+
+fn validate_sparse_checkout_paths<'a>(
+    paths: &'a [&'a str],
+) -> Result<Vec<&'a str>, GitRepositoryError> {
+    if paths.is_empty() {
+        return Err(index_input_error("sparse checkout paths must not be empty"));
+    }
+
+    let mut selected = BTreeSet::new();
+    for path in paths {
+        if path.is_empty()
+            || *path == "."
+            || *path == ".."
+            || path.contains('/')
+            || path.contains('\\')
+            || path.contains('\0')
+        {
+            return Err(index_input_error(
+                "sparse checkout paths must be non-empty top-level directories",
+            ));
+        }
+        selected.insert(*path);
+    }
+    Ok(selected.into_iter().collect())
+}
+
+fn sparse_checkout_patterns(paths: &[&str]) -> String {
+    let mut patterns = String::from("/*\n!/*/\n");
+    for path in paths {
+        patterns.push('/');
+        patterns.push_str(path);
+        patterns.push_str("/\n");
+    }
+    patterns
+}
+
+fn sparse_checkout_entry_selected(path: &[u8], selected: &[&str]) -> bool {
+    let Some(separator) = path.iter().position(|byte| *byte == b'/') else {
+        return true;
+    };
+    selected.iter().any(|directory| {
+        let directory = directory.as_bytes();
+        path.get(..separator) == Some(directory)
+            && path
+                .get(separator + 1..)
+                .is_some_and(|suffix| !suffix.is_empty())
+    })
+}
+
+fn sparse_checkout_file_error(
+    path: &Path,
+    operation: &str,
+    error: std::io::Error,
+) -> GitRepositoryError {
+    GitRepositoryError::Index(GitErrorDetails {
+        code: format!("Io({:?})", error.kind()),
+        message: format!("could not {operation} {}: {error}", path.display()),
+    })
 }
 
 fn validate_worktree_path(path: &Path) -> Result<&str, GitRepositoryError> {
@@ -2966,7 +3109,9 @@ mod tests {
         WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
-    use git2::{build::CheckoutBuilder, Oid, Repository, Signature};
+    use git2::{
+        build::CheckoutBuilder, IndexEntryExtendedFlag, IndexEntryFlag, Oid, Repository, Signature,
+    };
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -3049,6 +3194,76 @@ mod tests {
         let test_repository = TestRepository::new(name);
         let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
+        (test_repository, repository)
+    }
+
+    fn sparse_test_repository(name: &str) -> (TestRepository, Repository) {
+        let (test_repository, repository) = committed_test_repository(name);
+        let src_blob = repository
+            .blob(b"fn main() {}\n")
+            .required("create sparse src blob");
+        let mut src_tree_builder = repository
+            .treebuilder(None)
+            .required("create populated sparse src tree builder");
+        src_tree_builder
+            .insert("main.rs", src_blob, 0o100644)
+            .required("add sparse src file");
+        let src_tree_id = src_tree_builder
+            .write()
+            .required("write populated sparse src tree");
+        drop(src_tree_builder);
+
+        let docs_blob = repository
+            .blob(b"documentation\n")
+            .required("create sparse docs blob");
+        let mut docs_tree_builder = repository
+            .treebuilder(None)
+            .required("create sparse docs tree builder");
+        docs_tree_builder
+            .insert("readme.md", docs_blob, 0o100644)
+            .required("add sparse docs file");
+        let docs_tree_id = docs_tree_builder.write().required("write sparse docs tree");
+        drop(docs_tree_builder);
+
+        let root_blob = repository
+            .blob(b"root\n")
+            .required("create sparse root blob");
+        let mut root_tree_builder = repository
+            .treebuilder(None)
+            .required("create sparse root tree builder");
+        root_tree_builder
+            .insert("README.md", root_blob, 0o100644)
+            .required("add sparse root file");
+        root_tree_builder
+            .insert("src", src_tree_id, 0o040000)
+            .required("add sparse src tree");
+        root_tree_builder
+            .insert("docs", docs_tree_id, 0o040000)
+            .required("add sparse docs tree");
+        let root_tree_id = root_tree_builder.write().required("write sparse root tree");
+        drop(root_tree_builder);
+        let root_tree = repository
+            .find_tree(root_tree_id)
+            .required("find sparse root tree");
+        let parent = repository
+            .head()
+            .required("read sparse fixture parent")
+            .peel_to_commit()
+            .required("find sparse fixture parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create sparse fixture signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "sparse fixture",
+                &root_tree,
+                &[&parent],
+            )
+            .required("create sparse fixture commit");
+        drop(root_tree);
+        drop(parent);
         (test_repository, repository)
     }
 
@@ -9405,6 +9620,192 @@ mod tests {
             .required_err("missing tree must fail as an index error");
         assert!(matches!(error, GitRepositoryError::Index(_)));
         drop(repository);
+    }
+
+    #[test]
+    fn sparse_checkout_init_cone_sets_local_config_and_baseline_patterns() {
+        let (test_repository, repository) = committed_test_repository("sparse-init");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .sparse_checkout_init_cone()
+            .required("initialize cone sparse checkout");
+
+        assert_eq!(
+            discovered
+                .local_config_value("core.sparseCheckout")
+                .required("read sparse checkout config"),
+            Some("true".to_owned())
+        );
+        assert_eq!(
+            discovered
+                .local_config_value("core.sparseCheckoutCone")
+                .required("read sparse checkout cone config"),
+            Some("true".to_owned())
+        );
+        assert_eq!(
+            fs::read_to_string(repository.path().join("info").join("sparse-checkout"))
+                .required("read baseline sparse checkout patterns"),
+            "/*\n!/*/\n"
+        );
+    }
+
+    #[test]
+    fn sparse_checkout_set_cone_materializes_selected_entries_and_preserves_head() {
+        let (test_repository, repository) = sparse_test_repository("sparse-set");
+        let target = repository
+            .head()
+            .required("read sparse fixture HEAD")
+            .target()
+            .required("read sparse fixture target");
+        let main = GitRepository::discover(test_repository.path()).required("discover main");
+        let main_head = main.info().head.clone();
+        let linked_path = test_repository
+            .path()
+            .parent()
+            .required("find sparse fixture parent")
+            .join("sparse-set-linked");
+        if linked_path.exists() {
+            fs::remove_dir_all(&linked_path).required("remove stale sparse linked worktree");
+        }
+        main.worktree_prune()
+            .required("prune stale sparse linked worktree metadata");
+        main.worktree_add_no_checkout(&linked_path, target)
+            .required("create no-checkout linked worktree");
+        let main_references = main
+            .list_references("refs/heads")
+            .required("list main references after linked worktree creation");
+        let linked_repository =
+            Repository::open(&linked_path).required("open no-checkout linked worktree");
+        let linked = GitRepository::discover(&linked_path).required("discover linked worktree");
+        let linked_head = linked.info().head.clone();
+
+        linked
+            .sparse_checkout_init_cone()
+            .required("initialize linked sparse checkout");
+        linked
+            .sparse_checkout_set_cone(&["src"])
+            .required("set linked sparse checkout");
+
+        assert_eq!(
+            fs::read_to_string(
+                linked_repository
+                    .path()
+                    .join("info")
+                    .join("sparse-checkout")
+            )
+            .required("read linked sparse checkout patterns"),
+            "/*\n!/*/\n/src/\n"
+        );
+        assert!(linked_path.join("README.md").is_file());
+        assert!(linked_path.join("src").join("main.rs").is_file());
+        assert!(!linked_path.join("docs").exists());
+        assert_eq!(linked.info().head, linked_head);
+        assert_eq!(main.info().head, main_head);
+        assert_eq!(
+            main.list_references("refs/heads")
+                .required("list main references after sparse checkout"),
+            main_references
+        );
+
+        let index = linked_repository
+            .index()
+            .required("read linked sparse checkout index");
+        let root_entry = index
+            .get_path(Path::new("README.md"), 0)
+            .required("read root sparse checkout entry");
+        let selected_entry = index
+            .get_path(Path::new("src/main.rs"), 0)
+            .required("read selected sparse checkout entry");
+        let excluded_entry = index
+            .get_path(Path::new("docs/readme.md"), 0)
+            .required("read excluded sparse checkout entry");
+        assert_eq!(root_entry.flags & IndexEntryFlag::EXTENDED.bits(), 0);
+        assert_eq!(
+            root_entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits(),
+            0
+        );
+        assert_eq!(selected_entry.flags & IndexEntryFlag::EXTENDED.bits(), 0);
+        assert_eq!(
+            selected_entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits(),
+            0
+        );
+        assert_ne!(excluded_entry.flags & IndexEntryFlag::EXTENDED.bits(), 0);
+        assert_ne!(
+            excluded_entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits(),
+            0
+        );
+        drop(index);
+        drop(linked);
+        drop(linked_repository);
+        fs::remove_dir_all(&linked_path).required("remove sparse linked worktree");
+    }
+
+    #[test]
+    fn sparse_checkout_set_cone_deduplicates_paths_in_order() {
+        let (test_repository, repository) = sparse_test_repository("sparse-order");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .sparse_checkout_init_cone()
+            .required("initialize cone sparse checkout");
+        discovered
+            .sparse_checkout_set_cone(&["zeta", "src", "src", "alpha"])
+            .required("set ordered cone sparse checkout");
+
+        assert_eq!(
+            fs::read_to_string(repository.path().join("info").join("sparse-checkout"))
+                .required("read ordered sparse checkout patterns"),
+            "/*\n!/*/\n/alpha/\n/src/\n/zeta/\n"
+        );
+    }
+
+    #[test]
+    fn sparse_checkout_set_cone_rejects_invalid_paths_before_mutation() {
+        let (test_repository, repository) = sparse_test_repository("sparse-invalid");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        discovered
+            .sparse_checkout_init_cone()
+            .required("initialize cone sparse checkout");
+        let sparse_checkout_path = repository.path().join("info").join("sparse-checkout");
+        fs::write(&sparse_checkout_path, "sentinel\n").required("write sparse checkout sentinel");
+        let before_head = discovered.info().head.clone();
+        let before_index = discovered
+            .list_index_entries()
+            .required("list index before invalid sparse checkout");
+        let before_sparse_checkout =
+            fs::read_to_string(&sparse_checkout_path).required("read sparse checkout sentinel");
+        let invalid_paths = [
+            Vec::<&str>::new(),
+            vec![""],
+            vec!["src/child"],
+            vec!["src\\child"],
+            vec!["."],
+            vec![".."],
+            vec!["bad\0path"],
+        ];
+
+        for paths in invalid_paths {
+            let error = discovered
+                .sparse_checkout_set_cone(&paths)
+                .required_err("invalid sparse checkout path must fail");
+            assert!(matches!(
+                error,
+                GitRepositoryError::Index(details) if details.code == "InvalidPath"
+            ));
+            assert_eq!(
+                fs::read_to_string(&sparse_checkout_path)
+                    .required("read sparse checkout after rejected path"),
+                before_sparse_checkout
+            );
+        }
+        assert_eq!(discovered.info().head, before_head);
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("list index after invalid sparse checkout"),
+            before_index
+        );
     }
 
     #[test]
