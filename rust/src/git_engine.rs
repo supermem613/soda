@@ -57,6 +57,53 @@ pub fn repository_from_remote_url(url: Option<&str>) -> Option<String> {
     Some(format!("{}/{}", segments[segments.len() - 2], name))
 }
 
+pub fn rel_repo_path(abs_path: &Path, repo_root: &Path) -> String {
+    let path_components: Vec<_> = abs_path.components().collect();
+    let root_components: Vec<_> = repo_root.components().collect();
+    let common = root_components
+        .iter()
+        .zip(path_components.iter())
+        .take_while(|(root, path)| path_components_equal(root, path))
+        .count();
+
+    let mut relative = Vec::new();
+    for component in &root_components[common..] {
+        if matches!(component, Component::Normal(_)) {
+            relative.push(String::from(".."));
+        }
+    }
+    for component in &path_components[common..] {
+        match component {
+            Component::Normal(value) => relative.push(value.to_string_lossy().into_owned()),
+            Component::ParentDir => relative.push(String::from("..")),
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    relative.join("/")
+}
+
+fn path_components_equal(left: &Component<'_>, right: &Component<'_>) -> bool {
+    match (left, right) {
+        (Component::Prefix(_), Component::Prefix(_))
+        | (Component::RootDir, Component::RootDir)
+        | (Component::CurDir, Component::CurDir)
+        | (Component::ParentDir, Component::ParentDir)
+        | (Component::Normal(_), Component::Normal(_)) => {
+            #[cfg(windows)]
+            {
+                left.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
+            }
+            #[cfg(not(windows))]
+            {
+                left == right
+            }
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ChangeKind {
     New,
@@ -282,6 +329,31 @@ mod repository_from_remote_url_tests {
 
         for input in cases {
             assert_eq!(repository_from_remote_url(input), None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod rel_repo_path_tests {
+    use super::rel_repo_path;
+    use std::path::Path;
+
+    #[test]
+    fn matches_typescript_path_relative_for_same_volume_paths() {
+        let repo_root = Path::new(r"C:\workspace\repo");
+        let cases = [
+            (r"C:\workspace\repo", ""),
+            (r"C:\workspace\repo\file.ts", "file.ts"),
+            (
+                r"C:\workspace\repo\src\generated\file.ts",
+                "src/generated/file.ts",
+            ),
+            (r"C:\workspace\sibling\file.ts", "../sibling/file.ts"),
+            (r"C:\outside\file.ts", "../../outside/file.ts"),
+        ];
+
+        for (path, expected) in cases {
+            assert_eq!(rel_repo_path(Path::new(path), repo_root), expected);
         }
     }
 }

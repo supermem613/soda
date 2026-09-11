@@ -7,8 +7,8 @@ pub mod snapshot;
 pub mod undo;
 pub mod workspace_paths;
 pub use git_engine::{
-    repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError, ObjectFormat,
-    RepositoryInfo, RepositoryState,
+    rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
+    ObjectFormat, RepositoryInfo, RepositoryState,
 };
 
 pub const VERSION: &str = "0.1.0";
