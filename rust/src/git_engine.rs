@@ -1517,6 +1517,37 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn checkout_path<P: AsRef<Path>>(
+        &self,
+        target: Oid,
+        path: P,
+    ) -> Result<(), GitRepositoryError> {
+        let path = path.as_ref();
+        validate_repository_relative_path(path)?;
+        let commit = self.commit_start(target)?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        match tree.get_path(path) {
+            Ok(_) => {}
+            Err(error) if error.code() == ErrorCode::NotFound => {
+                return Err(missing_checkout_path_error(path));
+            }
+            Err(error) => {
+                return Err(GitRepositoryError::Reference(error_details(error)));
+            }
+        }
+
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force();
+        checkout.update_index(true);
+        checkout.path(path);
+        self._repository
+            .checkout_tree(commit.as_object(), Some(&mut checkout))
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        Ok(())
+    }
+
     pub fn checkout_branch(&self, name: &str) -> Result<(), GitRepositoryError> {
         let reference_name = local_branch_reference_name(name)?;
         let reference = self
@@ -2158,6 +2189,13 @@ fn missing_blame_path_error(path: &str) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "NotFound".to_owned(),
         message: format!("blame path not found: {path}"),
+    })
+}
+
+fn missing_checkout_path_error(path: &Path) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "NotFound".to_owned(),
+        message: format!("checkout path not found: {}", path.display()),
     })
 }
 
@@ -6778,6 +6816,319 @@ mod tests {
                 .required("read worktree after missing checkout target"),
             before_contents
         );
+    }
+
+    #[test]
+    fn checkout_path_replaces_a_tracked_file_preserving_head_and_unrelated_paths() {
+        let (test_repository, repository) = committed_test_repository("checkout-path-file");
+        commit_file(&repository, "tracked.txt", "base");
+        commit_file(&repository, "unrelated.txt", "base-unrelated");
+        let base = repository
+            .head()
+            .required("read checkout path base HEAD")
+            .target()
+            .required("checkout path base HEAD has a target");
+        commit_file(&repository, "tracked.txt", "target");
+        commit_file(&repository, "unrelated.txt", "target-unrelated");
+        let target = repository
+            .head()
+            .required("read checkout path target HEAD")
+            .target()
+            .required("checkout path target HEAD has a target");
+        let branch_name = repository
+            .head()
+            .required("read checkout path branch")
+            .name()
+            .required("checkout path branch has a name")
+            .to_owned();
+        fs::write(
+            test_repository.path().join("unrelated.txt"),
+            "working-unrelated",
+        )
+        .required("write checkout path unrelated worktree change");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_unrelated_index = discovered
+            .list_index_entries()
+            .required("read checkout path initial index")
+            .into_iter()
+            .find(|entry| entry.path == "unrelated.txt")
+            .required("checkout path initial index has unrelated file")
+            .oid;
+        let base_tree = repository
+            .find_commit(base)
+            .required("read checkout path base commit")
+            .tree()
+            .required("read checkout path base tree");
+        let target_tree = repository
+            .find_commit(target)
+            .required("read checkout path target commit")
+            .tree()
+            .required("read checkout path target tree");
+
+        discovered
+            .checkout_path(base, Path::new("tracked.txt"))
+            .required("checkout tracked path from base commit");
+
+        assert_eq!(
+            repository
+                .head()
+                .required("read checkout path HEAD")
+                .name()
+                .required("checkout path HEAD has a name"),
+            branch_name
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read checkout path target")
+                .target(),
+            Some(target)
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read checkout path tracked worktree"),
+            "base"
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("unrelated.txt"))
+                .required("read checkout path unrelated worktree"),
+            "working-unrelated"
+        );
+        let refreshed_index = GitRepository::discover(test_repository.path())
+            .required("rediscover checkout path repository")
+            .list_index_entries()
+            .required("read checkout path refreshed index");
+        assert_eq!(
+            refreshed_index
+                .iter()
+                .find(|entry| entry.path == "tracked.txt")
+                .required("checkout path refreshed index has tracked file")
+                .oid,
+            base_tree
+                .get_path(Path::new("tracked.txt"))
+                .required("read checkout path base tracked file")
+                .id()
+        );
+        assert_eq!(
+            refreshed_index
+                .iter()
+                .find(|entry| entry.path == "unrelated.txt")
+                .required("checkout path refreshed index has unrelated file")
+                .oid,
+            target_tree
+                .get_path(Path::new("unrelated.txt"))
+                .required("read checkout path target unrelated file")
+                .id()
+        );
+        assert_eq!(
+            refreshed_index
+                .iter()
+                .find(|entry| entry.path == "unrelated.txt")
+                .required("checkout path refreshed index retains unrelated file")
+                .oid,
+            before_unrelated_index
+        );
+    }
+
+    #[test]
+    fn checkout_path_replaces_a_directory_from_the_target_tree() {
+        let (test_repository, repository) = committed_test_repository("checkout-path-directory");
+        fs::create_dir_all(
+            repository
+                .workdir()
+                .required("test repository has a worktree")
+                .join("nested"),
+        )
+        .required("create checkout path directory");
+        commit_file(&repository, "nested/one.txt", "base-one");
+        commit_file(&repository, "nested/two.txt", "base-two");
+        let base = repository
+            .head()
+            .required("read checkout directory base HEAD")
+            .target()
+            .required("checkout directory base HEAD has a target");
+        commit_file(&repository, "nested/one.txt", "target-one");
+        commit_file(&repository, "nested/two.txt", "target-two");
+        let target = repository
+            .head()
+            .required("read checkout directory target HEAD")
+            .target()
+            .required("checkout directory target HEAD has a target");
+        fs::write(
+            test_repository.path().join("nested").join("one.txt"),
+            "working-one",
+        )
+        .required("write checkout directory first worktree change");
+        fs::write(
+            test_repository.path().join("nested").join("two.txt"),
+            "working-two",
+        )
+        .required("write checkout directory second worktree change");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .checkout_path(base, Path::new("nested"))
+            .required("checkout directory from base commit");
+
+        assert_eq!(
+            repository
+                .head()
+                .required("read checkout directory HEAD")
+                .target(),
+            Some(target)
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("nested").join("one.txt"))
+                .required("read checkout directory first file"),
+            "base-one"
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("nested").join("two.txt"))
+                .required("read checkout directory second file"),
+            "base-two"
+        );
+        let base_tree = repository
+            .find_commit(base)
+            .required("read checkout directory base commit")
+            .tree()
+            .required("read checkout directory base tree");
+        let refreshed_index = GitRepository::discover(test_repository.path())
+            .required("rediscover checkout directory repository")
+            .list_index_entries()
+            .required("read checkout directory refreshed index");
+        for path in ["nested/one.txt", "nested/two.txt"] {
+            assert_eq!(
+                refreshed_index
+                    .iter()
+                    .find(|entry| entry.path == path)
+                    .required("checkout directory refreshed index has file")
+                    .oid,
+                base_tree
+                    .get_path(Path::new(path))
+                    .required("read checkout directory base file")
+                    .id()
+            );
+        }
+    }
+
+    #[test]
+    fn checkout_path_rejects_invalid_and_missing_inputs_without_changing_repository_state() {
+        let (test_repository, repository) = committed_test_repository("checkout-path-invalid");
+        commit_file(&repository, "tracked.txt", "committed");
+        let target = repository
+            .head()
+            .required("read rejected checkout path HEAD")
+            .target()
+            .required("rejected checkout path HEAD has a target");
+        fs::write(test_repository.path().join("tracked.txt"), "working")
+            .required("write rejected checkout path change");
+        let mut index = repository
+            .index()
+            .required("read rejected checkout path index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage rejected checkout path change");
+        index.write().required("write rejected checkout path index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = repository
+            .head()
+            .required("read rejected checkout path HEAD")
+            .target();
+        let before_branch = repository
+            .head()
+            .required("read rejected checkout path branch")
+            .name()
+            .required("rejected checkout path branch has a name")
+            .to_owned();
+        let before_status = discovered
+            .worktree_status()
+            .required("read rejected checkout path status");
+        let before_index = discovered
+            .list_index_entries()
+            .required("read rejected checkout path index entries");
+        let before_contents = fs::read_to_string(test_repository.path().join("tracked.txt"))
+            .required("read rejected checkout path worktree");
+        let assert_unchanged = || {
+            assert_eq!(
+                repository
+                    .head()
+                    .required("read HEAD after rejected checkout path")
+                    .target(),
+                before_head
+            );
+            assert_eq!(
+                repository
+                    .head()
+                    .required("read branch after rejected checkout path")
+                    .name()
+                    .required("rejected checkout path branch has a name"),
+                before_branch
+            );
+            assert_eq!(
+                discovered
+                    .worktree_status()
+                    .required("read status after rejected checkout path"),
+                before_status
+            );
+            assert_eq!(
+                discovered
+                    .list_index_entries()
+                    .required("read index after rejected checkout path"),
+                before_index
+            );
+            assert_eq!(
+                fs::read_to_string(test_repository.path().join("tracked.txt"))
+                    .required("read worktree after rejected checkout path"),
+                before_contents
+            );
+        };
+
+        for path in [
+            Path::new(""),
+            Path::new("../outside"),
+            Path::new("/absolute"),
+        ] {
+            let error = discovered
+                .checkout_path(target, path)
+                .required_err("invalid checkout path must fail");
+            assert!(matches!(
+                error,
+                GitRepositoryError::Index(details) if details.code == "InvalidPath"
+            ));
+            assert_unchanged();
+        }
+
+        let missing_path = discovered
+            .checkout_path(target, Path::new("missing.txt"))
+            .required_err("missing checkout path must fail");
+        assert!(matches!(
+                missing_path,
+                GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert_unchanged();
+
+        let invalid_target = repository
+            .blob(b"not a commit")
+            .required("create invalid checkout path target");
+        let invalid_target_error = discovered
+            .checkout_path(invalid_target, Path::new("tracked.txt"))
+            .required_err("non-commit checkout path target must fail");
+        assert!(matches!(
+                invalid_target_error,
+                GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        assert_unchanged();
+
+        let missing_target = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing checkout path target");
+        let missing_target_error = discovered
+            .checkout_path(missing_target, Path::new("tracked.txt"))
+            .required_err("missing checkout path target must fail");
+        assert!(matches!(
+                missing_target_error,
+                GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert_unchanged();
     }
 
     #[test]
