@@ -203,6 +203,8 @@ pub struct RepositoryInfo {
     pub bare: bool,
     pub object_format: ObjectFormat,
     pub head: Option<String>,
+    pub head_name: Option<String>,
+    pub detached: bool,
     pub state: RepositoryState,
 }
 
@@ -220,9 +222,33 @@ impl GitRepository {
             _ => ObjectFormat::Sha256,
         };
         Self::validate_object_format(object_format)?;
-        let head = match repository.head() {
-            Ok(reference) => reference.target().map(|oid| oid.to_string()),
-            Err(error) if error.code() == ErrorCode::UnbornBranch => None,
+        let (head, head_name, detached) = match repository.head() {
+            Ok(reference) => {
+                let detached = repository
+                    .head_detached()
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                let name = reference
+                    .name()
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                (
+                    reference.target().map(|oid| oid.to_string()),
+                    (!detached).then_some(name).map(str::to_owned),
+                    detached,
+                )
+            }
+            Err(error) if error.code() == ErrorCode::UnbornBranch => {
+                let head_reference = repository
+                    .find_reference("HEAD")
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                (
+                    None,
+                    head_reference
+                        .symbolic_target()
+                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?
+                        .map(str::to_owned),
+                    false,
+                )
+            }
             Err(error) => return Err(GitRepositoryError::Head(error_details(error))),
         };
         let info = RepositoryInfo {
@@ -231,6 +257,8 @@ impl GitRepository {
             bare: repository.is_bare(),
             object_format,
             head,
+            head_name,
+            detached,
             state: map_repository_state(repository.state()),
         };
         Ok(Self {
@@ -4157,6 +4185,74 @@ mod tests {
 
         assert_eq!(discovered.info().head, None);
         assert_eq!(discovered.info().state, RepositoryState::Clean);
+    }
+
+    #[test]
+    fn head_state_reports_symbolic_branch_identity() {
+        let (test_repository, repository) = committed_test_repository("head-state-branch");
+        let expected_name = {
+            let reference = repository.head().required("read branch HEAD");
+            reference
+                .name()
+                .required("committed branch HEAD has a name")
+                .to_owned()
+        };
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(discovered.info().head_name, Some(expected_name));
+        assert!(!discovered.info().detached);
+        drop(repository);
+    }
+
+    #[test]
+    fn head_state_reports_detached_head_without_symbolic_identity() {
+        let (test_repository, repository) = committed_test_repository("head-state-detached");
+        let head_oid = repository
+            .head()
+            .required("read detached HEAD source")
+            .target()
+            .required("read detached HEAD source target");
+        repository
+            .set_head_detached(head_oid)
+            .required("detach test repository HEAD");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(discovered.info().head_name, None);
+        assert!(discovered.info().detached);
+        drop(repository);
+    }
+
+    #[test]
+    fn head_state_reports_symbolic_identity_for_an_unborn_head() {
+        let test_repository = TestRepository::new("head-state-unborn");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        let expected_name = repository
+            .find_reference("HEAD")
+            .required("read unborn HEAD")
+            .symbolic_target()
+            .required("unborn HEAD has a symbolic target")
+            .required("unborn HEAD symbolic target is present")
+            .to_owned();
+        drop(repository);
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(discovered.info().head, None);
+        assert_eq!(discovered.info().head_name, Some(expected_name));
+        assert!(!discovered.info().detached);
+    }
+
+    #[test]
+    fn head_state_preserves_the_existing_head_oid() {
+        let (test_repository, repository) = committed_test_repository("head-state-oid");
+        let expected_oid = repository
+            .head()
+            .required("read existing HEAD")
+            .target()
+            .required("existing HEAD has an object ID");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(discovered.info().head, Some(expected_oid.to_string()));
+        drop(repository);
     }
 
     #[test]
