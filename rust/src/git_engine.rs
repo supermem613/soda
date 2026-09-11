@@ -1825,6 +1825,38 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub fn worktree_prune(&self) -> Result<(), GitRepositoryError> {
+        let worktrees = self
+            ._repository
+            .worktrees()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        for name in &worktrees {
+            let name = name
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                .ok_or_else(|| {
+                    GitRepositoryError::Reference(GitErrorDetails {
+                        code: "InvalidWorktreeName".to_owned(),
+                        message: "worktree name is missing".to_owned(),
+                    })
+                })?;
+            let worktree = self
+                ._repository
+                .find_worktree(name)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if worktree
+                .is_prunable(None)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+            {
+                worktree
+                    .prune(None)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn list_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {
         let index = self
             ._repository
@@ -7668,6 +7700,73 @@ mod tests {
                 format: ObjectFormat::Sha256
             }
         ));
+    }
+
+    #[test]
+    fn worktree_prune_removes_an_invalid_linked_worktree() {
+        let (test_repository, repository) = committed_test_repository("worktree-prune-invalid");
+        let linked_path = test_repository.path().with_file_name(format!(
+            "{}-invalid",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+        let worktree = repository
+            .worktree("invalid", &linked_path, None)
+            .required("create invalid worktree");
+        drop(worktree);
+        fs::remove_dir_all(&linked_path).required("remove invalid worktree directory");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .worktree_prune()
+            .required("prune invalid worktree");
+
+        assert!(repository
+            .worktrees()
+            .required("list worktrees after prune")
+            .is_empty());
+    }
+
+    #[test]
+    fn worktree_prune_preserves_a_valid_linked_worktree() {
+        let (test_repository, repository) = committed_test_repository("worktree-prune-valid");
+        let linked_path = test_repository.path().with_file_name(format!(
+            "{}-valid",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+        let worktree = repository
+            .worktree("valid", &linked_path, None)
+            .required("create valid worktree");
+        drop(worktree);
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered.worktree_prune().required("prune valid worktree");
+
+        assert!(linked_path.is_dir());
+        assert!(repository.find_worktree("valid").is_ok());
+        fs::remove_dir_all(&linked_path).required("remove valid worktree directory");
+    }
+
+    #[test]
+    fn worktree_prune_is_a_no_op_without_linked_worktrees() {
+        let (test_repository, repository) = committed_test_repository("worktree-prune-empty");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .worktree_prune()
+            .required("prune empty worktree set");
+
+        assert!(repository
+            .worktrees()
+            .required("list empty worktree set")
+            .is_empty());
     }
 
     #[test]
