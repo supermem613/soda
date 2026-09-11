@@ -125,6 +125,296 @@ pub const PATH_POLICY_FAMILIES: [PathPolicyFamilySpec; 8] = [
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommandPathPolicy {
+    pub command: &'static [&'static str],
+    pub argument: &'static str,
+    pub family: PathPolicyFamily,
+}
+
+pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 54] = [
+    CommandPathPolicy {
+        command: &["schema"],
+        argument: "path",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["revert"],
+        argument: "file",
+        family: PathPolicyFamily::OpenedFileSet,
+    },
+    CommandPathPolicy {
+        command: &["revert"],
+        argument: "change",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["assign"],
+        argument: "files",
+        family: PathPolicyFamily::OpenedFileSet,
+    },
+    CommandPathPolicy {
+        command: &["chunk"],
+        argument: "spec",
+        family: PathPolicyFamily::SingleRepoFile,
+    },
+    CommandPathPolicy {
+        command: &["chunks"],
+        argument: "file",
+        family: PathPolicyFamily::OpenedFileSet,
+    },
+    CommandPathPolicy {
+        command: &["resolve"],
+        argument: "file",
+        family: PathPolicyFamily::SingleRepoFile,
+    },
+    CommandPathPolicy {
+        command: &["merge"],
+        argument: "stream",
+        family: PathPolicyFamily::StreamNameAlias,
+    },
+    CommandPathPolicy {
+        command: &["stream", "create"],
+        argument: "name",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["stream", "switch"],
+        argument: "name",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["stream", "delete"],
+        argument: "name",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["diff"],
+        argument: "files",
+        family: PathPolicyFamily::OpenedFileSet,
+    },
+    CommandPathPolicy {
+        command: &["diff"],
+        argument: "-s",
+        family: PathPolicyFamily::StreamNameAlias,
+    },
+    CommandPathPolicy {
+        command: &["vdiff"],
+        argument: "-s",
+        family: PathPolicyFamily::StreamNameAlias,
+    },
+    CommandPathPolicy {
+        command: &["vdiff"],
+        argument: "-p",
+        family: PathPolicyFamily::FilesystemArtifact,
+    },
+    CommandPathPolicy {
+        command: &["vdiff"],
+        argument: "-o",
+        family: PathPolicyFamily::FilesystemArtifact,
+    },
+    CommandPathPolicy {
+        command: &["reword"],
+        argument: "commit-ish",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["reword"],
+        argument: "-c",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["journal"],
+        argument: "eventId",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["journal"],
+        argument: "-o",
+        family: PathPolicyFamily::FilesystemArtifact,
+    },
+    CommandPathPolicy {
+        command: &["journal"],
+        argument: "-i",
+        family: PathPolicyFamily::FilesystemArtifact,
+    },
+    CommandPathPolicy {
+        command: &["init"],
+        argument: "path",
+        family: PathPolicyFamily::RepoWorktreePath,
+    },
+    CommandPathPolicy {
+        command: &["connect"],
+        argument: "remote",
+        family: PathPolicyFamily::RepoWorktreePath,
+    },
+    CommandPathPolicy {
+        command: &["connect"],
+        argument: "path",
+        family: PathPolicyFamily::RepoWorktreePath,
+    },
+    CommandPathPolicy {
+        command: &["clone"],
+        argument: "remote",
+        family: PathPolicyFamily::RepoWorktreePath,
+    },
+    CommandPathPolicy {
+        command: &["clone"],
+        argument: "path",
+        family: PathPolicyFamily::RepoWorktreePath,
+    },
+    CommandPathPolicy {
+        command: &["rewind"],
+        argument: "path@rev",
+        family: PathPolicyFamily::TrackedFileSet,
+    },
+    CommandPathPolicy {
+        command: &["change"],
+        argument: "cl",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["change"],
+        argument: "-b",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["change"],
+        argument: "-a",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["files"],
+        argument: "patterns",
+        family: PathPolicyFamily::TrackedFileSet,
+    },
+    CommandPathPolicy {
+        command: &["print"],
+        argument: "files",
+        family: PathPolicyFamily::TrackedFileSet,
+    },
+    CommandPathPolicy {
+        command: &["materialize"],
+        argument: "path",
+        family: PathPolicyFamily::SingleRepoFile,
+    },
+    CommandPathPolicy {
+        command: &["materialize"],
+        argument: "-c",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["describe"],
+        argument: "cls",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["filelog"],
+        argument: "files",
+        family: PathPolicyFamily::TrackedFileSet,
+    },
+    CommandPathPolicy {
+        command: &["pack"],
+        argument: "change",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["pack"],
+        argument: "-o",
+        family: PathPolicyFamily::FilesystemArtifact,
+    },
+    CommandPathPolicy {
+        command: &["pack"],
+        argument: "-p",
+        family: PathPolicyFamily::FilesystemArtifact,
+    },
+    CommandPathPolicy {
+        command: &["apply"],
+        argument: "file",
+        family: PathPolicyFamily::FilesystemArtifact,
+    },
+    CommandPathPolicy {
+        command: &["apply"],
+        argument: "-c",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["recovery"],
+        argument: "op",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["recovery"],
+        argument: "-o",
+        family: PathPolicyFamily::FilesystemArtifact,
+    },
+    CommandPathPolicy {
+        command: &["recovery"],
+        argument: "-i",
+        family: PathPolicyFamily::FilesystemArtifact,
+    },
+    CommandPathPolicy {
+        command: &["sidequest"],
+        argument: "op",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["sidequest"],
+        argument: "name",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["sidequest"],
+        argument: "-r",
+        family: PathPolicyFamily::RepoWorktreePath,
+    },
+    CommandPathPolicy {
+        command: &["sidequest"],
+        argument: "-o",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["sidequest"],
+        argument: "-t",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["shelf", "save"],
+        argument: "cl",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["shelf", "show"],
+        argument: "id",
+        family: PathPolicyFamily::ShelfId,
+    },
+    CommandPathPolicy {
+        command: &["shelf", "restore"],
+        argument: "id",
+        family: PathPolicyFamily::ShelfId,
+    },
+    CommandPathPolicy {
+        command: &["shelf", "restore"],
+        argument: "-c",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["shelf", "delete"],
+        argument: "id",
+        family: PathPolicyFamily::ShelfId,
+    },
+];
+
+pub fn lookup_command_path_policies(
+    command: &[&str],
+    argument: &str,
+) -> Vec<&'static CommandPathPolicy> {
+    COMMAND_PATH_POLICIES
+        .iter()
+        .filter(|policy| policy.command == command && policy.argument == argument)
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PathSelectorKind {
     Dot,
     Ellipsis,
@@ -274,11 +564,49 @@ fn normalize_path(path: &Path) -> PathBuf {
 mod path_policy_tests {
     use super::{
         assert_concrete_repo_file_arg, classify_selector, invocation_working_dir,
-        is_repo_file_set_selector, resolve_filesystem_artifact_path, resolve_repo_worktree_path,
-        PathPolicyFamily, PathSelectorKind, PATH_POLICY_FAMILIES, PATH_POLICY_FAMILY_NAMES,
+        is_repo_file_set_selector, lookup_command_path_policies, resolve_filesystem_artifact_path,
+        resolve_repo_worktree_path, PathPolicyFamily, PathSelectorKind, COMMAND_PATH_POLICIES,
+        PATH_POLICY_FAMILIES, PATH_POLICY_FAMILY_NAMES,
     };
     use crate::test_support::{Required, RequiredErr};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn command_path_policy_table_matches_typescript_rows() {
+        assert_eq!(COMMAND_PATH_POLICIES.len(), 54);
+        assert_eq!(COMMAND_PATH_POLICIES[0].command, ["schema"]);
+        assert_eq!(COMMAND_PATH_POLICIES[0].argument, "path");
+        assert_eq!(
+            COMMAND_PATH_POLICIES[0].family,
+            PathPolicyFamily::Identifier
+        );
+        assert_eq!(COMMAND_PATH_POLICIES[8].command, ["stream", "create"]);
+        assert_eq!(COMMAND_PATH_POLICIES[8].argument, "name");
+        assert_eq!(
+            COMMAND_PATH_POLICIES[8].family,
+            PathPolicyFamily::Identifier
+        );
+        assert_eq!(COMMAND_PATH_POLICIES[53].command, ["shelf", "delete"]);
+        assert_eq!(COMMAND_PATH_POLICIES[53].argument, "id");
+        assert_eq!(COMMAND_PATH_POLICIES[53].family, PathPolicyFamily::ShelfId);
+    }
+
+    #[test]
+    fn command_path_policy_lookup_is_deterministic_for_single_and_multi_word_commands() {
+        let single_word = lookup_command_path_policies(&["vdiff"], "-p");
+        assert_eq!(single_word.len(), 1);
+        assert_eq!(single_word[0].family, PathPolicyFamily::FilesystemArtifact);
+
+        let multi_word = lookup_command_path_policies(&["shelf", "restore"], "-c");
+        assert_eq!(multi_word.len(), 1);
+        assert_eq!(multi_word[0].argument, "-c");
+        assert_eq!(multi_word[0].family, PathPolicyFamily::Identifier);
+
+        let unknown = lookup_command_path_policies(&["unknown"], "value");
+        assert!(unknown.is_empty());
+        let wrong_argument = lookup_command_path_policies(&["shelf", "restore"], "missing");
+        assert!(wrong_argument.is_empty());
+    }
 
     #[test]
     fn path_policy_families_match_typescript_names_and_descriptions() {
