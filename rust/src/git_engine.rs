@@ -7432,6 +7432,100 @@ mod tests {
     }
 
     #[test]
+    fn native_read_surface_preserves_repository_state() {
+        let (test_repository, repository) = committed_test_repository("native-read-surface-state");
+        let base = repository
+            .head()
+            .required("read native read-surface base HEAD")
+            .target()
+            .required("read native read-surface base target");
+        let payload = "native read surface";
+        commit_file(&repository, "tracked.txt", payload);
+        let head = repository
+            .head()
+            .required("read native read-surface HEAD")
+            .target()
+            .required("read native read-surface target");
+        let tracked_blob = repository
+            .find_commit(head)
+            .required("find native read-surface commit")
+            .tree()
+            .required("read native read-surface tree")
+            .get_path(Path::new("tracked.txt"))
+            .required("find native read-surface tracked blob")
+            .id();
+        let expected_head = head.to_string();
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before = repository_snapshot(&repository);
+        let paths = vec![PathBuf::from("tracked.txt")];
+
+        assert_eq!(
+            discovered.info().head.as_deref(),
+            Some(expected_head.as_str())
+        );
+        assert!(!discovered.info().detached);
+        discovered
+            .list_references("refs/")
+            .required("list native read-surface references");
+        discovered
+            .list_tree(head)
+            .required("list native read-surface tree");
+        let tree_entry = discovered
+            .tree_path(head, Path::new("tracked.txt"))
+            .required("look up native read-surface tree path")
+            .required("native read-surface tree path exists");
+        assert_eq!(tree_entry.oid, tracked_blob);
+        discovered
+            .lookup_tree_entries_at_batch(head, &paths)
+            .required("look up native read-surface tree paths");
+        assert_eq!(
+            discovered
+                .lookup_blob_at(head, Path::new("tracked.txt"))
+                .required("look up native read-surface blob"),
+            Some(tracked_blob)
+        );
+        discovered
+            .lookup_blobs_at_batch(head, &paths)
+            .required("look up native read-surface blobs");
+        assert_eq!(
+            discovered
+                .read_blobs_at_batch(head, &paths)
+                .required("read native read-surface blobs")[Path::new("tracked.txt")]
+            .as_deref(),
+            Some(payload.as_bytes())
+        );
+        assert_eq!(
+            discovered
+                .read_blob(tracked_blob)
+                .required("read native read-surface blob"),
+            payload.as_bytes()
+        );
+        let mut chunks = Vec::new();
+        discovered
+            .visit_blob_chunks(tracked_blob, 4, |chunk| chunks.extend_from_slice(chunk))
+            .required("visit native read-surface blob chunks");
+        assert_eq!(chunks, payload.as_bytes());
+        assert_eq!(
+            discovered
+                .object_kind(tracked_blob)
+                .required("read native read-surface object kind"),
+            git2::ObjectType::Blob
+        );
+        discovered
+            .object_sizes(&[tracked_blob, head])
+            .required("read native read-surface object sizes");
+        discovered
+            .list_objects(base, head)
+            .required("list native read-surface reachable objects");
+        discovered
+            .read_blobs(&[tracked_blob])
+            .required("read native read-surface blob batch");
+
+        assert_eq!(repository_snapshot(&repository), before);
+        drop(repository);
+    }
+
+    #[test]
     fn object_blob_read_return_complete_native_object_data() {
         let (test_repository, repository) = committed_test_repository("object-blob-read");
         let payload = (0..(32 * 1024 + 17))
