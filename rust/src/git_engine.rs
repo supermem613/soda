@@ -1020,6 +1020,27 @@ impl GitRepository {
             .collect()
     }
 
+    pub fn read_blobs_at_batch(
+        &self,
+        commit: Oid,
+        paths: &[PathBuf],
+    ) -> Result<BTreeMap<PathBuf, Option<Vec<u8>>>, GitRepositoryError> {
+        let mut unique_paths = paths.to_vec();
+        unique_paths.sort();
+        unique_paths.dedup();
+
+        unique_paths
+            .into_iter()
+            .map(|path| {
+                let contents = self
+                    .lookup_blob_at(commit, &path)?
+                    .map(|oid| self.read_blob(oid))
+                    .transpose()?;
+                Ok((path, contents))
+            })
+            .collect()
+    }
+
     pub fn diff_commits(
         &self,
         old: Oid,
@@ -5510,6 +5531,108 @@ mod tests {
         let non_commit_error = discovered
             .lookup_blobs_at_batch(blob, &[PathBuf::from("file.txt")])
             .required_err("non-commit lookup-blobs-at-batch start must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn read_blobs_at_batch_returns_sorted_unique_contents_and_none_entries() {
+        let (test_repository, repository) = committed_test_repository("read-blobs-at-batch");
+        fs::create_dir_all(
+            repository
+                .workdir()
+                .required("test repository has a worktree")
+                .join("nested"),
+        )
+        .required("create nested test directory");
+        commit_file(&repository, "nested/file.txt", "contents");
+        let head = repository
+            .head()
+            .required("read read-blobs-at-batch HEAD")
+            .target()
+            .required("read read-blobs-at-batch HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = discovered.info().head.clone();
+        let before_head_name = discovered.info().head_name.clone();
+        let before_references = discovered
+            .list_references("refs/")
+            .required("read read-blobs-at-batch references before");
+        let paths = vec![
+            PathBuf::from("nested/file.txt"),
+            PathBuf::from("missing.txt"),
+            PathBuf::from("nested"),
+            PathBuf::from("nested/file.txt"),
+            PathBuf::from("a-missing.txt"),
+        ];
+
+        let result = discovered
+            .read_blobs_at_batch(head, &paths)
+            .required("read blobs at commit in a batch");
+
+        assert_eq!(
+            result.keys().cloned().collect::<Vec<_>>(),
+            vec![
+                PathBuf::from("a-missing.txt"),
+                PathBuf::from("missing.txt"),
+                PathBuf::from("nested"),
+                PathBuf::from("nested/file.txt"),
+            ]
+        );
+        assert_eq!(result.len(), 4);
+        assert_eq!(
+            result[Path::new("nested/file.txt")],
+            Some(b"contents".to_vec())
+        );
+        assert_eq!(result[Path::new("nested")], None);
+        assert_eq!(result[Path::new("missing.txt")], None);
+        assert_eq!(result[Path::new("a-missing.txt")], None);
+        assert_eq!(discovered.info().head, before_head);
+        assert_eq!(discovered.info().head_name, before_head_name);
+        assert_eq!(
+            discovered
+                .list_references("refs/")
+                .required("read read-blobs-at-batch references after"),
+            before_references
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn read_blobs_at_batch_returns_empty_and_rejects_invalid_commits() {
+        let (test_repository, repository) =
+            committed_test_repository("read-blobs-at-batch-invalid");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        assert!(discovered
+            .read_blobs_at_batch(
+                repository
+                    .head()
+                    .required("read HEAD")
+                    .target()
+                    .required("read HEAD target"),
+                &[]
+            )
+            .required("read an empty blob batch")
+            .is_empty());
+
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing read-blobs-at-batch object ID");
+        let missing_error = discovered
+            .read_blobs_at_batch(missing, &[PathBuf::from("file.txt")])
+            .required_err("missing read-blobs-at-batch commit must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit read-blobs-at-batch object");
+        let non_commit_error = discovered
+            .read_blobs_at_batch(blob, &[PathBuf::from("file.txt")])
+            .required_err("non-commit read-blobs-at-batch start must fail");
         assert!(matches!(
             non_commit_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
