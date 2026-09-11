@@ -1082,6 +1082,51 @@ impl GitRepository {
         reference_value(&reference, reference_name)
     }
 
+    pub fn update_reference(
+        &self,
+        name: &str,
+        new_target: Oid,
+    ) -> Result<GitReference, GitRepositoryError> {
+        let validated_name = cas_reference_name(name)?;
+        let target = self
+            ._repository
+            .find_object(new_target, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_reference_target_error(new_target)
+                } else {
+                    invalid_reference_target_error(new_target, error.message())
+                }
+            })?;
+        if target.kind() != Some(git2::ObjectType::Commit) {
+            return Err(invalid_reference_target_error(
+                new_target,
+                "object is not a commit",
+            ));
+        }
+
+        let direct_name = match self._repository.find_reference(&validated_name) {
+            Ok(reference) => {
+                let resolved = reference
+                    .resolve()
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                reference_name(&resolved)?
+            }
+            Err(error) if error.code() == ErrorCode::NotFound => validated_name.clone(),
+            Err(error) => return Err(GitRepositoryError::Reference(error_details(error))),
+        };
+        let reference = self
+            ._repository
+            .reference(
+                &direct_name,
+                new_target,
+                true,
+                "replace dereferenced reference",
+            )
+            .map_err(|error| map_reference_cas_error(&direct_name, error))?;
+        reference_value(&reference, direct_name)
+    }
+
     pub fn update_reference_no_deref(
         &self,
         name: &str,
@@ -4157,6 +4202,180 @@ mod tests {
         assert!(matches!(
             invalid_lookup,
             Err(GitRepositoryError::Reference(details)) if details.code == "InvalidSpec"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn update_reference_replaces_direct_reference_and_preserves_unrelated_refs() {
+        let (test_repository, repository) = committed_test_repository("update-reference-direct");
+        let first_target = repository
+            .head()
+            .required("read first update-reference test HEAD")
+            .target()
+            .required("read first update-reference test HEAD target");
+        commit_file(&repository, "tracked.txt", "second");
+        let second_target = repository
+            .head()
+            .required("read second update-reference test HEAD")
+            .target()
+            .required("read second update-reference test HEAD target");
+        repository
+            .reference(
+                "refs/soda/update-direct",
+                first_target,
+                false,
+                "create direct update-reference test reference",
+            )
+            .required("create direct update-reference test reference");
+        repository
+            .reference(
+                "refs/soda/update-unrelated",
+                first_target,
+                false,
+                "create unrelated update-reference test reference",
+            )
+            .required("create unrelated update-reference test reference");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let updated = discovered
+            .update_reference("refs/soda/update-direct", second_target)
+            .required("replace direct reference");
+
+        assert_eq!(updated.name, "refs/soda/update-direct");
+        assert_eq!(updated.target, Some(second_target));
+        assert_eq!(updated.symbolic_target, None);
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/soda/update-direct")
+                .required("resolve replaced direct reference")
+                .target,
+            Some(second_target)
+        );
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/soda/update-unrelated")
+                .required("resolve unrelated reference")
+                .target,
+            Some(first_target)
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn update_reference_moves_symbolic_head_without_detaching() {
+        let (test_repository, repository) = committed_test_repository("update-reference-head");
+        let first_target = repository
+            .head()
+            .required("read first symbolic-head test HEAD")
+            .target()
+            .required("read first symbolic-head test HEAD target");
+        let branch_name = repository
+            .find_reference("HEAD")
+            .required("read symbolic-head test branch")
+            .symbolic_target()
+            .required("read symbolic-head test branch name")
+            .required("symbolic-head test branch name is present")
+            .to_owned();
+        commit_file(&repository, "tracked.txt", "second");
+        let second_target = repository
+            .head()
+            .required("read moved symbolic-head test HEAD")
+            .target()
+            .required("read moved symbolic-head test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let updated = discovered
+            .update_reference("HEAD", first_target)
+            .required("move symbolic HEAD without detaching");
+
+        assert_eq!(updated.name, branch_name);
+        assert_eq!(updated.target, Some(first_target));
+        assert_eq!(updated.symbolic_target, None);
+        assert_eq!(
+            discovered
+                .resolve_reference(&branch_name)
+                .required("resolve moved symbolic-head branch")
+                .target,
+            Some(first_target)
+        );
+        let head = repository
+            .find_reference("HEAD")
+            .required("read symbolic HEAD after update");
+        assert_eq!(head.target(), None);
+        assert_eq!(
+            head.symbolic_target()
+                .required("read symbolic HEAD target after update"),
+            Some(branch_name.as_str())
+        );
+        assert_ne!(first_target, second_target);
+        drop(head);
+        drop(repository);
+    }
+
+    #[test]
+    fn update_reference_creates_an_absent_direct_reference() {
+        let (test_repository, repository) = committed_test_repository("update-reference-create");
+        let target = repository
+            .head()
+            .required("read absent-reference test HEAD")
+            .target()
+            .required("read absent-reference test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let updated = discovered
+            .update_reference("refs/soda/created", target)
+            .required("create absent direct reference");
+
+        assert_eq!(updated.name, "refs/soda/created");
+        assert_eq!(updated.target, Some(target));
+        assert_eq!(updated.symbolic_target, None);
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/soda/created")
+                .required("resolve created direct reference"),
+            updated
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn update_reference_rejects_invalid_names_and_targets() {
+        let (test_repository, repository) = committed_test_repository("update-reference-errors");
+        let target = repository
+            .head()
+            .required("read invalid-input test HEAD")
+            .target()
+            .required("read invalid-input test HEAD target");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing update-reference target");
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit update-reference target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        for name in ["", "refs/soda/update-bad name"] {
+            let error = discovered
+                .update_reference(name, target)
+                .required_err("invalid reference name must fail");
+            assert!(matches!(
+                error,
+                GitRepositoryError::Reference(details) if details.code == "InvalidReferenceName"
+            ));
+        }
+        let missing_error = discovered
+            .update_reference("refs/soda/update-missing", missing)
+            .required_err("missing reference target must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        let non_commit_error = discovered
+            .update_reference("refs/soda/update-non-commit", blob)
+            .required_err("non-commit reference target must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidReferenceTarget"
         ));
         drop(repository);
     }
