@@ -1133,6 +1133,18 @@ impl GitRepository {
             .collect()
     }
 
+    pub fn head_commit(&self) -> Result<Oid, GitRepositoryError> {
+        let head = self._repository.head().map_err(|error| {
+            if error.code() == ErrorCode::UnbornBranch {
+                unborn_commit_head_error()
+            } else {
+                GitRepositoryError::Head(error_details(error))
+            }
+        })?;
+        let head = head.target().ok_or_else(unborn_commit_head_error)?;
+        self.commit_start(head).map(|_| head)
+    }
+
     pub fn first_commit(&self) -> Result<Option<Oid>, GitRepositoryError> {
         let head = self._repository.head().map_err(|error| {
             if error.code() == ErrorCode::UnbornBranch {
@@ -1663,6 +1675,16 @@ impl GitRepository {
             .find_blob(oid)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         Ok(blob.content().to_vec())
+    }
+
+    pub fn read_blob_at_head<P: AsRef<Path>>(
+        &self,
+        path: P,
+    ) -> Result<Option<Vec<u8>>, GitRepositoryError> {
+        let head = self.head_commit()?;
+        self.lookup_blob_at(head, path)?
+            .map(|oid| self.read_blob(oid))
+            .transpose()
     }
 
     pub fn visit_blob_chunks<F>(
@@ -6488,6 +6510,76 @@ mod tests {
             .required_err("non-commit lookup-blob-at start must fail");
         assert!(matches!(
             non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn head_blob_reads_exact_bytes_and_returns_none_for_missing_paths() {
+        let (test_repository, repository) = committed_test_repository("head-blob-basic");
+        commit_file(&repository, "tracked.txt", "stored bytes\0exact");
+        let expected_head = repository
+            .head()
+            .required("read head-blob HEAD")
+            .target()
+            .required("read head-blob HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered.head_commit().required("resolve head commit"),
+            expected_head
+        );
+        assert_eq!(
+            discovered
+                .read_blob_at_head(Path::new("tracked.txt"))
+                .required("read HEAD blob"),
+            Some(b"stored bytes\0exact".to_vec())
+        );
+        assert_eq!(
+            discovered
+                .read_blob_at_head(Path::new("missing.txt"))
+                .required("read missing HEAD blob"),
+            None
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn head_blob_rejects_invalid_and_unborn_heads() {
+        let unborn_repository = TestRepository::new("head-blob-unborn");
+        Repository::init(unborn_repository.path()).required("initialize unborn repository");
+        let discovered_unborn =
+            GitRepository::discover(unborn_repository.path()).required("discover unborn");
+
+        let unborn_error = discovered_unborn
+            .read_blob_at_head(Path::new("tracked.txt"))
+            .required_err("unborn HEAD blob must fail");
+        assert!(matches!(
+            unborn_error,
+            GitRepositoryError::Reference(details) if details.code == "UnbornHead"
+        ));
+
+        let (test_repository, repository) = committed_test_repository("head-blob-invalid");
+        let branch = repository
+            .head()
+            .required("read invalid head-blob HEAD")
+            .name()
+            .required("read invalid head-blob HEAD name")
+            .to_owned();
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create invalid head-blob HEAD object");
+        repository
+            .reference(&branch, blob, true, "set invalid head-blob HEAD")
+            .required("set invalid head-blob HEAD");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let invalid_error = discovered
+            .read_blob_at_head(Path::new("tracked.txt"))
+            .required_err("invalid HEAD blob must fail");
+        assert!(matches!(
+            invalid_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
         ));
         drop(repository);
