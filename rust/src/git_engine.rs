@@ -471,6 +471,14 @@ impl GitRepository {
         Ok(result)
     }
 
+    pub fn merge_base(&self, left: Oid, right: Oid) -> Result<Oid, GitRepositoryError> {
+        self.commit_start(left)?;
+        self.commit_start(right)?;
+        self._repository
+            .merge_base(left, right)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+    }
+
     pub fn list_remotes(&self) -> Result<Vec<GitRemote>, GitRepositoryError> {
         let remote_names = self
             ._repository
@@ -2640,6 +2648,141 @@ mod tests {
         let non_commit_error = discovered
             .remote_branches_containing(blob)
             .required_err("non-commit containment input must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn merge_base_returns_shared_ancestor_and_identical_commit_without_changing_head() {
+        let (test_repository, repository) = committed_test_repository("merge-base-shared");
+        let root = repository
+            .head()
+            .required("read merge-base root")
+            .target()
+            .required("read merge-base root target");
+        let root_commit = repository
+            .find_commit(root)
+            .required("find merge-base root commit");
+        let tree = root_commit.tree().required("read merge-base root tree");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create test signature");
+        let left = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "merge-base left",
+                &tree,
+                &[&root_commit],
+            )
+            .required("create merge-base left commit");
+        let right = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "merge-base right",
+                &tree,
+                &[&root_commit],
+            )
+            .required("create merge-base right commit");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = discovered.info().head.clone();
+
+        assert_eq!(
+            discovered
+                .merge_base(left, right)
+                .required("find merge-base shared ancestor"),
+            root
+        );
+        assert_eq!(
+            discovered
+                .merge_base(left, left)
+                .required("find merge-base of identical commits"),
+            left
+        );
+        assert_eq!(discovered.info().head, before_head);
+        assert_eq!(
+            repository
+                .head()
+                .required("read merge-base unchanged HEAD")
+                .target(),
+            Some(root)
+        );
+        drop(tree);
+        drop(root_commit);
+        drop(repository);
+    }
+
+    #[test]
+    fn merge_base_reports_unrelated_histories() {
+        let (test_repository, repository) = committed_test_repository("merge-base-unrelated");
+        let root = repository
+            .head()
+            .required("read merge-base unrelated root")
+            .target()
+            .required("read merge-base unrelated root target");
+        let root_commit = repository
+            .find_commit(root)
+            .required("find merge-base unrelated root commit");
+        let tree = root_commit
+            .tree()
+            .required("read merge-base unrelated root tree");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create test signature");
+        let unrelated = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "merge-base unrelated",
+                &tree,
+                &[],
+            )
+            .required("create merge-base unrelated commit");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .merge_base(root, unrelated)
+            .required_err("unrelated histories must fail");
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        drop(tree);
+        drop(root_commit);
+        drop(repository);
+    }
+
+    #[test]
+    fn merge_base_rejects_missing_and_non_commit_inputs() {
+        let (test_repository, repository) = committed_test_repository("merge-base-invalid-input");
+        let commit = repository
+            .head()
+            .required("read merge-base valid commit")
+            .target()
+            .required("read merge-base valid commit target");
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create merge-base non-commit input");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create merge-base missing input");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let missing_error = discovered
+            .merge_base(missing, commit)
+            .required_err("missing merge-base input must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let non_commit_error = discovered
+            .merge_base(blob, commit)
+            .required_err("non-commit merge-base input must fail");
         assert!(matches!(
             non_commit_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
