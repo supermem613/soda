@@ -1472,6 +1472,73 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn rebase_onto(
+        &self,
+        new_base: Oid,
+        old_base: Oid,
+        branch: &str,
+    ) -> Result<(), GitRepositoryError> {
+        self.commit_start(new_base)?;
+        self.commit_start(old_base)?;
+
+        let branch_reference = if branch == "HEAD" {
+            self._repository
+                .find_reference("HEAD")
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?
+        } else {
+            let reference_name = local_branch_reference_name(branch)?;
+            self._repository
+                .find_reference(&reference_name)
+                .map_err(|error| {
+                    if error.code() == ErrorCode::NotFound {
+                        missing_reference_error(&reference_name)
+                    } else {
+                        GitRepositoryError::Reference(error_details(error))
+                    }
+                })?
+        };
+        let branch_annotated = self
+            ._repository
+            .reference_to_annotated_commit(&branch_reference)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let upstream_annotated = self
+            ._repository
+            .find_annotated_commit(old_base)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let onto_annotated = self
+            ._repository
+            .find_annotated_commit(new_base)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        let mut rebase = self
+            ._repository
+            .rebase(
+                Some(&branch_annotated),
+                Some(&upstream_annotated),
+                Some(&onto_annotated),
+                None,
+            )
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        while let Some(operation) = rebase.next() {
+            let operation =
+                operation.map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            let commit = self
+                ._repository
+                .find_commit(operation.id())
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let message = commit_text(commit.id(), "message", commit.message_bytes())?;
+            let author = commit.author();
+            let committer = commit.committer();
+            rebase
+                .commit(Some(&author), &committer, Some(&message))
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        }
+        rebase
+            .finish(None)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        Ok(())
+    }
+
     pub fn merge_ff_only(&self, target: Oid) -> Result<(), GitRepositoryError> {
         let target_commit = self.commit_start(target)?;
         let head = self._repository.head().map_err(|error| {
@@ -6612,6 +6679,212 @@ mod tests {
                 .required("write no-rebase index tree after rejection"),
             before_index_tree
         );
+    }
+
+    #[test]
+    fn rebase_onto_head_rewrites_commits_onto_new_base() {
+        let (test_repository, repository) = committed_test_repository("rebase-onto-head");
+        commit_file(&repository, "base.txt", "base");
+        let old_base = repository
+            .head()
+            .required("read HEAD before rebase")
+            .target()
+            .required("rebase old base has a target");
+        commit_file(&repository, "new-base.txt", "new base");
+        let new_base = repository
+            .head()
+            .required("read new rebase base HEAD")
+            .target()
+            .required("rebase new base has a target");
+        repository
+            .reference(
+                "refs/heads/topic",
+                old_base,
+                false,
+                "create rebase topic branch",
+            )
+            .required("create rebase topic branch");
+        repository
+            .set_head("refs/heads/topic")
+            .required("switch to rebase topic branch");
+        let old_base_commit = repository
+            .find_commit(old_base)
+            .required("find rebase old base commit");
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force().update_index(true);
+        repository
+            .checkout_tree(old_base_commit.as_object(), Some(&mut checkout))
+            .required("checkout rebase old base");
+        commit_file(&repository, "topic.txt", "topic");
+        let old_tip = repository
+            .head()
+            .required("read topic tip before rebase")
+            .target()
+            .required("topic tip before rebase has a target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .rebase_onto(new_base, old_base, "HEAD")
+            .required("rebase HEAD onto new base");
+
+        let rebased_tip = repository
+            .head()
+            .required("read topic tip after rebase")
+            .target()
+            .required("topic tip after rebase has a target");
+        assert_ne!(rebased_tip, old_tip);
+        assert_eq!(
+            repository
+                .find_commit(rebased_tip)
+                .required("find rebased topic commit")
+                .parent_id(0)
+                .required("rebased topic has a parent"),
+            new_base
+        );
+        assert_eq!(
+            repository
+                .find_commit(rebased_tip)
+                .required("find rebased topic message")
+                .message()
+                .required("read rebased topic message"),
+            "test"
+        );
+        assert_eq!(
+            repository
+                .find_reference("refs/heads/master")
+                .required("find new base reference")
+                .target(),
+            Some(new_base)
+        );
+        assert_eq!(repository.state(), git2::RepositoryState::Clean);
+    }
+
+    #[test]
+    fn rebase_onto_named_branch_updates_only_that_branch() {
+        let (test_repository, repository) = committed_test_repository("rebase-onto-named");
+        commit_file(&repository, "base.txt", "base");
+        let old_base = repository
+            .head()
+            .required("read named rebase old base")
+            .target()
+            .required("named rebase old base has a target");
+        commit_file(&repository, "new-base.txt", "new base");
+        let new_base = repository
+            .head()
+            .required("read named rebase new base")
+            .target()
+            .required("named rebase new base has a target");
+        repository
+            .reference(
+                "refs/heads/topic",
+                old_base,
+                false,
+                "create named rebase topic branch",
+            )
+            .required("create named rebase topic branch");
+        repository
+            .set_head("refs/heads/topic")
+            .required("switch to named rebase topic branch");
+        let old_base_commit = repository
+            .find_commit(old_base)
+            .required("find named rebase old base commit");
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force().update_index(true);
+        repository
+            .checkout_tree(old_base_commit.as_object(), Some(&mut checkout))
+            .required("checkout named rebase old base");
+        commit_file(&repository, "topic.txt", "topic");
+        let old_tip = repository
+            .head()
+            .required("read named topic tip before rebase")
+            .target()
+            .required("named topic tip before rebase has a target");
+        repository
+            .set_head("refs/heads/master")
+            .required("restore named rebase HEAD");
+        let new_base_commit = repository
+            .find_commit(new_base)
+            .required("find named rebase new base commit");
+        checkout.force().update_index(true);
+        repository
+            .checkout_tree(new_base_commit.as_object(), Some(&mut checkout))
+            .required("checkout named rebase new base");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .rebase_onto(new_base, old_base, "topic")
+            .required("rebase named branch onto new base");
+
+        let topic_tip = repository
+            .find_reference("refs/heads/topic")
+            .required("read named topic tip after rebase")
+            .target()
+            .required("named topic tip after rebase has a target");
+        assert_ne!(topic_tip, old_tip);
+        assert_eq!(
+            repository
+                .find_commit(topic_tip)
+                .required("find named rebased topic commit")
+                .parent_id(0)
+                .required("named rebased topic has a parent"),
+            new_base
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read HEAD after named branch rebase")
+                .name()
+                .required("HEAD after named branch rebase has a name"),
+            "refs/heads/topic"
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read HEAD target after named branch rebase")
+                .target(),
+            Some(topic_tip)
+        );
+        assert_eq!(
+            repository
+                .find_reference("refs/heads/master")
+                .required("read unrelated master reference after rebase")
+                .target(),
+            Some(new_base)
+        );
+        assert_eq!(repository.state(), git2::RepositoryState::Clean);
+    }
+
+    #[test]
+    fn rebase_onto_rejects_invalid_input_without_mutating_repository_state() {
+        let (test_repository, repository) = committed_test_repository("rebase-onto-invalid");
+        commit_file(&repository, "tracked.txt", "content");
+        let before_head = repository
+            .head()
+            .required("read invalid rebase HEAD")
+            .target();
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let invalid = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create invalid rebase object id");
+
+        let error = discovered
+            .rebase_onto(
+                invalid,
+                before_head
+                    .required("invalid rebase HEAD has a target")
+                    .to_owned(),
+                "HEAD",
+            )
+            .required_err("invalid rebase input must fail");
+
+        assert!(matches!(error, GitRepositoryError::Reference(_)));
+        assert_eq!(
+            repository
+                .head()
+                .required("read invalid rebase HEAD after rejection")
+                .target(),
+            before_head
+        );
+        assert_eq!(repository.state(), git2::RepositoryState::Clean);
     }
 
     #[test]
