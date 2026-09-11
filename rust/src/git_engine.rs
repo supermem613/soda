@@ -1886,6 +1886,59 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn worktree_add_no_checkout<P: AsRef<Path>>(
+        &self,
+        path: P,
+        target: Oid,
+    ) -> Result<(), GitRepositoryError> {
+        let path = path.as_ref();
+        let name = validate_worktree_path(path)?;
+        self.commit_start(target)?;
+
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return Err(existing_worktree_path_error(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(worktree_path_io_error(path, error));
+            }
+        }
+
+        let options = git2::WorktreeAddOptions::new();
+        let worktree = self
+            ._repository
+            .worktree(name, path, Some(&options))
+            .map_err(|error| {
+                if error.code() == ErrorCode::Exists {
+                    existing_worktree_path_error(path)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        let linked_repository = Repository::open(path)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut index = linked_repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .clear()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force().remove_untracked(true).remove_ignored(true);
+        linked_repository
+            .checkout_index(Some(&mut index), Some(&mut checkout))
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        linked_repository
+            .set_head_detached(target)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        drop(index);
+        drop(linked_repository);
+        drop(worktree);
+        Ok(())
+    }
+
     pub fn worktree_prune(&self) -> Result<(), GitRepositoryError> {
         let worktrees = self
             ._repository
@@ -4375,6 +4428,166 @@ mod tests {
             discovered
                 .list_index_entries()
                 .required("read index after invalid worktree-add-detached requests"),
+            before_index
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn worktree_add_no_checkout_creates_an_unpopulated_detached_worktree() {
+        let (test_repository, repository) = committed_test_repository("worktree-add-no-checkout");
+        commit_file(&repository, "base.txt", "base");
+        commit_file(&repository, "target.txt", "target");
+        let target = repository
+            .head()
+            .required("read worktree-add-no-checkout target HEAD")
+            .target()
+            .required("worktree-add-no-checkout target HEAD has a target");
+        let main_head_name = repository
+            .head()
+            .required("read worktree-add-no-checkout main HEAD")
+            .name()
+            .required("worktree-add-no-checkout main HEAD has a name")
+            .to_owned();
+        let main_head_target = repository
+            .find_reference(&main_head_name)
+            .required("read worktree-add-no-checkout main reference")
+            .target();
+        let main_index = GitRepository::discover(test_repository.path())
+            .required("discover worktree-add-no-checkout main repository")
+            .list_index_entries()
+            .required("read worktree-add-no-checkout main index");
+        let worktree_path = test_repository.path().with_file_name(format!(
+            "{}-no-checkout",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .worktree_add_no_checkout(&worktree_path, target)
+            .required("create no-checkout worktree");
+
+        let linked_repository =
+            Repository::open(&worktree_path).required("open linked no-checkout worktree");
+        assert!(linked_repository
+            .head_detached()
+            .required("read linked no-checkout detached HEAD state"));
+        assert_eq!(
+            linked_repository
+                .head()
+                .required("read linked no-checkout HEAD")
+                .target(),
+            Some(target)
+        );
+        assert!(!worktree_path.join("base.txt").exists());
+        assert!(!worktree_path.join("target.txt").exists());
+        assert_eq!(
+            repository
+                .head()
+                .required("read main HEAD after no-checkout worktree creation")
+                .name()
+                .required("main HEAD after no-checkout worktree creation has a name"),
+            main_head_name
+        );
+        assert_eq!(
+            repository
+                .find_reference(&main_head_name)
+                .required("read main reference after no-checkout worktree creation")
+                .target(),
+            main_head_target
+        );
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("read main index after no-checkout worktree creation"),
+            main_index
+        );
+        drop(linked_repository);
+        fs::remove_dir_all(&worktree_path).required("remove linked no-checkout worktree");
+        drop(repository);
+    }
+
+    #[test]
+    fn worktree_add_no_checkout_rejects_invalid_targets_without_mutation() {
+        let (test_repository, repository) =
+            committed_test_repository("worktree-add-no-checkout-invalid");
+        commit_file(&repository, "tracked.txt", "committed");
+        let target = repository
+            .head()
+            .required("read invalid worktree-add-no-checkout target")
+            .target()
+            .required("invalid worktree-add-no-checkout target has a target");
+        let before_head = repository
+            .head()
+            .required("read invalid worktree-add-no-checkout HEAD")
+            .target();
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_status = discovered
+            .worktree_status()
+            .required("read invalid worktree-add-no-checkout status");
+        let before_index = discovered
+            .list_index_entries()
+            .required("read invalid worktree-add-no-checkout index");
+        let invalid_target = repository
+            .blob(b"not a commit")
+            .required("create invalid worktree-add-no-checkout target");
+        let missing_target = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing worktree-add-no-checkout target");
+        let missing_path = test_repository.path().join("missing-no-checkout");
+
+        let invalid_error = discovered
+            .worktree_add_no_checkout(&missing_path, invalid_target)
+            .required_err("non-commit no-checkout target must fail");
+        assert!(matches!(
+            invalid_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        assert!(!missing_path.exists());
+        let missing_error = discovered
+            .worktree_add_no_checkout(&missing_path, missing_target)
+            .required_err("missing no-checkout target must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert!(!missing_path.exists());
+
+        let existing_error = discovered
+            .worktree_add_no_checkout(test_repository.path(), target)
+            .required_err("existing no-checkout destination must fail");
+        assert!(matches!(
+            existing_error,
+            GitRepositoryError::Reference(details) if details.code == "AlreadyExists"
+        ));
+        let invalid_path_error = discovered
+            .worktree_add_no_checkout(PathBuf::new(), target)
+            .required_err("empty no-checkout worktree path must fail");
+        assert!(matches!(
+            invalid_path_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidWorktreePath"
+        ));
+
+        assert_eq!(
+            repository
+                .head()
+                .required("read HEAD after invalid no-checkout requests")
+                .target(),
+            before_head
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read status after invalid no-checkout requests"),
+            before_status
+        );
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("read index after invalid no-checkout requests"),
             before_index
         );
         drop(repository);
