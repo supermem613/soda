@@ -8,6 +8,55 @@ use git2::{
     Sort, Status as LibgitStatus, StatusOptions, Time,
 };
 
+pub fn repository_from_remote_url(url: Option<&str>) -> Option<String> {
+    let url = url?.trim();
+    if url.is_empty() {
+        return None;
+    }
+
+    let path = if let Some((scheme, remainder)) = url.split_once("://") {
+        let valid_scheme = !scheme.is_empty()
+            && scheme.chars().enumerate().all(|(index, character)| {
+                if index == 0 {
+                    character.is_ascii_alphabetic()
+                } else {
+                    character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.')
+                }
+            });
+        if !valid_scheme {
+            return None;
+        }
+        let (host, path) = remainder.split_once('/')?;
+        if host.is_empty() {
+            return None;
+        }
+        path
+    } else {
+        let colon = url.find(':')?;
+        if colon == 0 || url[..colon].contains('/') {
+            return None;
+        }
+        &url[colon + 1..]
+    };
+
+    let segments: Vec<&str> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.len() < 2 {
+        return None;
+    }
+
+    let name = segments[segments.len() - 1]
+        .strip_suffix(".git")
+        .unwrap_or(segments[segments.len() - 1]);
+    if name.is_empty() {
+        return None;
+    }
+
+    Some(format!("{}/{}", segments[segments.len() - 2], name))
+}
+
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ChangeKind {
     New,
@@ -177,6 +226,63 @@ pub struct GitErrorDetails {
 impl fmt::Display for GitErrorDetails {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{} ({})", self.message, self.code)
+    }
+}
+
+#[cfg(test)]
+mod repository_from_remote_url_tests {
+    use super::repository_from_remote_url;
+
+    #[test]
+    fn parses_supported_remote_url_forms() {
+        let cases = [
+            (
+                Some("https://github.com/owner/repository"),
+                Some("owner/repository"),
+            ),
+            (
+                Some("ssh://git@github.com/owner/repository.git"),
+                Some("owner/repository"),
+            ),
+            (
+                Some("git://github.com/owner/repository"),
+                Some("owner/repository"),
+            ),
+            (
+                Some("git@github.com:owner/repository.git"),
+                Some("owner/repository"),
+            ),
+            (
+                Some("https://github.com/owner/repository/"),
+                Some("owner/repository"),
+            ),
+            (
+                Some("https://github.com/group/owner/repository.git"),
+                Some("owner/repository"),
+            ),
+        ];
+
+        for (input, expected) in cases {
+            assert_eq!(repository_from_remote_url(input).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn returns_none_for_missing_empty_host_only_and_malformed_inputs() {
+        let cases = [
+            None,
+            Some(""),
+            Some("   "),
+            Some("https://github.com"),
+            Some("https://github.com/owner"),
+            Some("https:///owner/repository"),
+            Some("git@github.com:"),
+            Some("not-a-url"),
+        ];
+
+        for input in cases {
+            assert_eq!(repository_from_remote_url(input), None);
+        }
     }
 }
 
