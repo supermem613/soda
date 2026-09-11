@@ -1398,6 +1398,50 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Index(error_details(error)))
     }
 
+    pub fn commit_object(
+        &self,
+        tree: Oid,
+        parent_oids: &[Oid],
+        message: &str,
+        author: &GitSignature,
+        committer: &GitSignature,
+    ) -> Result<Oid, GitRepositoryError> {
+        let tree_object = self
+            ._repository
+            .find_object(tree, None)
+            .map_err(|error| commit_object_lookup_error("tree", tree, error))?;
+        if tree_object.kind() != Some(git2::ObjectType::Tree) {
+            return Err(invalid_commit_object_error("tree", tree));
+        }
+        let tree = self
+            ._repository
+            .find_tree(tree)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        let parents = parent_oids
+            .iter()
+            .map(|parent_oid| {
+                let parent_object = self
+                    ._repository
+                    .find_object(*parent_oid, None)
+                    .map_err(|error| commit_object_lookup_error("parent", *parent_oid, error))?;
+                if parent_object.kind() != Some(git2::ObjectType::Commit) {
+                    return Err(invalid_commit_object_error("parent", *parent_oid));
+                }
+                self._repository
+                    .find_commit(*parent_oid)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+            })
+            .collect::<Result<Vec<_>, GitRepositoryError>>()?;
+        let parent_refs = parents.iter().collect::<Vec<_>>();
+        let author = commit_signature(author)?;
+        let committer = commit_signature(committer)?;
+
+        self._repository
+            .commit(None, &author, &committer, message, &tree, &parent_refs)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+    }
+
     pub fn add_cacheinfo<P: AsRef<Path>>(
         &self,
         mode: i32,
@@ -1964,6 +2008,40 @@ fn signature_value(
     })
 }
 
+fn commit_signature(signature: &GitSignature) -> Result<Signature<'static>, GitRepositoryError> {
+    Signature::new(
+        &signature.name,
+        &signature.email,
+        &Time::new(signature.timestamp_seconds, signature.offset_minutes),
+    )
+    .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+}
+
+fn commit_object_lookup_error(
+    object_name: &str,
+    oid: Oid,
+    error: git2::Error,
+) -> GitRepositoryError {
+    if error.code() == ErrorCode::NotFound {
+        GitRepositoryError::Reference(GitErrorDetails {
+            code: "NotFound".to_owned(),
+            message: format!("commit {object_name} object not found: {oid}"),
+        })
+    } else {
+        GitRepositoryError::Reference(error_details(error))
+    }
+}
+
+fn invalid_commit_object_error(object_name: &str, oid: Oid) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: format!(
+            "InvalidCommit{}",
+            object_name[..1].to_uppercase() + &object_name[1..]
+        ),
+        message: format!("commit {object_name} object is not valid: {oid}"),
+    })
+}
+
 fn invalid_commit_metadata_error(oid: Oid, field: &str) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "InvalidCommitMetadata".to_owned(),
@@ -2036,7 +2114,7 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 mod tests {
     use super::{
         ChangeKind, GitConfigEntry, GitIndexEntry, GitRemote, GitRepository, GitRepositoryError,
-        ObjectFormat, RepositoryInfo, RepositoryState, TagSignature, WorktreeEntry,
+        GitSignature, ObjectFormat, RepositoryInfo, RepositoryState, TagSignature, WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{Oid, Repository, Signature};
@@ -4470,6 +4548,327 @@ mod tests {
                 ignored: false,
             }]
         );
+        drop(repository);
+    }
+
+    #[test]
+    fn commit_object_creates_a_root_commit_without_updating_unborn_head() {
+        let test_repository = TestRepository::new("commit-object-root");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        let tree_id = repository
+            .treebuilder(None)
+            .required("create root commit tree builder")
+            .write()
+            .required("write root commit tree");
+        let head_before = {
+            let head = repository
+                .find_reference("HEAD")
+                .required("read unborn root commit HEAD");
+            (
+                head.name()
+                    .required("read unborn root commit HEAD name")
+                    .to_owned(),
+                head.target(),
+            )
+        };
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let author = GitSignature {
+            name: "Root Author".to_owned(),
+            email: "root-author@example.invalid".to_owned(),
+            timestamp_seconds: 1_700_000_001,
+            offset_minutes: -300,
+        };
+        let committer = GitSignature {
+            name: "Root Committer".to_owned(),
+            email: "root-committer@example.invalid".to_owned(),
+            timestamp_seconds: 1_700_000_002,
+            offset_minutes: 60,
+        };
+
+        let oid = discovered
+            .commit_object(tree_id, &[], "root commit", &author, &committer)
+            .required("create root commit object");
+        let commit = repository
+            .find_commit(oid)
+            .required("read root commit object");
+
+        assert_eq!(commit.tree_id(), tree_id);
+        assert_eq!(commit.parent_count(), 0);
+        assert_eq!(
+            commit.message().required("read root commit message"),
+            "root commit"
+        );
+        assert_eq!(
+            commit.author().name().required("read root author name"),
+            author.name
+        );
+        assert_eq!(
+            commit
+                .committer()
+                .name()
+                .required("read root committer name"),
+            committer.name
+        );
+        let head_after = repository
+            .find_reference("HEAD")
+            .required("read unchanged root commit HEAD");
+        assert_eq!(
+            head_after
+                .name()
+                .required("read unchanged root commit HEAD name"),
+            head_before.0
+        );
+        assert_eq!(head_after.target(), head_before.1);
+    }
+
+    #[test]
+    fn commit_object_preserves_ordered_parents_and_explicit_metadata() {
+        let (test_repository, repository) = committed_test_repository("commit-object-parent");
+        let tree_id = repository
+            .head()
+            .required("read parent commit HEAD")
+            .peel_to_commit()
+            .required("read parent commit")
+            .tree_id();
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find parent commit tree");
+        let parent_signature =
+            Signature::now("Parent", "parent@example.invalid").required("create parent signature");
+        let first_parent = repository
+            .commit(
+                None,
+                &parent_signature,
+                &parent_signature,
+                "first parent",
+                &tree,
+                &[],
+            )
+            .required("create first parent object");
+        let second_parent = repository
+            .commit(
+                None,
+                &parent_signature,
+                &parent_signature,
+                "second parent",
+                &tree,
+                &[],
+            )
+            .required("create second parent object");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let author = GitSignature {
+            name: "Explicit Author".to_owned(),
+            email: "explicit-author@example.invalid".to_owned(),
+            timestamp_seconds: 1_701_234_567,
+            offset_minutes: 330,
+        };
+        let committer = GitSignature {
+            name: "Explicit Committer".to_owned(),
+            email: "explicit-committer@example.invalid".to_owned(),
+            timestamp_seconds: 1_701_234_890,
+            offset_minutes: -480,
+        };
+
+        let oid = discovered
+            .commit_object(
+                tree_id,
+                &[first_parent, second_parent],
+                "explicit parent commit",
+                &author,
+                &committer,
+            )
+            .required("create parent commit object");
+        let commit = repository
+            .find_commit(oid)
+            .required("read parent commit object");
+
+        assert_eq!(
+            commit.parent_ids().collect::<Vec<_>>(),
+            vec![first_parent, second_parent]
+        );
+        assert_eq!(commit.tree_id(), tree_id);
+        assert_eq!(
+            commit.message().required("read parent commit message"),
+            "explicit parent commit"
+        );
+        let actual_author = commit.author();
+        assert_eq!(
+            actual_author.name().required("read explicit author name"),
+            author.name
+        );
+        assert_eq!(
+            actual_author.email().required("read explicit author email"),
+            author.email
+        );
+        assert_eq!(actual_author.when().seconds(), author.timestamp_seconds);
+        assert_eq!(actual_author.when().offset_minutes(), author.offset_minutes);
+        let actual_committer = commit.committer();
+        assert_eq!(
+            actual_committer
+                .name()
+                .required("read explicit committer name"),
+            committer.name
+        );
+        assert_eq!(
+            actual_committer
+                .email()
+                .required("read explicit committer email"),
+            committer.email
+        );
+        assert_eq!(
+            actual_committer.when().seconds(),
+            committer.timestamp_seconds
+        );
+        assert_eq!(
+            actual_committer.when().offset_minutes(),
+            committer.offset_minutes
+        );
+        drop(actual_author);
+        drop(actual_committer);
+        drop(commit);
+        drop(tree);
+        drop(repository);
+    }
+
+    #[test]
+    fn commit_object_rejects_invalid_tree_parent_and_signature_inputs() {
+        let (test_repository, repository) = committed_test_repository("commit-object-invalid");
+        let tree_id = repository
+            .head()
+            .required("read invalid commit-object HEAD")
+            .peel_to_commit()
+            .required("read invalid commit-object commit")
+            .tree_id();
+        let blob_id = repository
+            .blob(b"not a tree or commit")
+            .required("create invalid commit-object blob");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing commit-object ID");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let signature = GitSignature {
+            name: "Commit Object Test".to_owned(),
+            email: "commit-object@example.invalid".to_owned(),
+            timestamp_seconds: 1_700_000_000,
+            offset_minutes: 0,
+        };
+
+        let invalid_tree = discovered
+            .commit_object(blob_id, &[], "invalid tree", &signature, &signature)
+            .required_err("non-tree commit-object input must fail");
+        assert!(matches!(
+            invalid_tree,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitTree"
+        ));
+
+        let missing_parent = discovered
+            .commit_object(
+                tree_id,
+                &[missing],
+                "missing parent",
+                &signature,
+                &signature,
+            )
+            .required_err("missing commit-object parent must fail");
+        assert!(matches!(
+            missing_parent,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let invalid_parent = discovered
+            .commit_object(
+                tree_id,
+                &[blob_id],
+                "invalid parent",
+                &signature,
+                &signature,
+            )
+            .required_err("non-commit parent must fail");
+        assert!(matches!(
+            invalid_parent,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitParent"
+        ));
+
+        let invalid_signature = GitSignature {
+            name: String::new(),
+            ..signature.clone()
+        };
+        let signature_error = discovered
+            .commit_object(
+                tree_id,
+                &[],
+                "invalid signature",
+                &invalid_signature,
+                &signature,
+            )
+            .required_err("invalid commit-object signature must fail");
+        assert!(matches!(signature_error, GitRepositoryError::Reference(_)));
+        drop(repository);
+    }
+
+    #[test]
+    fn commit_object_does_not_mutate_existing_references_or_head() {
+        let (test_repository, repository) = committed_test_repository("commit-object-refs");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_references = discovered
+            .list_references("refs/")
+            .required("list references before commit-object write");
+        let before_head = {
+            let head = repository
+                .head()
+                .required("read commit-object reference HEAD");
+            (
+                head.name()
+                    .required("read commit-object reference HEAD name")
+                    .to_owned(),
+                head.target()
+                    .required("read commit-object reference HEAD target"),
+            )
+        };
+        let tree_id = repository
+            .find_commit(before_head.1)
+            .required("read commit-object reference parent")
+            .tree_id();
+        let signature = GitSignature {
+            name: "Reference Test".to_owned(),
+            email: "reference-test@example.invalid".to_owned(),
+            timestamp_seconds: 1_700_000_100,
+            offset_minutes: 0,
+        };
+
+        let oid = discovered
+            .commit_object(
+                tree_id,
+                &[before_head.1],
+                "reference-preserving commit",
+                &signature,
+                &signature,
+            )
+            .required("create reference-preserving commit object");
+
+        assert!(repository.find_commit(oid).is_ok());
+        assert_eq!(
+            discovered
+                .list_references("refs/")
+                .required("list references after commit-object write"),
+            before_references
+        );
+        let after_head = repository
+            .head()
+            .required("read unchanged commit-object reference HEAD");
+        assert_eq!(
+            after_head
+                .name()
+                .required("read unchanged commit-object reference HEAD name"),
+            before_head.0
+        );
+        assert_eq!(
+            after_head
+                .target()
+                .required("read unchanged commit-object reference HEAD target"),
+            before_head.1
+        );
+        assert_eq!(discovered.info().head, Some(before_head.1.to_string()));
+        drop(after_head);
         drop(repository);
     }
 
