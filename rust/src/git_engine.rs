@@ -290,6 +290,10 @@ impl GitRepository {
         }
     }
 
+    pub fn origin_url(&self) -> Result<Option<String>, GitRepositoryError> {
+        self.local_config_value("remote.origin.url")
+    }
+
     pub fn local_config_entry(
         &self,
         key: &str,
@@ -4858,6 +4862,62 @@ mod tests {
                 .local_config_value("soda.local.missing")
                 .required("read missing local config value"),
             None
+        );
+    }
+
+    #[test]
+    fn origin_url_returns_the_configured_repository_origin() {
+        let test_repository = TestRepository::new("origin-url-present");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        repository
+            .config()
+            .required("read repository config")
+            .set_str("remote.origin.url", "https://example.invalid/soda.git")
+            .required("set repository origin URL");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .origin_url()
+                .required("read repository origin URL"),
+            Some("https://example.invalid/soda.git".to_owned())
+        );
+    }
+
+    #[test]
+    fn origin_url_returns_none_when_the_repository_origin_is_missing() {
+        let test_repository = TestRepository::new("origin-url-missing");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .origin_url()
+                .required("read missing repository origin URL"),
+            None
+        );
+    }
+
+    #[test]
+    fn origin_url_does_not_modify_repository_configuration() {
+        let test_repository = TestRepository::new("origin-url-read-only");
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        repository
+            .config()
+            .required("read repository config")
+            .set_str("remote.origin.url", "https://example.invalid/soda.git")
+            .required("set repository origin URL");
+        let config_path = repository.commondir().join("config");
+        let before = fs::read(&config_path).required("read repository configuration before lookup");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .origin_url()
+            .required("read repository origin URL");
+
+        assert_eq!(
+            fs::read(&config_path).required("read repository configuration after lookup"),
+            before
         );
     }
 
