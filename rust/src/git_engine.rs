@@ -777,6 +777,35 @@ impl GitRepository {
             .collect()
     }
 
+    pub fn count_commits(&self, start: Option<Oid>) -> Result<usize, GitRepositoryError> {
+        let start = match start {
+            Some(start) => start,
+            None => {
+                let head = self._repository.head().map_err(|error| {
+                    if error.code() == ErrorCode::UnbornBranch {
+                        unborn_commit_head_error()
+                    } else {
+                        GitRepositoryError::Reference(error_details(error))
+                    }
+                })?;
+                head.target().ok_or_else(unborn_commit_head_error)?
+            }
+        };
+        self.commit_start(start)?;
+
+        let mut revwalk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .push(start)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk.try_fold(0, |count, oid| {
+            oid.map(|_| count + 1)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+        })
+    }
+
     pub fn blame<P: AsRef<Path>>(
         &self,
         path: P,
@@ -5012,6 +5041,96 @@ mod tests {
             .required_err("unborn HEAD must fail");
         assert!(matches!(
             error,
+            GitRepositoryError::Reference(details) if details.code == "UnbornHead"
+        ));
+    }
+
+    #[test]
+    fn count_commits_counts_explicit_start_and_head_without_mutating_refs() {
+        let (test_repository, repository) = committed_test_repository("count-commits-valid");
+        commit_file(&repository, "tracked.txt", "second");
+        let second = repository
+            .head()
+            .required("read second count-commits HEAD")
+            .target()
+            .required("read second count-commits HEAD target");
+        commit_file(&repository, "tracked.txt", "third");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = discovered.info().head.clone();
+        let before_head_name = discovered.info().head_name.clone();
+        let before_references = discovered
+            .list_references("refs/")
+            .required("read count-commits references before");
+
+        assert_eq!(
+            discovered
+                .count_commits(Some(second))
+                .required("count commits from explicit start"),
+            2
+        );
+        assert_eq!(
+            discovered
+                .count_commits(None)
+                .required("count commits from HEAD"),
+            3
+        );
+        assert_eq!(discovered.info().head, before_head);
+        assert_eq!(discovered.info().head_name, before_head_name);
+        assert_eq!(
+            discovered
+                .list_references("refs/")
+                .required("read count-commits references after"),
+            before_references
+        );
+    }
+
+    #[test]
+    fn count_commits_rejects_missing_non_commit_and_unborn_head() {
+        let (test_repository, repository) = committed_test_repository("count-commits-invalid");
+        let commit = repository
+            .head()
+            .required("read count-commits valid commit")
+            .target()
+            .required("read count-commits valid commit target");
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create count-commits non-commit");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create count-commits missing object ID");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let missing_error = discovered
+            .count_commits(Some(missing))
+            .required_err("missing count-commits start must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let non_commit_error = discovered
+            .count_commits(Some(blob))
+            .required_err("non-commit count-commits start must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        assert_eq!(
+            discovered
+                .count_commits(Some(commit))
+                .required("count valid count-commits start"),
+            1
+        );
+        drop(repository);
+
+        let unborn_repository = TestRepository::new("count-commits-unborn");
+        Repository::init(unborn_repository.path()).required("initialize unborn repository");
+        let discovered_unborn =
+            GitRepository::discover(unborn_repository.path()).required("discover unborn");
+        let unborn_error = discovered_unborn
+            .count_commits(None)
+            .required_err("unborn count-commits HEAD must fail");
+        assert!(matches!(
+            unborn_error,
             GitRepositoryError::Reference(details) if details.code == "UnbornHead"
         ));
     }
