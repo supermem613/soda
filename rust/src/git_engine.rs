@@ -1141,6 +1141,35 @@ impl GitRepository {
         Ok(blob.content().to_vec())
     }
 
+    pub fn read_blobs(
+        &self,
+        oids: &[Oid],
+    ) -> Result<BTreeMap<Oid, Option<Vec<u8>>>, GitRepositoryError> {
+        let mut unique_oids = oids.to_vec();
+        unique_oids.sort_unstable();
+        unique_oids.dedup();
+
+        let mut blobs = BTreeMap::new();
+        for oid in unique_oids {
+            let contents = match self._repository.find_object(oid, None) {
+                Ok(object) if object.kind() == Some(git2::ObjectType::Blob) => Some(
+                    self._repository
+                        .find_blob(oid)
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                        .content()
+                        .to_vec(),
+                ),
+                Ok(_) => None,
+                Err(error) if error.code() == ErrorCode::NotFound => None,
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(error_details(error)));
+                }
+            };
+            blobs.insert(oid, contents);
+        }
+        Ok(blobs)
+    }
+
     pub fn update_reference_cas(
         &self,
         name: &str,
@@ -5696,6 +5725,76 @@ mod tests {
             non_blob,
             GitRepositoryError::Reference(details) if details.code == "InvalidBlob"
         ));
+        drop(repository);
+    }
+
+    #[test]
+    fn read_blobs_returns_deduplicated_blob_results_without_reference_mutation() {
+        let (test_repository, repository) = committed_test_repository("read-blobs");
+        let first_payload = b"first blob";
+        let second_payload = b"second blob";
+        let first_blob = repository
+            .blob(first_payload)
+            .required("create first read-blobs blob");
+        let second_blob = repository
+            .blob(second_payload)
+            .required("create second read-blobs blob");
+        let before_head = repository
+            .head()
+            .required("read read-blobs HEAD before batch")
+            .target();
+        let before_head_name = repository
+            .head()
+            .required("read read-blobs HEAD name before batch")
+            .name()
+            .required("read read-blobs HEAD name")
+            .to_owned();
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_references = discovered
+            .list_references("refs/")
+            .required("read read-blobs references before batch");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing read-blobs object ID");
+        let commit = before_head.required("read read-blobs commit target");
+
+        assert!(discovered
+            .read_blobs(&[])
+            .required("read empty blob batch")
+            .is_empty());
+
+        let blobs = discovered
+            .read_blobs(&[second_blob, missing, first_blob, commit, first_blob])
+            .required("read blob batch");
+        assert_eq!(blobs.len(), 4);
+        assert_eq!(blobs.get(&first_blob), Some(&Some(first_payload.to_vec())));
+        assert_eq!(
+            blobs.get(&second_blob),
+            Some(&Some(second_payload.to_vec()))
+        );
+        assert_eq!(blobs.get(&missing), Some(&None));
+        assert_eq!(blobs.get(&commit), Some(&None));
+
+        assert_eq!(
+            repository
+                .head()
+                .required("read read-blobs HEAD after batch")
+                .target(),
+            before_head
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read read-blobs HEAD name after batch")
+                .name()
+                .required("read read-blobs HEAD name after batch"),
+            before_head_name
+        );
+        assert_eq!(
+            discovered
+                .list_references("refs/")
+                .required("read read-blobs references after batch"),
+            before_references
+        );
         drop(repository);
     }
 
