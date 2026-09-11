@@ -1825,6 +1825,67 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub fn worktree_add_detached<P: AsRef<Path>>(
+        &self,
+        path: P,
+        target: Oid,
+    ) -> Result<(), GitRepositoryError> {
+        let path = path.as_ref();
+        let name = validate_worktree_path(path)?;
+        self.commit_start(target)?;
+
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return Err(existing_worktree_path_error(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(worktree_path_io_error(path, error));
+            }
+        }
+
+        let options = git2::WorktreeAddOptions::new();
+        let worktree = self
+            ._repository
+            .worktree(name, path, Some(&options))
+            .map_err(|error| {
+                if error.code() == ErrorCode::Exists {
+                    existing_worktree_path_error(path)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        let linked_repository = Repository::open(path)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let commit = linked_repository
+            .find_commit(target)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force().update_index(false);
+        linked_repository
+            .checkout_tree(commit.as_object(), Some(&mut checkout))
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut index = linked_repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        linked_repository
+            .set_head_detached(target)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        drop(index);
+        drop(tree);
+        drop(commit);
+        drop(linked_repository);
+        drop(worktree);
+        Ok(())
+    }
+
     pub fn worktree_prune(&self) -> Result<(), GitRepositoryError> {
         let worktrees = self
             ._repository
@@ -2257,6 +2318,45 @@ fn validate_repository_relative_path(path: &Path) -> Result<(), GitRepositoryErr
     }
 
     Ok(())
+}
+
+fn validate_worktree_path(path: &Path) -> Result<&str, GitRepositoryError> {
+    if path.as_os_str().is_empty() {
+        return Err(invalid_worktree_path_error(path));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid_worktree_path_error(path))?
+        .to_str()
+        .ok_or(GitRepositoryError::NonUtf8Path)?;
+    if name.is_empty() || name.contains('\0') {
+        return Err(invalid_worktree_path_error(path));
+    }
+    Ok(name)
+}
+
+fn invalid_worktree_path_error(path: &Path) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "InvalidWorktreePath".to_owned(),
+        message: format!("invalid worktree path: {}", path.display()),
+    })
+}
+
+fn existing_worktree_path_error(path: &Path) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "AlreadyExists".to_owned(),
+        message: format!("worktree destination already exists: {}", path.display()),
+    })
+}
+
+fn worktree_path_io_error(path: &Path, error: std::io::Error) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: format!("Io({:?})", error.kind()),
+        message: format!(
+            "could not inspect worktree path {}: {error}",
+            path.display()
+        ),
+    })
 }
 
 fn reference_name(reference: &Reference<'_>) -> Result<String, GitRepositoryError> {
@@ -4103,6 +4203,180 @@ mod tests {
             non_commit_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
         ));
+        drop(repository);
+    }
+
+    #[test]
+    fn worktree_add_detached_creates_a_clean_linked_worktree_at_the_requested_commit() {
+        let (test_repository, repository) = committed_test_repository("worktree-add-detached");
+        commit_file(&repository, "base.txt", "base");
+        commit_file(&repository, "target.txt", "target");
+        let target = repository
+            .head()
+            .required("read worktree-add-detached target HEAD")
+            .target()
+            .required("worktree-add-detached target HEAD has a target");
+        let main_head_name = repository
+            .head()
+            .required("read worktree-add-detached main HEAD")
+            .name()
+            .required("worktree-add-detached main HEAD has a name")
+            .to_owned();
+        let main_index = GitRepository::discover(test_repository.path())
+            .required("discover worktree-add-detached main repository")
+            .list_index_entries()
+            .required("read worktree-add-detached main index");
+        let worktree_path = test_repository.path().with_file_name(format!(
+            "{}-detached",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .worktree_add_detached(&worktree_path, target)
+            .required("create detached worktree");
+
+        let linked_repository =
+            Repository::open(&worktree_path).required("open linked detached worktree");
+        assert!(linked_repository
+            .head_detached()
+            .required("read linked detached HEAD state"));
+        assert_eq!(
+            linked_repository
+                .head()
+                .required("read linked detached HEAD")
+                .target(),
+            Some(target)
+        );
+        assert_eq!(
+            fs::read_to_string(worktree_path.join("base.txt")).required("read linked base file"),
+            "base"
+        );
+        assert_eq!(
+            fs::read_to_string(worktree_path.join("target.txt"))
+                .required("read linked target file"),
+            "target"
+        );
+        let linked_discovered =
+            GitRepository::discover(&worktree_path).required("discover linked worktree");
+        assert_eq!(
+            linked_discovered
+                .list_index_entries()
+                .required("read linked worktree index"),
+            main_index
+        );
+        assert!(linked_discovered
+            .worktree_status()
+            .required("read linked worktree status")
+            .is_empty());
+        assert_eq!(
+            repository
+                .head()
+                .required("read main HEAD after linked worktree creation")
+                .name()
+                .required("main HEAD after linked worktree creation has a name"),
+            main_head_name
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read main target after linked worktree creation")
+                .target(),
+            Some(target)
+        );
+        assert!(discovered
+            .worktree_status()
+            .required("read main worktree status after linked worktree creation")
+            .is_empty());
+        drop(linked_discovered);
+        drop(linked_repository);
+        fs::remove_dir_all(&worktree_path).required("remove linked detached worktree");
+        drop(repository);
+    }
+
+    #[test]
+    fn worktree_add_detached_rejects_invalid_targets_paths_and_destinations_without_mutation() {
+        let (test_repository, repository) =
+            committed_test_repository("worktree-add-detached-invalid");
+        commit_file(&repository, "tracked.txt", "committed");
+        let target = repository
+            .head()
+            .required("read invalid worktree-add-detached target")
+            .target()
+            .required("invalid worktree-add-detached target has a target");
+        let before_head = repository
+            .head()
+            .required("read invalid worktree-add-detached HEAD")
+            .target();
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_status = discovered
+            .worktree_status()
+            .required("read invalid worktree-add-detached status");
+        let before_index = discovered
+            .list_index_entries()
+            .required("read invalid worktree-add-detached index");
+        let invalid_target = repository
+            .blob(b"not a commit")
+            .required("create invalid worktree-add-detached target");
+        let missing_target = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing worktree-add-detached target");
+        let missing_path = test_repository.path().join("missing-detached");
+
+        let invalid_error = discovered
+            .worktree_add_detached(&missing_path, invalid_target)
+            .required_err("non-commit worktree-add-detached target must fail");
+        assert!(matches!(
+            invalid_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        assert!(!missing_path.exists());
+        let missing_error = discovered
+            .worktree_add_detached(&missing_path, missing_target)
+            .required_err("missing worktree-add-detached target must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert!(!missing_path.exists());
+
+        let existing_error = discovered
+            .worktree_add_detached(test_repository.path(), target)
+            .required_err("existing worktree-add-detached destination must fail");
+        assert!(matches!(
+            existing_error,
+            GitRepositoryError::Reference(details) if details.code == "AlreadyExists"
+        ));
+        let invalid_path_error = discovered
+            .worktree_add_detached(PathBuf::new(), target)
+            .required_err("empty worktree-add-detached path must fail");
+        assert!(matches!(
+            invalid_path_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidWorktreePath"
+        ));
+
+        assert_eq!(
+            repository
+                .head()
+                .required("read HEAD after invalid worktree-add-detached requests")
+                .target(),
+            before_head
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read status after invalid worktree-add-detached requests"),
+            before_status
+        );
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("read index after invalid worktree-add-detached requests"),
+            before_index
+        );
         drop(repository);
     }
 
