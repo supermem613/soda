@@ -1248,6 +1248,45 @@ impl GitRepository {
         reference_value(&reference, reference_name)
     }
 
+    pub fn fast_forward_local_branch(
+        &self,
+        name: &str,
+        target: Oid,
+    ) -> Result<GitReference, GitRepositoryError> {
+        let reference_name = local_branch_reference_name(name)?;
+        let reference = self
+            ._repository
+            .find_reference(&reference_name)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_reference_error(&reference_name)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        let current = reference.target().ok_or_else(|| {
+            GitRepositoryError::Reference(GitErrorDetails {
+                code: "InvalidReferenceTarget".to_owned(),
+                message: format!("local branch has no direct commit target: {reference_name}"),
+            })
+        })?;
+        self.commit_start(current)?;
+        self.commit_start(target)?;
+        if current != target
+            && !self
+                ._repository
+                .graph_descendant_of(target, current)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+        {
+            return Err(fast_forward_required_error(
+                &reference_name,
+                current,
+                target,
+            ));
+        }
+        self.update_reference_cas(&reference_name, target, Some(current))
+    }
+
     pub fn delete_local_branch(&self, name: &str) -> Result<(), GitRepositoryError> {
         let reference_name = local_branch_reference_name(name)?;
         let mut reference = self
@@ -1891,6 +1930,15 @@ fn non_commit_start_error(start: Oid) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "InvalidCommitStart".to_owned(),
         message: format!("commit start is not a commit: {start}"),
+    })
+}
+
+fn fast_forward_required_error(name: &str, current: Oid, target: Oid) -> GitRepositoryError {
+    GitRepositoryError::Reference(GitErrorDetails {
+        code: "FastForwardRequired".to_owned(),
+        message: format!(
+            "local branch cannot move backward or diverge: {name} ({current} -> {target})"
+        ),
     })
 }
 
@@ -4515,6 +4563,300 @@ mod tests {
             .list_references("refs/heads/")
             .required("list branches after unborn-head rejection")
             .is_empty());
+    }
+
+    #[test]
+    fn fast_forward_local_branch_allows_equal_tip_without_changing_repository_state() {
+        let (test_repository, repository) = committed_test_repository("branch-fast-forward-equal");
+        let current = repository
+            .head()
+            .required("read equal-tip test HEAD")
+            .target()
+            .required("read equal-tip test HEAD target");
+        repository
+            .reference("refs/heads/main", current, false, "create equal-tip branch")
+            .required("create equal-tip branch");
+        repository
+            .reference(
+                "refs/heads/unrelated",
+                current,
+                false,
+                "create unrelated branch",
+            )
+            .required("create unrelated branch");
+        let before_head = repository
+            .head()
+            .required("read equal-tip HEAD")
+            .name()
+            .required("read equal-tip HEAD name")
+            .to_owned();
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let updated = discovered
+            .fast_forward_local_branch("main", current)
+            .required("fast-forward equal local branch");
+
+        assert_eq!(updated.name, "refs/heads/main");
+        assert_eq!(updated.target, Some(current));
+        assert_eq!(discovered.info().head, Some(current.to_string()));
+        assert_eq!(
+            repository
+                .head()
+                .required("read unchanged equal-tip HEAD")
+                .name()
+                .required("read unchanged equal-tip HEAD name"),
+            before_head
+        );
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/unrelated")
+                .required("resolve unchanged unrelated branch")
+                .target,
+            Some(current)
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn fast_forward_local_branch_allows_a_descendant_target() {
+        let (test_repository, repository) =
+            committed_test_repository("branch-fast-forward-descendant");
+        let first = repository
+            .head()
+            .required("read descendant test HEAD")
+            .target()
+            .required("read descendant test HEAD target");
+        repository
+            .reference(
+                "refs/heads/feature",
+                first,
+                false,
+                "create descendant branch",
+            )
+            .required("create descendant branch");
+        commit_file(&repository, "tracked.txt", "descendant");
+        let second = repository
+            .head()
+            .required("read descendant test updated HEAD")
+            .target()
+            .required("read descendant test updated HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let updated = discovered
+            .fast_forward_local_branch("feature", second)
+            .required("fast-forward descendant local branch");
+
+        assert_eq!(updated.target, Some(second));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/feature")
+                .required("resolve fast-forwarded branch")
+                .target,
+            Some(second)
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn fast_forward_local_branch_rejects_a_non_descendant_without_mutation() {
+        let (test_repository, repository) =
+            committed_test_repository("branch-fast-forward-non-descendant");
+        let first = repository
+            .head()
+            .required("read non-descendant test HEAD")
+            .target()
+            .required("read non-descendant test HEAD target");
+        repository
+            .reference(
+                "refs/heads/feature",
+                first,
+                false,
+                "create non-descendant branch",
+            )
+            .required("create non-descendant branch");
+        commit_file(&repository, "tracked.txt", "second");
+        let second = repository
+            .head()
+            .required("read non-descendant updated HEAD")
+            .target()
+            .required("read non-descendant updated HEAD target");
+        let tree = repository
+            .treebuilder(None)
+            .required("create non-descendant tree builder")
+            .write()
+            .required("write non-descendant tree");
+        let tree = repository
+            .find_tree(tree)
+            .required("find non-descendant tree");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create non-descendant test signature");
+        let unrelated = repository
+            .commit(None, &signature, &signature, "unrelated", &tree, &[])
+            .required("create non-descendant commit");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .fast_forward_local_branch("feature", unrelated)
+            .required_err("non-descendant fast-forward must fail");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "FastForwardRequired"
+        ));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/feature")
+                .required("resolve unchanged non-descendant branch")
+                .target,
+            Some(first)
+        );
+        assert_eq!(discovered.info().head, Some(second.to_string()));
+        drop(tree);
+        drop(repository);
+    }
+
+    #[test]
+    fn fast_forward_local_branch_rejects_missing_and_invalid_inputs() {
+        let (test_repository, repository) =
+            committed_test_repository("branch-fast-forward-invalid");
+        let current = repository
+            .head()
+            .required("read invalid-input test HEAD")
+            .target()
+            .required("read invalid-input test HEAD target");
+        repository
+            .reference(
+                "refs/heads/feature",
+                current,
+                false,
+                "create invalid-input branch",
+            )
+            .required("create invalid-input branch");
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create invalid fast-forward target");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing fast-forward target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        for (name, target, expected_code) in [
+            ("missing", missing, "NotFound"),
+            ("invalid", blob, "InvalidCommitStart"),
+        ] {
+            let error = discovered
+                .fast_forward_local_branch("feature", target)
+                .required_err("invalid fast-forward target must fail");
+            assert!(
+                matches!(
+                    error,
+                    GitRepositoryError::Reference(details) if details.code == expected_code
+                ),
+                "{name} target returned an unexpected error"
+            );
+        }
+        for name in ["", "bad branch"] {
+            let error = discovered
+                .fast_forward_local_branch(name, current)
+                .required_err("invalid branch name must fail");
+            assert!(matches!(
+                error,
+                GitRepositoryError::Reference(details) if details.code == "InvalidBranchName"
+            ));
+        }
+        let missing_branch = discovered
+            .fast_forward_local_branch("missing", current)
+            .required_err("missing branch must fail");
+        assert!(matches!(
+            missing_branch,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/feature")
+                .required("resolve unchanged invalid-input branch")
+                .target,
+            Some(current)
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn fast_forward_local_branch_preserves_head_index_worktree_and_unrelated_refs() {
+        let (test_repository, repository) =
+            committed_test_repository("branch-fast-forward-preserve");
+        let first = repository
+            .head()
+            .required("read preservation test HEAD")
+            .target()
+            .required("read preservation test HEAD target");
+        repository
+            .reference(
+                "refs/heads/feature",
+                first,
+                false,
+                "create preservation branch",
+            )
+            .required("create preservation branch");
+        repository
+            .reference(
+                "refs/heads/unrelated",
+                first,
+                false,
+                "create preservation unrelated branch",
+            )
+            .required("create preservation unrelated branch");
+        let before_head = repository
+            .head()
+            .required("read preservation HEAD")
+            .name()
+            .required("read preservation HEAD name")
+            .to_owned();
+        commit_file(&repository, "tracked.txt", "preserved");
+        let second = repository
+            .head()
+            .required("read preservation updated HEAD")
+            .target()
+            .required("read preservation updated HEAD target");
+        fs::write(test_repository.path().join("untracked.txt"), "untracked")
+            .required("write preservation untracked file");
+        fs::write(test_repository.path().join("staged.txt"), "staged")
+            .required("write preservation staged file");
+        let mut index = repository.index().required("read preservation index");
+        index
+            .add_path(Path::new("staged.txt"))
+            .required("stage preservation file");
+        index.write().required("write preservation index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_status = discovered
+            .worktree_status()
+            .required("read preservation worktree status");
+
+        discovered
+            .fast_forward_local_branch("feature", second)
+            .required("fast-forward preservation branch");
+
+        assert_eq!(
+            repository
+                .head()
+                .required("read preserved HEAD")
+                .name()
+                .required("read preserved HEAD name"),
+            before_head
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read preserved worktree status"),
+            before_status
+        );
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/unrelated")
+                .required("resolve preserved unrelated branch")
+                .target,
+            Some(first)
+        );
+        drop(repository);
     }
 
     #[test]
