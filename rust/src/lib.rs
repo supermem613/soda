@@ -1,3 +1,4 @@
+pub mod chunks;
 pub mod git_engine;
 pub mod journal;
 pub mod locks;
