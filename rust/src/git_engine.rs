@@ -1461,6 +1461,17 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn rebase_abort(&self) -> Result<(), GitRepositoryError> {
+        let mut rebase = self
+            ._repository
+            .open_rebase(None)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        rebase
+            .abort()
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        Ok(())
+    }
+
     pub fn merge_ff_only(&self, target: Oid) -> Result<(), GitRepositoryError> {
         let target_commit = self.commit_start(target)?;
         let head = self._repository.head().map_err(|error| {
@@ -2541,7 +2552,7 @@ mod tests {
         GitSignature, ObjectFormat, RepositoryInfo, RepositoryState, TagSignature, WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
-    use git2::{Oid, Repository, Signature};
+    use git2::{build::CheckoutBuilder, Oid, Repository, Signature};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -6426,6 +6437,180 @@ mod tests {
             fs::read_to_string(test_repository.path().join("tracked.txt"))
                 .required("read worktree after missing reset target"),
             before_contents
+        );
+    }
+
+    #[test]
+    fn rebase_abort_restores_head_worktree_and_index_and_clears_rebase_state() {
+        let (test_repository, repository) = committed_test_repository("rebase-abort-success");
+        commit_file(&repository, "tracked.txt", "base");
+        let base = repository
+            .head()
+            .required("read rebase base HEAD")
+            .target()
+            .required("rebase base HEAD has a target");
+        repository
+            .reference(
+                "refs/heads/topic",
+                base,
+                false,
+                "create rebase topic branch",
+            )
+            .required("create rebase topic branch");
+        commit_file(&repository, "upstream.txt", "upstream");
+        let upstream = repository
+            .head()
+            .required("read rebase upstream HEAD")
+            .target()
+            .required("rebase upstream HEAD has a target");
+        repository
+            .set_head("refs/heads/topic")
+            .required("switch to rebase topic branch");
+        let base_commit = repository
+            .find_commit(base)
+            .required("find rebase topic base commit");
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force().update_index(true);
+        repository
+            .checkout_tree(base_commit.as_object(), Some(&mut checkout))
+            .required("checkout rebase topic base");
+        commit_file(&repository, "topic.txt", "topic");
+        let topic = repository
+            .head()
+            .required("read rebase topic HEAD")
+            .target()
+            .required("rebase topic HEAD has a target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_status = discovered
+            .worktree_status()
+            .required("read pre-rebase status");
+        let before_index_entries = discovered
+            .list_index_entries()
+            .required("read pre-rebase index");
+
+        let topic_reference = repository
+            .find_reference("refs/heads/topic")
+            .required("find rebase topic reference");
+        let topic_annotated = repository
+            .reference_to_annotated_commit(&topic_reference)
+            .required("annotate rebase topic reference");
+        let upstream_reference = repository
+            .find_reference("refs/heads/master")
+            .required("find rebase upstream reference");
+        let upstream_annotated = repository
+            .reference_to_annotated_commit(&upstream_reference)
+            .required("annotate rebase upstream reference");
+        let mut rebase = repository
+            .rebase(
+                Some(&topic_annotated),
+                Some(&upstream_annotated),
+                None,
+                None,
+            )
+            .required("start on-disk rebase");
+        rebase
+            .next()
+            .required("apply rebase operation")
+            .required("rebase has a pending operation");
+        drop(rebase);
+        assert_ne!(repository.state(), git2::RepositoryState::Clean);
+
+        discovered
+            .rebase_abort()
+            .required("abort in-progress rebase");
+
+        assert_eq!(repository.state(), git2::RepositoryState::Clean);
+        assert_eq!(
+            repository
+                .head()
+                .required("read HEAD after rebase abort")
+                .name()
+                .required("HEAD after rebase abort has a name"),
+            "refs/heads/topic"
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read target after rebase abort")
+                .target(),
+            Some(topic)
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read status after rebase abort"),
+            before_status
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("topic.txt"))
+                .required("read topic worktree after rebase abort"),
+            "topic"
+        );
+        assert!(!test_repository.path().join("upstream.txt").exists());
+        let refreshed_index = GitRepository::discover(test_repository.path())
+            .required("rediscover after rebase abort repository")
+            .list_index_entries()
+            .required("read index after rebase abort");
+        assert_eq!(refreshed_index, before_index_entries);
+        assert_ne!(topic, upstream);
+    }
+
+    #[test]
+    fn rebase_abort_rejects_no_rebase_without_mutating_repository_state() {
+        let (test_repository, repository) = committed_test_repository("rebase-abort-no-rebase");
+        commit_file(&repository, "tracked.txt", "committed");
+        fs::write(test_repository.path().join("tracked.txt"), "staged")
+            .required("write no-rebase staged change");
+        let mut index = repository.index().required("read no-rebase index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage no-rebase change");
+        index.write().required("write no-rebase index");
+        fs::write(test_repository.path().join("tracked.txt"), "working")
+            .required("write no-rebase working change");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = repository.head().required("read no-rebase HEAD").target();
+        let before_status = discovered
+            .worktree_status()
+            .required("read no-rebase status");
+        let before_index_tree = repository
+            .index()
+            .required("read no-rebase index tree")
+            .write_tree()
+            .required("write no-rebase index tree");
+        let before_contents = fs::read_to_string(test_repository.path().join("tracked.txt"))
+            .required("read no-rebase worktree");
+
+        let error = discovered
+            .rebase_abort()
+            .required_err("abort without a rebase must fail");
+
+        assert!(matches!(error, GitRepositoryError::Head(_)));
+        assert_eq!(
+            repository
+                .head()
+                .required("read no-rebase HEAD after rejection")
+                .target(),
+            before_head
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read no-rebase status after rejection"),
+            before_status
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read no-rebase worktree after rejection"),
+            before_contents
+        );
+        assert_eq!(
+            repository
+                .index()
+                .required("read no-rebase index after rejection")
+                .write_tree()
+                .required("write no-rebase index tree after rejection"),
+            before_index_tree
         );
     }
 
