@@ -487,6 +487,17 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))
     }
 
+    pub fn is_ancestor(&self, ancestor: Oid, descendant: Oid) -> Result<bool, GitRepositoryError> {
+        self.commit_start(ancestor)?;
+        self.commit_start(descendant)?;
+        if ancestor == descendant {
+            return Ok(true);
+        }
+        self._repository
+            .graph_descendant_of(descendant, ancestor)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+    }
+
     pub fn list_remotes(&self) -> Result<Vec<GitRemote>, GitRepositoryError> {
         let remote_names = self
             ._repository
@@ -4421,6 +4432,117 @@ mod tests {
         let non_commit_error = discovered
             .merge_base(blob, commit)
             .required_err("non-commit merge-base input must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn is_ancestor_returns_expected_relationships_without_changing_head_or_references() {
+        let (test_repository, repository) = committed_test_repository("is-ancestor-relationships");
+        let root = repository
+            .head()
+            .required("read is-ancestor root")
+            .target()
+            .required("read is-ancestor root target");
+        let root_commit = repository
+            .find_commit(root)
+            .required("find is-ancestor root commit");
+        let tree = root_commit.tree().required("read is-ancestor root tree");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create test signature");
+        let descendant = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "is-ancestor descendant",
+                &tree,
+                &[&root_commit],
+            )
+            .required("create is-ancestor descendant");
+        let left = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "is-ancestor left",
+                &tree,
+                &[&root_commit],
+            )
+            .required("create is-ancestor left");
+        let right = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "is-ancestor right",
+                &tree,
+                &[&root_commit],
+            )
+            .required("create is-ancestor right");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = discovered.info().head.clone();
+        let before_head_name = discovered.info().head_name.clone();
+        let before_reference_target = repository
+            .head()
+            .required("read is-ancestor HEAD before")
+            .target();
+
+        assert!(discovered
+            .is_ancestor(root, root)
+            .required("check equal is-ancestor commits"));
+        assert!(discovered
+            .is_ancestor(root, descendant)
+            .required("check true is-ancestor relationship"));
+        assert!(!discovered
+            .is_ancestor(descendant, root)
+            .required("check reverse is-ancestor relationship"));
+        assert!(!discovered
+            .is_ancestor(left, right)
+            .required("check divergent is-ancestor commits"));
+        assert_eq!(discovered.info().head, before_head);
+        assert_eq!(discovered.info().head_name, before_head_name);
+        assert_eq!(
+            repository
+                .head()
+                .required("read is-ancestor HEAD after")
+                .target(),
+            before_reference_target
+        );
+        drop(tree);
+        drop(root_commit);
+        drop(repository);
+    }
+
+    #[test]
+    fn is_ancestor_rejects_missing_and_non_commit_inputs() {
+        let (test_repository, repository) = committed_test_repository("is-ancestor-invalid-input");
+        let commit = repository
+            .head()
+            .required("read is-ancestor valid commit")
+            .target()
+            .required("read is-ancestor valid commit target");
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create is-ancestor non-commit input");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create is-ancestor missing input");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let missing_error = discovered
+            .is_ancestor(missing, commit)
+            .required_err("missing is-ancestor input must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let non_commit_error = discovered
+            .is_ancestor(blob, commit)
+            .required_err("non-commit is-ancestor input must fail");
         assert!(matches!(
             non_commit_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
