@@ -1,0 +1,395 @@
+use std::fmt;
+use std::path::PathBuf;
+
+use crate::chunks::ChunkView;
+use crate::locks::{self, GuardedError, LockError, LockReleaseError};
+use crate::sidecar::{self, OpenedFile, PendingState, SidecarError};
+use crate::workspace::default_pending_state;
+use crate::workspace_ops::{self, ChunkAssignmentRequest, WorkspaceOpError};
+use crate::workspace_paths::WorkspacePaths;
+
+#[derive(Debug)]
+pub enum WorkspaceStoreError {
+    LockAcquire(LockError),
+    LockRelease(LockReleaseError),
+    LockCompromised(LockError),
+    Sidecar(SidecarError),
+    Workspace(WorkspaceOpError),
+}
+
+impl fmt::Display for WorkspaceStoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LockAcquire(error) => error.fmt(formatter),
+            Self::LockRelease(error) => error.fmt(formatter),
+            Self::LockCompromised(error) => error.fmt(formatter),
+            Self::Sidecar(error) => error.fmt(formatter),
+            Self::Workspace(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for WorkspaceStoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::LockAcquire(error) | Self::LockCompromised(error) => Some(error),
+            Self::LockRelease(error) => Some(error),
+            Self::Sidecar(error) => Some(error),
+            Self::Workspace(error) => Some(error),
+        }
+    }
+}
+
+impl From<SidecarError> for WorkspaceStoreError {
+    fn from(error: SidecarError) -> Self {
+        Self::Sidecar(error)
+    }
+}
+
+impl From<WorkspaceOpError> for WorkspaceStoreError {
+    fn from(error: WorkspaceOpError) -> Self {
+        Self::Workspace(error)
+    }
+}
+
+#[derive(Debug)]
+enum MutationError {
+    Sidecar(SidecarError),
+    Workspace(WorkspaceOpError),
+}
+
+impl From<SidecarError> for MutationError {
+    fn from(error: SidecarError) -> Self {
+        Self::Sidecar(error)
+    }
+}
+
+impl From<WorkspaceOpError> for MutationError {
+    fn from(error: WorkspaceOpError) -> Self {
+        Self::Workspace(error)
+    }
+}
+
+impl fmt::Display for MutationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sidecar(error) => error.fmt(formatter),
+            Self::Workspace(error) => error.fmt(formatter),
+        }
+    }
+}
+
+fn map_guarded<T>(
+    result: Result<T, GuardedError<MutationError>>,
+) -> Result<T, WorkspaceStoreError> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(GuardedError::Acquire(error)) => Err(WorkspaceStoreError::LockAcquire(error)),
+        Err(GuardedError::Release(error)) => Err(WorkspaceStoreError::LockRelease(error)),
+        Err(GuardedError::Compromised(error)) => Err(WorkspaceStoreError::LockCompromised(error)),
+        Err(GuardedError::Operation(MutationError::Sidecar(error))) => {
+            Err(WorkspaceStoreError::Sidecar(error))
+        }
+        Err(GuardedError::Operation(MutationError::Workspace(error))) => {
+            Err(WorkspaceStoreError::Workspace(error))
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspaceStore {
+    paths: WorkspacePaths,
+    worktree: PathBuf,
+}
+
+impl WorkspaceStore {
+    pub fn new(paths: WorkspacePaths, worktree: impl Into<PathBuf>) -> Self {
+        Self {
+            paths,
+            worktree: worktree.into(),
+        }
+    }
+
+    pub fn pending_path(&self) -> PathBuf {
+        self.paths.pending_path(&self.worktree)
+    }
+
+    pub fn lock_path(&self) -> PathBuf {
+        self.paths.worktree_dir(&self.worktree)
+    }
+
+    pub fn read(&self, timestamp: impl Into<String>) -> Result<PendingState, WorkspaceStoreError> {
+        let (state, _) =
+            sidecar::read_pending(&self.pending_path(), default_pending_state(timestamp))
+                .map_err(WorkspaceStoreError::Sidecar)?;
+        Ok(state)
+    }
+
+    fn mutate<T, F>(&self, timestamp: &str, operation: F) -> Result<T, WorkspaceStoreError>
+    where
+        F: FnOnce(&mut PendingState) -> Result<T, WorkspaceOpError>,
+    {
+        let pending_path = self.pending_path();
+        let lock_path = self.lock_path();
+        let fallback = default_pending_state(timestamp);
+        map_guarded(locks::run_guarded(
+            lock_path,
+            locks::LockOptions::default(),
+            || {
+                let (mut state, _) = sidecar::read_pending(&pending_path, fallback)
+                    .map_err(MutationError::Sidecar)?;
+                let result = operation(&mut state).map_err(MutationError::Workspace)?;
+                sidecar::write_pending(&pending_path, &state).map_err(MutationError::Sidecar)?;
+                Ok(result)
+            },
+        ))
+    }
+
+    pub fn create_changelist(
+        &self,
+        name: &str,
+        description: &str,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.mutate(timestamp, |state| {
+            workspace_ops::create_changelist(state, name, description, timestamp)
+        })
+    }
+
+    pub fn open_file(
+        &self,
+        changelist: &str,
+        file: OpenedFile,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.mutate(timestamp, |state| {
+            workspace_ops::open_file(state, changelist, file, timestamp)
+        })
+    }
+
+    pub fn reopen_file(
+        &self,
+        workspace_path: &str,
+        destination: &str,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.mutate(timestamp, |state| {
+            workspace_ops::reopen_file(state, workspace_path, destination, timestamp)
+        })
+    }
+
+    pub fn assign_chunk(
+        &self,
+        request: ChunkAssignmentRequest<'_>,
+    ) -> Result<ChunkView, WorkspaceStoreError> {
+        self.mutate(request.timestamp, |state| {
+            workspace_ops::assign_chunk(state, request)
+        })
+    }
+
+    pub fn assign_chunks(
+        &self,
+        depot_path: &str,
+        head: &[u8],
+        work: &[u8],
+        changelist: &str,
+        fallback_cl: &str,
+        timestamp: &str,
+    ) -> Result<usize, WorkspaceStoreError> {
+        self.mutate(timestamp, |state| {
+            workspace_ops::assign_chunks(
+                state,
+                depot_path,
+                head,
+                work,
+                changelist,
+                fallback_cl,
+                timestamp,
+            )
+        })
+    }
+
+    pub fn unassign_chunk(
+        &self,
+        depot_path: &str,
+        head: &[u8],
+        work: &[u8],
+        index: usize,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.mutate(timestamp, |state| {
+            workspace_ops::unassign_chunk(state, depot_path, head, work, index, timestamp)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sidecar::{self, ChunkAssignment, PENDING_VERSION};
+    use crate::test_support::Required;
+    use crate::workspace::DEFAULT_CHANGELIST;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn test_store(name: &str) -> (WorkspaceStore, PathBuf) {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("soda-workspace-store-{name}-{id}"));
+        if root.exists() {
+            fs::remove_dir_all(&root).required("remove previous test workspace");
+        }
+        fs::create_dir_all(&root).required("create test workspace");
+        (
+            WorkspaceStore::new(WorkspacePaths::new(&root), "main"),
+            root,
+        )
+    }
+
+    fn opened_file() -> OpenedFile {
+        OpenedFile {
+            workspace_path: "src/main.rs".to_owned(),
+            depot_path: "//depot/src/main.rs".to_owned(),
+            action: "edit".to_owned(),
+            file_type: "text".to_owned(),
+            have_rev: "1".to_owned(),
+            opened_at: "2026-09-11T17:00:00.000Z".to_owned(),
+            auto: None,
+        }
+    }
+
+    fn remove_test_workspace(root: PathBuf) {
+        fs::remove_dir_all(root).required("remove test workspace");
+    }
+
+    #[test]
+    fn missing_pending_loads_defaults_and_persists_all_workspace_operations() {
+        let (store, root) = test_store("positive");
+        let state = store
+            .read("2026-09-11T17:00:00.000Z")
+            .required("read defaults");
+        assert_eq!(state.version, PENDING_VERSION);
+        assert!(state.changelists.contains_key(DEFAULT_CHANGELIST));
+        assert!(!store.pending_path().exists());
+
+        store
+            .create_changelist("feature", "Feature work", "created")
+            .required("create changelist");
+        store
+            .open_file("feature", opened_file(), "opened")
+            .required("open file");
+        store
+            .reopen_file("src/main.rs", DEFAULT_CHANGELIST, "reopened")
+            .required("reopen file");
+
+        let head = b"a\nb\nc\n";
+        let work = b"A\nb\nC\n";
+        let request = ChunkAssignmentRequest {
+            depot_path: "//depot/src/main.rs",
+            head,
+            work,
+            index: 0,
+            changelist: "feature",
+            fallback_cl: DEFAULT_CHANGELIST,
+            timestamp: "assigned",
+        };
+        assert_eq!(
+            store.assign_chunk(request).required("assign one chunk").cl,
+            "feature"
+        );
+        assert_eq!(
+            store
+                .assign_chunks(
+                    "//depot/src/main.rs",
+                    head,
+                    work,
+                    "feature",
+                    DEFAULT_CHANGELIST,
+                    "assigned-all",
+                )
+                .required("assign all chunks"),
+            2
+        );
+        store
+            .unassign_chunk("//depot/src/main.rs", head, work, 0, "unassigned")
+            .required("unassign one chunk");
+
+        let state = store
+            .read("ignored-for-existing-file")
+            .required("read persisted state");
+        assert_eq!(
+            state.changelists[DEFAULT_CHANGELIST].files[0].workspace_path,
+            "src/main.rs"
+        );
+        assert_eq!(
+            state
+                .chunk_ownership
+                .as_ref()
+                .required("remaining chunk ownership")["//depot/src/main.rs"]
+                .len(),
+            1
+        );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn rejected_mutation_keeps_existing_pending_bytes_unchanged() {
+        let (store, root) = test_store("rejected");
+        let state = default_pending_state("initial");
+        sidecar::write_pending(&store.pending_path(), &state).required("write initial pending");
+        let before = fs::read(store.pending_path()).required("read initial pending");
+
+        let result = store.create_changelist("feature/fix", "invalid", "rejected");
+        assert!(matches!(
+            result,
+            Err(WorkspaceStoreError::Workspace(
+                WorkspaceOpError::Changelist(_)
+            ))
+        ));
+        assert_eq!(
+            fs::read(store.pending_path()).required("read unchanged pending"),
+            before
+        );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn malformed_pending_refuses_mutation_without_replacing_bytes() {
+        let (store, root) = test_store("malformed");
+        fs::create_dir_all(store.lock_path()).required("create worktree directory");
+        fs::write(store.pending_path(), b"{ malformed pending").required("write malformed pending");
+        let before = fs::read(store.pending_path()).required("read malformed pending");
+
+        let result = store.create_changelist("feature", "should refuse", "rejected");
+        assert!(matches!(
+            result,
+            Err(WorkspaceStoreError::Sidecar(SidecarError::Parse { .. }))
+        ));
+        assert_eq!(
+            fs::read(store.pending_path()).required("read unchanged malformed pending"),
+            before
+        );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn paths_are_derived_from_workspace_paths() {
+        let (store, root) = test_store("paths");
+        let worktree = root.join("worktrees").join("main");
+        assert_eq!(store.pending_path(), worktree.join("pending.json"));
+        assert_eq!(store.lock_path(), worktree);
+        remove_test_workspace(root);
+    }
+
+    #[allow(dead_code)]
+    fn _chunk_assignment_shape_is_wire_compatible() {
+        let assignment = ChunkAssignment {
+            head_start: 0,
+            head_lines: 1,
+            cl: "feature".to_owned(),
+            sig: None,
+        };
+        assert_eq!(assignment.cl, "feature");
+    }
+}

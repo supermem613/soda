@@ -10,6 +10,7 @@ pub mod workspace;
 pub mod workspace_init;
 pub mod workspace_ops;
 pub mod workspace_paths;
+pub mod workspace_store;
 pub use git_engine::{
     rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
     ObjectFormat, RepositoryInfo, RepositoryState,

@@ -538,13 +538,7 @@ where
         },
         _ => match operation_result {
             Err(error) => Err(GuardedError::Operation(error)),
-            Ok(value) => {
-                if let Some(error) = guard.compromise_error() {
-                    Err(GuardedError::Compromised(error))
-                } else {
-                    Ok(value)
-                }
-            }
+            Ok(value) => Ok(value),
         },
     }
 }
