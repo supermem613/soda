@@ -1058,6 +1058,126 @@ impl std::error::Error for RedoRetentionTransactionError {
     }
 }
 
+#[derive(Debug)]
+pub enum MutationHistoryTransactionError {
+    Acquire(LockError),
+    Operation(Box<UndoError>),
+    Release(LockReleaseError),
+    OperationAndRelease {
+        operation: Box<UndoError>,
+        release: LockReleaseError,
+    },
+}
+
+impl fmt::Display for MutationHistoryTransactionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Acquire(error) => error.fmt(formatter),
+            Self::Operation(error) => error.fmt(formatter),
+            Self::Release(error) => error.fmt(formatter),
+            Self::OperationAndRelease { operation, release } => write!(
+                formatter,
+                "mutation history operation failed: {operation}; lock release failed: {release}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MutationHistoryTransactionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Acquire(error) => Some(error),
+            Self::Operation(error) => Some(error),
+            Self::Release(error) => Some(error),
+            Self::OperationAndRelease { operation, .. } => Some(operation),
+        }
+    }
+}
+
+fn persist_successful_mutation_at_path(
+    history_path: &Path,
+    operation: UndoOperation,
+    discarded_at: &str,
+    max_entries: usize,
+    mut cleanup_roots: Vec<PathBuf>,
+) -> Result<Vec<PathBuf>, UndoError> {
+    let history_before = read_history(history_path)?;
+    let mut history = history_before.clone();
+    let mut current_cleanup_roots =
+        discard_redo_retaining_stashes(&mut history, discarded_at, max_entries)?;
+    let mut cleanup_paths = cleanup_roots.iter().cloned().collect();
+    for cleanup_root in current_cleanup_roots.drain(..) {
+        add_cleanup_root(&mut cleanup_roots, &mut cleanup_paths, cleanup_root);
+    }
+    history.undo.push(operation);
+
+    let journal_path = redo_retention_journal_path(history_path);
+    write_redo_retention_journal(
+        &journal_path,
+        &RedoRetentionJournal {
+            version: REDO_RETENTION_JOURNAL_VERSION,
+            history_path: history_path.to_string_lossy().into_owned(),
+            phase: RedoRetentionJournalPhase::Prepared,
+            history_before: history_before.clone(),
+            history_after: history.clone(),
+            cleanup_roots: cleanup_roots.clone(),
+        },
+    )?;
+    write_history(history_path, &history)?;
+    write_redo_retention_journal(
+        &journal_path,
+        &RedoRetentionJournal {
+            version: REDO_RETENTION_JOURNAL_VERSION,
+            history_path: history_path.to_string_lossy().into_owned(),
+            phase: RedoRetentionJournalPhase::HistoryApplied,
+            history_before,
+            history_after: history.clone(),
+            cleanup_roots: cleanup_roots.clone(),
+        },
+    )?;
+    remove_redo_retention_journal(&journal_path)?;
+    Ok(cleanup_roots)
+}
+
+pub fn record_successful_mutation_with_lock(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    snapshot_root: impl AsRef<Path>,
+    operation: UndoOperation,
+    discarded_at: &str,
+    max_entries: usize,
+) -> Result<(), MutationHistoryTransactionError> {
+    let mut lock =
+        LockGuard::acquire(lock_dir).map_err(MutationHistoryTransactionError::Acquire)?;
+    let operation_result = (|| {
+        let history_path = history_path.as_ref();
+        let cleanup_roots = recover_redo_retention_if_present(history_path)?;
+        let cleanup_roots = persist_successful_mutation_at_path(
+            history_path,
+            operation,
+            discarded_at,
+            max_entries,
+            cleanup_roots,
+        )?;
+        cleanup_snapshot_roots(snapshot_root, &cleanup_roots)?;
+        Ok(())
+    })();
+    let release_result = lock.release();
+    match (operation_result, release_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(operation), Ok(())) => Err(MutationHistoryTransactionError::Operation(Box::new(
+            operation,
+        ))),
+        (Ok(()), Err(release)) => Err(MutationHistoryTransactionError::Release(release)),
+        (Err(operation), Err(release)) => {
+            Err(MutationHistoryTransactionError::OperationAndRelease {
+                operation: Box::new(operation),
+                release,
+            })
+        }
+    }
+}
+
 pub fn discard_redo_retaining_stashes(
     history: &mut UndoHistory,
     discarded_at: &str,
@@ -2330,6 +2450,235 @@ mod tests {
             .is_empty());
         assert!(!redo_retention_journal_path(&history_path).exists());
         assert!(cleanup_file.exists());
+        assert!(!crate::locks::is_lock_held(
+            &lock_dir,
+            LockOptions::default().stale_after
+        ));
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn mutation_history_path_clears_redo_retains_stashes_and_cleans_after_history_commit() {
+        let root = test_root("mutation-history-path");
+        let history_path = root.join("history.json");
+        let lock_dir = root.join("lock");
+        let snapshot_root = root.join("snapshots");
+        let redo_before = snapshot_root.join("redo-before");
+        let redo_after = snapshot_root.join("redo-after");
+        let old_stash = snapshot_root.join("old-stash");
+        let retained_stash = snapshot_root.join("retained-stash");
+        let new_before = snapshot_root.join("new-before");
+        let new_after = snapshot_root.join("new-after");
+        for directory in [
+            &redo_before,
+            &redo_after,
+            &old_stash,
+            &retained_stash,
+            &new_before,
+            &new_after,
+        ] {
+            fs::create_dir_all(directory).required("create mutation snapshot");
+        }
+
+        let existing_stash = UndoStashEntry {
+            event_id: "old-stash-event".to_owned(),
+            command: "edit".to_owned(),
+            recorded_at: "2026-09-11T00:00:00Z".to_owned(),
+            discarded_at: "2026-09-11T00:01:00Z".to_owned(),
+            stash: snapshot_ref_at(
+                &old_stash.to_string_lossy(),
+                "snapshots/old-stash",
+                "old-stash",
+            ),
+        };
+        let mut redo_without_stash = operation();
+        redo_without_stash.event_id = "redo-without-stash".to_owned();
+        redo_without_stash.before = snapshot_ref_at(
+            &redo_before.to_string_lossy(),
+            "snapshots/redo-before",
+            "redo-before",
+        );
+        redo_without_stash.after = snapshot_ref_at(
+            &redo_after.to_string_lossy(),
+            "snapshots/redo-after",
+            "redo-after",
+        );
+        let mut redo_with_stash = operation();
+        redo_with_stash.event_id = "redo-with-stash".to_owned();
+        redo_with_stash.stash = Some(snapshot_ref_at(
+            &retained_stash.to_string_lossy(),
+            "snapshots/retained-stash",
+            "retained-stash",
+        ));
+        let new_operation = UndoOperation {
+            event_id: "new-mutation".to_owned(),
+            command: "submit".to_owned(),
+            argv: vec!["file.txt".to_owned()],
+            worktree: "default".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-11T00:02:00Z".to_owned(),
+            before: snapshot_ref_at(
+                &new_before.to_string_lossy(),
+                "snapshots/new-before",
+                "new-before",
+            ),
+            after: snapshot_ref_at(
+                &new_after.to_string_lossy(),
+                "snapshots/new-after",
+                "new-after",
+            ),
+            worktree_extra: None,
+            stash: None,
+        };
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: Vec::new(),
+                redo: vec![redo_without_stash, redo_with_stash],
+                stashes: Some(vec![existing_stash]),
+            },
+        )
+        .required("write mutation history");
+
+        record_successful_mutation_with_lock(
+            &history_path,
+            &lock_dir,
+            &snapshot_root,
+            new_operation.clone(),
+            "2026-09-11T00:03:00Z",
+            1,
+        )
+        .required("record successful mutation");
+
+        let history = read_history(&history_path).required("read mutation history");
+        assert_eq!(history.redo, Vec::new());
+        assert_eq!(
+            history
+                .undo
+                .iter()
+                .map(|entry| entry.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new-mutation"]
+        );
+        assert_eq!(
+            history
+                .stashes
+                .required("retained mutation stash")
+                .iter()
+                .map(|entry| entry.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["redo-with-stash"]
+        );
+        assert_eq!(history.undo[0], new_operation);
+        assert!(!redo_before.exists());
+        assert!(!redo_after.exists());
+        assert!(!old_stash.exists());
+        assert!(retained_stash.exists());
+        assert!(new_before.exists());
+        assert!(new_after.exists());
+        assert!(!redo_retention_journal_path(&history_path).exists());
+        assert!(!crate::locks::is_lock_held(
+            &lock_dir,
+            LockOptions::default().stale_after
+        ));
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn mutation_history_path_recovers_interrupted_retention_before_recording_new_operation() {
+        let root = test_root("mutation-history-recovery");
+        let history_path = root.join("history.json");
+        let lock_dir = root.join("lock");
+        let snapshot_root = root.join("snapshots");
+        let interrupted_before = snapshot_root.join("interrupted-before");
+        let interrupted_after = snapshot_root.join("interrupted-after");
+        let new_before = snapshot_root.join("new-before");
+        let new_after = snapshot_root.join("new-after");
+        for directory in [
+            &interrupted_before,
+            &interrupted_after,
+            &new_before,
+            &new_after,
+        ] {
+            fs::create_dir_all(directory).required("create recovery snapshot");
+        }
+
+        let mut redo = operation();
+        redo.event_id = "interrupted-redo".to_owned();
+        redo.before = snapshot_ref_at(
+            &interrupted_before.to_string_lossy(),
+            "snapshots/interrupted-before",
+            "interrupted-before",
+        );
+        redo.after = snapshot_ref_at(
+            &interrupted_after.to_string_lossy(),
+            "snapshots/interrupted-after",
+            "interrupted-after",
+        );
+        let history_before = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![redo],
+            stashes: None,
+        };
+        let mut history_after = history_before.clone();
+        let cleanup_roots =
+            discard_redo_retaining_stashes(&mut history_after, "2026-09-11T00:10:00Z", 0)
+                .required("prepare interrupted retention");
+        write_history(&history_path, &history_before).required("write pre-recovery history");
+        write_redo_retention_journal(
+            redo_retention_journal_path(&history_path),
+            &RedoRetentionJournal {
+                version: REDO_RETENTION_JOURNAL_VERSION,
+                history_path: history_path.to_string_lossy().into_owned(),
+                phase: RedoRetentionJournalPhase::Prepared,
+                history_before,
+                history_after,
+                cleanup_roots,
+            },
+        )
+        .required("write interrupted retention journal");
+
+        let new_operation = UndoOperation {
+            event_id: "recovered-new-mutation".to_owned(),
+            command: "submit".to_owned(),
+            argv: Vec::new(),
+            worktree: "default".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-11T00:11:00Z".to_owned(),
+            before: snapshot_ref_at(
+                &new_before.to_string_lossy(),
+                "snapshots/new-before",
+                "new-before",
+            ),
+            after: snapshot_ref_at(
+                &new_after.to_string_lossy(),
+                "snapshots/new-after",
+                "new-after",
+            ),
+            worktree_extra: None,
+            stash: None,
+        };
+
+        record_successful_mutation_with_lock(
+            &history_path,
+            &lock_dir,
+            &snapshot_root,
+            new_operation.clone(),
+            "2026-09-11T00:12:00Z",
+            0,
+        )
+        .required("recover and record mutation");
+
+        let history = read_history(&history_path).required("read recovered mutation history");
+        assert_eq!(history.undo, vec![new_operation]);
+        assert!(history.redo.is_empty());
+        assert!(!interrupted_before.exists());
+        assert!(!interrupted_after.exists());
+        assert!(new_before.exists());
+        assert!(new_after.exists());
+        assert!(!redo_retention_journal_path(&history_path).exists());
         assert!(!crate::locks::is_lock_held(
             &lock_dir,
             LockOptions::default().stale_after
