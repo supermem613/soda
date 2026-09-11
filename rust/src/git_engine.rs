@@ -1453,6 +1453,14 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn reset_hard(&self, target: Oid) -> Result<(), GitRepositoryError> {
+        let commit = self.commit_start(target)?;
+        self._repository
+            .reset(commit.as_object(), ResetType::Hard, None)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        Ok(())
+    }
+
     pub fn restore_head(
         &self,
         head: &str,
@@ -5781,6 +5789,220 @@ mod tests {
 
         assert_eq!(discovered.info().head, None);
         assert_eq!(discovered.info().state, RepositoryState::Clean);
+    }
+
+    #[test]
+    fn reset_hard_updates_an_attached_head_and_hard_resets_the_worktree() {
+        let (test_repository, repository) = committed_test_repository("reset-hard-attached");
+        commit_file(&repository, "tracked.txt", "base");
+        let base = repository
+            .head()
+            .required("read reset base HEAD")
+            .target()
+            .required("reset base HEAD has a target");
+        commit_file(&repository, "tracked.txt", "target");
+        let target = repository
+            .head()
+            .required("read reset target HEAD")
+            .target()
+            .required("reset target HEAD has a target");
+        let branch_name = repository
+            .head()
+            .required("read attached reset HEAD")
+            .name()
+            .required("attached reset HEAD has a name")
+            .to_owned();
+        fs::write(test_repository.path().join("tracked.txt"), "staged")
+            .required("write staged reset change");
+        let mut index = repository.index().required("read reset index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage reset change");
+        index.write().required("write reset index");
+        fs::write(test_repository.path().join("tracked.txt"), "working")
+            .required("write working reset change");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .reset_hard(base)
+            .required("reset attached HEAD to base");
+
+        assert_eq!(
+            repository
+                .head()
+                .required("read reset attached HEAD")
+                .name()
+                .required("reset attached HEAD has a name"),
+            branch_name
+        );
+        assert!(!repository
+            .head_detached()
+            .required("read reset attached HEAD state"));
+        assert_eq!(
+            repository
+                .head()
+                .required("read reset attached target")
+                .target(),
+            Some(base)
+        );
+        assert_ne!(Some(base), Some(target));
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read reset worktree"),
+            "base"
+        );
+        assert!(discovered
+            .worktree_status()
+            .required("read reset attached status")
+            .is_empty());
+    }
+
+    #[test]
+    fn reset_hard_preserves_a_detached_head_and_hard_resets_the_worktree() {
+        let (test_repository, repository) = committed_test_repository("reset-hard-detached");
+        commit_file(&repository, "tracked.txt", "base");
+        let base = repository
+            .head()
+            .required("read detached reset base HEAD")
+            .target()
+            .required("detached reset base HEAD has a target");
+        commit_file(&repository, "tracked.txt", "target");
+        let target = repository
+            .head()
+            .required("read detached reset target HEAD")
+            .target()
+            .required("detached reset target HEAD has a target");
+        let branch_name = repository
+            .head()
+            .required("read original detached branch")
+            .name()
+            .required("original detached branch has a name")
+            .to_owned();
+        repository
+            .set_head_detached(target)
+            .required("detach reset test HEAD");
+        fs::write(test_repository.path().join("tracked.txt"), "working")
+            .required("write detached reset change");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .reset_hard(base)
+            .required("reset detached HEAD to base");
+
+        assert!(repository
+            .head_detached()
+            .required("read reset detached HEAD state"));
+        assert_eq!(
+            repository
+                .head()
+                .required("read reset detached HEAD")
+                .name()
+                .required("reset detached HEAD has a name"),
+            "HEAD"
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read reset detached target")
+                .target(),
+            Some(base)
+        );
+        assert_eq!(
+            repository
+                .find_reference(&branch_name)
+                .required("read original detached branch")
+                .target(),
+            Some(target)
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read detached reset worktree"),
+            "base"
+        );
+        assert!(discovered
+            .worktree_status()
+            .required("read reset detached status")
+            .is_empty());
+    }
+
+    #[test]
+    fn reset_hard_rejects_invalid_and_missing_targets_without_changing_repository_state() {
+        let (test_repository, repository) = committed_test_repository("reset-hard-invalid-input");
+        commit_file(&repository, "tracked.txt", "committed");
+        fs::write(test_repository.path().join("tracked.txt"), "staged")
+            .required("write rejected reset change");
+        let mut index = repository.index().required("read rejected reset index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage rejected reset change");
+        index.write().required("write rejected reset index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = repository
+            .head()
+            .required("read rejected reset HEAD")
+            .target();
+        let before_status = discovered
+            .worktree_status()
+            .required("read rejected reset status");
+        let before_contents = fs::read_to_string(test_repository.path().join("tracked.txt"))
+            .required("read rejected reset worktree");
+        let invalid = repository
+            .blob(b"not a commit")
+            .required("create invalid reset target");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing reset target");
+
+        let invalid_error = discovered
+            .reset_hard(invalid)
+            .required_err("non-commit reset target must fail");
+        assert!(matches!(
+            invalid_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        assert_eq!(
+            repository
+                .head()
+                .required("read HEAD after invalid reset target")
+                .target(),
+            before_head
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read status after invalid reset target"),
+            before_status
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read worktree after invalid reset target"),
+            before_contents
+        );
+
+        let missing_error = discovered
+            .reset_hard(missing)
+            .required_err("missing reset target must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        assert_eq!(
+            repository
+                .head()
+                .required("read HEAD after missing reset target")
+                .target(),
+            before_head
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read status after missing reset target"),
+            before_status
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read worktree after missing reset target"),
+            before_contents
+        );
     }
 
     #[test]
