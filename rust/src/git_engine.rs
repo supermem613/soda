@@ -992,6 +992,16 @@ impl GitRepository {
         }))
     }
 
+    pub fn lookup_blob_at<P: AsRef<Path>>(
+        &self,
+        commit: Oid,
+        path: P,
+    ) -> Result<Option<Oid>, GitRepositoryError> {
+        Ok(self
+            .tree_path(commit, path)?
+            .and_then(|entry| (entry.kind == Some(git2::ObjectType::Blob)).then_some(entry.oid)))
+    }
+
     pub fn diff_commits(
         &self,
         old: Oid,
@@ -5297,6 +5307,89 @@ mod tests {
         let non_commit_error = discovered
             .tree_path(blob, Path::new("file.txt"))
             .required_err("non-commit tree-path start must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn lookup_blob_at_returns_blob_oid_and_none_for_directories_and_missing_paths() {
+        let (test_repository, repository) = committed_test_repository("lookup-blob-at-entries");
+        fs::create_dir_all(
+            repository
+                .workdir()
+                .required("test repository has a worktree")
+                .join("nested"),
+        )
+        .required("create nested test directory");
+        commit_file(&repository, "nested/file.txt", "contents");
+        let head = repository
+            .head()
+            .required("read lookup-blob-at HEAD")
+            .target()
+            .required("read lookup-blob-at HEAD target");
+        let expected_blob = repository
+            .blob(b"contents")
+            .required("create expected lookup-blob-at blob");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = discovered.info().head.clone();
+        let before_head_name = discovered.info().head_name.clone();
+        let before_references = discovered
+            .list_references("refs/")
+            .required("read lookup-blob-at references before");
+
+        assert_eq!(
+            discovered
+                .lookup_blob_at(head, Path::new("nested/file.txt"))
+                .required("look up blob at commit"),
+            Some(expected_blob)
+        );
+        assert_eq!(
+            discovered
+                .lookup_blob_at(head, Path::new("nested"))
+                .required("look up directory at commit"),
+            None
+        );
+        assert_eq!(
+            discovered
+                .lookup_blob_at(head, Path::new("missing/file.txt"))
+                .required("look up missing path at commit"),
+            None
+        );
+        assert_eq!(discovered.info().head, before_head);
+        assert_eq!(discovered.info().head_name, before_head_name);
+        assert_eq!(
+            discovered
+                .list_references("refs/")
+                .required("read lookup-blob-at references after"),
+            before_references
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn lookup_blob_at_rejects_missing_and_non_commit_objects() {
+        let (test_repository, repository) = committed_test_repository("lookup-blob-at-invalid");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing lookup-blob-at object ID");
+
+        let missing_error = discovered
+            .lookup_blob_at(missing, Path::new("file.txt"))
+            .required_err("missing lookup-blob-at commit must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit lookup-blob-at object");
+        let non_commit_error = discovered
+            .lookup_blob_at(blob, Path::new("file.txt"))
+            .required_err("non-commit lookup-blob-at start must fail");
         assert!(matches!(
             non_commit_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
