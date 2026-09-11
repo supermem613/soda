@@ -546,6 +546,25 @@ impl GitRepository {
         }
     }
 
+    pub fn push_remote(
+        &self,
+        remote_name: &str,
+        refspecs: &[&str],
+    ) -> Result<(), GitRepositoryError> {
+        if remote_name.is_empty() {
+            return Err(empty_remote_name_error());
+        }
+
+        let mut remote = self
+            ._repository
+            .find_remote(remote_name)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        remote
+            .push(refspecs, None)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        Ok(())
+    }
+
     pub fn list_tags(&self, pattern: Option<&str>) -> Result<Vec<String>, GitRepositoryError> {
         let glob = match pattern {
             Some(pattern) => format!("refs/tags/{pattern}"),
@@ -3728,6 +3747,216 @@ mod tests {
             Some(before_head_target)
         );
 
+        drop(discovered);
+        drop(local);
+        drop(remote);
+    }
+
+    #[test]
+    fn push_remote_uses_configured_refspec_to_publish_branch() {
+        let remote_test_repository = TestRepository::new("push-configured-remote");
+        let remote = Repository::init_bare(remote_test_repository.path())
+            .required("initialize bare configured push remote repository");
+        let (local_test_repository, local) = committed_test_repository("push-configured-local");
+        let local_tip = local
+            .head()
+            .required("read configured push local HEAD")
+            .target()
+            .required("read configured push local HEAD target");
+        let remote_url = remote_test_repository
+            .path()
+            .to_str()
+            .required("read configured push remote path");
+        local
+            .remote("origin", remote_url)
+            .required("configure configured push remote");
+        let mut config = local.config().required("read configured push config");
+        config
+            .set_str(
+                "remote.origin.push",
+                "refs/heads/master:refs/heads/published",
+            )
+            .required("configure configured push refspec");
+        drop(config);
+        let discovered = GitRepository::discover(local_test_repository.path()).required("discover");
+
+        discovered
+            .push_remote("origin", &[])
+            .required("push configured remote refspec");
+
+        assert_eq!(
+            remote
+                .find_reference("refs/heads/published")
+                .required("read configured published branch")
+                .target(),
+            Some(local_tip)
+        );
+
+        drop(discovered);
+        drop(local);
+        drop(remote);
+    }
+
+    #[test]
+    fn push_remote_uses_explicit_branch_refspec_to_publish_branch() {
+        let remote_test_repository = TestRepository::new("push-explicit-remote");
+        let remote = Repository::init_bare(remote_test_repository.path())
+            .required("initialize bare explicit push remote repository");
+        let (local_test_repository, local) = committed_test_repository("push-explicit-local");
+        let local_tip = local
+            .head()
+            .required("read explicit push local HEAD")
+            .target()
+            .required("read explicit push local HEAD target");
+        let remote_url = remote_test_repository
+            .path()
+            .to_str()
+            .required("read explicit push remote path");
+        local
+            .remote("origin", remote_url)
+            .required("configure explicit push remote");
+        let discovered = GitRepository::discover(local_test_repository.path()).required("discover");
+
+        discovered
+            .push_remote(
+                "origin",
+                &["refs/heads/master:refs/heads/explicit-published"],
+            )
+            .required("push explicit remote branch");
+
+        assert_eq!(
+            remote
+                .find_reference("refs/heads/explicit-published")
+                .required("read explicit published branch")
+                .target(),
+            Some(local_tip)
+        );
+
+        drop(discovered);
+        drop(local);
+        drop(remote);
+    }
+
+    #[test]
+    fn push_remote_rejects_missing_and_empty_remotes_through_typed_remote_errors() {
+        let (test_repository, repository) = committed_test_repository("push-invalid-remote");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let missing = discovered
+            .push_remote("missing", &[])
+            .required_err("missing remote must fail");
+        assert!(matches!(missing, GitRepositoryError::Remote(_)));
+
+        let empty = discovered
+            .push_remote("", &[])
+            .required_err("empty remote name must fail");
+        assert!(matches!(
+            empty,
+            GitRepositoryError::Remote(details) if details.code == "EmptyRemoteName"
+        ));
+
+        drop(discovered);
+        drop(repository);
+    }
+
+    #[test]
+    fn push_remote_preserves_local_head_index_worktree_and_unrelated_refs() {
+        let remote_test_repository = TestRepository::new("push-preservation-remote");
+        let remote = Repository::init_bare(remote_test_repository.path())
+            .required("initialize bare preservation push remote repository");
+        let (local_test_repository, local) = committed_test_repository("push-preservation-local");
+        let before_head = local.head().required("read preservation push HEAD");
+        let before_head_name = before_head
+            .name()
+            .required("read preservation push HEAD name")
+            .to_owned();
+        let before_head_target = before_head
+            .target()
+            .required("read preservation push HEAD target");
+        drop(before_head);
+        local
+            .reference(
+                "refs/heads/unrelated",
+                before_head_target,
+                false,
+                "create preservation push unrelated branch",
+            )
+            .required("create preservation push unrelated branch");
+        fs::write(
+            local_test_repository.path().join("tracked.txt"),
+            b"preserved worktree bytes",
+        )
+        .required("write preservation push worktree bytes");
+        fs::write(
+            local_test_repository.path().join("staged.txt"),
+            b"preserved staged bytes",
+        )
+        .required("write preservation push staged bytes");
+        let mut index = local.index().required("read preservation push index");
+        index
+            .add_path(Path::new("staged.txt"))
+            .required("stage preservation push file");
+        index.write().required("write preservation push index");
+        let remote_url = remote_test_repository
+            .path()
+            .to_str()
+            .required("read preservation push remote path");
+        local
+            .remote("origin", remote_url)
+            .required("configure preservation push remote");
+        let discovered = GitRepository::discover(local_test_repository.path()).required("discover");
+        let before_index = discovered
+            .list_index_entries()
+            .required("read preservation push index entries");
+        let before_status = discovered
+            .worktree_status()
+            .required("read preservation push worktree status");
+        let before_worktree_bytes = fs::read(local_test_repository.path().join("tracked.txt"))
+            .required("read preservation push worktree bytes");
+
+        discovered
+            .push_remote("origin", &["refs/heads/master:refs/heads/published"])
+            .required("push preservation remote branch");
+
+        let after_head = local.head().required("read preserved push HEAD");
+        assert_eq!(
+            after_head.name().required("read preserved push HEAD name"),
+            before_head_name
+        );
+        assert_eq!(after_head.target(), Some(before_head_target));
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("read preserved push index entries"),
+            before_index
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read preserved push worktree status"),
+            before_status
+        );
+        assert_eq!(
+            fs::read(local_test_repository.path().join("tracked.txt"))
+                .required("read preserved push worktree bytes"),
+            before_worktree_bytes
+        );
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/heads/unrelated")
+                .required("resolve preserved push unrelated branch")
+                .target,
+            Some(before_head_target)
+        );
+        assert_eq!(
+            remote
+                .find_reference("refs/heads/published")
+                .required("read preservation published branch")
+                .target(),
+            Some(before_head_target)
+        );
+
+        drop(after_head);
         drop(discovered);
         drop(local);
         drop(remote);
