@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use crate::checkout_form::{CheckoutFormError, CheckoutFormPolicy};
+use crate::checkout_form::{convert_checkout_form, CheckoutFormError, CheckoutFormPolicy};
 use git2::{
     build::CheckoutBuilder, AttrCheckFlags, AttrValue, Cred, CredentialType, DiffOptions,
     Direction, ErrorCode, FetchOptions, ObjectFormat as LibgitObjectFormat, Oid, PushOptions,
@@ -1785,6 +1785,20 @@ impl GitRepository {
         self.lookup_blob_at(head, path)?
             .map(|oid| self.read_blob(oid))
             .transpose()
+    }
+
+    pub fn read_head_worktree_form<P: AsRef<Path>>(
+        &self,
+        path: P,
+    ) -> Result<Option<Vec<u8>>, GitRepositoryError> {
+        let path = path.as_ref();
+        let Some(bytes) = self.read_blob_at_head(path)? else {
+            return Ok(None);
+        };
+        let policy = self.checkout_form_policy(path)?;
+        convert_checkout_form(&bytes, &policy)
+            .map(Some)
+            .map_err(GitRepositoryError::CheckoutForm)
     }
 
     pub fn visit_blob_chunks<F>(
@@ -6911,6 +6925,75 @@ mod tests {
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
         ));
         drop(repository);
+    }
+
+    #[test]
+    fn head_worktree_form_converts_crlf_without_reading_worktree_bytes() {
+        let (test_repository, repository) = committed_test_repository("head-worktree-form-crlf");
+        commit_file(&repository, "tracked.txt", "first\nsecond\n");
+        commit_file(&repository, ".gitattributes", "tracked.txt eol=crlf\n");
+        fs::write(
+            test_repository.path().join("tracked.txt"),
+            "worktree bytes\n",
+        )
+        .required("write head-worktree-form worktree bytes");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .read_head_worktree_form(Path::new("tracked.txt"))
+                .required("read HEAD worktree form"),
+            Some(b"first\r\nsecond\r\n".to_vec())
+        );
+    }
+
+    #[test]
+    fn head_worktree_form_returns_none_for_missing_head_paths() {
+        let (test_repository, repository) = committed_test_repository("head-worktree-form-missing");
+        commit_file(&repository, "tracked.txt", "tracked\n");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .read_head_worktree_form(Path::new("missing.txt"))
+                .required("read missing HEAD worktree form"),
+            None
+        );
+    }
+
+    #[test]
+    fn head_worktree_form_preserves_text_false_bytes() {
+        let (test_repository, repository) =
+            committed_test_repository("head-worktree-form-preserve");
+        commit_file(&repository, "raw.txt", "first\r\nsecond\nthird\r");
+        commit_file(&repository, ".gitattributes", "raw.txt text=false\n");
+        fs::write(test_repository.path().join("raw.txt"), "worktree bytes\n")
+            .required("write preserve-mode worktree bytes");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .read_head_worktree_form(Path::new("raw.txt"))
+                .required("read preserved HEAD worktree form"),
+            Some(b"first\r\nsecond\nthird\r".to_vec())
+        );
+    }
+
+    #[test]
+    fn head_worktree_form_propagates_unsupported_filters() {
+        let (test_repository, repository) = committed_test_repository("head-worktree-form-filter");
+        commit_file(&repository, "named.txt", "stored\n");
+        commit_file(&repository, ".gitattributes", "named.txt filter=lfs\n");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .read_head_worktree_form(Path::new("named.txt"))
+            .required_err("unsupported HEAD worktree filter must fail");
+        assert!(matches!(
+            error,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedFilter { filter })
+                if filter == "lfs"
+        ));
     }
 
     #[test]
