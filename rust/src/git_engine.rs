@@ -1082,6 +1082,78 @@ impl GitRepository {
         reference_value(&reference, reference_name)
     }
 
+    pub fn update_reference_no_deref(
+        &self,
+        name: &str,
+        new_target: Oid,
+        expected_old: Option<Oid>,
+    ) -> Result<GitReference, GitRepositoryError> {
+        let reference_name = cas_reference_name(name)?;
+        let target = self
+            ._repository
+            .find_object(new_target, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_reference_target_error(new_target)
+                } else {
+                    invalid_reference_target_error(new_target, error.message())
+                }
+            })?;
+        if target.kind() != Some(git2::ObjectType::Commit) {
+            return Err(invalid_reference_target_error(
+                new_target,
+                "object is not a commit",
+            ));
+        }
+
+        let reference = match expected_old {
+            Some(expected_old) => {
+                let current =
+                    self._repository
+                        .find_reference(&reference_name)
+                        .map_err(|error| {
+                            if error.code() == ErrorCode::NotFound {
+                                missing_reference_error(&reference_name)
+                            } else {
+                                GitRepositoryError::Reference(error_details(error))
+                            }
+                        })?;
+                let current_target = current
+                    .resolve()
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                    .target()
+                    .ok_or_else(|| {
+                        invalid_reference_target_error(
+                            expected_old,
+                            "reference has no resolved commit target",
+                        )
+                    })?;
+                if current_target != expected_old {
+                    return Err(stale_reference_error(&reference_name));
+                }
+                self._repository
+                    .reference_matching(
+                        &reference_name,
+                        new_target,
+                        true,
+                        expected_old,
+                        "compare-and-swap no-deref reference update",
+                    )
+                    .map_err(|error| map_reference_cas_error(&reference_name, error))?
+            }
+            None => self
+                ._repository
+                .reference(
+                    &reference_name,
+                    new_target,
+                    true,
+                    "replace no-deref reference",
+                )
+                .map_err(|error| map_reference_cas_error(&reference_name, error))?,
+        };
+        reference_value(&reference, reference_name)
+    }
+
     pub fn create_lightweight_tag(
         &self,
         name: &str,
@@ -4086,6 +4158,201 @@ mod tests {
             invalid_lookup,
             Err(GitRepositoryError::Reference(details)) if details.code == "InvalidSpec"
         ));
+        drop(repository);
+    }
+
+    #[test]
+    fn update_reference_no_deref_replaces_direct_reference_and_preserves_unrelated_refs() {
+        let (test_repository, repository) =
+            committed_test_repository("update-reference-no-deref-direct");
+        let first_target = repository
+            .head()
+            .required("read first update-reference test HEAD")
+            .target()
+            .required("read first update-reference test HEAD target");
+        commit_file(&repository, "tracked.txt", "second");
+        let second_target = repository
+            .head()
+            .required("read second update-reference test HEAD")
+            .target()
+            .required("read second update-reference test HEAD target");
+        repository
+            .reference(
+                "refs/soda/no-deref-direct",
+                first_target,
+                false,
+                "create direct no-deref test reference",
+            )
+            .required("create direct no-deref test reference");
+        repository
+            .reference(
+                "refs/soda/no-deref-unrelated",
+                first_target,
+                false,
+                "create unrelated no-deref test reference",
+            )
+            .required("create unrelated no-deref test reference");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let updated = discovered
+            .update_reference_no_deref("refs/soda/no-deref-direct", second_target, None)
+            .required("replace direct reference without dereferencing");
+
+        assert_eq!(updated.name, "refs/soda/no-deref-direct");
+        assert_eq!(updated.target, Some(second_target));
+        assert_eq!(updated.symbolic_target, None);
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/soda/no-deref-direct")
+                .required("resolve replaced direct reference")
+                .target,
+            Some(second_target)
+        );
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/soda/no-deref-unrelated")
+                .required("resolve unrelated reference")
+                .target,
+            Some(first_target)
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn update_reference_no_deref_replaces_symbolic_head_without_moving_branch_target() {
+        let (test_repository, repository) =
+            committed_test_repository("update-reference-no-deref-head");
+        let first_target = repository
+            .head()
+            .required("read first symbolic-head test HEAD")
+            .target()
+            .required("read first symbolic-head test HEAD target");
+        let branch_name = repository
+            .find_reference("HEAD")
+            .required("read symbolic-head test branch")
+            .symbolic_target()
+            .required("read symbolic-head test branch name")
+            .required("symbolic-head test branch name is present")
+            .to_owned();
+        commit_file(&repository, "tracked.txt", "second");
+        let branch_target = repository
+            .head()
+            .required("read moved symbolic-head test HEAD")
+            .target()
+            .required("read moved symbolic-head test HEAD target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let updated = discovered
+            .update_reference_no_deref("HEAD", first_target, None)
+            .required("replace symbolic HEAD without dereferencing");
+
+        assert_eq!(updated.name, "HEAD");
+        assert_eq!(updated.target, Some(first_target));
+        assert_eq!(updated.symbolic_target, None);
+        assert_eq!(
+            discovered
+                .resolve_reference(&branch_name)
+                .required("resolve unchanged symbolic-head branch")
+                .target,
+            Some(branch_target)
+        );
+        let head = repository
+            .find_reference("HEAD")
+            .required("read replaced symbolic HEAD");
+        assert_eq!(head.target(), Some(first_target));
+        assert_eq!(
+            head.symbolic_target()
+                .required("read replaced symbolic HEAD target"),
+            None
+        );
+        drop(head);
+        drop(repository);
+    }
+
+    #[test]
+    fn update_reference_no_deref_honors_expected_old_and_rejects_stale_updates() {
+        let (test_repository, repository) =
+            committed_test_repository("update-reference-no-deref-cas");
+        let first_target = repository
+            .head()
+            .required("read first no-deref CAS test HEAD")
+            .target()
+            .required("read first no-deref CAS test HEAD target");
+        commit_file(&repository, "tracked.txt", "second");
+        let second_target = repository
+            .head()
+            .required("read second no-deref CAS test HEAD")
+            .target()
+            .required("read second no-deref CAS test HEAD target");
+        repository
+            .reference(
+                "refs/soda/no-deref-cas",
+                first_target,
+                false,
+                "create no-deref CAS test reference",
+            )
+            .required("create no-deref CAS test reference");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .update_reference_no_deref("refs/soda/no-deref-cas", second_target, Some(first_target))
+            .required("update no-deref reference with expected old target");
+        let stale = discovered
+            .update_reference_no_deref("refs/soda/no-deref-cas", first_target, Some(first_target))
+            .required_err("stale no-deref update must fail");
+        assert!(matches!(
+            stale,
+            GitRepositoryError::Reference(details) if details.code == "StaleReference"
+        ));
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/soda/no-deref-cas")
+                .required("resolve unchanged stale no-deref reference")
+                .target,
+            Some(second_target)
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn update_reference_no_deref_rejects_missing_non_commit_and_invalid_targets() {
+        let (test_repository, repository) =
+            committed_test_repository("update-reference-no-deref-errors");
+        let target = repository
+            .head()
+            .required("read no-deref error test HEAD")
+            .target()
+            .required("read no-deref error test HEAD target");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing no-deref target");
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit no-deref target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let missing_error = discovered
+            .update_reference_no_deref("refs/soda/no-deref-missing", missing, None)
+            .required_err("missing no-deref target must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        let non_commit_error = discovered
+            .update_reference_no_deref("refs/soda/no-deref-non-commit", blob, None)
+            .required_err("non-commit no-deref target must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidReferenceTarget"
+        ));
+        for name in ["", "refs/soda/no-deref-bad name"] {
+            let invalid_name = discovered
+                .update_reference_no_deref(name, target, None)
+                .required_err("invalid no-deref reference name must fail");
+            assert!(matches!(
+                invalid_name,
+                GitRepositoryError::Reference(details) if details.code == "InvalidReferenceName"
+            ));
+        }
         drop(repository);
     }
 
