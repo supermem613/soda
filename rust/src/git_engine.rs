@@ -533,6 +533,7 @@ pub enum RepositoryState {
 #[derive(Debug)]
 pub struct RepositoryInfo {
     pub git_dir: PathBuf,
+    pub common_git_dir: PathBuf,
     pub worktree: Option<PathBuf>,
     pub bare: bool,
     pub object_format: ObjectFormat,
@@ -598,6 +599,7 @@ impl GitRepository {
         };
         let info = RepositoryInfo {
             git_dir: repository.path().to_path_buf(),
+            common_git_dir: repository.commondir().to_path_buf(),
             worktree: repository.workdir().map(Path::to_path_buf),
             bare: repository.is_bare(),
             object_format,
