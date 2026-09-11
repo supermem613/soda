@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::chunks::{change_segments, chunk_signature, chunk_views, drop_assignments, ChunkView};
+use crate::chunks::{
+    change_segments, chunk_signature, chunk_views, drop_assignments, ChunkView, DEFAULT_CL,
+};
 use crate::git_engine::GitIndexEntry;
 use crate::sidecar::{ChunkAssignment, OpenedFile, PendingState};
 use crate::workspace::{
@@ -277,6 +279,38 @@ pub fn chunks_for_file(
 ) -> Vec<ChunkView> {
     let assignments = assignments_for(state, depot_path);
     chunk_views(head, work, assignments, fallback_cl)
+}
+
+pub fn file_visible_for_changelist(
+    state: &PendingState,
+    changelist: &str,
+    file: &OpenedFile,
+    head: Option<&[u8]>,
+    work: Option<&[u8]>,
+) -> bool {
+    let assignments = assignments_for(state, &file.depot_path);
+    if assignments.is_empty() || file.action != "edit" || file.file_type != "text" {
+        return true;
+    }
+    let (Some(head), Some(work)) = (head, work) else {
+        return true;
+    };
+    chunk_views(head, work, assignments, DEFAULT_CL)
+        .iter()
+        .any(|view| view.cl == changelist)
+}
+
+pub fn file_has_visible_chunks_for_changelist(
+    state: &PendingState,
+    changelist: &str,
+    file: &OpenedFile,
+    head: Option<&[u8]>,
+    work: Option<&[u8]>,
+) -> bool {
+    if assignments_for(state, &file.depot_path).is_empty() {
+        return false;
+    }
+    file_visible_for_changelist(state, changelist, file, head, work)
 }
 
 pub fn chunk_for_file(
@@ -569,6 +603,20 @@ mod tests {
         state
     }
 
+    fn assigned_state(changelist: &str) -> PendingState {
+        let mut state = state();
+        state.chunk_ownership = Some(BTreeMap::from([(
+            "//depot/src/main.rs".to_owned(),
+            vec![ChunkAssignment {
+                head_start: 0,
+                head_lines: 1,
+                cl: changelist.to_owned(),
+                sig: Some(chunk_signature(&[b"a\n".as_slice()], &[b"A\n".as_slice()])),
+            }],
+        )]));
+        state
+    }
+
     #[test]
     fn changelist_and_opened_operations_preserve_sidecar_types() {
         let mut state = state();
@@ -801,6 +849,98 @@ mod tests {
                 .iter()
                 .all(|chunk| chunk.cl == "feature")
         );
+    }
+
+    #[test]
+    fn file_visibility_preserves_unassigned_and_non_text_defaults() {
+        let state = state();
+        let unassigned = file("src/main.rs", "//depot/src/main.rs");
+        assert!(file_visible_for_changelist(
+            &state,
+            "feature",
+            &unassigned,
+            Some(b"a\n"),
+            Some(b"A\n")
+        ));
+        assert!(!file_has_visible_chunks_for_changelist(
+            &state,
+            "feature",
+            &unassigned,
+            Some(b"a\n"),
+            Some(b"A\n")
+        ));
+
+        let mut binary = file("src/main.rs", "//depot/src/main.rs");
+        binary.file_type = "binary".to_owned();
+        let state = assigned_state("feature");
+        assert!(file_visible_for_changelist(
+            &state,
+            "feature",
+            &binary,
+            Some(b"a\n"),
+            Some(b"A\n")
+        ));
+        assert!(file_has_visible_chunks_for_changelist(
+            &state,
+            "feature",
+            &binary,
+            Some(b"a\n"),
+            Some(b"A\n")
+        ));
+    }
+
+    #[test]
+    fn file_visibility_treats_missing_bytes_as_visible() {
+        let state = assigned_state("feature");
+        let opened = file("src/main.rs", "//depot/src/main.rs");
+        assert!(file_visible_for_changelist(
+            &state,
+            "feature",
+            &opened,
+            None,
+            Some(b"A\n")
+        ));
+        assert!(file_has_visible_chunks_for_changelist(
+            &state,
+            "feature",
+            &opened,
+            Some(b"a\n"),
+            None
+        ));
+    }
+
+    #[test]
+    fn file_visibility_matches_requested_chunk_owner() {
+        let state = assigned_state("feature");
+        let opened = file("src/main.rs", "//depot/src/main.rs");
+        assert!(file_visible_for_changelist(
+            &state,
+            "feature",
+            &opened,
+            Some(b"a\n"),
+            Some(b"A\n")
+        ));
+        assert!(file_has_visible_chunks_for_changelist(
+            &state,
+            "feature",
+            &opened,
+            Some(b"a\n"),
+            Some(b"A\n")
+        ));
+        assert!(!file_visible_for_changelist(
+            &state,
+            "default",
+            &opened,
+            Some(b"a\n"),
+            Some(b"A\n")
+        ));
+        assert!(!file_has_visible_chunks_for_changelist(
+            &state,
+            "default",
+            &opened,
+            Some(b"a\n"),
+            Some(b"A\n")
+        ));
     }
 
     #[test]
