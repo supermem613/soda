@@ -31,6 +31,8 @@ impl CheckoutFormPolicy {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckoutFormError {
     UnsupportedFilter { filter: String },
+    MalformedAttribute { attribute: String, value: String },
+    MalformedConfig { key: String, value: String },
 }
 
 impl fmt::Display for CheckoutFormError {
@@ -38,6 +40,15 @@ impl fmt::Display for CheckoutFormError {
         match self {
             Self::UnsupportedFilter { filter } => {
                 write!(formatter, "unsupported checkout filter: {filter}")
+            }
+            Self::MalformedAttribute { attribute, value } => {
+                write!(
+                    formatter,
+                    "malformed checkout attribute {attribute}={value}"
+                )
+            }
+            Self::MalformedConfig { key, value } => {
+                write!(formatter, "malformed checkout config {key}={value}")
             }
         }
     }

@@ -4,11 +4,12 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
+use crate::checkout_form::{CheckoutFormError, CheckoutFormPolicy};
 use git2::{
-    build::CheckoutBuilder, Cred, CredentialType, DiffOptions, Direction, ErrorCode, FetchOptions,
-    ObjectFormat as LibgitObjectFormat, Oid, PushOptions, Reference, RemoteCallbacks, Repository,
-    RepositoryState as LibgitRepositoryState, ResetType, Signature, Sort, Status as LibgitStatus,
-    StatusOptions, Time,
+    build::CheckoutBuilder, AttrCheckFlags, AttrValue, Cred, CredentialType, DiffOptions,
+    Direction, ErrorCode, FetchOptions, ObjectFormat as LibgitObjectFormat, Oid, PushOptions,
+    Reference, RemoteCallbacks, Repository, RepositoryState as LibgitRepositoryState, ResetType,
+    Signature, Sort, Status as LibgitStatus, StatusOptions, Time,
 };
 
 pub fn repository_from_remote_url(url: Option<&str>) -> Option<String> {
@@ -375,6 +376,8 @@ pub enum GitRepositoryError {
     Remote(GitErrorDetails),
     Authentication(GitErrorDetails),
     Config(GitErrorDetails),
+    Attributes(GitErrorDetails),
+    CheckoutForm(CheckoutFormError),
     InvalidInput(GitErrorDetails),
     NonUtf8Path,
     UnsupportedObjectFormat { format: ObjectFormat },
@@ -398,6 +401,12 @@ impl fmt::Display for GitRepositoryError {
                 write!(formatter, "remote authentication failed: {error}")
             }
             Self::Config(error) => write!(formatter, "could not read repository config: {error}"),
+            Self::Attributes(error) => {
+                write!(formatter, "could not read repository attributes: {error}")
+            }
+            Self::CheckoutForm(error) => {
+                write!(formatter, "could not resolve checkout form policy: {error}")
+            }
             Self::InvalidInput(error) => write!(formatter, "invalid repository input: {error}"),
             Self::NonUtf8Path => write!(formatter, "repository returned a non-UTF-8 path"),
             Self::UnsupportedObjectFormat { format } => {
@@ -631,6 +640,97 @@ impl GitRepository {
 
     pub fn origin_url(&self) -> Result<Option<String>, GitRepositoryError> {
         self.local_config_value("remote.origin.url")
+    }
+
+    pub fn checkout_form_policy<P: AsRef<Path>>(
+        &self,
+        path: P,
+    ) -> Result<CheckoutFormPolicy, GitRepositoryError> {
+        let path = path.as_ref();
+        validate_checkout_form_path(path)?;
+
+        let filter = checkout_form_attribute(&self._repository, path, "filter")?;
+        match filter {
+            AttrValue::Unspecified | AttrValue::False => {}
+            AttrValue::True => {
+                return Err(GitRepositoryError::CheckoutForm(
+                    CheckoutFormError::UnsupportedFilter {
+                        filter: "true".to_owned(),
+                    },
+                ));
+            }
+            AttrValue::String(filter) => {
+                return Err(GitRepositoryError::CheckoutForm(
+                    CheckoutFormError::UnsupportedFilter {
+                        filter: filter.to_owned(),
+                    },
+                ));
+            }
+            AttrValue::Bytes(filter) => {
+                return Err(malformed_checkout_attribute_bytes("filter", filter));
+            }
+        }
+
+        let eol = checkout_form_attribute(&self._repository, path, "eol")?;
+        match eol {
+            AttrValue::Unspecified => {}
+            AttrValue::False => return Ok(CheckoutFormPolicy::Preserve),
+            AttrValue::True => return Err(malformed_checkout_attribute("eol", "true")),
+            AttrValue::String(eol) => match eol.to_ascii_lowercase().as_str() {
+                "lf" => return Ok(CheckoutFormPolicy::Lf),
+                "crlf" => return Ok(CheckoutFormPolicy::Crlf),
+                _ => return Err(malformed_checkout_attribute("eol", eol)),
+            },
+            AttrValue::Bytes(eol) => return Err(malformed_checkout_attribute_bytes("eol", eol)),
+        }
+
+        let text = checkout_form_attribute(&self._repository, path, "text")?;
+        match text {
+            AttrValue::Unspecified | AttrValue::True => {}
+            AttrValue::False => return Ok(CheckoutFormPolicy::Preserve),
+            AttrValue::String(text) => match text.to_ascii_lowercase().as_str() {
+                "false" | "auto" | "true" => {
+                    if text.eq_ignore_ascii_case("false") {
+                        return Ok(CheckoutFormPolicy::Preserve);
+                    }
+                }
+                _ => return Err(malformed_checkout_attribute("text", text)),
+            },
+            AttrValue::Bytes(text) => {
+                return Err(malformed_checkout_attribute_bytes("text", text));
+            }
+        }
+
+        self.checkout_form_config_policy()
+    }
+
+    fn checkout_form_config_policy(&self) -> Result<CheckoutFormPolicy, GitRepositoryError> {
+        let autocrlf = self.local_config_value("core.autocrlf")?;
+        let eol = self.local_config_value("core.eol")?;
+
+        let eol_policy = match eol {
+            None => None,
+            Some(value) => match value.to_ascii_lowercase().as_str() {
+                "lf" => Some(CheckoutFormPolicy::Lf),
+                "crlf" => Some(CheckoutFormPolicy::Crlf),
+                "native" => Some(if cfg!(windows) {
+                    CheckoutFormPolicy::Crlf
+                } else {
+                    CheckoutFormPolicy::Lf
+                }),
+                _ => return Err(malformed_checkout_config("core.eol", &value)),
+            },
+        };
+
+        match autocrlf {
+            None => Ok(eol_policy.unwrap_or(CheckoutFormPolicy::Preserve)),
+            Some(value) => match value.to_ascii_lowercase().as_str() {
+                "true" => Ok(CheckoutFormPolicy::Crlf),
+                "input" => Ok(CheckoutFormPolicy::Lf),
+                "false" => Ok(eol_policy.unwrap_or(CheckoutFormPolicy::Preserve)),
+                _ => Err(malformed_checkout_config("core.autocrlf", &value)),
+            },
+        }
     }
 
     pub fn local_config_entry(
@@ -3828,6 +3928,53 @@ fn invalid_config_entry_error(message: &str) -> GitRepositoryError {
     })
 }
 
+fn validate_checkout_form_path(path: &Path) -> Result<(), GitRepositoryError> {
+    if path.as_os_str().is_empty()
+        || path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
+            code: "InvalidCheckoutFormPath".to_owned(),
+            message: "checkout form path must be repository-relative".to_owned(),
+        }));
+    }
+    Ok(())
+}
+
+fn checkout_form_attribute<'repo>(
+    repository: &'repo Repository,
+    path: &Path,
+    name: &str,
+) -> Result<AttrValue<'repo>, GitRepositoryError> {
+    let value = repository
+        .get_attr_bytes(path, name, AttrCheckFlags::default())
+        .map_err(|error| GitRepositoryError::Attributes(error_details(error)))?;
+    Ok(AttrValue::from_bytes(value))
+}
+
+fn malformed_checkout_attribute(attribute: &str, value: &str) -> GitRepositoryError {
+    GitRepositoryError::CheckoutForm(CheckoutFormError::MalformedAttribute {
+        attribute: attribute.to_owned(),
+        value: value.to_owned(),
+    })
+}
+
+fn malformed_checkout_attribute_bytes(attribute: &str, value: &[u8]) -> GitRepositoryError {
+    malformed_checkout_attribute(attribute, &String::from_utf8_lossy(value))
+}
+
+fn malformed_checkout_config(key: &str, value: &str) -> GitRepositoryError {
+    GitRepositoryError::CheckoutForm(CheckoutFormError::MalformedConfig {
+        key: key.to_owned(),
+        value: value.to_owned(),
+    })
+}
+
 fn config_file_error(path: &Path, error: std::io::Error) -> GitRepositoryError {
     GitRepositoryError::Config(GitErrorDetails {
         code: format!("Io({:?})", error.kind()),
@@ -3870,6 +4017,7 @@ mod tests {
         GitWorktreeInfo, ObjectFormat, RepositoryInfo, RepositoryState, TagSignature,
         WorktreeEntry,
     };
+    use crate::checkout_form::{CheckoutFormError, CheckoutFormPolicy};
     use crate::test_support::{Required, RequiredErr};
     use git2::{
         build::CheckoutBuilder, IndexEntryExtendedFlag, IndexEntryFlag, Oid, Repository, Signature,
@@ -4255,6 +4403,186 @@ mod tests {
             non_file,
             GitRepositoryError::Config(details)
                 if details.code == "InvalidConfigEntry"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn checkout_policy_resolves_path_attributes() {
+        let (test_repository, repository) = committed_test_repository("checkout-policy-attributes");
+        commit_file(
+            &repository,
+            ".gitattributes",
+            "lf.txt eol=lf\ncrlf.txt eol=crlf\nraw.txt text=false\n",
+        );
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .checkout_form_policy(Path::new("lf.txt"))
+                .required("resolve lf checkout policy"),
+            CheckoutFormPolicy::Lf
+        );
+        assert_eq!(
+            discovered
+                .checkout_form_policy(Path::new("crlf.txt"))
+                .required("resolve crlf checkout policy"),
+            CheckoutFormPolicy::Crlf
+        );
+        assert_eq!(
+            discovered
+                .checkout_form_policy(Path::new("raw.txt"))
+                .required("resolve raw checkout policy"),
+            CheckoutFormPolicy::Preserve
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn checkout_policy_resolves_local_config_modes() {
+        let (test_repository, repository) = committed_test_repository("checkout-policy-config");
+        commit_file(&repository, "file.txt", "content\n");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let path = Path::new("file.txt");
+
+        discovered
+            .set_local_config_value("core.autocrlf", "true")
+            .required("set autocrlf true");
+        assert_eq!(
+            discovered
+                .checkout_form_policy(path)
+                .required("resolve autocrlf true checkout policy"),
+            CheckoutFormPolicy::Crlf
+        );
+
+        discovered
+            .set_local_config_value("core.autocrlf", "input")
+            .required("set autocrlf input");
+        assert_eq!(
+            discovered
+                .checkout_form_policy(path)
+                .required("resolve autocrlf input checkout policy"),
+            CheckoutFormPolicy::Lf
+        );
+
+        discovered
+            .set_local_config_value("core.autocrlf", "false")
+            .required("set autocrlf false");
+        assert_eq!(
+            discovered
+                .checkout_form_policy(path)
+                .required("resolve autocrlf false checkout policy"),
+            CheckoutFormPolicy::Preserve
+        );
+
+        discovered
+            .set_local_config_value("core.eol", "lf")
+            .required("set core eol lf");
+        assert_eq!(
+            discovered
+                .checkout_form_policy(path)
+                .required("resolve core eol lf checkout policy"),
+            CheckoutFormPolicy::Lf
+        );
+
+        discovered
+            .set_local_config_value("core.eol", "crlf")
+            .required("set core eol crlf");
+        assert_eq!(
+            discovered
+                .checkout_form_policy(path)
+                .required("resolve core eol crlf checkout policy"),
+            CheckoutFormPolicy::Crlf
+        );
+
+        discovered
+            .set_local_config_value("core.eol", "native")
+            .required("set core eol native");
+        assert_eq!(
+            discovered
+                .checkout_form_policy(path)
+                .required("resolve core eol native checkout policy"),
+            if cfg!(windows) {
+                CheckoutFormPolicy::Crlf
+            } else {
+                CheckoutFormPolicy::Lf
+            }
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn checkout_policy_rejects_unsupported_filters() {
+        let (test_repository, repository) = committed_test_repository("checkout-policy-filters");
+        commit_file(
+            &repository,
+            ".gitattributes",
+            "named.txt filter=lfs\ntrue.txt filter=true\n",
+        );
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let named = discovered
+            .checkout_form_policy(Path::new("named.txt"))
+            .required_err("named filter must be rejected");
+        assert!(matches!(
+            named,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedFilter { filter })
+                if filter == "lfs"
+        ));
+
+        let true_filter = discovered
+            .checkout_form_policy(Path::new("true.txt"))
+            .required_err("true filter must be rejected");
+        assert!(matches!(
+            true_filter,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedFilter { filter })
+                if filter == "true"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn checkout_policy_rejects_malformed_attributes_and_config() {
+        let (test_repository, repository) = committed_test_repository("checkout-policy-malformed");
+        commit_file(&repository, ".gitattributes", "bad.txt eol=sideways\n");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let malformed_attribute = discovered
+            .checkout_form_policy(Path::new("bad.txt"))
+            .required_err("malformed eol attribute must be rejected");
+        assert!(matches!(
+            malformed_attribute,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::MalformedAttribute {
+                attribute,
+                value
+            }) if attribute == "eol" && value == "sideways"
+        ));
+
+        discovered
+            .set_local_config_value("core.eol", "sideways")
+            .required("set malformed core eol");
+        let malformed_eol = discovered
+            .checkout_form_policy(Path::new("plain.txt"))
+            .required_err("malformed core eol must be rejected");
+        assert!(matches!(
+            malformed_eol,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::MalformedConfig { key, value })
+                if key == "core.eol" && value == "sideways"
+        ));
+
+        discovered
+            .unset_local_config_value("core.eol")
+            .required("unset malformed core eol");
+        discovered
+            .set_local_config_value("core.autocrlf", "sideways")
+            .required("set malformed core autocrlf");
+        let malformed_autocrlf = discovered
+            .checkout_form_policy(Path::new("plain.txt"))
+            .required_err("malformed core autocrlf must be rejected");
+        assert!(matches!(
+            malformed_autocrlf,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::MalformedConfig { key, value })
+                if key == "core.autocrlf" && value == "sideways"
         ));
         drop(repository);
     }
