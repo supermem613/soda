@@ -405,9 +405,20 @@ impl GitRepository {
     pub fn discover<P: AsRef<Path>>(path: P) -> Result<Self, GitRepositoryError> {
         let repository = Repository::discover(path)
             .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
-        let object_format = match repository.object_format() {
-            LibgitObjectFormat::Sha1 => ObjectFormat::Sha1,
-            _ => ObjectFormat::Sha256,
+        let config_path = repository.commondir().join("config");
+        let config = git2::Config::open(&config_path)
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let configured_object_format = match config.get_string("extensions.objectFormat") {
+            Ok(value) => Some(value),
+            Err(error) if error.code() == ErrorCode::NotFound => None,
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
+        };
+        let object_format = match configured_object_format.as_deref() {
+            Some("sha256") => ObjectFormat::Sha256,
+            _ => match repository.object_format() {
+                LibgitObjectFormat::Sha1 => ObjectFormat::Sha1,
+                _ => ObjectFormat::Sha256,
+            },
         };
         Self::validate_object_format(object_format)?;
         let (head, head_name, detached) = match repository.head() {
@@ -3606,6 +3617,7 @@ mod tests {
     use crate::test_support::{Required, RequiredErr};
     use git2::{
         build::CheckoutBuilder, IndexEntryExtendedFlag, IndexEntryFlag, Oid, Repository, Signature,
+        StatusOptions,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -3807,6 +3819,107 @@ mod tests {
         repository
             .commit(None, &signature, &signature, "child", &tree, &[&parent])
             .required("create child commit")
+    }
+
+    #[derive(Debug, Eq, PartialEq)]
+    struct RepositorySnapshot {
+        references: Vec<(String, Option<Oid>, Option<String>)>,
+        head_target: Option<Oid>,
+        head_name: Option<String>,
+        worktree_status: Vec<(String, u32)>,
+        index_entries: Vec<GitIndexEntry>,
+        object_format_config: Option<String>,
+    }
+
+    fn repository_snapshot(repository: &Repository) -> RepositorySnapshot {
+        let references = repository
+            .references()
+            .required("list repository references");
+        let mut references = references
+            .map(|reference| {
+                let reference = reference.required("read repository reference");
+                let name = reference
+                    .name()
+                    .required("repository reference has a name")
+                    .to_owned();
+                let symbolic_target = reference
+                    .symbolic_target()
+                    .required("read repository symbolic target")
+                    .map(str::to_owned);
+                (name, reference.target(), symbolic_target)
+            })
+            .collect::<Vec<_>>();
+        references.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let head = repository.head().required("read repository HEAD");
+        let head_target = head.target();
+        let head_name = Some(
+            head.name()
+                .required("repository HEAD has a name")
+                .to_owned(),
+        );
+
+        let mut status_options = StatusOptions::new();
+        status_options
+            .include_untracked(true)
+            .include_ignored(true)
+            .recurse_untracked_dirs(true);
+        let statuses = repository
+            .statuses(Some(&mut status_options))
+            .required("read repository worktree status");
+        let mut worktree_status = statuses
+            .iter()
+            .map(|entry| {
+                (
+                    std::str::from_utf8(entry.path_bytes())
+                        .required("worktree status path is UTF-8")
+                        .to_owned(),
+                    entry.status().bits(),
+                )
+            })
+            .collect::<Vec<_>>();
+        worktree_status.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let index = repository.index().required("read repository index");
+        let mut index_entries = index
+            .iter()
+            .map(|entry| GitIndexEntry {
+                path: std::str::from_utf8(&entry.path)
+                    .required("index path is UTF-8")
+                    .to_owned(),
+                oid: entry.id,
+                mode: entry.mode as i32,
+                stage: ((entry.flags >> 12) & 0x3) as i32,
+            })
+            .collect::<Vec<_>>();
+        index_entries.sort_by(|left, right| {
+            left.path
+                .cmp(&right.path)
+                .then_with(|| left.stage.cmp(&right.stage))
+        });
+
+        let config_path = repository.commondir().join("config");
+        let config = git2::Config::open(&config_path).required("open local repository config");
+        let object_format_config = config
+            .get_string("extensions.objectFormat")
+            .map(Some)
+            .or_else(|error| {
+                if error.code() == git2::ErrorCode::NotFound {
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            })
+            .required("read local object format config");
+
+        RepositorySnapshot {
+            references,
+            head_target,
+            head_name,
+            worktree_status,
+            index_entries,
+            object_format_config,
+        }
     }
 
     #[test]
@@ -9468,6 +9581,86 @@ mod tests {
     }
 
     #[test]
+    fn discovers_worktree_git_file_with_external_git_directory() {
+        let (test_repository, repository) = committed_test_repository("discover-git-file");
+        commit_file(&repository, "tracked.txt", "tracked");
+        let linked_path = test_repository.path().with_file_name(format!(
+            "{}-linked",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+        let worktree = repository
+            .worktree("linked", &linked_path, None)
+            .required("create linked worktree");
+        let linked_repository = Repository::open(&linked_path).required("open linked worktree");
+        let linked_head = linked_repository
+            .head()
+            .required("read linked worktree HEAD");
+        let expected_head = linked_head
+            .target()
+            .required("linked worktree HEAD has a target")
+            .to_string();
+        let linked_detached = linked_repository
+            .head_detached()
+            .required("read linked worktree detached state");
+        let expected_head_name = (!linked_detached).then(|| {
+            linked_head
+                .name()
+                .required("linked worktree HEAD has a name")
+                .to_owned()
+        });
+        let expected_git_dir = normalized_path(
+            &fs::canonicalize(linked_repository.path()).required("canonicalize linked git dir"),
+        );
+        let expected_worktree = normalized_path(
+            &fs::canonicalize(&linked_path).required("canonicalize linked worktree"),
+        );
+        let git_file_contents =
+            fs::read_to_string(linked_path.join(".git")).required("read linked worktree git file");
+        let git_dir_reference = git_file_contents
+            .strip_prefix("gitdir: ")
+            .required("linked worktree git file has a gitdir entry")
+            .trim();
+        let git_dir_from_file = PathBuf::from(git_dir_reference);
+        let git_dir_from_file = if git_dir_from_file.is_absolute() {
+            git_dir_from_file
+        } else {
+            linked_path.join(git_dir_from_file)
+        };
+        assert_eq!(
+            normalized_path(
+                &fs::canonicalize(git_dir_from_file)
+                    .required("canonicalize git directory from git file"),
+            ),
+            expected_git_dir
+        );
+        assert!(linked_path.join(".git").is_file());
+        drop(linked_head);
+        drop(linked_repository);
+        drop(worktree);
+        drop(repository);
+
+        let discovered = GitRepository::discover(&linked_path).required("discover linked worktree");
+        let info = discovered.info();
+        assert_eq!(normalized_path(&info.git_dir), expected_git_dir);
+        assert_eq!(
+            info.worktree.as_deref().map(normalized_path),
+            Some(expected_worktree)
+        );
+        assert_eq!(info.head.as_deref(), Some(expected_head.as_str()));
+        assert_eq!(info.head_name, expected_head_name);
+        assert_eq!(info.detached, linked_detached);
+        assert!(!info.bare);
+        assert_eq!(info.object_format, ObjectFormat::Sha1);
+
+        drop(discovered);
+        fs::remove_dir_all(&linked_path).required("remove linked worktree");
+    }
+
+    #[test]
     fn discovers_unborn_head_without_error() {
         let test_repository = TestRepository::new("unborn");
         Repository::init(test_repository.path()).required("initialize repository");
@@ -10827,6 +11020,46 @@ mod tests {
         assert_eq!(discovered.info().head, None);
         assert_eq!(discovered.info().head_name, Some(expected_name));
         assert!(!discovered.info().detached);
+    }
+
+    #[test]
+    fn rejects_sha256_from_local_config_before_mutating_repository_state() {
+        let (test_repository, repository) = committed_test_repository("discover-sha256-config");
+        commit_file(&repository, "tracked.txt", "tracked");
+        let config_path = repository.commondir().join("config");
+        drop(repository);
+
+        let mut config = git2::Config::open(&config_path).required("open local repository config");
+        config
+            .set_str("extensions.objectFormat", "sha256")
+            .required("write local SHA-256 object format config");
+        drop(config);
+
+        let before = {
+            let repository =
+                Repository::open(test_repository.path()).required("open configured repository");
+            repository_snapshot(&repository)
+        };
+        assert_eq!(before.object_format_config, Some("sha256".to_owned()));
+
+        let error = match GitRepository::discover(test_repository.path()) {
+            Ok(_) => panic!("SHA-256 discovery must be rejected"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error,
+            GitRepositoryError::UnsupportedObjectFormat {
+                format: ObjectFormat::Sha256
+            }
+        ));
+
+        let after = {
+            let repository =
+                Repository::open(test_repository.path()).required("reopen configured repository");
+            repository_snapshot(&repository)
+        };
+        assert_eq!(after, before);
+        assert_eq!(after.object_format_config, Some("sha256".to_owned()));
     }
 
     #[test]
