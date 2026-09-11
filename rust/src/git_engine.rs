@@ -2622,6 +2622,27 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub fn read_worktree_bytes<P: AsRef<Path>>(
+        &self,
+        path: P,
+    ) -> Result<Option<Vec<u8>>, GitRepositoryError> {
+        let path = path.as_ref();
+        validate_repository_relative_path(path)?;
+        let worktree = self.info.worktree.as_deref().ok_or_else(|| {
+            GitRepositoryError::Status(GitErrorDetails {
+                code: "MissingWorktree".to_owned(),
+                message: "repository has no configured worktree".to_owned(),
+            })
+        })?;
+        let worktree_path = worktree.join(path);
+
+        match std::fs::read(&worktree_path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(worktree_file_error(&worktree_path, error)),
+        }
+    }
+
     pub fn list_worktrees(&self) -> Result<Vec<GitWorktreeInfo>, GitRepositoryError> {
         let common_git_dir = self._repository.commondir();
         let main_path = common_git_dir.parent().ok_or_else(|| {
@@ -3279,6 +3300,7 @@ impl GitRepository {
 fn validate_repository_relative_path(path: &Path) -> Result<(), GitRepositoryError> {
     if path.as_os_str().is_empty()
         || path.is_absolute()
+        || path.to_string_lossy().contains('\0')
         || path.components().any(|component| {
             matches!(
                 component,
@@ -3292,6 +3314,13 @@ fn validate_repository_relative_path(path: &Path) -> Result<(), GitRepositoryErr
     }
 
     Ok(())
+}
+
+fn worktree_file_error(path: &Path, error: std::io::Error) -> GitRepositoryError {
+    GitRepositoryError::Status(GitErrorDetails {
+        code: format!("Io({:?})", error.kind()),
+        message: format!("could not read worktree file {}: {error}", path.display()),
+    })
 }
 
 fn validate_sparse_checkout_paths<'a>(
@@ -13246,6 +13275,47 @@ mod tests {
             .required_err("non-UTF-8 index path must fail");
 
         assert!(matches!(error, GitRepositoryError::NonUtf8Path));
+        drop(repository);
+    }
+
+    #[test]
+    fn worktree_bytes_reads_exact_bytes_returns_none_for_missing_and_rejects_invalid_paths() {
+        let (test_repository, repository) = committed_test_repository("worktree-bytes");
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree")
+            .to_path_buf();
+        fs::create_dir_all(worktree.join("nested")).required("create nested worktree directory");
+        let expected = b"stored bytes\0exact".to_vec();
+        fs::write(worktree.join("nested/raw.bin"), &expected).required("write raw worktree bytes");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .read_worktree_bytes(Path::new("nested/raw.bin"))
+                .required("read present worktree bytes"),
+            Some(expected)
+        );
+        assert_eq!(
+            discovered
+                .read_worktree_bytes(Path::new("missing.bin"))
+                .required("read missing worktree bytes"),
+            None
+        );
+
+        for path in [
+            PathBuf::from("../outside.bin"),
+            worktree.join("absolute.bin"),
+            PathBuf::from("invalid\0.bin"),
+        ] {
+            let error = discovered
+                .read_worktree_bytes(path)
+                .required_err("invalid worktree bytes path must fail");
+            assert!(matches!(
+                error,
+                GitRepositoryError::Index(details) if details.code == "InvalidPath"
+            ));
+        }
         drop(repository);
     }
 }
