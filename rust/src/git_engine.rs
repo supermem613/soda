@@ -1461,6 +1461,35 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn merge_ff_only(&self, target: Oid) -> Result<(), GitRepositoryError> {
+        let target_commit = self.commit_start(target)?;
+        let head = self._repository.head().map_err(|error| {
+            if error.code() == ErrorCode::UnbornBranch {
+                unborn_commit_head_error()
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        let current = head.target().ok_or_else(unborn_commit_head_error)?;
+        self.commit_start(current)?;
+
+        if current == target {
+            return Ok(());
+        }
+        if !self
+            ._repository
+            .graph_descendant_of(target, current)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+        {
+            return Err(fast_forward_required_error("HEAD", current, target));
+        }
+
+        self._repository
+            .reset(target_commit.as_object(), ResetType::Hard, None)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        Ok(())
+    }
+
     pub fn checkout_detached(&self, target: Oid) -> Result<(), GitRepositoryError> {
         let commit = self.commit_start(target)?;
         let mut checkout = CheckoutBuilder::new();
@@ -2558,6 +2587,31 @@ mod tests {
         let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
         (test_repository, repository)
+    }
+
+    fn child_commit(repository: &Repository, parent: Oid, contents: &str) -> Oid {
+        let blob = repository
+            .blob(contents.as_bytes())
+            .required("create child commit blob");
+        let mut tree_builder = repository
+            .treebuilder(None)
+            .required("create child commit tree builder");
+        tree_builder
+            .insert("tracked.txt", blob, 0o100644)
+            .required("add child commit tree entry");
+        let tree_id = tree_builder.write().required("write child commit tree");
+        drop(tree_builder);
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find child commit tree");
+        let parent = repository
+            .find_commit(parent)
+            .required("find child commit parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create child commit signature");
+        repository
+            .commit(None, &signature, &signature, "child", &tree, &[&parent])
+            .required("create child commit")
     }
 
     #[test]
@@ -5644,6 +5698,267 @@ mod tests {
             Some(first)
         );
         drop(repository);
+    }
+
+    #[test]
+    fn merge_ff_only_updates_an_attached_head_and_hard_resets_the_worktree() {
+        let (test_repository, repository) = committed_test_repository("merge-ff-only-attached");
+        commit_file(&repository, "tracked.txt", "base");
+        let current = repository
+            .head()
+            .required("read attached merge current HEAD")
+            .target()
+            .required("attached merge current HEAD has a target");
+        let target = child_commit(&repository, current, "target");
+        let branch_name = repository
+            .head()
+            .required("read attached merge branch")
+            .name()
+            .required("attached merge HEAD has a branch name")
+            .to_owned();
+        fs::write(test_repository.path().join("tracked.txt"), "staged")
+            .required("write attached merge staged change");
+        let mut index = repository.index().required("read attached merge index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage attached merge change");
+        index.write().required("write attached merge index");
+        fs::write(test_repository.path().join("tracked.txt"), "working")
+            .required("write attached merge working change");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .merge_ff_only(target)
+            .required("merge attached fast-forward");
+
+        assert!(!repository
+            .head_detached()
+            .required("read attached merge HEAD state"));
+        assert_eq!(
+            repository
+                .head()
+                .required("read attached merge HEAD")
+                .name()
+                .required("attached merge HEAD has a name"),
+            branch_name
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read attached merge target")
+                .target(),
+            Some(target)
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read attached merge worktree"),
+            "target"
+        );
+        assert!(discovered
+            .worktree_status()
+            .required("read attached merge status")
+            .is_empty());
+    }
+
+    #[test]
+    fn merge_ff_only_updates_a_detached_head_without_moving_its_branch() {
+        let (test_repository, repository) = committed_test_repository("merge-ff-only-detached");
+        commit_file(&repository, "tracked.txt", "base");
+        let current = repository
+            .head()
+            .required("read detached merge current HEAD")
+            .target()
+            .required("detached merge current HEAD has a target");
+        let branch_name = repository
+            .head()
+            .required("read detached merge branch")
+            .name()
+            .required("detached merge branch has a name")
+            .to_owned();
+        let target = child_commit(&repository, current, "target");
+        repository
+            .set_head_detached(current)
+            .required("detach merge test HEAD");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .merge_ff_only(target)
+            .required("merge detached fast-forward");
+
+        assert!(repository
+            .head_detached()
+            .required("read detached merge HEAD state"));
+        assert_eq!(
+            repository
+                .head()
+                .required("read detached merge HEAD")
+                .name()
+                .required("detached merge HEAD has a name"),
+            "HEAD"
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read detached merge target")
+                .target(),
+            Some(target)
+        );
+        assert_eq!(
+            repository
+                .find_reference(&branch_name)
+                .required("read detached merge branch")
+                .target(),
+            Some(current)
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read detached merge worktree"),
+            "target"
+        );
+        assert!(discovered
+            .worktree_status()
+            .required("read detached merge status")
+            .is_empty());
+    }
+
+    #[test]
+    fn merge_ff_only_treats_an_equal_tip_as_a_no_op() {
+        let (test_repository, repository) = committed_test_repository("merge-ff-only-equal");
+        commit_file(&repository, "tracked.txt", "current");
+        let current = repository
+            .head()
+            .required("read equal merge HEAD")
+            .target()
+            .required("equal merge HEAD has a target");
+        fs::write(test_repository.path().join("tracked.txt"), "working")
+            .required("write equal merge working change");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_status = discovered
+            .worktree_status()
+            .required("read equal merge status");
+
+        discovered
+            .merge_ff_only(current)
+            .required("merge equal fast-forward");
+
+        assert_eq!(
+            repository
+                .head()
+                .required("read equal merge target")
+                .target(),
+            Some(current)
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read unchanged equal merge status"),
+            before_status
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read unchanged equal merge worktree"),
+            "working"
+        );
+    }
+
+    #[test]
+    fn merge_ff_only_rejects_backward_and_divergent_targets_without_mutation() {
+        let (test_repository, repository) = committed_test_repository("merge-ff-only-order");
+        commit_file(&repository, "tracked.txt", "base");
+        let base = repository
+            .head()
+            .required("read ordered merge base HEAD")
+            .target()
+            .required("ordered merge base HEAD has a target");
+        let divergent = child_commit(&repository, base, "divergent");
+        commit_file(&repository, "tracked.txt", "current");
+        let current = repository
+            .head()
+            .required("read ordered merge current HEAD")
+            .target()
+            .required("ordered merge current HEAD has a target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_status = discovered
+            .worktree_status()
+            .required("read ordered merge status");
+
+        for (target, label) in [(base, "backward"), (divergent, "divergent")] {
+            let error = discovered
+                .merge_ff_only(target)
+                .required_err("non-fast-forward merge must fail");
+            assert!(
+                matches!(
+                    error,
+                    GitRepositoryError::Reference(details) if details.code == "FastForwardRequired"
+                ),
+                "{label} merge returned an unexpected error"
+            );
+            assert_eq!(
+                repository
+                    .head()
+                    .required("read unchanged ordered merge HEAD")
+                    .target(),
+                Some(current)
+            );
+            assert_eq!(
+                discovered
+                    .worktree_status()
+                    .required("read unchanged ordered merge status"),
+                before_status
+            );
+        }
+    }
+
+    #[test]
+    fn merge_ff_only_rejects_invalid_targets_without_mutation() {
+        let (test_repository, repository) = committed_test_repository("merge-ff-only-invalid");
+        commit_file(&repository, "tracked.txt", "current");
+        let current = repository
+            .head()
+            .required("read invalid merge HEAD")
+            .target()
+            .required("invalid merge HEAD has a target");
+        let invalid = repository
+            .blob(b"not a commit")
+            .required("create invalid merge target");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing merge target");
+        fs::write(test_repository.path().join("tracked.txt"), "working")
+            .required("write invalid merge working change");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_status = discovered
+            .worktree_status()
+            .required("read invalid merge status");
+        let before_contents = fs::read_to_string(test_repository.path().join("tracked.txt"))
+            .required("read invalid merge worktree");
+
+        for (target, expected_code) in [(invalid, "InvalidCommitStart"), (missing, "NotFound")] {
+            let error = discovered
+                .merge_ff_only(target)
+                .required_err("invalid merge target must fail");
+            assert!(matches!(
+                error,
+                GitRepositoryError::Reference(details) if details.code == expected_code
+            ));
+            assert_eq!(
+                repository
+                    .head()
+                    .required("read unchanged invalid merge HEAD")
+                    .target(),
+                Some(current)
+            );
+            assert_eq!(
+                discovered
+                    .worktree_status()
+                    .required("read unchanged invalid merge status"),
+                before_status
+            );
+            assert_eq!(
+                fs::read_to_string(test_repository.path().join("tracked.txt"))
+                    .required("read unchanged invalid merge worktree"),
+                before_contents
+            );
+        }
     }
 
     #[test]
