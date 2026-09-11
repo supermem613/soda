@@ -27,6 +27,14 @@ pub struct WorktreeEntry {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitWorktreeInfo {
+    pub path: PathBuf,
+    pub head: Option<Oid>,
+    pub branch: Option<String>,
+    pub detached: bool,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct GitReference {
     pub name: String,
     pub target: Option<Oid>,
@@ -1825,6 +1833,46 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub fn list_worktrees(&self) -> Result<Vec<GitWorktreeInfo>, GitRepositoryError> {
+        let common_git_dir = self._repository.commondir();
+        let main_path = common_git_dir.parent().ok_or_else(|| {
+            GitRepositoryError::Reference(GitErrorDetails {
+                code: "InvalidWorktreePath".to_owned(),
+                message: "repository common git directory has no worktree parent".to_owned(),
+            })
+        })?;
+        let main_path = main_path.to_path_buf();
+        let main_repository = Repository::open(&main_path)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut entries = vec![read_worktree_info(&main_repository, main_path)?];
+
+        let worktrees = self
+            ._repository
+            .worktrees()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        for name in &worktrees {
+            let name = name
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                .ok_or_else(|| {
+                    GitRepositoryError::Reference(GitErrorDetails {
+                        code: "InvalidWorktreeName".to_owned(),
+                        message: "worktree name is missing".to_owned(),
+                    })
+                })?;
+            let worktree = self
+                ._repository
+                .find_worktree(name)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let path = worktree.path().to_path_buf();
+            let repository = Repository::open(&path)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            entries.push(read_worktree_info(&repository, path)?);
+        }
+
+        entries.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(entries)
+    }
+
     pub fn worktree_add_detached<P: AsRef<Path>>(
         &self,
         path: P,
@@ -2418,6 +2466,49 @@ fn reference_name(reference: &Reference<'_>) -> Result<String, GitRepositoryErro
         .map_err(|_| GitRepositoryError::NonUtf8Path)
 }
 
+fn read_worktree_info(
+    repository: &Repository,
+    path: PathBuf,
+) -> Result<GitWorktreeInfo, GitRepositoryError> {
+    let (head, branch, detached) = match repository.head() {
+        Ok(reference) => {
+            let detached = repository
+                .head_detached()
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            let branch = (!detached)
+                .then(|| {
+                    reference
+                        .symbolic_target_bytes()
+                        .or_else(|| Some(reference.name_bytes()))
+                })
+                .flatten()
+                .map(|target| std::str::from_utf8(target).map(str::to_owned))
+                .transpose()
+                .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+            (reference.target(), branch, detached)
+        }
+        Err(error) if error.code() == ErrorCode::UnbornBranch => {
+            let reference = repository
+                .find_reference("HEAD")
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            let branch = reference
+                .symbolic_target_bytes()
+                .map(|target| std::str::from_utf8(target).map(str::to_owned))
+                .transpose()
+                .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+            (None, branch, false)
+        }
+        Err(error) => return Err(GitRepositoryError::Head(error_details(error))),
+    };
+
+    Ok(GitWorktreeInfo {
+        path,
+        head,
+        branch,
+        detached,
+    })
+}
+
 fn reference_value(
     reference: &Reference<'_>,
     name: String,
@@ -2871,7 +2962,8 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 mod tests {
     use super::{
         ChangeKind, GitConfigEntry, GitIndexEntry, GitRemote, GitRepository, GitRepositoryError,
-        GitSignature, ObjectFormat, RepositoryInfo, RepositoryState, TagSignature, WorktreeEntry,
+        GitSignature, GitWorktreeInfo, ObjectFormat, RepositoryInfo, RepositoryState, TagSignature,
+        WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{build::CheckoutBuilder, Oid, Repository, Signature};
@@ -4349,6 +4441,130 @@ mod tests {
         drop(linked_repository);
         fs::remove_dir_all(&worktree_path).required("remove linked detached worktree");
         drop(repository);
+    }
+
+    #[test]
+    fn list_worktrees_includes_main_and_linked_detached_worktrees_in_path_order() {
+        let (test_repository, repository) = committed_test_repository("list-worktrees");
+        commit_file(&repository, "tracked.txt", "tracked");
+        let target = repository
+            .head()
+            .required("read list-worktrees target HEAD")
+            .target()
+            .required("list-worktrees target HEAD has a target");
+        let main_branch = repository
+            .head()
+            .required("read list-worktrees main HEAD")
+            .name()
+            .required("list-worktrees main HEAD has a name")
+            .to_owned();
+        let before_head = repository
+            .head()
+            .required("read list-worktrees HEAD before listing")
+            .target();
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_index = discovered
+            .list_index_entries()
+            .required("read list-worktrees index before listing");
+        let before_status = discovered
+            .worktree_status()
+            .required("read list-worktrees status before listing");
+        let worktree_z = test_repository.path().with_file_name(format!(
+            "{}-z",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+        let worktree_a = test_repository.path().with_file_name(format!(
+            "{}-a",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+
+        discovered
+            .worktree_add_detached(&worktree_z, target)
+            .required("create list-worktrees z worktree");
+        discovered
+            .worktree_add_detached(&worktree_a, target)
+            .required("create list-worktrees a worktree");
+
+        let listed: Vec<GitWorktreeInfo> = discovered
+            .list_worktrees()
+            .required("list main and linked worktrees");
+        assert_eq!(listed.len(), 3);
+        let listed_paths = listed
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>();
+        let mut sorted_paths = listed_paths.clone();
+        sorted_paths.sort();
+        assert_eq!(listed_paths, sorted_paths);
+
+        let main_path = repository
+            .workdir()
+            .required("list-worktrees repository has a worktree")
+            .to_path_buf();
+        let main = listed
+            .iter()
+            .find(|entry| entry.path == main_path)
+            .required("find list-worktrees main entry");
+        assert_eq!(main.head, Some(target));
+        assert_eq!(main.branch, Some(main_branch));
+        assert!(!main.detached);
+
+        for path in [&worktree_a, &worktree_z] {
+            let linked_path = Repository::open(path)
+                .required("open list-worktrees linked repository")
+                .workdir()
+                .required("list-worktrees linked repository has a worktree")
+                .to_path_buf();
+            let linked = listed
+                .iter()
+                .find(|entry| entry.path == linked_path)
+                .required("find list-worktrees linked entry");
+            assert_eq!(linked.head, Some(target));
+            assert_eq!(linked.branch, None);
+            assert!(linked.detached);
+        }
+
+        let linked_discovered = GitRepository::discover(&worktree_a)
+            .required("discover linked list-worktrees repository");
+        assert_eq!(
+            linked_discovered
+                .list_worktrees()
+                .required("list worktrees from linked repository"),
+            listed
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read list-worktrees HEAD after listing")
+                .target(),
+            before_head
+        );
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("read list-worktrees index after listing"),
+            before_index
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read list-worktrees status after listing"),
+            before_status
+        );
+
+        drop(linked_discovered);
+        drop(discovered);
+        drop(repository);
+        fs::remove_dir_all(&worktree_a).required("remove list-worktrees a worktree");
+        fs::remove_dir_all(&worktree_z).required("remove list-worktrees z worktree");
     }
 
     #[test]
