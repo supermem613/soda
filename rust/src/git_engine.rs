@@ -1,11 +1,14 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use git2::{
-    build::CheckoutBuilder, DiffOptions, Direction, ErrorCode, ObjectFormat as LibgitObjectFormat,
-    Oid, Reference, Repository, RepositoryState as LibgitRepositoryState, ResetType, Signature,
-    Sort, Status as LibgitStatus, StatusOptions, Time,
+    build::CheckoutBuilder, Cred, CredentialType, DiffOptions, Direction, ErrorCode, FetchOptions,
+    ObjectFormat as LibgitObjectFormat, Oid, PushOptions, Reference, RemoteCallbacks, Repository,
+    RepositoryState as LibgitRepositoryState, ResetType, Signature, Sort, Status as LibgitStatus,
+    StatusOptions, Time,
 };
 
 pub fn repository_from_remote_url(url: Option<&str>) -> Option<String> {
@@ -222,6 +225,145 @@ pub enum ObjectFormat {
     Sha256,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GitAuthenticationError {
+    Provider,
+}
+
+impl fmt::Display for GitAuthenticationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Provider => write!(formatter, "credential provider rejected the request"),
+        }
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub enum GitCredential {
+    Default,
+    Username {
+        username: String,
+    },
+    UsernamePassword {
+        username: String,
+        password: String,
+    },
+    SshKey {
+        username: String,
+        public_key: Option<PathBuf>,
+        private_key: PathBuf,
+        passphrase: Option<String>,
+    },
+}
+
+pub type GitCredentialDescription = GitCredential;
+
+pub type GitCredentialCallback = dyn FnMut(&str, Option<&str>, CredentialType) -> Result<GitCredential, GitAuthenticationError>
+    + 'static;
+
+impl fmt::Debug for GitCredential {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Default => formatter.write_str("Default"),
+            Self::Username { username } => formatter
+                .debug_struct("Username")
+                .field("username", username)
+                .finish(),
+            Self::UsernamePassword { username, .. } => formatter
+                .debug_struct("UsernamePassword")
+                .field("username", username)
+                .field("password", &"<redacted>")
+                .finish(),
+            Self::SshKey {
+                username,
+                public_key,
+                private_key,
+                ..
+            } => formatter
+                .debug_struct("SshKey")
+                .field("username", username)
+                .field("public_key", public_key)
+                .field("private_key", private_key)
+                .field("passphrase", &"<redacted>")
+                .finish(),
+        }
+    }
+}
+
+pub struct GitCredentialProvider {
+    callback: Box<GitCredentialCallback>,
+}
+
+impl GitCredentialProvider {
+    pub fn new<F>(callback: F) -> Self
+    where
+        F: FnMut(
+                &str,
+                Option<&str>,
+                CredentialType,
+            ) -> Result<GitCredential, GitAuthenticationError>
+            + 'static,
+    {
+        Self {
+            callback: Box::new(callback),
+        }
+    }
+
+    pub fn provide(
+        &mut self,
+        url: &str,
+        username: Option<&str>,
+        allowed_types: CredentialType,
+    ) -> Result<GitCredential, GitRepositoryError> {
+        self.provide_details(url, username, allowed_types)
+            .map_err(GitRepositoryError::Authentication)
+    }
+
+    fn provide_details(
+        &mut self,
+        url: &str,
+        username: Option<&str>,
+        allowed_types: CredentialType,
+    ) -> Result<GitCredential, GitErrorDetails> {
+        (self.callback)(url, username, allowed_types).map_err(|_| GitErrorDetails {
+            code: "CredentialProvider".to_owned(),
+            message: "credential provider rejected the request".to_owned(),
+        })
+    }
+}
+
+impl GitCredential {
+    pub fn to_libgit_credential(&self) -> Result<Cred, GitRepositoryError> {
+        self.to_libgit_credential_details()
+            .map_err(GitRepositoryError::Authentication)
+    }
+
+    fn to_libgit_credential_details(&self) -> Result<Cred, GitErrorDetails> {
+        let result = match self {
+            Self::Default => Cred::default(),
+            Self::Username { username } => Cred::username(username),
+            Self::UsernamePassword { username, password } => {
+                Cred::userpass_plaintext(username, password)
+            }
+            Self::SshKey {
+                username,
+                public_key,
+                private_key,
+                passphrase,
+            } => Cred::ssh_key(
+                username,
+                public_key.as_deref(),
+                private_key,
+                passphrase.as_deref(),
+            ),
+        };
+        result.map_err(|_| GitErrorDetails {
+            code: "CredentialConstruction".to_owned(),
+            message: "could not construct the requested credential".to_owned(),
+        })
+    }
+}
+
 #[derive(Debug)]
 pub enum GitRepositoryError {
     Discover(GitErrorDetails),
@@ -231,6 +373,7 @@ pub enum GitRepositoryError {
     Rollback(GitErrorDetails),
     Reference(GitErrorDetails),
     Remote(GitErrorDetails),
+    Authentication(GitErrorDetails),
     Config(GitErrorDetails),
     InvalidInput(GitErrorDetails),
     NonUtf8Path,
@@ -251,6 +394,9 @@ impl fmt::Display for GitRepositoryError {
                 write!(formatter, "could not update repository references: {error}")
             }
             Self::Remote(error) => write!(formatter, "could not read repository remotes: {error}"),
+            Self::Authentication(error) => {
+                write!(formatter, "remote authentication failed: {error}")
+            }
             Self::Config(error) => write!(formatter, "could not read repository config: {error}"),
             Self::InvalidInput(error) => write!(formatter, "invalid repository input: {error}"),
             Self::NonUtf8Path => write!(formatter, "repository returned a non-UTF-8 path"),
@@ -752,6 +898,15 @@ impl GitRepository {
         remote_name: &str,
         refspecs: &[&str],
     ) -> Result<Option<Oid>, GitRepositoryError> {
+        self.fetch_remote_authenticated(remote_name, refspecs, None)
+    }
+
+    pub fn fetch_remote_authenticated(
+        &self,
+        remote_name: &str,
+        refspecs: &[&str],
+        provider: Option<GitCredentialProvider>,
+    ) -> Result<Option<Oid>, GitRepositoryError> {
         if remote_name.is_empty() {
             return Err(empty_remote_name_error());
         }
@@ -760,9 +915,7 @@ impl GitRepository {
             ._repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        remote
-            .fetch(refspecs, None, None)
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        fetch_remote_with_provider(&mut remote, refspecs, provider)?;
 
         let mut fetched_target = None;
         match self._repository.fetchhead_foreach(|_, _, oid, _| {
@@ -780,6 +933,15 @@ impl GitRepository {
         remote_name: &str,
         refspecs: &[&str],
     ) -> Result<(), GitRepositoryError> {
+        self.push_remote_authenticated(remote_name, refspecs, None)
+    }
+
+    pub fn push_remote_authenticated(
+        &self,
+        remote_name: &str,
+        refspecs: &[&str],
+        provider: Option<GitCredentialProvider>,
+    ) -> Result<(), GitRepositoryError> {
         if remote_name.is_empty() {
             return Err(empty_remote_name_error());
         }
@@ -788,10 +950,7 @@ impl GitRepository {
             ._repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        remote
-            .push(refspecs, None)
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        Ok(())
+        push_remote_with_provider(&mut remote, refspecs, provider)
     }
 
     pub fn prune_remote(&self, remote_name: &str) -> Result<(), GitRepositoryError> {
@@ -3315,6 +3474,78 @@ fn diff_oid(oid: Oid) -> Option<Oid> {
     (oid != Oid::ZERO_SHA1).then_some(oid)
 }
 
+fn authentication_callbacks(
+    provider: GitCredentialProvider,
+    failure: Rc<RefCell<Option<GitErrorDetails>>>,
+) -> RemoteCallbacks<'static> {
+    let mut provider = provider;
+    let mut callbacks = RemoteCallbacks::new();
+    callbacks.credentials(move |url, username, allowed_types| {
+        let credential = provider
+            .provide_details(url, username, allowed_types)
+            .and_then(|credential| credential.to_libgit_credential_details());
+        match credential {
+            Ok(credential) => Ok(credential),
+            Err(details) => {
+                *failure.borrow_mut() = Some(details);
+                Err(git2::Error::from_str("remote authentication failed"))
+            }
+        }
+    });
+    callbacks
+}
+
+fn map_authentication_result(
+    result: Result<(), git2::Error>,
+    failure: Rc<RefCell<Option<GitErrorDetails>>>,
+) -> Result<(), GitRepositoryError> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => match failure.borrow_mut().take() {
+            Some(details) => Err(GitRepositoryError::Authentication(details)),
+            None => Err(GitRepositoryError::Remote(error_details(error))),
+        },
+    }
+}
+
+fn fetch_remote_with_provider(
+    remote: &mut git2::Remote<'_>,
+    refspecs: &[&str],
+    provider: Option<GitCredentialProvider>,
+) -> Result<(), GitRepositoryError> {
+    let Some(provider) = provider else {
+        return remote
+            .fetch(refspecs, None, None)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)));
+    };
+
+    let failure = Rc::new(RefCell::new(None));
+    let callbacks = authentication_callbacks(provider, Rc::clone(&failure));
+    let mut options = FetchOptions::new();
+    options.remote_callbacks(callbacks);
+    let result = remote.fetch(refspecs, Some(&mut options), None);
+    map_authentication_result(result, failure)
+}
+
+fn push_remote_with_provider(
+    remote: &mut git2::Remote<'_>,
+    refspecs: &[&str],
+    provider: Option<GitCredentialProvider>,
+) -> Result<(), GitRepositoryError> {
+    let Some(provider) = provider else {
+        return remote
+            .push(refspecs, None)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)));
+    };
+
+    let failure = Rc::new(RefCell::new(None));
+    let callbacks = authentication_callbacks(provider, Rc::clone(&failure));
+    let mut options = PushOptions::new();
+    options.remote_callbacks(callbacks);
+    let result = remote.push(refspecs, Some(&mut options));
+    map_authentication_result(result, failure)
+}
+
 fn invalid_reference_target_error(target: Oid, detail: &str) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "InvalidReferenceTarget".to_owned(),
@@ -3610,9 +3841,10 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChangeKind, GitConfigEntry, GitIndexEntry, GitRemote, GitRepository, GitRepositoryError,
-        GitSignature, GitTreeEntry, GitWorktreeInfo, ObjectFormat, RepositoryInfo, RepositoryState,
-        TagSignature, WorktreeEntry,
+        ChangeKind, GitAuthenticationError, GitConfigEntry, GitCredential, GitCredentialProvider,
+        GitIndexEntry, GitRemote, GitRepository, GitRepositoryError, GitSignature, GitTreeEntry,
+        GitWorktreeInfo, ObjectFormat, RepositoryInfo, RepositoryState, TagSignature,
+        WorktreeEntry,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{
@@ -4511,6 +4743,121 @@ mod tests {
         );
 
         drop(after_head);
+        drop(discovered);
+        drop(local);
+        drop(remote);
+    }
+
+    #[test]
+    fn credential_descriptions_map_without_exposing_secrets() {
+        let username = "auth-user";
+        let password = "auth-password";
+        let credential = GitCredential::UsernamePassword {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        };
+
+        let debug = format!("{credential:?}");
+        assert!(debug.contains(username));
+        assert!(!debug.contains(password));
+        credential
+            .to_libgit_credential()
+            .required("construct plaintext credential");
+        GitCredential::Default
+            .to_libgit_credential()
+            .required("construct default credential");
+        GitCredential::Username {
+            username: username.to_owned(),
+        }
+        .to_libgit_credential()
+        .required("construct username credential");
+    }
+
+    #[test]
+    fn ssh_credential_construction_failure_is_typed_and_redacted() {
+        let secret = "ssh-passphrase";
+        let error = match (GitCredential::SshKey {
+            username: "git".to_owned(),
+            public_key: None,
+            private_key: PathBuf::from("\0"),
+            passphrase: Some(secret.to_owned()),
+        })
+        .to_libgit_credential()
+        {
+            Ok(_) => panic!("missing SSH key must fail"),
+            Err(error) => error,
+        };
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Authentication(ref details)
+                if details.code == "CredentialConstruction"
+        ));
+        assert!(!format!("{error:?}").contains(secret));
+        assert!(!error.to_string().contains(secret));
+    }
+
+    #[test]
+    fn owned_provider_receives_native_callback_arguments_and_translates_failures() {
+        let mut provider = GitCredentialProvider::new(|url, username, allowed_types| {
+            assert_eq!(url, "https://example.invalid/owner/repository.git");
+            assert_eq!(username, Some("hint"));
+            assert!(allowed_types.contains(git2::CredentialType::USERNAME));
+            Err(GitAuthenticationError::Provider)
+        });
+
+        let error = provider
+            .provide(
+                "https://example.invalid/owner/repository.git",
+                Some("hint"),
+                git2::CredentialType::USERNAME,
+            )
+            .required_err("provider failure must be returned");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Authentication(details)
+                if details.code == "CredentialProvider"
+        ));
+    }
+
+    #[test]
+    fn authenticated_remote_variants_preserve_local_transport_behavior() {
+        let remote_test_repository = TestRepository::new("authenticated-remote");
+        let remote = Repository::init_bare(remote_test_repository.path())
+            .required("initialize authenticated bare remote repository");
+        bare_commit(&remote, "main");
+
+        let (local_test_repository, local) = committed_test_repository("authenticated-local");
+        let remote_url = remote_test_repository
+            .path()
+            .to_str()
+            .required("read authenticated remote path");
+        local
+            .remote_with_fetch("origin", remote_url, "+refs/heads/*:refs/remotes/origin/*")
+            .required("configure authenticated remote");
+        let discovered = GitRepository::discover(local_test_repository.path()).required("discover");
+
+        discovered
+            .fetch_remote_authenticated(
+                "origin",
+                &[],
+                Some(GitCredentialProvider::new(|_, _, _| {
+                    Ok(GitCredential::Default)
+                })),
+            )
+            .required("fetch authenticated local remote");
+        discovered
+            .push_remote_authenticated(
+                "origin",
+                &["refs/heads/master:refs/heads/published"],
+                Some(GitCredentialProvider::new(|_, _, _| {
+                    Ok(GitCredential::Default)
+                })),
+            )
+            .required("push authenticated local remote");
+
+        assert!(remote.find_reference("refs/heads/published").is_ok());
         drop(discovered);
         drop(local);
         drop(remote);
