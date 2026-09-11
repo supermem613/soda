@@ -8,6 +8,7 @@ pub mod snapshot;
 pub mod undo;
 pub mod workspace;
 pub mod workspace_init;
+pub mod workspace_ops;
 pub mod workspace_paths;
 pub use git_engine::{
     rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,

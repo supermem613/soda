@@ -1,0 +1,731 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::chunks::{change_segments, chunk_signature, chunk_views, ChunkView};
+use crate::git_engine::GitIndexEntry;
+use crate::sidecar::{ChunkAssignment, OpenedFile, PendingState};
+use crate::workspace::{
+    create_changelist as create_workspace_changelist, normalize_workspace_path, ChangelistError,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorkspaceOpError {
+    Changelist(ChangelistError),
+    MissingChangelist(String),
+    AlreadyOpened(String),
+    FileNotOpened(String),
+    AlreadyInChangelist(String),
+    InvalidChunkIndex { index: usize, available: usize },
+    ChunkNotAssigned { depot_path: String, index: usize },
+    EmptyIndexPath,
+    InvalidIndexStage { path: String, stage: i32 },
+    DuplicateIndexEntry(String),
+    ConflictedIndexPath(String),
+    MissingStagedPath(String),
+}
+
+impl fmt::Display for WorkspaceOpError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Changelist(error) => error.fmt(formatter),
+            Self::MissingChangelist(name) => {
+                write!(formatter, "changelist '{name}' does not exist")
+            }
+            Self::AlreadyOpened(path) => write!(formatter, "file is already opened: {path}"),
+            Self::FileNotOpened(path) => write!(formatter, "file is not opened: {path}"),
+            Self::AlreadyInChangelist(name) => {
+                write!(formatter, "file is already in changelist '{name}'")
+            }
+            Self::InvalidChunkIndex { index, available } => {
+                write!(
+                    formatter,
+                    "chunk index {index} is out of range; {available} chunks available"
+                )
+            }
+            Self::ChunkNotAssigned { depot_path, index } => {
+                write!(formatter, "chunk {index} for {depot_path} is not assigned")
+            }
+            Self::EmptyIndexPath => formatter.write_str("index path must not be empty"),
+            Self::InvalidIndexStage { path, stage } => {
+                write!(
+                    formatter,
+                    "index entry for {path} has invalid stage {stage}"
+                )
+            }
+            Self::DuplicateIndexEntry(path) => {
+                write!(
+                    formatter,
+                    "index contains duplicate stage-zero entry: {path}"
+                )
+            }
+            Self::ConflictedIndexPath(path) => {
+                write!(formatter, "index path is conflicted: {path}")
+            }
+            Self::MissingStagedPath(path) => {
+                write!(formatter, "path is not staged in the index: {path}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WorkspaceOpError {}
+
+impl From<ChangelistError> for WorkspaceOpError {
+    fn from(error: ChangelistError) -> Self {
+        Self::Changelist(error)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenedView {
+    pub changelist: String,
+    pub file: OpenedFile,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StagedIndexView {
+    pub staged_paths: Vec<String>,
+    pub conflicted_paths: Vec<String>,
+}
+
+pub struct ChunkAssignmentRequest<'a> {
+    pub depot_path: &'a str,
+    pub head: &'a [u8],
+    pub work: &'a [u8],
+    pub index: usize,
+    pub changelist: &'a str,
+    pub fallback_cl: &'a str,
+    pub timestamp: &'a str,
+}
+
+pub fn changelists(state: &PendingState) -> Vec<String> {
+    state.changelists.keys().cloned().collect()
+}
+
+pub fn create_changelist(
+    state: &mut PendingState,
+    name: &str,
+    description: &str,
+    timestamp: &str,
+) -> Result<(), WorkspaceOpError> {
+    create_workspace_changelist(state, name, description, timestamp).map_err(Into::into)
+}
+
+pub fn open_file(
+    state: &mut PendingState,
+    changelist: &str,
+    file: OpenedFile,
+    timestamp: &str,
+) -> Result<(), WorkspaceOpError> {
+    require_changelist(state, changelist)?;
+    if file.workspace_path.trim().is_empty() || file.depot_path.trim().is_empty() {
+        return Err(WorkspaceOpError::FileNotOpened(file.workspace_path.clone()));
+    }
+    if find_opened(state, &file.workspace_path).is_some() {
+        return Err(WorkspaceOpError::AlreadyOpened(file.workspace_path));
+    }
+
+    let changelist_state = state
+        .changelists
+        .get_mut(changelist)
+        .ok_or_else(|| WorkspaceOpError::MissingChangelist(changelist.to_owned()))?;
+    changelist_state.files.push(file);
+    changelist_state.updated_at = timestamp.to_owned();
+    Ok(())
+}
+
+pub fn opened_files(
+    state: &PendingState,
+    changelist: Option<&str>,
+) -> Result<Vec<OpenedView>, WorkspaceOpError> {
+    if let Some(changelist) = changelist {
+        require_changelist(state, changelist)?;
+    }
+
+    Ok(state
+        .changelists
+        .iter()
+        .filter(|(name, _)| changelist.is_none_or(|requested| requested == name.as_str()))
+        .flat_map(|(name, value)| {
+            value.files.iter().cloned().map(|file| OpenedView {
+                changelist: name.clone(),
+                file,
+            })
+        })
+        .collect())
+}
+
+pub fn reopen_file(
+    state: &mut PendingState,
+    workspace_path: &str,
+    destination: &str,
+    timestamp: &str,
+) -> Result<(), WorkspaceOpError> {
+    require_changelist(state, destination)?;
+    let normalized_path = normalize_workspace_path(workspace_path);
+    let source = state.changelists.iter().find_map(|(name, changelist)| {
+        changelist
+            .files
+            .iter()
+            .any(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
+            .then_some(name.clone())
+    });
+    let Some(source) = source else {
+        return Err(WorkspaceOpError::FileNotOpened(workspace_path.to_owned()));
+    };
+    if source == destination {
+        return Err(WorkspaceOpError::AlreadyInChangelist(source));
+    }
+
+    let file = state
+        .changelists
+        .get_mut(&source)
+        .and_then(|changelist| {
+            changelist
+                .files
+                .iter()
+                .position(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
+                .map(|index| changelist.files.remove(index))
+        })
+        .ok_or_else(|| WorkspaceOpError::FileNotOpened(workspace_path.to_owned()))?;
+
+    let Some(source_changelist) = state.changelists.get_mut(&source) else {
+        return Err(WorkspaceOpError::MissingChangelist(source));
+    };
+    source_changelist.updated_at = timestamp.to_owned();
+    let Some(destination_changelist) = state.changelists.get_mut(destination) else {
+        return Err(WorkspaceOpError::MissingChangelist(destination.to_owned()));
+    };
+    destination_changelist.files.push(file);
+    destination_changelist.updated_at = timestamp.to_owned();
+    Ok(())
+}
+
+pub fn chunks_for_file(
+    state: &PendingState,
+    depot_path: &str,
+    head: &[u8],
+    work: &[u8],
+    fallback_cl: &str,
+) -> Vec<ChunkView> {
+    let assignments = assignments_for(state, depot_path);
+    chunk_views(head, work, assignments, fallback_cl)
+}
+
+pub fn chunk_for_file(
+    state: &PendingState,
+    depot_path: &str,
+    head: &[u8],
+    work: &[u8],
+    index: usize,
+    fallback_cl: &str,
+) -> Result<ChunkView, WorkspaceOpError> {
+    let chunks = chunks_for_file(state, depot_path, head, work, fallback_cl);
+    chunks
+        .get(index)
+        .cloned()
+        .ok_or(WorkspaceOpError::InvalidChunkIndex {
+            index,
+            available: chunks.len(),
+        })
+}
+
+pub fn assign_chunk(
+    state: &mut PendingState,
+    request: ChunkAssignmentRequest<'_>,
+) -> Result<ChunkView, WorkspaceOpError> {
+    let ChunkAssignmentRequest {
+        depot_path,
+        head,
+        work,
+        index,
+        changelist,
+        fallback_cl,
+        timestamp,
+    } = request;
+    require_changelist(state, changelist)?;
+    let segments = change_segments(head, work);
+    let segment = segments
+        .get(index)
+        .ok_or(WorkspaceOpError::InvalidChunkIndex {
+            index,
+            available: segments.len(),
+        })?;
+    let head_start =
+        u64::try_from(segment.head_start).map_err(|_| WorkspaceOpError::InvalidChunkIndex {
+            index,
+            available: segments.len(),
+        })?;
+    let head_lines = u64::try_from(segment.head_lines.len()).map_err(|_| {
+        WorkspaceOpError::InvalidChunkIndex {
+            index,
+            available: segments.len(),
+        }
+    })?;
+    let assignment = ChunkAssignment {
+        head_start,
+        head_lines,
+        cl: changelist.to_owned(),
+        sig: Some(chunk_signature(&segment.head_lines, &segment.new_lines)),
+    };
+
+    let ownership = state.chunk_ownership.get_or_insert_with(BTreeMap::new);
+    let assignments = ownership.entry(depot_path.to_owned()).or_default();
+    assignments.retain(|existing| {
+        existing.head_start != assignment.head_start || existing.head_lines != assignment.head_lines
+    });
+    assignments.push(assignment);
+    let changelist_state = state
+        .changelists
+        .get_mut(changelist)
+        .ok_or_else(|| WorkspaceOpError::MissingChangelist(changelist.to_owned()))?;
+    changelist_state.updated_at = timestamp.to_owned();
+
+    chunk_views(head, work, assignments_for(state, depot_path), fallback_cl)
+        .into_iter()
+        .nth(index)
+        .ok_or(WorkspaceOpError::InvalidChunkIndex {
+            index,
+            available: segments.len(),
+        })
+}
+
+pub fn assign_chunks(
+    state: &mut PendingState,
+    depot_path: &str,
+    head: &[u8],
+    work: &[u8],
+    changelist: &str,
+    fallback_cl: &str,
+    timestamp: &str,
+) -> Result<usize, WorkspaceOpError> {
+    require_changelist(state, changelist)?;
+    let count = change_segments(head, work).len();
+    for index in 0..count {
+        assign_chunk(
+            state,
+            ChunkAssignmentRequest {
+                depot_path,
+                head,
+                work,
+                index,
+                changelist,
+                fallback_cl,
+                timestamp,
+            },
+        )?;
+    }
+    Ok(count)
+}
+
+pub fn unassign_chunk(
+    state: &mut PendingState,
+    depot_path: &str,
+    head: &[u8],
+    work: &[u8],
+    index: usize,
+    timestamp: &str,
+) -> Result<(), WorkspaceOpError> {
+    let segments = change_segments(head, work);
+    let segment = segments
+        .get(index)
+        .ok_or(WorkspaceOpError::InvalidChunkIndex {
+            index,
+            available: segments.len(),
+        })?;
+    let Some(ownership) = state.chunk_ownership.as_mut() else {
+        return Err(WorkspaceOpError::ChunkNotAssigned {
+            depot_path: depot_path.to_owned(),
+            index,
+        });
+    };
+    let Some(assignments) = ownership.get_mut(depot_path) else {
+        return Err(WorkspaceOpError::ChunkNotAssigned {
+            depot_path: depot_path.to_owned(),
+            index,
+        });
+    };
+    let before = assignments.len();
+    assignments.retain(|assignment| {
+        usize::try_from(assignment.head_start).ok() != Some(segment.head_start)
+            || usize::try_from(assignment.head_lines).ok() != Some(segment.head_lines.len())
+    });
+    if assignments.len() == before {
+        return Err(WorkspaceOpError::ChunkNotAssigned {
+            depot_path: depot_path.to_owned(),
+            index,
+        });
+    }
+    if assignments.is_empty() {
+        ownership.remove(depot_path);
+    }
+    if ownership.is_empty() {
+        state.chunk_ownership = None;
+    }
+    update_all_changelists(state, timestamp);
+    Ok(())
+}
+
+pub fn staged_index(entries: &[GitIndexEntry]) -> Result<StagedIndexView, WorkspaceOpError> {
+    let mut stages_by_path: BTreeMap<String, BTreeSet<i32>> = BTreeMap::new();
+    for entry in entries {
+        if entry.path.is_empty() {
+            return Err(WorkspaceOpError::EmptyIndexPath);
+        }
+        if !(0..=3).contains(&entry.stage) {
+            return Err(WorkspaceOpError::InvalidIndexStage {
+                path: entry.path.clone(),
+                stage: entry.stage,
+            });
+        }
+        let stages = stages_by_path.entry(entry.path.clone()).or_default();
+        if entry.stage == 0 && !stages.insert(0) {
+            return Err(WorkspaceOpError::DuplicateIndexEntry(entry.path.clone()));
+        }
+        stages.insert(entry.stage);
+    }
+
+    let mut staged_paths = Vec::new();
+    let mut conflicted_paths = Vec::new();
+    for (path, stages) in stages_by_path {
+        if stages.iter().any(|stage| *stage != 0) {
+            conflicted_paths.push(path);
+        } else {
+            staged_paths.push(path);
+        }
+    }
+    Ok(StagedIndexView {
+        staged_paths,
+        conflicted_paths,
+    })
+}
+
+pub fn require_staged_index(
+    entries: &[GitIndexEntry],
+    workspace_path: &str,
+) -> Result<(), WorkspaceOpError> {
+    let view = staged_index(entries)?;
+    let normalized_path = normalize_workspace_path(workspace_path);
+    if view
+        .conflicted_paths
+        .iter()
+        .any(|path| normalize_workspace_path(path) == normalized_path)
+    {
+        return Err(WorkspaceOpError::ConflictedIndexPath(
+            workspace_path.to_owned(),
+        ));
+    }
+    if view
+        .staged_paths
+        .iter()
+        .any(|path| normalize_workspace_path(path) == normalized_path)
+    {
+        return Ok(());
+    }
+    Err(WorkspaceOpError::MissingStagedPath(
+        workspace_path.to_owned(),
+    ))
+}
+
+pub fn staged_opened_files(
+    state: &PendingState,
+    entries: &[GitIndexEntry],
+    changelist: Option<&str>,
+) -> Result<Vec<OpenedView>, WorkspaceOpError> {
+    let index = staged_index(entries)?;
+    let paths: BTreeSet<String> = index
+        .staged_paths
+        .iter()
+        .map(|path| normalize_workspace_path(path))
+        .collect();
+    Ok(opened_files(state, changelist)?
+        .into_iter()
+        .filter(|opened| paths.contains(&normalize_workspace_path(&opened.file.workspace_path)))
+        .collect())
+}
+
+fn require_changelist(state: &PendingState, name: &str) -> Result<(), WorkspaceOpError> {
+    if state.changelists.contains_key(name) {
+        Ok(())
+    } else {
+        Err(WorkspaceOpError::MissingChangelist(name.to_owned()))
+    }
+}
+
+fn find_opened<'a>(state: &'a PendingState, workspace_path: &str) -> Option<&'a OpenedFile> {
+    let normalized_path = normalize_workspace_path(workspace_path);
+    state
+        .changelists
+        .values()
+        .flat_map(|changelist| changelist.files.iter())
+        .find(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
+}
+
+fn assignments_for<'a>(state: &'a PendingState, depot_path: &str) -> &'a [ChunkAssignment] {
+    state
+        .chunk_ownership
+        .as_ref()
+        .and_then(|ownership| ownership.get(depot_path))
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn update_all_changelists(state: &mut PendingState, timestamp: &str) {
+    for changelist in state.changelists.values_mut() {
+        changelist.updated_at = timestamp.to_owned();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sidecar::PENDING_VERSION;
+    use crate::test_support::Required;
+    use crate::workspace::{default_pending_state, ChangelistNameError, DEFAULT_CHANGELIST};
+
+    fn file(workspace_path: &str, depot_path: &str) -> OpenedFile {
+        OpenedFile {
+            workspace_path: workspace_path.to_owned(),
+            depot_path: depot_path.to_owned(),
+            action: "edit".to_owned(),
+            file_type: "text".to_owned(),
+            have_rev: "1".to_owned(),
+            opened_at: "2026-09-11T00:00:00Z".to_owned(),
+            auto: None,
+        }
+    }
+
+    fn state() -> PendingState {
+        let mut state = default_pending_state("initial");
+        create_changelist(&mut state, "feature", "Feature", "initial")
+            .required("create feature changelist");
+        state
+    }
+
+    #[test]
+    fn changelist_and_opened_operations_preserve_sidecar_types() {
+        let mut state = state();
+        assert_eq!(
+            changelists(&state),
+            vec![DEFAULT_CHANGELIST.to_owned(), "feature".to_owned()]
+        );
+        open_file(
+            &mut state,
+            "default",
+            file("src/main.rs", "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open file");
+
+        let opened = opened_files(&state, Some("default")).required("list opened files");
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].file.workspace_path, "src/main.rs");
+        assert_eq!(state.changelists[DEFAULT_CHANGELIST].updated_at, "opened");
+        assert_eq!(state.version, PENDING_VERSION);
+    }
+
+    #[test]
+    fn open_refuses_missing_changelists_and_duplicate_paths() {
+        let mut state = state();
+        let opened = file("src/main.rs", "//depot/src/main.rs");
+        assert_eq!(
+            open_file(&mut state, "missing", opened.clone(), "now"),
+            Err(WorkspaceOpError::MissingChangelist("missing".to_owned()))
+        );
+        open_file(&mut state, "default", opened.clone(), "now").required("open first file");
+        assert_eq!(
+            open_file(&mut state, "feature", opened, "later"),
+            Err(WorkspaceOpError::AlreadyOpened("src/main.rs".to_owned()))
+        );
+    }
+
+    #[test]
+    fn reopen_moves_files_and_refuses_same_or_missing_destinations() {
+        let mut state = state();
+        open_file(
+            &mut state,
+            "default",
+            file("src/main.rs", "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open file");
+        assert_eq!(
+            reopen_file(&mut state, "src/main.rs", "missing", "moved"),
+            Err(WorkspaceOpError::MissingChangelist("missing".to_owned()))
+        );
+        assert_eq!(
+            reopen_file(&mut state, "src/main.rs", "default", "moved"),
+            Err(WorkspaceOpError::AlreadyInChangelist("default".to_owned()))
+        );
+        reopen_file(&mut state, r"src\main.rs", "feature", "moved").required("reopen file");
+        assert!(state.changelists["default"].files.is_empty());
+        assert_eq!(
+            state.changelists["feature"].files[0].workspace_path,
+            "src/main.rs"
+        );
+        assert_eq!(state.changelists["feature"].updated_at, "moved");
+    }
+
+    #[test]
+    fn chunks_assignments_and_refusals_use_existing_chunk_semantics() {
+        let mut state = state();
+        let head = b"a\nb\nc\n";
+        let work = b"A\nb\nC\n";
+        let depot_path = "//depot/src/main.rs";
+        let chunks = chunks_for_file(&state, depot_path, head, work, DEFAULT_CHANGELIST);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].cl, DEFAULT_CHANGELIST);
+        assert_eq!(
+            chunk_for_file(&state, depot_path, head, work, 2, DEFAULT_CHANGELIST),
+            Err(WorkspaceOpError::InvalidChunkIndex {
+                index: 2,
+                available: 2
+            })
+        );
+
+        let assigned = assign_chunk(
+            &mut state,
+            ChunkAssignmentRequest {
+                depot_path,
+                head,
+                work,
+                index: 0,
+                changelist: "feature",
+                fallback_cl: DEFAULT_CHANGELIST,
+                timestamp: "assigned",
+            },
+        )
+        .required("assign first chunk");
+        assert_eq!(assigned.cl, "feature");
+        assert_eq!(
+            state.chunk_ownership.as_ref().required("ownership")[depot_path].len(),
+            1
+        );
+        assert_eq!(
+            chunks_for_file(&state, depot_path, head, work, DEFAULT_CHANGELIST)[0].cl,
+            "feature"
+        );
+
+        assert_eq!(
+            unassign_chunk(&mut state, depot_path, head, work, 1, "unassigned"),
+            Err(WorkspaceOpError::ChunkNotAssigned {
+                depot_path: depot_path.to_owned(),
+                index: 1
+            })
+        );
+        unassign_chunk(&mut state, depot_path, head, work, 0, "unassigned")
+            .required("unassign first chunk");
+        assert_eq!(state.chunk_ownership, None);
+
+        assert_eq!(
+            assign_chunks(
+                &mut state,
+                depot_path,
+                head,
+                work,
+                "feature",
+                DEFAULT_CHANGELIST,
+                "all-assigned",
+            ),
+            Ok(2)
+        );
+        assert!(
+            chunks_for_file(&state, depot_path, head, work, DEFAULT_CHANGELIST)
+                .iter()
+                .all(|chunk| chunk.cl == "feature")
+        );
+    }
+
+    #[test]
+    fn staged_index_reports_normal_and_conflicted_paths_and_refuses_invalid_use() {
+        let entries = vec![
+            GitIndexEntry {
+                path: "src/main.rs".to_owned(),
+                oid: git2::Oid::ZERO_SHA1,
+                mode: 0o100644,
+                stage: 0,
+            },
+            GitIndexEntry {
+                path: "src/conflict.rs".to_owned(),
+                oid: git2::Oid::ZERO_SHA1,
+                mode: 0o100644,
+                stage: 1,
+            },
+            GitIndexEntry {
+                path: "src/conflict.rs".to_owned(),
+                oid: git2::Oid::ZERO_SHA1,
+                mode: 0o100644,
+                stage: 2,
+            },
+        ];
+        let view = staged_index(&entries).required("summarize index");
+        assert_eq!(view.staged_paths, vec!["src/main.rs"]);
+        assert_eq!(view.conflicted_paths, vec!["src/conflict.rs"]);
+        require_staged_index(&entries, r"src\main.rs").required("staged path");
+        assert_eq!(
+            require_staged_index(&entries, "src/conflict.rs"),
+            Err(WorkspaceOpError::ConflictedIndexPath(
+                "src/conflict.rs".to_owned()
+            ))
+        );
+        assert_eq!(
+            require_staged_index(&entries, "src/missing.rs"),
+            Err(WorkspaceOpError::MissingStagedPath(
+                "src/missing.rs".to_owned()
+            ))
+        );
+        assert_eq!(
+            staged_index(&[GitIndexEntry {
+                path: "src/invalid.rs".to_owned(),
+                oid: git2::Oid::ZERO_SHA1,
+                mode: 0,
+                stage: 4,
+            }]),
+            Err(WorkspaceOpError::InvalidIndexStage {
+                path: "src/invalid.rs".to_owned(),
+                stage: 4
+            })
+        );
+    }
+
+    #[test]
+    fn staged_opened_files_filters_opened_views_by_stage_zero_entries() {
+        let mut state = state();
+        open_file(
+            &mut state,
+            "feature",
+            file("src/main.rs", "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open file");
+        open_file(
+            &mut state,
+            "feature",
+            file("src/other.rs", "//depot/src/other.rs"),
+            "opened",
+        )
+        .required("open second file");
+        let entries = vec![GitIndexEntry {
+            path: "src/main.rs".to_owned(),
+            oid: git2::Oid::ZERO_SHA1,
+            mode: 0o100644,
+            stage: 0,
+        }];
+
+        let staged =
+            staged_opened_files(&state, &entries, Some("feature")).required("list staged files");
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].file.workspace_path, "src/main.rs");
+    }
+
+    #[test]
+    fn changelist_creation_refuses_invalid_names() {
+        let mut state = state();
+        assert_eq!(
+            create_changelist(&mut state, "feature/fix", "bad", "now"),
+            Err(WorkspaceOpError::Changelist(ChangelistError::InvalidName(
+                ChangelistNameError::PathLike
+            )))
+        );
+    }
+}
