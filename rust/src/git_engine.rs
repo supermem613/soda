@@ -518,6 +518,34 @@ impl GitRepository {
         Ok(result)
     }
 
+    pub fn fetch_remote(
+        &self,
+        remote_name: &str,
+        refspecs: &[&str],
+    ) -> Result<Option<Oid>, GitRepositoryError> {
+        if remote_name.is_empty() {
+            return Err(empty_remote_name_error());
+        }
+
+        let mut remote = self
+            ._repository
+            .find_remote(remote_name)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        remote
+            .fetch(refspecs, None, None)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+
+        let mut fetched_target = None;
+        match self._repository.fetchhead_foreach(|_, _, oid, _| {
+            fetched_target = Some(*oid);
+            false
+        }) {
+            Ok(()) => Ok(fetched_target),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+            Err(error) => Err(GitRepositoryError::Remote(error_details(error))),
+        }
+    }
+
     pub fn list_tags(&self, pattern: Option<&str>) -> Result<Vec<String>, GitRepositoryError> {
         let glob = match pattern {
             Some(pattern) => format!("refs/tags/{pattern}"),
@@ -3060,6 +3088,13 @@ fn non_utf8_remote_metadata_error(field: &str, message: &str) -> GitRepositoryEr
     })
 }
 
+fn empty_remote_name_error() -> GitRepositoryError {
+    GitRepositoryError::Remote(GitErrorDetails {
+        code: "EmptyRemoteName".to_owned(),
+        message: "remote name must not be empty".to_owned(),
+    })
+}
+
 fn invalid_config_entry_error(message: &str) -> GitRepositoryError {
     GitRepositoryError::Config(GitErrorDetails {
         code: "InvalidConfigEntry".to_owned(),
@@ -3195,6 +3230,28 @@ mod tests {
         let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
         (test_repository, repository)
+    }
+
+    fn bare_commit(repository: &Repository, branch: &str) -> Oid {
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create bare test signature");
+        let tree = repository
+            .treebuilder(None)
+            .required("create bare test tree builder");
+        let tree_id = tree.write().required("write bare test tree");
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find bare test tree");
+        repository
+            .commit(
+                Some(&format!("refs/heads/{branch}")),
+                &signature,
+                &signature,
+                "test",
+                &tree,
+                &[],
+            )
+            .required("create bare test commit")
     }
 
     fn sparse_test_repository(name: &str) -> (TestRepository, Repository) {
@@ -3525,6 +3582,155 @@ mod tests {
             .list_remotes()
             .required("list empty remotes")
             .is_empty());
+    }
+
+    #[test]
+    fn fetch_remote_uses_configured_refspec_and_returns_fetch_head() {
+        let remote_test_repository = TestRepository::new("fetch-configured-remote");
+        let remote = Repository::init_bare(remote_test_repository.path())
+            .required("initialize bare remote repository");
+        let remote_tip = bare_commit(&remote, "main");
+
+        let (local_test_repository, local) = committed_test_repository("fetch-configured-local");
+        let remote_url = remote_test_repository
+            .path()
+            .to_str()
+            .required("read bare remote path");
+        local
+            .remote_with_fetch("origin", remote_url, "+refs/heads/*:refs/remotes/origin/*")
+            .required("configure fetch remote");
+        let discovered = GitRepository::discover(local_test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .fetch_remote("origin", &[])
+                .required("fetch configured remote"),
+            Some(remote_tip)
+        );
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/remotes/origin/main")
+                .required("read fetched remote-tracking branch")
+                .target,
+            Some(remote_tip)
+        );
+
+        drop(discovered);
+        drop(local);
+        drop(remote);
+    }
+
+    #[test]
+    fn fetch_remote_uses_explicit_branch_refspec_and_returns_fetched_tip() {
+        let remote_test_repository = TestRepository::new("fetch-explicit-remote");
+        let remote = Repository::init_bare(remote_test_repository.path())
+            .required("initialize bare explicit remote repository");
+        let remote_tip = bare_commit(&remote, "feature");
+
+        let (local_test_repository, local) = committed_test_repository("fetch-explicit-local");
+        let remote_url = remote_test_repository
+            .path()
+            .to_str()
+            .required("read explicit bare remote path");
+        local
+            .remote_with_fetch("origin", remote_url, "+refs/heads/*:refs/remotes/origin/*")
+            .required("configure explicit fetch remote");
+        let discovered = GitRepository::discover(local_test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .fetch_remote(
+                    "origin",
+                    &["+refs/heads/feature:refs/remotes/origin/feature"],
+                )
+                .required("fetch explicit remote branch"),
+            Some(remote_tip)
+        );
+        assert_eq!(
+            discovered
+                .resolve_reference("refs/remotes/origin/feature")
+                .required("read explicit remote-tracking branch")
+                .target,
+            Some(remote_tip)
+        );
+
+        drop(discovered);
+        drop(local);
+        drop(remote);
+    }
+
+    #[test]
+    fn fetch_remote_rejects_missing_remote_through_typed_remote_error() {
+        let (test_repository, repository) = committed_test_repository("fetch-missing-remote");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let missing = discovered
+            .fetch_remote("missing", &[])
+            .required_err("missing remote must fail");
+        assert!(matches!(missing, GitRepositoryError::Remote(_)));
+
+        let empty = discovered
+            .fetch_remote("", &[])
+            .required_err("empty remote name must fail");
+        assert!(matches!(
+            empty,
+            GitRepositoryError::Remote(details) if details.code == "EmptyRemoteName"
+        ));
+
+        drop(discovered);
+        drop(repository);
+    }
+
+    #[test]
+    fn fetch_remote_preserves_local_head_and_local_ref_state() {
+        let remote_test_repository = TestRepository::new("fetch-head-state-remote");
+        let remote = Repository::init_bare(remote_test_repository.path())
+            .required("initialize bare HEAD-state remote repository");
+        bare_commit(&remote, "main");
+
+        let (local_test_repository, local) = committed_test_repository("fetch-head-state-local");
+        let before_head = local.head().required("read local HEAD before fetch");
+        let before_head_name = before_head
+            .name()
+            .required("read local HEAD name before fetch")
+            .to_owned();
+        let before_head_target = before_head
+            .target()
+            .required("read local HEAD target before fetch");
+        drop(before_head);
+        let remote_url = remote_test_repository
+            .path()
+            .to_str()
+            .required("read HEAD-state remote path");
+        local
+            .remote_with_fetch("origin", remote_url, "+refs/heads/*:refs/remotes/origin/*")
+            .required("configure HEAD-state fetch remote");
+        let discovered = GitRepository::discover(local_test_repository.path()).required("discover");
+
+        discovered
+            .fetch_remote("origin", &[])
+            .required("fetch without changing local HEAD state");
+
+        let after_head = local.head().required("read local HEAD after fetch");
+        assert_eq!(
+            after_head
+                .name()
+                .required("read local HEAD name after fetch"),
+            before_head_name
+        );
+        assert_eq!(after_head.target(), Some(before_head_target));
+        drop(after_head);
+        assert_eq!(
+            discovered
+                .resolve_reference(&before_head_name)
+                .required("read local branch after fetch")
+                .target,
+            Some(before_head_target)
+        );
+
+        drop(discovered);
+        drop(local);
+        drop(remote);
     }
 
     #[test]
