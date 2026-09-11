@@ -2,6 +2,7 @@ pub mod chunks;
 pub mod git_engine;
 pub mod journal;
 pub mod locks;
+pub mod path_policy;
 pub mod restore;
 pub mod sidecar;
 pub mod snapshot;
