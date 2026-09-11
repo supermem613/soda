@@ -498,6 +498,29 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))
     }
 
+    pub fn rev_list_count(&self, from: Oid, to: Oid) -> Result<usize, GitRepositoryError> {
+        self.commit_start(from)?;
+        self.commit_start(to)?;
+        if from == to {
+            return Ok(0);
+        }
+
+        let mut revwalk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .hide(from)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .push(to)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk.try_fold(0, |count, oid| {
+            oid.map(|_| count + 1)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+        })
+    }
+
     pub fn list_remotes(&self) -> Result<Vec<GitRemote>, GitRepositoryError> {
         let remote_names = self
             ._repository
@@ -4543,6 +4566,127 @@ mod tests {
         let non_commit_error = discovered
             .is_ancestor(blob, commit)
             .required_err("non-commit is-ancestor input must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn rev_list_count_returns_commit_distance_without_changing_head_or_references() {
+        let (test_repository, repository) =
+            committed_test_repository("rev-list-count-relationships");
+        let root = repository
+            .head()
+            .required("read rev-list-count root")
+            .target()
+            .required("read rev-list-count root target");
+        let root_commit = repository
+            .find_commit(root)
+            .required("find rev-list-count root commit");
+        let tree = root_commit.tree().required("read rev-list-count root tree");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create test signature");
+        let linear = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "rev-list-count linear",
+                &tree,
+                &[&root_commit],
+            )
+            .required("create rev-list-count linear commit");
+        let linear_commit = repository
+            .find_commit(linear)
+            .required("find rev-list-count linear commit");
+        let linear_tip = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "rev-list-count linear tip",
+                &tree,
+                &[&linear_commit],
+            )
+            .required("create rev-list-count linear tip");
+        let divergent = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "rev-list-count divergent",
+                &tree,
+                &[&root_commit],
+            )
+            .required("create rev-list-count divergent commit");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = discovered.info().head.clone();
+        let before_head_name = discovered.info().head_name.clone();
+        let before_references = discovered
+            .list_references("refs/")
+            .required("read rev-list-count references before");
+
+        assert_eq!(
+            discovered
+                .rev_list_count(root, root)
+                .required("count equal rev-list-count commits"),
+            0
+        );
+        assert_eq!(
+            discovered
+                .rev_list_count(root, linear_tip)
+                .required("count linear rev-list-count commits"),
+            2
+        );
+        assert_eq!(
+            discovered
+                .rev_list_count(linear, divergent)
+                .required("count divergent rev-list-count commits"),
+            1
+        );
+        assert_eq!(discovered.info().head, before_head);
+        assert_eq!(discovered.info().head_name, before_head_name);
+        assert_eq!(
+            discovered
+                .list_references("refs/")
+                .required("read rev-list-count references after"),
+            before_references
+        );
+        drop(tree);
+        drop(linear_commit);
+        drop(root_commit);
+        drop(repository);
+    }
+
+    #[test]
+    fn rev_list_count_rejects_missing_and_non_commit_inputs() {
+        let (test_repository, repository) =
+            committed_test_repository("rev-list-count-invalid-input");
+        let commit = repository
+            .head()
+            .required("read rev-list-count valid commit")
+            .target()
+            .required("read rev-list-count valid commit target");
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create rev-list-count non-commit input");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create rev-list-count missing input");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let missing_error = discovered
+            .rev_list_count(missing, commit)
+            .required_err("missing rev-list-count input must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let non_commit_error = discovered
+            .rev_list_count(blob, commit)
+            .required_err("non-commit rev-list-count input must fail");
         assert!(matches!(
             non_commit_error,
             GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
