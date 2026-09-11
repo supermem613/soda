@@ -428,6 +428,49 @@ impl GitRepository {
         Ok(result)
     }
 
+    pub fn remote_branches_containing(
+        &self,
+        commit: Oid,
+    ) -> Result<Vec<String>, GitRepositoryError> {
+        let object = self
+            ._repository
+            .find_object(commit, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_commit_start_error(commit)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(non_commit_start_error(commit));
+        }
+
+        let references = self
+            ._repository
+            .references_glob("refs/remotes/*")
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut result = Vec::new();
+        for reference in references {
+            let reference =
+                reference.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let name = reference_name(&reference)?;
+            let Some(target) = reference.target() else {
+                continue;
+            };
+            if target == commit
+                || self
+                    ._repository
+                    .graph_descendant_of(target, commit)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+            {
+                result.push(name);
+            }
+        }
+        result.sort();
+        Ok(result)
+    }
+
     pub fn list_remotes(&self) -> Result<Vec<GitRemote>, GitRepositoryError> {
         let remote_names = self
             ._repository
@@ -2467,6 +2510,141 @@ mod tests {
             .list_remotes()
             .required("list empty remotes")
             .is_empty());
+    }
+
+    #[test]
+    fn remote_branches_containing_returns_matching_refs_in_deterministic_order() {
+        let (test_repository, repository) = committed_test_repository("remote-branches-containing");
+        repository
+            .remote("origin", "https://example.invalid/origin.git")
+            .required("create origin remote");
+        repository
+            .remote("backup", "https://example.invalid/backup.git")
+            .required("create backup remote");
+        let base = repository
+            .head()
+            .required("read remote containment base")
+            .target()
+            .required("read remote containment base target");
+        commit_file(&repository, "descendant.txt", "descendant");
+        let descendant = repository
+            .head()
+            .required("read remote containment descendant")
+            .target()
+            .required("read remote containment descendant target");
+
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create unrelated test signature");
+        let tree_id = repository
+            .treebuilder(None)
+            .required("create unrelated tree builder")
+            .write()
+            .required("write unrelated test tree");
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find unrelated test tree");
+        let unrelated = repository
+            .commit(
+                Some("refs/heads/unrelated"),
+                &signature,
+                &signature,
+                "unrelated",
+                &tree,
+                &[],
+            )
+            .required("create unrelated test commit");
+
+        repository
+            .reference(
+                "refs/remotes/origin/main",
+                descendant,
+                false,
+                "create origin descendant remote branch",
+            )
+            .required("create origin descendant remote branch");
+        repository
+            .reference(
+                "refs/remotes/origin/base",
+                base,
+                false,
+                "create origin equal-tip remote branch",
+            )
+            .required("create origin equal-tip remote branch");
+        repository
+            .reference(
+                "refs/remotes/backup/z-main",
+                descendant,
+                false,
+                "create backup descendant remote branch",
+            )
+            .required("create backup descendant remote branch");
+        repository
+            .reference(
+                "refs/remotes/origin/unrelated",
+                unrelated,
+                false,
+                "create unrelated remote branch",
+            )
+            .required("create unrelated remote branch");
+        repository
+            .reference_symbolic(
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+                false,
+                "create symbolic remote reference",
+            )
+            .required("create symbolic remote reference");
+        drop(tree);
+
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = discovered.info().head.clone();
+        let expected = vec![
+            "refs/remotes/backup/z-main".to_owned(),
+            "refs/remotes/origin/base".to_owned(),
+            "refs/remotes/origin/main".to_owned(),
+        ];
+        assert_eq!(
+            discovered
+                .remote_branches_containing(base)
+                .required("find remote branches containing base"),
+            expected
+        );
+        assert_eq!(
+            discovered
+                .remote_branches_containing(base)
+                .required("repeat remote branch containment lookup"),
+            expected
+        );
+        assert_eq!(discovered.info().head, before_head);
+    }
+
+    #[test]
+    fn remote_branches_containing_rejects_missing_and_non_commit_inputs() {
+        let (test_repository, repository) =
+            committed_test_repository("remote-branches-containing-invalid-input");
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create non-commit containment input");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing containment input");
+
+        let missing_error = discovered
+            .remote_branches_containing(missing)
+            .required_err("missing containment input must fail");
+        assert!(matches!(
+            missing_error,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+
+        let non_commit_error = discovered
+            .remote_branches_containing(blob)
+            .required_err("non-commit containment input must fail");
+        assert!(matches!(
+            non_commit_error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
+        ));
+        drop(repository);
     }
 
     #[test]
