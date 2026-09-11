@@ -578,6 +578,37 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn delete_reference_deref(
+        &self,
+        name: &str,
+        expected_old: Option<Oid>,
+    ) -> Result<(), GitRepositoryError> {
+        let validated_name = cas_reference_name(name)?;
+        let reference = self
+            ._repository
+            .find_reference(&validated_name)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_reference_error(&validated_name)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        let mut direct_reference = reference
+            .resolve()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let direct_name = reference_name(&direct_reference)?;
+        if let Some(expected_old) = expected_old {
+            if direct_reference.target() != Some(expected_old) {
+                return Err(stale_reference_error(&direct_name));
+            }
+        }
+        direct_reference
+            .delete()
+            .map_err(|error| map_reference_cas_error(&direct_name, error))?;
+        Ok(())
+    }
+
     pub fn list_commits(
         &self,
         start: Option<Oid>,
@@ -4688,6 +4719,197 @@ mod tests {
                 .target,
             Some(second_target)
         );
+        drop(repository);
+    }
+
+    #[test]
+    fn delete_reference_deref_removes_direct_reference() {
+        let (test_repository, repository) =
+            committed_test_repository("delete-reference-deref-direct");
+        let target = repository
+            .head()
+            .required("read direct delete-reference-deref test HEAD")
+            .target()
+            .required("read direct delete-reference-deref test HEAD target");
+        repository
+            .reference(
+                "refs/soda/delete-deref-direct",
+                target,
+                false,
+                "create direct delete-reference-deref test reference",
+            )
+            .required("create direct delete-reference-deref test reference");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .delete_reference_deref("refs/soda/delete-deref-direct", None)
+            .required("delete direct reference through dereferencing delete");
+
+        assert!(matches!(
+            discovered.resolve_reference("refs/soda/delete-deref-direct"),
+            Err(GitRepositoryError::Reference(details)) if details.code == "NotFound"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn delete_reference_deref_removes_symbolic_target_and_preserves_symbolic_reference() {
+        let (test_repository, repository) =
+            committed_test_repository("delete-reference-deref-symbolic");
+        let target = repository
+            .head()
+            .required("read symbolic delete-reference-deref test HEAD")
+            .target()
+            .required("read symbolic delete-reference-deref test HEAD target");
+        let target_name = "refs/soda/delete-deref-target";
+        let symbolic_name = "refs/soda/delete-deref-symbolic";
+        repository
+            .reference(
+                target_name,
+                target,
+                false,
+                "create symbolic delete-reference-deref target",
+            )
+            .required("create symbolic delete-reference-deref target");
+        repository
+            .reference_symbolic(
+                symbolic_name,
+                target_name,
+                false,
+                "create symbolic delete-reference-deref reference",
+            )
+            .required("create symbolic delete-reference-deref reference");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .delete_reference_deref(symbolic_name, None)
+            .required("delete symbolic target through dereferencing delete");
+
+        let symbolic = repository
+            .find_reference(symbolic_name)
+            .required("read preserved symbolic delete-reference-deref reference");
+        assert_eq!(
+            symbolic
+                .symbolic_target()
+                .required("read preserved symbolic delete-reference-deref target"),
+            Some(target_name)
+        );
+        drop(symbolic);
+        assert!(matches!(
+            repository.find_reference(target_name),
+            Err(error) if error.code() == git2::ErrorCode::NotFound
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn delete_reference_deref_honors_matching_and_stale_expected_old() {
+        let (test_repository, repository) =
+            committed_test_repository("delete-reference-deref-expected-old");
+        let first_target = repository
+            .head()
+            .required("read first delete-reference-deref expected-old HEAD")
+            .target()
+            .required("read first delete-reference-deref expected-old HEAD target");
+        commit_file(&repository, "tracked.txt", "second");
+        let second_target = repository
+            .head()
+            .required("read second delete-reference-deref expected-old HEAD")
+            .target()
+            .required("read second delete-reference-deref expected-old HEAD target");
+        let target_name = "refs/soda/delete-deref-expected-target";
+        let symbolic_name = "refs/soda/delete-deref-expected-symbolic";
+        repository
+            .reference(
+                target_name,
+                second_target,
+                false,
+                "create matching delete-reference-deref target",
+            )
+            .required("create matching delete-reference-deref target");
+        repository
+            .reference_symbolic(
+                symbolic_name,
+                target_name,
+                false,
+                "create matching delete-reference-deref reference",
+            )
+            .required("create matching delete-reference-deref reference");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .delete_reference_deref(symbolic_name, Some(second_target))
+            .required("delete symbolic target with matching expected old target");
+        assert_eq!(
+            repository
+                .find_reference(symbolic_name)
+                .required("read symbolic reference after matching delete")
+                .symbolic_target()
+                .required("read symbolic target after matching delete"),
+            Some(target_name)
+        );
+        assert!(matches!(
+            repository.find_reference(target_name),
+            Err(error) if error.code() == git2::ErrorCode::NotFound
+        ));
+
+        repository
+            .reference(
+                target_name,
+                second_target,
+                false,
+                "recreate stale delete-reference-deref target",
+            )
+            .required("recreate stale delete-reference-deref target");
+        let stale = discovered
+            .delete_reference_deref(symbolic_name, Some(first_target))
+            .required_err("stale expected old target must fail after dereferencing");
+        assert!(matches!(
+            stale,
+            GitRepositoryError::Reference(details) if details.code == "StaleReference"
+        ));
+        assert_eq!(
+            discovered
+                .resolve_reference(target_name)
+                .required("resolve preserved stale delete-reference-deref target")
+                .target,
+            Some(second_target)
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn delete_reference_deref_reports_missing_reference() {
+        let (test_repository, repository) =
+            committed_test_repository("delete-reference-deref-missing");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let missing = discovered
+            .delete_reference_deref("refs/soda/delete-deref-missing", None)
+            .required_err("missing delete-reference-deref reference must fail");
+
+        assert!(matches!(
+            missing,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn delete_reference_deref_rejects_invalid_names() {
+        let (test_repository, repository) =
+            committed_test_repository("delete-reference-deref-invalid");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        for name in ["", "refs/soda/delete-deref-bad name"] {
+            let error = discovered
+                .delete_reference_deref(name, None)
+                .required_err("invalid delete-reference-deref name must fail");
+            assert!(matches!(
+                error,
+                GitRepositoryError::Reference(details) if details.code == "InvalidReferenceName"
+            ));
+        }
         drop(repository);
     }
 
