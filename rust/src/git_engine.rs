@@ -232,6 +232,7 @@ pub enum GitRepositoryError {
     Reference(GitErrorDetails),
     Remote(GitErrorDetails),
     Config(GitErrorDetails),
+    InvalidInput(GitErrorDetails),
     NonUtf8Path,
     UnsupportedObjectFormat { format: ObjectFormat },
 }
@@ -251,6 +252,7 @@ impl fmt::Display for GitRepositoryError {
             }
             Self::Remote(error) => write!(formatter, "could not read repository remotes: {error}"),
             Self::Config(error) => write!(formatter, "could not read repository config: {error}"),
+            Self::InvalidInput(error) => write!(formatter, "invalid repository input: {error}"),
             Self::NonUtf8Path => write!(formatter, "repository returned a non-UTF-8 path"),
             Self::UnsupportedObjectFormat { format } => {
                 write!(
@@ -1489,6 +1491,38 @@ impl GitRepository {
             .find_blob(oid)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         Ok(blob.content().to_vec())
+    }
+
+    pub fn visit_blob_chunks<F>(
+        &self,
+        oid: Oid,
+        chunk_size: usize,
+        mut visitor: F,
+    ) -> Result<(), GitRepositoryError>
+    where
+        F: FnMut(&[u8]),
+    {
+        if chunk_size == 0 {
+            return Err(invalid_blob_chunk_size_error());
+        }
+        let object = self._repository.find_object(oid, None).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_object_error(oid)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        if object.kind() != Some(git2::ObjectType::Blob) {
+            return Err(non_blob_object_error(oid));
+        }
+        let blob = self
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        for chunk in blob.content().chunks(chunk_size) {
+            visitor(chunk);
+        }
+        Ok(())
     }
 
     pub fn read_blobs(
@@ -3231,6 +3265,13 @@ fn non_blob_object_error(oid: Oid) -> GitRepositoryError {
     GitRepositoryError::Reference(GitErrorDetails {
         code: "InvalidBlob".to_owned(),
         message: format!("object is not a blob: {oid}"),
+    })
+}
+
+fn invalid_blob_chunk_size_error() -> GitRepositoryError {
+    GitRepositoryError::InvalidInput(GitErrorDetails {
+        code: "InvalidChunkSize".to_owned(),
+        message: "blob chunk size must be greater than zero".to_owned(),
     })
 }
 
@@ -6999,6 +7040,155 @@ mod tests {
         assert!(matches!(
             non_blob,
             GitRepositoryError::Reference(details) if details.code == "InvalidBlob"
+        ));
+        drop(repository);
+    }
+
+    #[test]
+    fn visit_blob_chunks_handles_empty_and_exact_size_blobs_without_mutation() {
+        let (test_repository, repository) = committed_test_repository("visit-blob-chunks-basic");
+        let empty_blob = repository.blob(&[]).required("create empty blob");
+        let exact_payload = b"exact-size";
+        let exact_blob = repository
+            .blob(exact_payload)
+            .required("create exact-size blob");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = repository
+            .head()
+            .required("read visit-blob-chunks HEAD before")
+            .target();
+        let before_head_name = repository
+            .head()
+            .required("read visit-blob-chunks HEAD name before")
+            .name()
+            .required("read visit-blob-chunks HEAD name")
+            .to_owned();
+        let before_references = discovered
+            .list_references("refs/")
+            .required("read visit-blob-chunks references before");
+        let before_status = discovered
+            .worktree_status()
+            .required("read visit-blob-chunks status before");
+        let before_index = discovered
+            .list_index_entries()
+            .required("read visit-blob-chunks index before");
+
+        let mut empty_chunks = Vec::new();
+        discovered
+            .visit_blob_chunks(empty_blob, 4, |chunk| empty_chunks.push(chunk.to_vec()))
+            .required("visit empty blob chunks");
+        assert!(empty_chunks.is_empty());
+
+        let mut exact_chunks = Vec::new();
+        discovered
+            .visit_blob_chunks(exact_blob, exact_payload.len(), |chunk| {
+                exact_chunks.push(chunk.to_vec())
+            })
+            .required("visit exact-size blob chunks");
+        assert_eq!(exact_chunks, vec![exact_payload.to_vec()]);
+        assert_eq!(
+            exact_chunks.iter().flatten().copied().collect::<Vec<_>>(),
+            exact_payload
+        );
+
+        assert_eq!(
+            repository
+                .head()
+                .required("read visit-blob-chunks HEAD after")
+                .target(),
+            before_head
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("read visit-blob-chunks HEAD name after")
+                .name()
+                .required("read visit-blob-chunks HEAD name after"),
+            before_head_name
+        );
+        assert_eq!(
+            discovered
+                .list_references("refs/")
+                .required("read visit-blob-chunks references after"),
+            before_references
+        );
+        assert_eq!(
+            discovered
+                .worktree_status()
+                .required("read visit-blob-chunks status after"),
+            before_status
+        );
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("read visit-blob-chunks index after"),
+            before_index
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn visit_blob_chunks_preserves_boundaries_for_smaller_and_larger_sizes() {
+        let (test_repository, repository) =
+            committed_test_repository("visit-blob-chunks-boundaries");
+        let payload = b"abcdefghij";
+        let blob = repository
+            .blob(payload)
+            .required("create chunk-boundary blob");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let mut smaller_chunks = Vec::new();
+        discovered
+            .visit_blob_chunks(blob, 3, |chunk| smaller_chunks.push(chunk.to_vec()))
+            .required("visit smaller blob chunks");
+        assert_eq!(
+            smaller_chunks,
+            vec![
+                b"abc".to_vec(),
+                b"def".to_vec(),
+                b"ghi".to_vec(),
+                b"j".to_vec()
+            ]
+        );
+        assert_eq!(
+            smaller_chunks.iter().flatten().copied().collect::<Vec<_>>(),
+            payload
+        );
+
+        let mut larger_chunks = Vec::new();
+        discovered
+            .visit_blob_chunks(blob, payload.len() + 1, |chunk| {
+                larger_chunks.push(chunk.to_vec())
+            })
+            .required("visit larger blob chunks");
+        assert_eq!(larger_chunks, vec![payload.to_vec()]);
+        drop(repository);
+    }
+
+    #[test]
+    fn visit_blob_chunks_rejects_zero_size_and_missing_blobs() {
+        let (test_repository, repository) = committed_test_repository("visit-blob-chunks-invalid");
+        let blob = repository
+            .blob(b"chunk-size validation")
+            .required("create chunk-size validation blob");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let missing = Oid::from_str("0000000000000000000000000000000000000000")
+            .required("create missing blob ID");
+
+        let zero_size = discovered
+            .visit_blob_chunks(blob, 0, |_| {})
+            .required_err("zero chunk size must fail");
+        assert!(matches!(
+            zero_size,
+            GitRepositoryError::InvalidInput(details) if details.code == "InvalidChunkSize"
+        ));
+
+        let missing_blob = discovered
+            .visit_blob_chunks(missing, 4, |_| {})
+            .required_err("missing blob must fail");
+        assert!(matches!(
+            missing_blob,
+            GitRepositoryError::Reference(details) if details.code == "NotFound"
         ));
         drop(repository);
     }
