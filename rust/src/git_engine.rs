@@ -777,6 +777,44 @@ impl GitRepository {
             .collect()
     }
 
+    pub fn first_commit(&self) -> Result<Option<Oid>, GitRepositoryError> {
+        let head = self._repository.head().map_err(|error| {
+            if error.code() == ErrorCode::UnbornBranch {
+                unborn_commit_head_error()
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        let head = head.target().ok_or_else(unborn_commit_head_error)?;
+        self.commit_start(head)?;
+
+        let mut revwalk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .push(head)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        let mut root = None;
+        for result in revwalk {
+            let oid =
+                result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let commit = self
+                ._repository
+                .find_commit(oid)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if commit.parent_count() == 0 {
+                root = Some(oid);
+            }
+        }
+
+        Ok(root)
+    }
+
     pub fn count_commits(&self, start: Option<Oid>) -> Result<usize, GitRepositoryError> {
         let start = match start {
             Some(start) => start,
@@ -5199,6 +5237,145 @@ mod tests {
         assert!(matches!(
             unborn_error,
             GitRepositoryError::Reference(details) if details.code == "UnbornHead"
+        ));
+    }
+
+    #[test]
+    fn first_commit_returns_root_of_linear_history() {
+        let (test_repository, repository) = committed_test_repository("first-commit-root");
+        let root = repository
+            .head()
+            .required("read first-commit root HEAD")
+            .target()
+            .required("read first-commit root HEAD target");
+        commit_file(&repository, "tracked.txt", "second");
+        commit_file(&repository, "tracked.txt", "third");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered.first_commit().required("find first commit"),
+            Some(root)
+        );
+    }
+
+    #[test]
+    fn first_commit_returns_last_root_from_merge_history() {
+        let (test_repository, repository) = committed_test_repository("first-commit-merge-roots");
+        let first_root = repository
+            .head()
+            .required("read first-commit merge HEAD")
+            .peel_to_commit()
+            .required("read first-commit merge root");
+        let signature = Signature::new(
+            "Soda Test",
+            "soda-test@example.invalid",
+            &git2::Time::new(1, 0),
+        )
+        .required("create first-commit merge side signature");
+        let tree_id = repository
+            .treebuilder(None)
+            .required("create first-commit merge tree builder")
+            .write()
+            .required("write first-commit merge tree");
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find first-commit merge tree");
+        let second_root = repository
+            .commit(
+                Some("refs/heads/first-commit-side"),
+                &signature,
+                &signature,
+                "side root",
+                &tree,
+                &[],
+            )
+            .required("create first-commit merge side root");
+        let second_root_commit = repository
+            .find_commit(second_root)
+            .required("find first-commit merge side root");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "merge roots",
+                &tree,
+                &[&first_root, &second_root_commit],
+            )
+            .required("create first-commit merge commit");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert_eq!(
+            discovered
+                .first_commit()
+                .required("find first commit from merge roots"),
+            Some(second_root)
+        );
+    }
+
+    #[test]
+    fn first_commit_does_not_mutate_refs_or_head() {
+        let (test_repository, repository) = committed_test_repository("first-commit-state");
+        commit_file(&repository, "tracked.txt", "second");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let before_head = discovered.info().head.clone();
+        let before_head_name = discovered.info().head_name.clone();
+        let before_references = discovered
+            .list_references("refs/")
+            .required("read first-commit references before");
+
+        discovered
+            .first_commit()
+            .required("find first commit without mutation");
+
+        assert_eq!(discovered.info().head, before_head);
+        assert_eq!(discovered.info().head_name, before_head_name);
+        assert_eq!(
+            discovered
+                .list_references("refs/")
+                .required("read first-commit references after"),
+            before_references
+        );
+    }
+
+    #[test]
+    fn first_commit_rejects_an_unborn_head() {
+        let test_repository = TestRepository::new("first-commit-unborn");
+        Repository::init(test_repository.path()).required("initialize repository");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .first_commit()
+            .required_err("unborn first-commit HEAD must fail");
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "UnbornHead"
+        ));
+    }
+
+    #[test]
+    fn first_commit_rejects_a_non_commit_head_object() {
+        let (test_repository, repository) = committed_test_repository("first-commit-invalid");
+        let branch = repository
+            .head()
+            .required("read first-commit invalid HEAD")
+            .name()
+            .required("read first-commit invalid HEAD name")
+            .to_owned();
+        let blob = repository
+            .blob(b"not a commit")
+            .required("create first-commit non-commit");
+        repository
+            .reference(&branch, blob, true, "set invalid first-commit HEAD")
+            .required("set invalid first-commit HEAD");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .first_commit()
+            .required_err("non-commit first-commit HEAD must fail");
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details) if details.code == "InvalidCommitStart"
         ));
     }
 
