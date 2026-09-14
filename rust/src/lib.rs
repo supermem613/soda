@@ -23,8 +23,19 @@ pub const VERSION: &str = "0.1.0";
 pub const SCHEMA_VERSION: u8 = 2;
 pub const SUCCESS_EXIT_CODE: u8 = 0;
 pub const INVALID_INPUT_EXIT_CODE: u8 = 2;
+pub const COMMAND_ERROR_EXIT_CODE: u8 = 1;
 
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Instant;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::chunks::ChunkView;
+use crate::sidecar::PendingState;
+use crate::workspace::{normalize_workspace_path, DEFAULT_CHANGELIST};
+use crate::workspace_init::{cli_workspace, WorkspaceContext};
+use crate::workspace_ops::ChunkAssignmentRequest;
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -75,7 +86,15 @@ Options:
   -h, --help  Show this help text
   -V          Show the version
 
-No Soda product commands are implemented yet.
+Commands:
+  change <name>                         Create a named changelist
+  assign -c <changelist> <path>         Move an opened file to a changelist
+  chunk -c <changelist> <file>:<start>-<end>
+                                         Assign changed chunks to a changelist
+  chunk -d <file>:<start>-<end>         Return changed chunks to default
+  chunks [<path>]                       Read changed chunk ownership
+  opened [-c <changelist>]              Read opened files
+  reopen -c <changelist> <path>         Move an opened file to a changelist
 ";
 const VERSION_TEXT: &str = "sd v0.1.0\n";
 const USAGE_HINT: &str = "Run 'sd --help' for usage.";
@@ -116,17 +135,41 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
     let started_at = Instant::now();
-    match classify(args) {
-        Classification::Help => CliOutput {
-            stdout: HELP_TEXT.to_owned(),
-            exit_code: SUCCESS_EXIT_CODE,
-        },
-        Classification::Version => CliOutput {
-            stdout: VERSION_TEXT.to_owned(),
-            exit_code: SUCCESS_EXIT_CODE,
-        },
-        Classification::MissingCommand => CliOutput {
+    let repo_root = match std::env::current_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            return CliOutput {
+                stdout: error_envelope(
+                    "sd",
+                    &format!("soda: could not discover the current repository: {error}"),
+                    USAGE_HINT,
+                    started_at.elapsed().as_millis(),
+                ),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            };
+        }
+    };
+    render_at(repo_root, args)
+}
+
+pub fn render_at<P, I, S>(repo_root: P, args: I) -> CliOutput
+where
+    P: AsRef<Path>,
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+    let started_at = Instant::now();
+    match args.as_slice() {
+        [] => CliOutput {
             stdout: error_envelope(
                 "sd",
                 "soda: a command is required",
@@ -135,9 +178,43 @@ where
             ),
             exit_code: INVALID_INPUT_EXIT_CODE,
         },
-        Classification::UnsupportedCommand(command) => CliOutput {
+        [arg] if arg == "-h" || arg == "--help" => CliOutput {
+            stdout: HELP_TEXT.to_owned(),
+            exit_code: SUCCESS_EXIT_CODE,
+        },
+        [arg] if arg == "-V" => CliOutput {
+            stdout: VERSION_TEXT.to_owned(),
+            exit_code: SUCCESS_EXIT_CODE,
+        },
+        [command, rest @ ..] if is_workspace_command(command) => {
+            match run_workspace_command(command, rest, repo_root.as_ref()) {
+                Ok(data) => CliOutput {
+                    stdout: success_envelope(command, &data, started_at.elapsed().as_millis()),
+                    exit_code: SUCCESS_EXIT_CODE,
+                },
+                Err(CliCommandError::Invalid(error)) => CliOutput {
+                    stdout: error_envelope(
+                        command,
+                        &format!("soda: {error}"),
+                        USAGE_HINT,
+                        started_at.elapsed().as_millis(),
+                    ),
+                    exit_code: INVALID_INPUT_EXIT_CODE,
+                },
+                Err(CliCommandError::Failed(error)) => CliOutput {
+                    stdout: error_envelope(
+                        command,
+                        &format!("soda: {error}"),
+                        USAGE_HINT,
+                        started_at.elapsed().as_millis(),
+                    ),
+                    exit_code: COMMAND_ERROR_EXIT_CODE,
+                },
+            }
+        }
+        [command, ..] => CliOutput {
             stdout: error_envelope(
-                &command,
+                command,
                 &format!("soda: unsupported command '{command}'"),
                 USAGE_HINT,
                 started_at.elapsed().as_millis(),
@@ -145,6 +222,505 @@ where
             exit_code: INVALID_INPUT_EXIT_CODE,
         },
     }
+}
+
+#[derive(Debug)]
+enum CliCommandError {
+    Invalid(String),
+    Failed(String),
+}
+
+fn is_workspace_command(command: &str) -> bool {
+    matches!(
+        command,
+        "change" | "assign" | "chunk" | "chunks" | "opened" | "reopen"
+    )
+}
+
+fn run_workspace_command(
+    command: &str,
+    args: &[String],
+    repo_root: &Path,
+) -> Result<Value, CliCommandError> {
+    match command {
+        "change" => run_change(args, repo_root),
+        "assign" => run_assign(args, repo_root),
+        "chunk" => run_chunk(args, repo_root),
+        "chunks" => run_chunks(args, repo_root),
+        "opened" => run_opened(args, repo_root),
+        "reopen" => run_reopen(args, repo_root),
+        _ => Err(CliCommandError::Invalid(format!(
+            "unsupported command '{command}'"
+        ))),
+    }
+}
+
+fn workspace_context(repo_root: &Path) -> Result<WorkspaceContext, CliCommandError> {
+    let timestamp = timestamp_now()?;
+    cli_workspace(repo_root, timestamp).map_err(|error| CliCommandError::Failed(error.to_string()))
+}
+
+fn timestamp_now() -> Result<String, CliCommandError> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| CliCommandError::Failed("system clock is before Unix epoch".to_owned()))?;
+    Ok(elapsed.as_millis().to_string())
+}
+
+fn repo_relative_argument(repo_root: &Path, argument: &str) -> Result<String, CliCommandError> {
+    if argument.trim().is_empty() {
+        return Err(CliCommandError::Invalid(
+            "file path must not be empty".to_owned(),
+        ));
+    }
+    let path = Path::new(argument);
+    let relative = if path.is_absolute() {
+        rel_repo_path(path, repo_root)
+    } else {
+        argument.replace('\\', "/")
+    };
+    let normalized = normalize_workspace_path(&relative);
+    if normalized.is_empty()
+        || normalized == "."
+        || normalized.split('/').any(|component| component == "..")
+    {
+        return Err(CliCommandError::Invalid(format!(
+            "path '{argument}' must stay inside the repository"
+        )));
+    }
+    Ok(normalized)
+}
+
+fn state_relative_path(repo_root: &Path, workspace_path: &str) -> String {
+    let path = Path::new(workspace_path);
+    let relative = if path.is_absolute() {
+        rel_repo_path(path, repo_root)
+    } else {
+        workspace_path.replace('\\', "/")
+    };
+    normalize_workspace_path(&relative)
+}
+
+fn opened_entry(
+    state: &PendingState,
+    repo_root: &Path,
+    requested_path: &str,
+) -> Option<(String, String, String)> {
+    state.changelists.iter().find_map(|(changelist, value)| {
+        value.files.iter().find_map(|file| {
+            (state_relative_path(repo_root, &file.workspace_path) == requested_path).then(|| {
+                (
+                    changelist.clone(),
+                    file.workspace_path.clone(),
+                    file.depot_path.clone(),
+                )
+            })
+        })
+    })
+}
+
+fn run_change(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let [name] = args else {
+        return Err(CliCommandError::Invalid("usage: change <name>".to_owned()));
+    };
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    let state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let action = if state.changelists.contains_key(name) {
+        "exists"
+    } else {
+        context
+            .store
+            .create_changelist(name, "", &timestamp)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        "created"
+    };
+    Ok(json!([{ "cl": name, "action": action }]))
+}
+
+fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let [flag, target, argument] = args else {
+        return Err(CliCommandError::Invalid(
+            "usage: assign -c <changelist> <path>".to_owned(),
+        ));
+    };
+    if flag != "-c" {
+        return Err(CliCommandError::Invalid(
+            "usage: assign -c <changelist> <path>".to_owned(),
+        ));
+    }
+    crate::workspace::validate_changelist_name(target)
+        .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+
+    let context = workspace_context(repo_root)?;
+    let requested_path = repo_relative_argument(repo_root, argument)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let Some((source, stored_path, _depot_path)) = opened_entry(&state, repo_root, &requested_path)
+    else {
+        return Err(CliCommandError::Invalid(format!(
+            "file is not opened: {requested_path}"
+        )));
+    };
+    let timestamp = timestamp_now()?;
+    context
+        .store
+        .assign_file(&stored_path, target, &timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let action = if source == *target {
+        "already"
+    } else {
+        "assigned"
+    };
+    let mut record = serde_json::Map::new();
+    record.insert("path".to_owned(), json!(requested_path));
+    record.insert("action".to_owned(), json!(action));
+    record.insert("cl".to_owned(), json!(target));
+    if source != *target {
+        record.insert("from".to_owned(), json!(source));
+    }
+    Ok(Value::Array(vec![Value::Object(record)]))
+}
+
+fn parse_chunk_spec(
+    repo_root: &Path,
+    spec: &str,
+) -> Result<(String, usize, usize), CliCommandError> {
+    let Some((file, range)) = spec.rsplit_once(':') else {
+        return Err(CliCommandError::Invalid(format!(
+            "expected <file>:<startLine>-<endLine>, got \"{spec}\""
+        )));
+    };
+    let Some((start, end)) = range.split_once('-') else {
+        return Err(CliCommandError::Invalid(format!(
+            "expected <file>:<startLine>-<endLine>, got \"{spec}\""
+        )));
+    };
+    let start = start
+        .parse::<usize>()
+        .map_err(|_| CliCommandError::Invalid(format!("invalid line range in \"{spec}\"")))?;
+    let end = end
+        .parse::<usize>()
+        .map_err(|_| CliCommandError::Invalid(format!("invalid line range in \"{spec}\"")))?;
+    if start == 0 || end < start {
+        return Err(CliCommandError::Invalid(format!(
+            "invalid line range {start}-{end}"
+        )));
+    }
+    Ok((repo_relative_argument(repo_root, file)?, start, end))
+}
+
+fn chunk_intersects(view: &ChunkView, start: usize, end: usize) -> bool {
+    let view_end = view.worktree_start + view.worktree_lines.max(1) - 1;
+    view.worktree_start <= end && start <= view_end
+}
+
+fn run_chunk(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let (unassign, target, spec) = match args {
+        [flag, target, spec] if flag == "-c" => (false, Some(target.as_str()), spec.as_str()),
+        [flag, spec] if flag == "-d" => (true, None, spec.as_str()),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: chunk -c <changelist> <file>:<start>-<end> | chunk -d <file>:<start>-<end>"
+                    .to_owned(),
+            ));
+        }
+    };
+    if target == Some(DEFAULT_CHANGELIST) {
+        return Err(CliCommandError::Invalid(
+            "assign chunks to a named changelist; unassigned chunks already belong to default"
+                .to_owned(),
+        ));
+    }
+    if let Some(target) = target {
+        crate::workspace::validate_changelist_name(target)
+            .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+    }
+
+    let context = workspace_context(repo_root)?;
+    let (requested_path, start, end) = parse_chunk_spec(repo_root, spec)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let Some((_source, _stored_path, depot_path)) =
+        opened_entry(&state, repo_root, &requested_path)
+    else {
+        return Err(CliCommandError::Invalid(format!(
+            "file is not opened: {requested_path}"
+        )));
+    };
+    let head = context
+        .repository
+        .read_head_worktree_form(Path::new(&requested_path))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .ok_or_else(|| {
+            CliCommandError::Invalid(format!(
+                "{requested_path} has no HEAD version; chunk assignment needs an existing text file"
+            ))
+        })?;
+    let work = context
+        .repository
+        .read_worktree_bytes(Path::new(&requested_path))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .ok_or_else(|| {
+            CliCommandError::Invalid(format!("{requested_path} does not exist in the worktree"))
+        })?;
+    let views = crate::workspace_ops::chunks_for_file(
+        &state,
+        &depot_path,
+        &head,
+        &work,
+        DEFAULT_CHANGELIST,
+    );
+    let selected: Vec<usize> = views
+        .iter()
+        .filter(|view| chunk_intersects(view, start, end))
+        .map(|view| view.index)
+        .collect();
+    if selected.is_empty() {
+        return Err(CliCommandError::Invalid(format!(
+            "no changed lines in {requested_path} within {start}-{end}"
+        )));
+    }
+
+    let timestamp = timestamp_now()?;
+    for index in &selected {
+        if unassign {
+            context
+                .store
+                .unassign_chunk(&depot_path, &head, &work, *index, &timestamp)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        } else {
+            let Some(assignment_target) = target else {
+                return Err(CliCommandError::Invalid(
+                    "usage: chunk -c <changelist> <file>:<start>-<end>".to_owned(),
+                ));
+            };
+            context
+                .store
+                .assign_chunk(ChunkAssignmentRequest {
+                    depot_path: &depot_path,
+                    head: &head,
+                    work: &work,
+                    index: *index,
+                    changelist: assignment_target,
+                    fallback_cl: DEFAULT_CHANGELIST,
+                    timestamp: &timestamp,
+                })
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        }
+    }
+
+    let mut record = serde_json::Map::new();
+    record.insert("path".to_owned(), json!(requested_path));
+    record.insert(
+        "action".to_owned(),
+        json!(if unassign { "unassigned" } else { "assigned" }),
+    );
+    record.insert("chunkCount".to_owned(), json!(selected.len()));
+    if let Some(target) = target {
+        record.insert("cl".to_owned(), json!(target));
+    }
+    Ok(Value::Array(vec![Value::Object(record)]))
+}
+
+fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let filter = match args {
+        [] => None,
+        [argument] => Some(repo_relative_argument(repo_root, argument)?),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: chunks [<path>]".to_owned(),
+            ));
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut files = BTreeMap::new();
+    for changelist in state.changelists.values() {
+        for file in &changelist.files {
+            if file.action == "edit" && file.file_type == "text" {
+                let path = state_relative_path(repo_root, &file.workspace_path);
+                files
+                    .entry(path)
+                    .or_insert_with(|| (file.depot_path.clone(), file.clone()));
+            }
+        }
+    }
+    if let Some(filter) = &filter {
+        if !files.contains_key(filter) {
+            return Err(CliCommandError::Invalid(format!(
+                "no opened files match {filter}"
+            )));
+        }
+    }
+
+    let mut records = Vec::new();
+    for (path, (depot_path, _file)) in files {
+        if filter.as_ref().is_some_and(|value| value != &path) {
+            continue;
+        }
+        let Some(head) = context
+            .repository
+            .read_head_worktree_form(Path::new(&path))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        else {
+            continue;
+        };
+        let Some(work) = context
+            .repository
+            .read_worktree_bytes(Path::new(&path))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        else {
+            continue;
+        };
+        for view in crate::workspace_ops::chunks_for_file(
+            &state,
+            &depot_path,
+            &head,
+            &work,
+            DEFAULT_CHANGELIST,
+        ) {
+            records.push(chunk_record(&path, &view));
+        }
+    }
+    Ok(Value::Array(records))
+}
+
+fn chunk_record(path: &str, view: &ChunkView) -> Value {
+    json!({
+        "path": path,
+        "index": view.index,
+        "worktreeStart": view.worktree_start,
+        "worktreeLines": view.worktree_lines,
+        "headStart": view.head_start,
+        "headLines": view.head_lines,
+        "cl": view.cl,
+    })
+}
+
+fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let changelist = match args {
+        [] => None,
+        [flag, name] if flag == "-c" => Some(name.as_str()),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: opened [-c <changelist>]".to_owned(),
+            ));
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let opened = crate::workspace_ops::opened_files(&state, changelist)
+        .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+    let mut files_by_cl: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for view in opened {
+        let file = view.file;
+        files_by_cl.entry(view.changelist).or_default().push(json!({
+            "path": state_relative_path(repo_root, &file.workspace_path),
+            "rev": if file.have_rev == "0" { "1" } else { "head" },
+            "action": file.action,
+            "type": file.file_type,
+        }));
+    }
+
+    let mut changelists = Vec::new();
+    for (name, value) in &state.changelists {
+        let Some(files) = files_by_cl.remove(name) else {
+            continue;
+        };
+        let mut record = serde_json::Map::new();
+        record.insert("cl".to_owned(), json!(name));
+        record.insert("description".to_owned(), json!(value.description));
+        record.insert("files".to_owned(), Value::Array(files));
+        let blocked: Vec<&str> = value
+            .blocks
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|block| block.op == "submit")
+            .map(|_| "submit")
+            .collect();
+        if !blocked.is_empty() {
+            record.insert("blockedOperations".to_owned(), json!(blocked));
+        }
+        changelists.push(Value::Object(record));
+    }
+    Ok(json!({
+        "changelists": changelists,
+        "conflicts": [],
+    }))
+}
+
+fn run_reopen(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let [flag, target, argument] = args else {
+        return Err(CliCommandError::Invalid(
+            "usage: reopen -c <changelist> <path>".to_owned(),
+        ));
+    };
+    if flag != "-c" {
+        return Err(CliCommandError::Invalid(
+            "usage: reopen -c <changelist> <path>".to_owned(),
+        ));
+    }
+    crate::workspace::validate_changelist_name(target)
+        .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+
+    let context = workspace_context(repo_root)?;
+    let requested_path = repo_relative_argument(repo_root, argument)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if !state.changelists.contains_key(target) {
+        return Err(CliCommandError::Invalid(format!(
+            "changelist '{target}' does not exist"
+        )));
+    }
+    let Some((source, stored_path, _depot_path)) = opened_entry(&state, repo_root, &requested_path)
+    else {
+        return Err(CliCommandError::Invalid(format!(
+            "file is not opened: {requested_path}"
+        )));
+    };
+    if source == *target {
+        return Err(CliCommandError::Invalid(format!(
+            "file is already in changelist '{target}'"
+        )));
+    }
+    let timestamp = timestamp_now()?;
+    context
+        .store
+        .reopen_file(&stored_path, target, &timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(json!([{
+        "path": requested_path,
+        "action": "reopened",
+        "cl": target,
+        "from": source,
+    }]))
+}
+
+fn success_envelope(command: &str, data: &Value, timing_ms: u128) -> String {
+    format!(
+        "{{\"ok\":true,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"data\":{}}}\n",
+        escape_json(command),
+        SCHEMA_VERSION,
+        timing_ms,
+        data
+    )
 }
 
 fn error_envelope(command: &str, error: &str, hint: &str, timing_ms: u128) -> String {
@@ -181,14 +757,87 @@ fn escape_json(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify, render, Classification, CliOutput, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
-        SUCCESS_EXIT_CODE, VERSION,
+        classify, render, render_at, Classification, CliOutput, INVALID_INPUT_EXIT_CODE,
+        SCHEMA_VERSION, SUCCESS_EXIT_CODE, VERSION,
     };
+    use crate::sidecar::OpenedFile;
     use crate::test_support::Required;
+    use crate::workspace::DEFAULT_CHANGELIST;
+    use git2::{Repository, Signature};
+    use serde_json::Value;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TestRepository {
+        path: PathBuf,
+    }
+
+    impl TestRepository {
+        fn new() -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .required("test clock is before Unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("soda-cli-workspace-{unique}"));
+            fs::create_dir_all(path.join("src")).required("create test repository");
+            let repository = Repository::init(&path).required("initialize test repository");
+            fs::write(path.join("src/main.rs"), b"a\nb\nc\n").required("write test file");
+            let mut index = repository.index().required("read test index");
+            index
+                .add_path(Path::new("src/main.rs"))
+                .required("stage test file");
+            let tree_id = index.write_tree().required("write test tree");
+            let tree = repository.find_tree(tree_id).required("find test tree");
+            let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+                .required("create test signature");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "workspace command test",
+                    &tree,
+                    &[],
+                )
+                .required("create test commit");
+            Self { path }
+        }
+    }
+
+    impl Drop for TestRepository {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.path).required("remove test repository");
+        }
+    }
+
+    fn json_output(output: &CliOutput) -> Value {
+        serde_json::from_str(&output.stdout).required("parse CLI JSON")
+    }
+
+    fn assert_success(output: &CliOutput, command: &str) -> Value {
+        assert_eq!(output.exit_code, SUCCESS_EXIT_CODE, "{}", output.stdout);
+        let value = json_output(output);
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["command"], command);
+        value
+    }
+
+    fn assert_invalid(output: &CliOutput, command: &str) {
+        assert_eq!(
+            output.exit_code, INVALID_INPUT_EXIT_CODE,
+            "{}",
+            output.stdout
+        );
+        let value = json_output(output);
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["command"], command);
+        assert!(value["error"].as_str().is_some());
+    }
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nNo Soda product commands are implemented yet.\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  opened [-c <changelist>]              Read opened files\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n";
 
         assert_eq!(
             render(["-h"]),
@@ -272,6 +921,99 @@ mod tests {
         assert!(output
             .stdout
             .contains("\"error\":\"soda: unsupported command 'bad\\\"command\\\\line\\n'\""));
+    }
+
+    #[test]
+    fn workspace_command_persists_and_reads_native_sidecar_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open test file");
+        fs::write(root.join("src/main.rs"), b"a\nB\nc\n").required("change test file");
+
+        assert_success(
+            &render_at(root, ["assign", "-c", "feature", "src/main.rs"]),
+            "assign",
+        );
+        assert_success(&render_at(root, ["change", "other"]), "change");
+        assert_success(
+            &render_at(root, ["reopen", "-c", "other", "src/main.rs"]),
+            "reopen",
+        );
+        let chunk = assert_success(
+            &render_at(root, ["chunk", "-c", "feature", "src/main.rs:2-2"]),
+            "chunk",
+        );
+        assert_eq!(chunk["data"][0]["chunkCount"], 1);
+
+        let chunks = assert_success(&render_at(root, ["chunks"]), "chunks");
+        assert_eq!(chunks["data"][0]["path"], "src/main.rs");
+        assert_eq!(chunks["data"][0]["cl"], "feature");
+
+        let opened = assert_success(&render_at(root, ["opened", "-c", "other"]), "opened");
+        assert_eq!(opened["data"]["changelists"][0]["cl"], "other");
+        assert_eq!(
+            opened["data"]["changelists"][0]["files"][0]["path"],
+            "src/main.rs"
+        );
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen persisted workspace")
+            .store
+            .read("verify")
+            .required("read persisted pending state");
+        assert_eq!(persisted.changelists["other"].files.len(), 1);
+        assert_eq!(
+            persisted
+                .chunk_ownership
+                .as_ref()
+                .required("read persisted chunk ownership")["//depot/src/main.rs"][0]
+                .cl,
+            "feature"
+        );
+    }
+
+    #[test]
+    fn workspace_command_rejects_invalid_arguments_and_lists_help() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_invalid(&render_at(root, ["change"]), "change");
+        assert_invalid(&render_at(root, ["assign", "src/main.rs"]), "assign");
+        assert_invalid(
+            &render_at(root, ["chunk", "-c", "feature", "src/main.rs"]),
+            "chunk",
+        );
+        assert_invalid(&render_at(root, ["chunks", "a", "b"]), "chunks");
+        assert_invalid(&render_at(root, ["opened", "--all"]), "opened");
+        assert_invalid(&render_at(root, ["reopen", "-c", "feature"]), "reopen");
+
+        let help = render_at(root, ["--help"]);
+        assert_eq!(help.exit_code, SUCCESS_EXIT_CODE);
+        for command in ["change", "assign", "chunk", "chunks", "opened", "reopen"] {
+            assert!(help.stdout.contains(command), "missing {command} help");
+        }
+        assert!(help.stdout.contains("assign -c <changelist> <path>"));
+        assert!(help
+            .stdout
+            .contains("chunk -c <changelist> <file>:<start>-<end>"));
     }
 
     fn extract_timing_ms(output: &str) -> &str {

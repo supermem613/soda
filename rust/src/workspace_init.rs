@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::git_engine::{GitErrorDetails, GitRepository, GitRepositoryError};
 use crate::workspace_paths::WorkspacePaths;
+use crate::workspace_store::WorkspaceStore;
 
 const WORKSPACE_DIRECTORY: &str = ".sd";
 const REPO_ID_FILE: &str = "repo-id";
@@ -333,6 +334,36 @@ pub fn initialize_or_adopt(
     timestamp: impl Into<String>,
 ) -> Result<RepoMeta, WorkspaceInitError> {
     initialize(repo_root, timestamp)
+}
+
+pub struct WorkspaceContext {
+    pub repository: GitRepository,
+    pub repo_root: PathBuf,
+    pub store: WorkspaceStore,
+    pub worktree: String,
+}
+
+pub fn cli_workspace(
+    repo_root: impl AsRef<Path>,
+    timestamp: impl Into<String>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
+    let repo_root = repository.info().worktree.clone().ok_or_else(|| {
+        WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
+            code: "MissingWorktree".to_owned(),
+            message: "the current repository has no worktree".to_owned(),
+        }))
+    })?;
+    initialize(&repo_root, timestamp)?;
+    let paths = paths_for_repository(&repository)?;
+    let worktree = worktree_name(&repository)?;
+    let store = WorkspaceStore::new(paths, &worktree);
+    Ok(WorkspaceContext {
+        repository,
+        repo_root,
+        store,
+        worktree,
+    })
 }
 
 pub fn read_repo_identity(
