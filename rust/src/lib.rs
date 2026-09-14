@@ -1,3 +1,4 @@
+pub mod annotate;
 pub mod checkout_form;
 pub mod chunks;
 pub mod diff;
@@ -93,6 +94,7 @@ Options:
 Commands:
   change <name>                         Create a named changelist
   assign -c <changelist> <path>         Move an opened file to a changelist
+  annotate <path>                       Read native HEAD line attribution
   chunk -c <changelist> <file>:<start>-<end>
                                          Assign changed chunks to a changelist
   chunk -d <file>:<start>-<end>         Return changed chunks to default
@@ -243,6 +245,7 @@ fn is_workspace_command(command: &str) -> bool {
         command,
         "change"
             | "assign"
+            | "annotate"
             | "chunk"
             | "chunks"
             | "diff"
@@ -262,6 +265,10 @@ fn run_workspace_command(
     match command {
         "change" => run_change(args, repo_root),
         "assign" => run_assign(args, repo_root),
+        "annotate" => crate::annotate::run(args, repo_root).map_err(|error| match error {
+            crate::annotate::AnnotateError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::annotate::AnnotateError::Failed(message) => CliCommandError::Failed(message),
+        }),
         "chunk" => run_chunk(args, repo_root),
         "chunks" => run_chunks(args, repo_root),
         "diff" => crate::diff::run(args, repo_root).map_err(|error| match error {
@@ -871,7 +878,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  diff                                  Read the native worktree diff\n  files                                 Read tracked HEAD file paths\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  diff                                  Read the native worktree diff\n  files                                 Read tracked HEAD file paths\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -1012,6 +1019,27 @@ mod tests {
             serde_json::json!([{ "path": "src/main.rs" }])
         );
         assert!(!root.join(".sd").exists());
+    }
+
+    #[test]
+    fn annotate_command_returns_native_head_line_attribution() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+
+        let value = assert_success(&render_at(root, ["annotate", "src/main.rs"]), "annotate");
+        let records = value["data"]
+            .as_array()
+            .required("annotate data is an array");
+
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0]["line"], 1);
+        assert_eq!(records[0]["author"], "Soda Test");
+        assert_eq!(records[0]["email"], "soda-test@example.invalid");
+        assert!(records[0]["sha"].as_str().is_some());
+        assert!(records[0]["date"]
+            .as_str()
+            .is_some_and(|date| !date.is_empty()));
+        assert_eq!(records[0]["summary"], "workspace command test");
     }
 
     #[test]
