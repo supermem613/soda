@@ -1,6 +1,7 @@
 pub mod checkout_form;
 pub mod chunks;
 pub mod diff;
+pub mod files;
 pub mod git_engine;
 pub mod journal;
 pub mod locks;
@@ -97,6 +98,7 @@ Commands:
   chunk -d <file>:<start>-<end>         Return changed chunks to default
   chunks [<path>]                       Read changed chunk ownership
   diff                                  Read the native worktree diff
+  files                                 Read tracked HEAD file paths
   opened [-c <changelist>]              Read opened files
   print <path>                          Read native HEAD file text
   reopen -c <changelist> <path>         Move an opened file to a changelist
@@ -244,6 +246,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "chunk"
             | "chunks"
             | "diff"
+            | "files"
             | "opened"
             | "print"
             | "reopen"
@@ -264,6 +267,10 @@ fn run_workspace_command(
         "diff" => crate::diff::run(args, repo_root).map_err(|error| match error {
             crate::diff::DiffError::Invalid(message) => CliCommandError::Invalid(message),
             crate::diff::DiffError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "files" => crate::files::run(args, repo_root).map_err(|error| match error {
+            crate::files::FilesError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::files::FilesError::Failed(message) => CliCommandError::Failed(message),
         }),
         "opened" => run_opened(args, repo_root),
         "print" => crate::print::run(args, repo_root).map_err(|error| match error {
@@ -864,7 +871,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  diff                                  Read the native worktree diff\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  diff                                  Read the native worktree diff\n  files                                 Read tracked HEAD file paths\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -994,6 +1001,20 @@ mod tests {
     }
 
     #[test]
+    fn files_command_returns_sorted_native_head_paths() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+
+        let value = assert_success(&render_at(root, ["files"]), "files");
+
+        assert_eq!(
+            value["data"],
+            serde_json::json!([{ "path": "src/main.rs" }])
+        );
+        assert!(!root.join(".sd").exists());
+    }
+
+    #[test]
     fn classification_keeps_unsupported_command_input() {
         assert_eq!(
             classify(["status", "--json"]),
@@ -1099,7 +1120,7 @@ mod tests {
         let help = render_at(root, ["--help"]);
         assert_eq!(help.exit_code, SUCCESS_EXIT_CODE);
         for command in [
-            "change", "assign", "chunk", "chunks", "diff", "opened", "reopen",
+            "change", "assign", "chunk", "chunks", "diff", "files", "opened", "reopen",
         ] {
             assert!(help.stdout.contains(command), "missing {command} help");
         }
