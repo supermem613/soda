@@ -7,6 +7,7 @@ pub mod path_policy;
 pub mod restore;
 pub mod sidecar;
 pub mod snapshot;
+pub mod status;
 pub mod undo;
 pub mod workspace;
 pub mod workspace_init;
@@ -95,6 +96,7 @@ Commands:
   chunks [<path>]                       Read changed chunk ownership
   opened [-c <changelist>]              Read opened files
   reopen -c <changelist> <path>         Move an opened file to a changelist
+  status                                 Read repository and workspace status
 ";
 const VERSION_TEXT: &str = "sd v0.1.0\n";
 const USAGE_HINT: &str = "Run 'sd --help' for usage.";
@@ -233,7 +235,7 @@ enum CliCommandError {
 fn is_workspace_command(command: &str) -> bool {
     matches!(
         command,
-        "change" | "assign" | "chunk" | "chunks" | "opened" | "reopen"
+        "change" | "assign" | "chunk" | "chunks" | "opened" | "reopen" | "status"
     )
 }
 
@@ -249,6 +251,10 @@ fn run_workspace_command(
         "chunks" => run_chunks(args, repo_root),
         "opened" => run_opened(args, repo_root),
         "reopen" => run_reopen(args, repo_root),
+        "status" => crate::status::run(args, repo_root).map_err(|error| match error {
+            crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
+        }),
         _ => Err(CliCommandError::Invalid(format!(
             "unsupported command '{command}'"
         ))),
@@ -788,6 +794,7 @@ mod tests {
                 .add_path(Path::new("src/main.rs"))
                 .required("stage test file");
             let tree_id = index.write_tree().required("write test tree");
+            index.write().required("persist test index");
             let tree = repository.find_tree(tree_id).required("find test tree");
             let signature = Signature::now("Soda Test", "soda-test@example.invalid")
                 .required("create test signature");
@@ -837,7 +844,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  opened [-c <changelist>]              Read opened files\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  opened [-c <changelist>]              Read opened files\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -887,19 +894,28 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_command_renders_the_error_envelope_and_exit_code_two() {
-        let output = render(["status"]);
-        let timing = extract_timing_ms(&output.stdout);
+    fn status_command_returns_a_read_only_native_snapshot() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let expected_head = Repository::open(root)
+            .required("open status test repository")
+            .head()
+            .required("read status test HEAD")
+            .target()
+            .required("status test HEAD has an object id")
+            .to_string();
 
-        assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
-        assert_eq!(
-            output.stdout,
-            format!(
-                "{{\"ok\":false,\"command\":\"status\",\"schemaVersion\":2,\"timingMs\":{timing},\"error\":\"soda: unsupported command 'status'\",\"hint\":\"Run 'sd --help' for usage.\"}}\n"
-            )
-        );
-        assert!(!output.stdout.contains("\"ok\":true"));
-        assert!(!output.stdout.contains("\"data\""));
+        let output = render_at(root, ["status"]);
+        let value = assert_success(&output, "status");
+        let summary = &value["data"]["summary"];
+
+        assert_eq!(summary["repoRoot"], root.to_string_lossy().as_ref());
+        assert_eq!(summary["initialized"], false);
+        assert_eq!(summary["head"], expected_head);
+        assert_eq!(summary["clean"], true);
+        assert_eq!(value["data"]["files"], serde_json::json!([]));
+        assert_eq!(value["data"]["conflicts"], serde_json::json!([]));
+        assert!(!root.join(".sd").exists());
     }
 
     #[test]
