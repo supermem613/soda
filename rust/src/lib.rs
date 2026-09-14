@@ -1,6 +1,7 @@
 pub mod annotate;
 pub mod checkout_form;
 pub mod chunks;
+pub mod conflicts;
 pub mod describe;
 pub mod diff;
 pub mod files;
@@ -101,6 +102,7 @@ Commands:
                                          Assign changed chunks to a changelist
   chunk -d <file>:<start>-<end>         Return changed chunks to default
   chunks [<path>]                       Read changed chunk ownership
+  conflicts                             Read native whole-file conflicts
   describe <cl>                         Read native commit summary
   diff                                  Read the native worktree diff
   files                                 Read tracked HEAD file paths
@@ -252,6 +254,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "annotate"
             | "chunk"
             | "chunks"
+            | "conflicts"
             | "describe"
             | "diff"
             | "files"
@@ -277,6 +280,10 @@ fn run_workspace_command(
         }),
         "chunk" => run_chunk(args, repo_root),
         "chunks" => run_chunks(args, repo_root),
+        "conflicts" => crate::conflicts::run(args, repo_root).map_err(|error| match error {
+            crate::conflicts::ConflictsError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::conflicts::ConflictsError::Failed(message) => CliCommandError::Failed(message),
+        }),
         "describe" => crate::describe::run(args, repo_root).map_err(|error| match error {
             crate::describe::DescribeError::Invalid(message) => CliCommandError::Invalid(message),
             crate::describe::DescribeError::Failed(message) => CliCommandError::Failed(message),
@@ -817,7 +824,7 @@ mod tests {
     use crate::sidecar::OpenedFile;
     use crate::test_support::Required;
     use crate::workspace::DEFAULT_CHANGELIST;
-    use git2::{Repository, Signature};
+    use git2::{IndexEntry, IndexTime, Repository, Signature};
     use serde_json::Value;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -892,7 +899,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  files                                 Read tracked HEAD file paths\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  files                                 Read tracked HEAD file paths\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -908,6 +915,59 @@ mod tests {
                 exit_code: SUCCESS_EXIT_CODE,
             }
         );
+    }
+
+    #[test]
+    fn conflicts_command_returns_sorted_native_whole_file_conflicts() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open conflicts test repository");
+        let base = git.blob(b"base\n").required("create base conflict blob");
+        let ours = git.blob(b"ours\n").required("create ours conflict blob");
+        let theirs = git
+            .blob(b"theirs\n")
+            .required("create theirs conflict blob");
+        let mut index = git.index().required("read conflicts test index");
+        let path = Path::new("conflict.txt");
+        index
+            .remove_path(path)
+            .required("remove stage zero conflict entry");
+        for (stage, oid) in [(1, base), (2, ours), (3, theirs)] {
+            index
+                .add(&IndexEntry {
+                    ctime: IndexTime::new(0, 0),
+                    mtime: IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o100644,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: oid,
+                    flags: (stage << 12) as u16,
+                    flags_extended: 0,
+                    path: path.as_os_str().as_encoded_bytes().to_vec(),
+                })
+                .required("add conflict index entry");
+        }
+        index.write().required("write conflicts test index");
+
+        let value = assert_success(&render_at(root, ["conflicts"]), "conflicts");
+
+        assert_eq!(
+            value["data"],
+            serde_json::json!([{
+                "path": "conflict.txt",
+                "cls": [],
+                "currentRef": null,
+                "otherRef": null,
+                "base": "YmFzZQo=",
+                "ours": "b3Vycwo=",
+                "theirs": "dGhlaXJzCg==",
+            }])
+        );
+        assert!(!root.join(".sd").exists());
+        assert_invalid(&render_at(root, ["conflicts", "extra"]), "conflicts");
     }
 
     #[test]
@@ -1206,7 +1266,15 @@ mod tests {
         let help = render_at(root, ["--help"]);
         assert_eq!(help.exit_code, SUCCESS_EXIT_CODE);
         for command in [
-            "change", "assign", "chunk", "chunks", "diff", "files", "opened", "reopen",
+            "change",
+            "assign",
+            "chunk",
+            "chunks",
+            "conflicts",
+            "diff",
+            "files",
+            "opened",
+            "reopen",
         ] {
             assert!(help.stdout.contains(command), "missing {command} help");
         }
