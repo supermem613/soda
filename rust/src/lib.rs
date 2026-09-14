@@ -1,5 +1,6 @@
 pub mod checkout_form;
 pub mod chunks;
+pub mod diff;
 pub mod git_engine;
 pub mod journal;
 pub mod locks;
@@ -94,6 +95,7 @@ Commands:
                                          Assign changed chunks to a changelist
   chunk -d <file>:<start>-<end>         Return changed chunks to default
   chunks [<path>]                       Read changed chunk ownership
+  diff                                  Read the native worktree diff
   opened [-c <changelist>]              Read opened files
   reopen -c <changelist> <path>         Move an opened file to a changelist
   status                                 Read repository and workspace status
@@ -235,7 +237,7 @@ enum CliCommandError {
 fn is_workspace_command(command: &str) -> bool {
     matches!(
         command,
-        "change" | "assign" | "chunk" | "chunks" | "opened" | "reopen" | "status"
+        "change" | "assign" | "chunk" | "chunks" | "diff" | "opened" | "reopen" | "status"
     )
 }
 
@@ -249,6 +251,10 @@ fn run_workspace_command(
         "assign" => run_assign(args, repo_root),
         "chunk" => run_chunk(args, repo_root),
         "chunks" => run_chunks(args, repo_root),
+        "diff" => crate::diff::run(args, repo_root).map_err(|error| match error {
+            crate::diff::DiffError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::diff::DiffError::Failed(message) => CliCommandError::Failed(message),
+        }),
         "opened" => run_opened(args, repo_root),
         "reopen" => run_reopen(args, repo_root),
         "status" => crate::status::run(args, repo_root).map_err(|error| match error {
@@ -844,7 +850,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  opened [-c <changelist>]              Read opened files\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  diff                                  Read the native worktree diff\n  opened [-c <changelist>]              Read opened files\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -916,6 +922,44 @@ mod tests {
         assert_eq!(value["data"]["files"], serde_json::json!([]));
         assert_eq!(value["data"]["conflicts"], serde_json::json!([]));
         assert!(!root.join(".sd").exists());
+    }
+
+    #[test]
+    fn diff_command_returns_native_unified_edit_bundle() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        fs::write(root.join("src/main.rs"), b"a\nB\nc\n").required("modify diff test file");
+
+        let value = assert_success(&render_at(root, ["diff"]), "diff");
+        let records = value["data"].as_array().required("diff data is an array");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["kind"], "meta");
+        assert_eq!(records[0]["readOnly"], true);
+
+        let file = &records[1];
+        assert_eq!(file["kind"], "file");
+        assert_eq!(file["path"], "src/main.rs");
+        assert_eq!(file["action"], "edit");
+        assert_eq!(file["format"], "unified");
+        assert_eq!(file["readOnly"], true);
+        assert_eq!(file["oldPath"], "src/main.rs");
+        assert_eq!(file["newPath"], "src/main.rs");
+        assert_eq!(file["additions"], 1);
+        assert_eq!(file["deletions"], 1);
+        assert!(file["diff"].as_str().required("diff text").contains("@@"));
+        assert!(file["diff"].as_str().required("diff text").contains("+B"));
+        assert_eq!(file["type"], "text");
+        assert_eq!(file["cl"], "default");
+        assert_eq!(file["orig"]["kind"], "inline");
+        assert_eq!(file["orig"]["encoding"], "utf8");
+        assert_eq!(file["orig"]["content"], "a\nb\nc\n");
+        assert_eq!(file["changed"]["kind"], "inline");
+        assert_eq!(file["changed"]["encoding"], "utf8");
+        assert_eq!(file["changed"]["content"], "a\nB\nc\n");
+        assert!(file["orig"]["sha256"].as_str().is_some());
+        assert!(file["changed"]["sha256"].as_str().is_some());
+        assert_eq!(file["oldContent"], "a\nb\nc\n");
+        assert_eq!(file["newContent"], "a\nB\nc\n");
     }
 
     #[test]
@@ -1023,7 +1067,9 @@ mod tests {
 
         let help = render_at(root, ["--help"]);
         assert_eq!(help.exit_code, SUCCESS_EXIT_CODE);
-        for command in ["change", "assign", "chunk", "chunks", "opened", "reopen"] {
+        for command in [
+            "change", "assign", "chunk", "chunks", "diff", "opened", "reopen",
+        ] {
             assert!(help.stdout.contains(command), "missing {command} help");
         }
         assert!(help.stdout.contains("assign -c <changelist> <path>"));
