@@ -7,6 +7,7 @@ use crate::sidecar::{self, OpenedFile, PendingState, SidecarError};
 use crate::workspace::default_pending_state;
 use crate::workspace_ops::{self, ChunkAssignmentRequest, WorkspaceOpError};
 use crate::workspace_paths::WorkspacePaths;
+use crate::workspace_repair::{MissingWorkspaceOpenedRepairResult, WorkspaceRepairError};
 
 #[derive(Debug)]
 pub enum WorkspaceStoreError {
@@ -15,6 +16,7 @@ pub enum WorkspaceStoreError {
     LockCompromised(LockError),
     Sidecar(SidecarError),
     Workspace(WorkspaceOpError),
+    WorkspaceRepair(WorkspaceRepairError),
 }
 
 impl fmt::Display for WorkspaceStoreError {
@@ -25,6 +27,7 @@ impl fmt::Display for WorkspaceStoreError {
             Self::LockCompromised(error) => error.fmt(formatter),
             Self::Sidecar(error) => error.fmt(formatter),
             Self::Workspace(error) => error.fmt(formatter),
+            Self::WorkspaceRepair(error) => error.fmt(formatter),
         }
     }
 }
@@ -36,6 +39,7 @@ impl std::error::Error for WorkspaceStoreError {
             Self::LockRelease(error) => Some(error),
             Self::Sidecar(error) => Some(error),
             Self::Workspace(error) => Some(error),
+            Self::WorkspaceRepair(error) => Some(error),
         }
     }
 }
@@ -56,6 +60,7 @@ impl From<WorkspaceOpError> for WorkspaceStoreError {
 enum MutationError {
     Sidecar(SidecarError),
     Workspace(WorkspaceOpError),
+    WorkspaceRepair(WorkspaceRepairError),
 }
 
 impl From<SidecarError> for MutationError {
@@ -70,11 +75,18 @@ impl From<WorkspaceOpError> for MutationError {
     }
 }
 
+impl From<WorkspaceRepairError> for MutationError {
+    fn from(error: WorkspaceRepairError) -> Self {
+        Self::WorkspaceRepair(error)
+    }
+}
+
 impl fmt::Display for MutationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sidecar(error) => error.fmt(formatter),
             Self::Workspace(error) => error.fmt(formatter),
+            Self::WorkspaceRepair(error) => error.fmt(formatter),
         }
     }
 }
@@ -92,6 +104,9 @@ fn map_guarded<T>(
         }
         Err(GuardedError::Operation(MutationError::Workspace(error))) => {
             Err(WorkspaceStoreError::Workspace(error))
+        }
+        Err(GuardedError::Operation(MutationError::WorkspaceRepair(error))) => {
+            Err(WorkspaceStoreError::WorkspaceRepair(error))
         }
     }
 }
@@ -140,6 +155,34 @@ impl WorkspaceStore {
                     .map_err(MutationError::Sidecar)?;
                 let result = operation(&mut state).map_err(MutationError::Workspace)?;
                 sidecar::write_pending(&pending_path, &state).map_err(MutationError::Sidecar)?;
+                Ok(result)
+            },
+        ))
+    }
+
+    fn mutate_workspace_repair<T, F>(
+        &self,
+        timestamp: &str,
+        operation: F,
+    ) -> Result<T, WorkspaceStoreError>
+    where
+        F: FnOnce(&mut PendingState) -> Result<(T, bool), WorkspaceRepairError>,
+    {
+        let pending_path = self.pending_path();
+        let lock_path = self.lock_path();
+        let fallback = default_pending_state(timestamp);
+        map_guarded(locks::run_guarded(
+            lock_path,
+            locks::LockOptions::default(),
+            || {
+                let (mut state, _) = sidecar::read_pending(&pending_path, fallback)
+                    .map_err(MutationError::Sidecar)?;
+                let (result, changed) =
+                    operation(&mut state).map_err(MutationError::WorkspaceRepair)?;
+                if changed {
+                    sidecar::write_pending(&pending_path, &state)
+                        .map_err(MutationError::Sidecar)?;
+                }
                 Ok(result)
             },
         ))
@@ -230,6 +273,16 @@ impl WorkspaceStore {
     ) -> Result<(), WorkspaceStoreError> {
         self.mutate(timestamp, |state| {
             workspace_ops::unassign_chunk(state, depot_path, head, work, index, timestamp)
+        })
+    }
+
+    pub fn repair_missing_workspace_opened(
+        &self,
+        repository: &crate::git_engine::GitRepository,
+        timestamp: &str,
+    ) -> Result<MissingWorkspaceOpenedRepairResult, WorkspaceStoreError> {
+        self.mutate_workspace_repair(timestamp, |state| {
+            crate::workspace_repair::repair_state(state, repository, timestamp)
         })
     }
 }
