@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::Path;
 
 use crate::sidecar::{OpenedFile, PendingChangelist, PendingState, PENDING_VERSION};
 use unicode_normalization::UnicodeNormalization;
@@ -8,6 +11,67 @@ pub const DEFAULT_CHANGELIST: &str = "default";
 pub const DEFAULT_CHANGELIST_NAME: &str = DEFAULT_CHANGELIST;
 pub const DEFAULT_CHANGELIST_DESCRIPTION: &str =
     "<created by soda; use 'sd change' to add description>";
+pub const FILE_TYPE_SAMPLE_BYTES: usize = 64 * 1024;
+
+const KNOWN_BINARY_EXTENSIONS: &[&str] = &[
+    "7z", "a", "avi", "bin", "bmp", "class", "dll", "dylib", "eot", "exe", "flac", "gif", "gz",
+    "ico", "jar", "jpeg", "jpg", "m4a", "mkv", "mov", "mp3", "mp4", "o", "obj", "otf", "pdf",
+    "png", "rar", "so", "tar", "tif", "tiff", "ttf", "wav", "webm", "webp", "woff", "woff2", "xz",
+    "zip",
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkspaceFileType {
+    Text,
+    Binary,
+    Symlink,
+}
+
+impl WorkspaceFileType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Binary => "binary",
+            Self::Symlink => "symlink",
+        }
+    }
+}
+
+impl fmt::Display for WorkspaceFileType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+pub fn classify_workspace_file(path: impl AsRef<Path>) -> io::Result<WorkspaceFileType> {
+    let path = path.as_ref();
+    if fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Ok(WorkspaceFileType::Symlink);
+    }
+
+    let mut sample = Vec::with_capacity(FILE_TYPE_SAMPLE_BYTES);
+    File::open(path)?
+        .take(FILE_TYPE_SAMPLE_BYTES as u64)
+        .read_to_end(&mut sample)?;
+
+    if sample.contains(&0) || std::str::from_utf8(&sample).is_err() {
+        return Ok(WorkspaceFileType::Binary);
+    }
+
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            KNOWN_BINARY_EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+    {
+        return Ok(WorkspaceFileType::Binary);
+    }
+
+    Ok(WorkspaceFileType::Text)
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChangelistNameError {
@@ -197,6 +261,39 @@ mod tests {
     use super::*;
     use crate::sidecar::ChunkAssignment;
     use crate::test_support::Required;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP_PATH: AtomicU64 = AtomicU64::new(0);
+
+    struct TestPath(PathBuf);
+
+    impl Drop for TestPath {
+        fn drop(&mut self) {
+            if let Err(error) = fs::remove_file(&self.0) {
+                assert_eq!(
+                    error.kind(),
+                    io::ErrorKind::NotFound,
+                    "could not remove test path {}: {error}",
+                    self.0.display()
+                );
+            }
+        }
+    }
+
+    fn test_path(label: &str) -> TestPath {
+        let id = NEXT_TEMP_PATH.fetch_add(1, Ordering::Relaxed);
+        TestPath(std::env::temp_dir().join(format!(
+            "soda-workspace-file-type-{}-{id}-{label}",
+            std::process::id()
+        )))
+    }
+
+    fn test_file(label: &str, contents: &[u8]) -> TestPath {
+        let path = test_path(label);
+        fs::write(&path.0, contents).required("write test file");
+        path
+    }
 
     fn opened_file(workspace_path: &str) -> OpenedFile {
         OpenedFile {
@@ -382,5 +479,89 @@ mod tests {
         let default_files = drain_changelist(&mut state, DEFAULT_CHANGELIST);
         assert_eq!(default_files, vec![opened_file("src/default.rs")]);
         assert!(state.changelists.contains_key(DEFAULT_CHANGELIST));
+    }
+
+    #[test]
+    fn file_type_classifies_content_and_extension_fallbacks() {
+        let text = test_file("text.txt", b"plain text\n");
+        assert_eq!(
+            classify_workspace_file(&text.0).required("classify text"),
+            WorkspaceFileType::Text
+        );
+
+        let nul = test_file("nul.txt", b"prefix\0suffix");
+        assert_eq!(
+            classify_workspace_file(&nul.0).required("classify NUL data"),
+            WorkspaceFileType::Binary
+        );
+
+        let non_utf8 = test_file("non-utf8.txt", &[0xff, 0xfe, 0xfd]);
+        assert_eq!(
+            classify_workspace_file(&non_utf8.0).required("classify non-UTF-8 data"),
+            WorkspaceFileType::Binary
+        );
+
+        let known_binary_extension = test_file("image.PNG", b"valid UTF-8 is not enough");
+        assert_eq!(
+            classify_workspace_file(&known_binary_extension.0)
+                .required("classify known binary extension"),
+            WorkspaceFileType::Binary
+        );
+
+        let unknown_utf8_extension = test_file("notes.soda", b"valid UTF-8");
+        assert_eq!(
+            classify_workspace_file(&unknown_utf8_extension.0)
+                .required("classify unknown UTF-8 extension"),
+            WorkspaceFileType::Text
+        );
+
+        let empty = test_file("empty", &[]);
+        assert_eq!(
+            classify_workspace_file(&empty.0).required("classify empty file"),
+            WorkspaceFileType::Text
+        );
+
+        let mut bounded = vec![b'a'; FILE_TYPE_SAMPLE_BYTES];
+        bounded.push(0);
+        let beyond_sample = test_file("beyond-sample.txt", &bounded);
+        assert_eq!(
+            classify_workspace_file(&beyond_sample.0).required("classify bounded sample"),
+            WorkspaceFileType::Text
+        );
+    }
+
+    #[test]
+    fn file_type_classifies_symlink_before_reading_target() {
+        let target = test_file("symlink-target.bin", &[0]);
+        let link = test_path("symlink.txt");
+
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(&target.0, &link.0);
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_file(&target.0, &link.0);
+        #[cfg(not(any(unix, windows)))]
+        let result: io::Result<()> = Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "symlink tests are unsupported on this platform",
+        ));
+
+        if let Err(error) = result {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+            ) {
+                return;
+            }
+            #[cfg(windows)]
+            if error.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("create test symlink: {error}");
+        }
+
+        assert_eq!(
+            classify_workspace_file(&link.0).required("classify symlink"),
+            WorkspaceFileType::Symlink
+        );
     }
 }
