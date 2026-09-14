@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 use crate::chunks::{
     change_segments, chunk_signature, chunk_views, drop_assignments, ChunkView, DEFAULT_CL,
 };
-use crate::git_engine::GitIndexEntry;
+use crate::git_engine::{rel_repo_path, GitIndexEntry, GitRepository, GitRepositoryError};
 use crate::sidecar::{ChunkAssignment, OpenedFile, PendingState};
 use crate::workspace::{
     create_changelist as create_workspace_changelist, normalize_workspace_path,
@@ -300,6 +301,33 @@ pub fn file_visible_for_changelist(
         .any(|view| view.cl == changelist)
 }
 
+pub fn file_visible_for_changelist_from_repository(
+    state: &PendingState,
+    changelist: &str,
+    file: &OpenedFile,
+    repository: &GitRepository,
+) -> Result<bool, GitRepositoryError> {
+    let assignments = assignments_for(state, &file.depot_path);
+    if assignments.is_empty() || file.action != "edit" || file.file_type != "text" {
+        return Ok(true);
+    }
+
+    let path = repository_relative_path(repository, &file.workspace_path);
+    let Some(head) = repository.read_head_worktree_form(&path)? else {
+        return Ok(true);
+    };
+    let Some(work) = repository.read_worktree_bytes(&path)? else {
+        return Ok(true);
+    };
+    Ok(file_visible_for_changelist(
+        state,
+        changelist,
+        file,
+        Some(&head),
+        Some(&work),
+    ))
+}
+
 pub fn file_has_visible_chunks_for_changelist(
     state: &PendingState,
     changelist: &str,
@@ -311,6 +339,18 @@ pub fn file_has_visible_chunks_for_changelist(
         return false;
     }
     file_visible_for_changelist(state, changelist, file, head, work)
+}
+
+pub fn file_has_visible_chunks_for_changelist_from_repository(
+    state: &PendingState,
+    changelist: &str,
+    file: &OpenedFile,
+    repository: &GitRepository,
+) -> Result<bool, GitRepositoryError> {
+    if assignments_for(state, &file.depot_path).is_empty() {
+        return Ok(false);
+    }
+    file_visible_for_changelist_from_repository(state, changelist, file, repository)
 }
 
 pub fn chunk_for_file(
@@ -562,6 +602,19 @@ fn find_opened<'a>(state: &'a PendingState, workspace_path: &str) -> Option<&'a 
         .find(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
 }
 
+fn repository_relative_path(repository: &GitRepository, workspace_path: &str) -> PathBuf {
+    let normalized_workspace_path = normalize_workspace_path(workspace_path);
+    let workspace_path = Path::new(&normalized_workspace_path);
+    let Some(worktree) = repository.info().worktree.as_deref() else {
+        return workspace_path.to_path_buf();
+    };
+    if workspace_path.is_absolute() {
+        PathBuf::from(rel_repo_path(workspace_path, worktree))
+    } else {
+        PathBuf::from(rel_repo_path(&worktree.join(workspace_path), worktree))
+    }
+}
+
 fn assignments_for<'a>(state: &'a PendingState, depot_path: &str) -> &'a [ChunkAssignment] {
     state
         .chunk_ownership
@@ -580,9 +633,94 @@ fn update_all_changelists(state: &mut PendingState, timestamp: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checkout_form::CheckoutFormError;
+    use crate::git_engine::GitRepositoryError;
     use crate::sidecar::PENDING_VERSION;
-    use crate::test_support::Required;
+    use crate::test_support::{Required, RequiredErr};
     use crate::workspace::{default_pending_state, ChangelistNameError, DEFAULT_CHANGELIST};
+    use git2::{Repository, Signature};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TestRepository {
+        path: PathBuf,
+    }
+
+    impl TestRepository {
+        fn new(name: &str) -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .required("system clock is before Unix epoch")
+                .as_nanos();
+            let path = PathBuf::from("target")
+                .join("workspace-ops-tests")
+                .join(format!("{name}-{unique}"));
+            fs::create_dir_all(&path).required("create workspace ops test repository");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TestRepository {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.path).required("remove workspace ops test repository");
+        }
+    }
+
+    fn committed_test_repository(name: &str) -> (TestRepository, Repository) {
+        let test_repository = TestRepository::new(name);
+        let repository = Repository::init(test_repository.path()).required("initialize repository");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create test signature");
+        let tree_id = repository
+            .treebuilder(None)
+            .required("create empty tree builder")
+            .write()
+            .required("write empty tree");
+        let tree = repository.find_tree(tree_id).required("find empty tree");
+        repository
+            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+            .required("create initial commit");
+        drop(tree);
+        (test_repository, repository)
+    }
+
+    fn commit_file(repository: &Repository, path: &str, contents: &[u8]) {
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree");
+        let path = Path::new(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(worktree.join(parent)).required("create test file directory");
+        }
+        fs::write(worktree.join(path), contents).required("write test file");
+        let mut index = repository.index().required("read test index");
+        index.add_path(path).required("stage test file");
+        let tree_id = index.write_tree().required("write test tree");
+        index.write().required("write test index");
+        let tree = repository.find_tree(tree_id).required("find test tree");
+        let parent = repository
+            .head()
+            .required("read test HEAD")
+            .peel_to_commit()
+            .required("find test parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create test signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "test",
+                &tree,
+                &[&parent],
+            )
+            .required("create test commit");
+    }
 
     fn file(workspace_path: &str, depot_path: &str) -> OpenedFile {
         OpenedFile {
@@ -612,6 +750,20 @@ mod tests {
                 head_lines: 1,
                 cl: changelist.to_owned(),
                 sig: Some(chunk_signature(&[b"a\n".as_slice()], &[b"A\n".as_slice()])),
+            }],
+        )]));
+        state
+    }
+
+    fn repository_visibility_state(changelist: &str, depot_path: &str) -> PendingState {
+        let mut state = state();
+        state.chunk_ownership = Some(BTreeMap::from([(
+            depot_path.to_owned(),
+            vec![ChunkAssignment {
+                head_start: 0,
+                head_lines: 1,
+                cl: changelist.to_owned(),
+                sig: None,
             }],
         )]));
         state
@@ -940,6 +1092,121 @@ mod tests {
             &opened,
             Some(b"a\n"),
             Some(b"A\n")
+        ));
+    }
+
+    #[test]
+    fn file_visible_for_changelist_from_repository_matches_owned_and_non_owned_changelists() {
+        let (test_repository, repository) =
+            committed_test_repository("visibility-owned-and-non-owned");
+        commit_file(&repository, "src/main.rs", b"a\n");
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree");
+        fs::write(worktree.join("src/main.rs"), b"A\n").required("write changed worktree file");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let state = repository_visibility_state("feature", "//depot/src/main.rs");
+        let opened = file("src/main.rs", "//depot/src/main.rs");
+
+        assert!(file_visible_for_changelist_from_repository(
+            &state,
+            "feature",
+            &opened,
+            &discovered
+        )
+        .required("read owned visibility"));
+        assert!(file_has_visible_chunks_for_changelist_from_repository(
+            &state,
+            "feature",
+            &opened,
+            &discovered
+        )
+        .required("read owned chunk visibility"));
+        assert!(!file_visible_for_changelist_from_repository(
+            &state,
+            DEFAULT_CHANGELIST,
+            &opened,
+            &discovered
+        )
+        .required("read non-owned visibility"));
+    }
+
+    #[test]
+    fn file_visible_for_changelist_from_repository_treats_missing_bytes_as_visible() {
+        let (missing_head_repository, missing_head_git) =
+            committed_test_repository("visibility-missing-head");
+        let missing_head = GitRepository::discover(missing_head_repository.path())
+            .required("discover missing HEAD repository");
+        let missing_head_state = repository_visibility_state("feature", "//depot/missing.txt");
+        let missing_head_file = file("missing.txt", "//depot/missing.txt");
+        assert!(file_visible_for_changelist_from_repository(
+            &missing_head_state,
+            "feature",
+            &missing_head_file,
+            &missing_head
+        )
+        .required("read missing HEAD visibility"));
+        drop(missing_head_git);
+
+        let (missing_worktree_repository, missing_worktree_git) =
+            committed_test_repository("visibility-missing-worktree");
+        commit_file(&missing_worktree_git, "tracked.txt", b"stored\n");
+        let worktree = missing_worktree_git
+            .workdir()
+            .required("test repository has a worktree");
+        fs::remove_file(worktree.join("tracked.txt")).required("remove missing worktree file");
+        let missing_worktree = GitRepository::discover(missing_worktree_repository.path())
+            .required("discover missing worktree repository");
+        let missing_worktree_state = repository_visibility_state("feature", "//depot/tracked.txt");
+        let missing_worktree_file = file("tracked.txt", "//depot/tracked.txt");
+        assert!(file_visible_for_changelist_from_repository(
+            &missing_worktree_state,
+            "feature",
+            &missing_worktree_file,
+            &missing_worktree
+        )
+        .required("read missing worktree visibility"));
+    }
+
+    #[test]
+    fn file_visible_for_changelist_from_repository_compares_checkout_form_eol_bytes() {
+        let (test_repository, repository) = committed_test_repository("visibility-checkout-form");
+        commit_file(&repository, "tracked.txt", b"first\nsecond\n");
+        commit_file(&repository, ".gitattributes", b"tracked.txt eol=crlf\n");
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree");
+        fs::write(worktree.join("tracked.txt"), b"first\r\nsecond\r\n")
+            .required("write CRLF worktree file");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let state = repository_visibility_state("feature", "//depot/tracked.txt");
+        let opened = file("tracked.txt", "//depot/tracked.txt");
+
+        assert!(!file_visible_for_changelist_from_repository(
+            &state,
+            "feature",
+            &opened,
+            &discovered
+        )
+        .required("compare checkout-form bytes"));
+    }
+
+    #[test]
+    fn file_visible_for_changelist_from_repository_propagates_unsupported_filters() {
+        let (test_repository, repository) = committed_test_repository("visibility-filter-error");
+        commit_file(&repository, "tracked.txt", b"stored\n");
+        commit_file(&repository, ".gitattributes", b"tracked.txt filter=lfs\n");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let state = repository_visibility_state("feature", "//depot/tracked.txt");
+        let opened = file("tracked.txt", "//depot/tracked.txt");
+
+        let error =
+            file_visible_for_changelist_from_repository(&state, "feature", &opened, &discovered)
+                .required_err("read unsupported filter visibility");
+        assert!(matches!(
+            error,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedFilter { filter })
+                if filter == "lfs"
         ));
     }
 
