@@ -5,6 +5,7 @@ pub mod diff;
 pub mod files;
 pub mod git_engine;
 pub mod journal;
+pub mod labels;
 pub mod locks;
 pub mod path_policy;
 pub mod print;
@@ -101,6 +102,7 @@ Commands:
   chunks [<path>]                       Read changed chunk ownership
   diff                                  Read the native worktree diff
   files                                 Read tracked HEAD file paths
+  labels                                Read native git tag names
   opened [-c <changelist>]              Read opened files
   print <path>                          Read native HEAD file text
   reopen -c <changelist> <path>         Move an opened file to a changelist
@@ -250,6 +252,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "chunks"
             | "diff"
             | "files"
+            | "labels"
             | "opened"
             | "print"
             | "reopen"
@@ -278,6 +281,10 @@ fn run_workspace_command(
         "files" => crate::files::run(args, repo_root).map_err(|error| match error {
             crate::files::FilesError::Invalid(message) => CliCommandError::Invalid(message),
             crate::files::FilesError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "labels" => crate::labels::run(args, repo_root).map_err(|error| match error {
+            crate::labels::LabelsError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::labels::LabelsError::Failed(message) => CliCommandError::Failed(message),
         }),
         "opened" => run_opened(args, repo_root),
         "print" => crate::print::run(args, repo_root).map_err(|error| match error {
@@ -797,8 +804,8 @@ fn escape_json(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify, render, render_at, Classification, CliOutput, INVALID_INPUT_EXIT_CODE,
-        SCHEMA_VERSION, SUCCESS_EXIT_CODE, VERSION,
+        classify, render, render_at, Classification, CliOutput, GitRepository,
+        INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SUCCESS_EXIT_CODE, VERSION,
     };
     use crate::sidecar::OpenedFile;
     use crate::test_support::Required;
@@ -878,7 +885,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  diff                                  Read the native worktree diff\n  files                                 Read tracked HEAD file paths\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  diff                                  Read the native worktree diff\n  files                                 Read tracked HEAD file paths\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -1019,6 +1026,26 @@ mod tests {
             serde_json::json!([{ "path": "src/main.rs" }])
         );
         assert!(!root.join(".sd").exists());
+    }
+
+    #[test]
+    fn labels_command_returns_sorted_native_tag_names() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = GitRepository::discover(root).required("discover labels test repository");
+        git.create_lightweight_tag("z-release", None)
+            .required("create z-release");
+        git.create_lightweight_tag("a-release", None)
+            .required("create a-release");
+
+        let value = assert_success(&render_at(root, ["labels"]), "labels");
+
+        assert_eq!(
+            value["data"],
+            serde_json::json!([{ "label": "a-release" }, { "label": "z-release" }])
+        );
+        assert!(!root.join(".sd").exists());
+        assert_invalid(&render_at(root, ["labels", "release-*"]), "labels");
     }
 
     #[test]
