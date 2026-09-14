@@ -8,10 +8,12 @@ use serde::Deserialize;
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::sidecar::PendingState;
-use crate::snapshot::{collect_workspace_entries, SnapshotCaptureError};
+use crate::snapshot::{
+    capture_snapshot, collect_workspace_entries, SnapshotCaptureError, SnapshotCaptureInput,
+};
 use crate::undo::{
-    read_snapshot_manifest, validate_archive_path, HistoryRestoreTransaction,
-    HistoryRestoreTransactionError, UndoError, UndoOperation,
+    read_snapshot_manifest, snapshot_path, validate_archive_path, HistoryRestoreTransaction,
+    HistoryRestoreTransactionError, SnapshotLabel, UndoError, UndoOperation, UndoSnapshotRef,
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -243,7 +245,7 @@ pub fn restore_snapshot_payload(
 }
 
 pub fn restore_history_transaction(
-    transaction: HistoryRestoreTransaction,
+    mut transaction: HistoryRestoreTransaction,
     input: &SnapshotRestoreInput<'_>,
 ) -> Result<(SnapshotRestoreReport, UndoOperation), HistoryRestoreExecutionError> {
     let expected_snapshot = transaction.plan().snapshot_dir.clone();
@@ -253,11 +255,74 @@ pub fn restore_history_transaction(
             actual: input.snapshot_dir.to_path_buf(),
         });
     }
+    if transaction.requires_drift_snapshot() {
+        let current_snapshot = capture_current_drift_snapshot(&transaction, input)?;
+        transaction
+            .attach_drift_snapshot(current_snapshot)
+            .map_err(HistoryRestoreExecutionError::History)?;
+    }
     let report = restore_snapshot_payload(input).map_err(HistoryRestoreExecutionError::Snapshot)?;
     let operation = transaction
         .complete_after_restore()
         .map_err(HistoryRestoreExecutionError::History)?;
     Ok((report, operation))
+}
+
+fn capture_current_drift_snapshot(
+    transaction: &HistoryRestoreTransaction,
+    input: &SnapshotRestoreInput<'_>,
+) -> Result<UndoSnapshotRef, HistoryRestoreExecutionError> {
+    let operation = &transaction.plan().operation;
+    let snapshot_dir = snapshot_path(
+        input.workspace_root,
+        &operation.event_id,
+        SnapshotLabel::Current,
+    )
+    .map_err(SnapshotRestoreError::Manifest)
+    .map_err(HistoryRestoreExecutionError::Snapshot)?;
+    let sidequests_json = match input.sidequests_path {
+        Some(path) => fs::read(path)
+            .map_err(|source| SnapshotRestoreError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+            .map_err(HistoryRestoreExecutionError::Snapshot)?,
+        None => Vec::new(),
+    };
+    let repository = match GitRepository::discover(input.repo_root) {
+        Ok(repository) => Some(repository),
+        Err(GitRepositoryError::Discover(details)) if details.code == "NotFound" => None,
+        Err(error) => {
+            return Err(HistoryRestoreExecutionError::Snapshot(
+                SnapshotRestoreError::Snapshot(SnapshotCaptureError::Git(error)),
+            ));
+        }
+    };
+    let manifest = capture_snapshot(
+        &snapshot_dir,
+        &SnapshotCaptureInput {
+            workspace_root: input.workspace_root,
+            repo_root: input.repo_root,
+            worktree: &operation.worktree,
+            head: repository
+                .as_ref()
+                .and_then(|repository| repository.info().head.as_deref()),
+            ref_name: repository
+                .as_ref()
+                .and_then(|repository| repository.info().head_name.as_deref()),
+            created_at: &operation.recorded_at,
+            pending: input.pending,
+            sidequests_json: &sidequests_json,
+            state_info: None,
+        },
+    )
+    .map_err(SnapshotRestoreError::Snapshot)
+    .map_err(HistoryRestoreExecutionError::Snapshot)?;
+    Ok(UndoSnapshotRef {
+        file: snapshot_dir.to_string_lossy().into_owned(),
+        rel: "snapshot".to_owned(),
+        state_hash: manifest.state_hash,
+    })
 }
 
 fn copy_payload_ref(
@@ -425,14 +490,17 @@ fn io_error(path: &Path, source: io::Error) -> SnapshotRestoreError {
 #[cfg(test)]
 mod tests {
     use super::{
-        restore_history_transaction, restore_snapshot_payload, SnapshotRestoreInput,
-        SnapshotRestoreReport,
+        restore_history_transaction, restore_snapshot_payload, HistoryRestoreExecutionError,
+        SnapshotRestoreError, SnapshotRestoreInput, SnapshotRestoreReport,
     };
     use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
+    use crate::snapshot::{capture_snapshot, SnapshotCaptureError, SnapshotCaptureInput};
     use crate::test_support::{Required, RequiredErr};
     use crate::undo::{
-        begin_history_restore_with_drift, write_history, write_snapshot_manifest, HistoryDirection,
-        SnapshotManifest, UndoHistory, UndoOperation, UndoSnapshotRef, UndoStatus, UNDO_VERSION,
+        begin_history_restore_with_drift, read_snapshot_manifest, snapshot_path, undo_history_path,
+        write_history, write_snapshot_manifest, HistoryDirection, HistoryMoveError,
+        HistoryRestoreTransactionError, SnapshotLabel, SnapshotManifest, UndoHistory,
+        UndoOperation, UndoSnapshotRef, UndoStatus, UNDO_VERSION,
     };
     use git2::{Oid, Repository, Signature};
     use std::collections::BTreeMap;
@@ -656,6 +724,332 @@ mod tests {
             None
         );
         fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn history_restore_drift_captures_live() {
+        let fixture = GitFixture::new("transaction-drift-live");
+        let root = fixture
+            .root
+            .parent()
+            .required("fixture root parent")
+            .to_path_buf();
+        let workspace = root.join("workspace");
+        let history_path = undo_history_path(&workspace);
+        let lock_dir = root.join("lock");
+        let before_snapshot = root.join("before");
+        let probe_snapshot = root.join("probe");
+        let current_snapshot = snapshot_path(&workspace, "event-live", SnapshotLabel::Current)
+            .required("current path");
+        fs::create_dir_all(&workspace).required("create live workspace");
+        let pending = empty_pending();
+        let head = fixture.second_head.to_string();
+
+        fs::write(fixture.root.join("tracked.txt"), b"before image").required("write before image");
+        let before_manifest = capture_snapshot(
+            &before_snapshot,
+            &SnapshotCaptureInput {
+                workspace_root: &workspace,
+                repo_root: &fixture.root,
+                worktree: "default",
+                head: Some(&head),
+                ref_name: Some("refs/heads/main"),
+                created_at: "2026-09-14T20:40:02Z",
+                pending: &pending,
+                sidequests_json: b"",
+                state_info: None,
+            },
+        )
+        .required("capture before image");
+
+        fs::write(fixture.root.join("tracked.txt"), b"live drift").required("write live drift");
+        let current_manifest = capture_snapshot(
+            &probe_snapshot,
+            &SnapshotCaptureInput {
+                workspace_root: &workspace,
+                repo_root: &fixture.root,
+                worktree: "default",
+                head: Some(&head),
+                ref_name: Some("refs/heads/main"),
+                created_at: "2026-09-14T20:40:02Z",
+                pending: &pending,
+                sidequests_json: b"",
+                state_info: None,
+            },
+        )
+        .required("measure live drift");
+        fs::remove_dir_all(&probe_snapshot).required("remove live probe");
+
+        let operation = UndoOperation {
+            event_id: "event-live".to_owned(),
+            command: "edit".to_owned(),
+            argv: Vec::new(),
+            worktree: "default".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-14T20:40:02Z".to_owned(),
+            before: UndoSnapshotRef {
+                file: before_snapshot.to_string_lossy().into_owned(),
+                rel: "snapshot".to_owned(),
+                state_hash: before_manifest.state_hash.clone(),
+            },
+            after: UndoSnapshotRef {
+                file: root
+                    .join("missing-operation-after")
+                    .to_string_lossy()
+                    .into_owned(),
+                rel: "snapshot".to_owned(),
+                state_hash: "recorded-after".to_owned(),
+            },
+            worktree_extra: None,
+            stash: None,
+        };
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: vec![operation],
+                redo: Vec::new(),
+                stashes: None,
+            },
+        )
+        .required("write live drift history");
+
+        let (report, moved) = restore_history_transaction(
+            begin_history_restore_with_drift(
+                &history_path,
+                &lock_dir,
+                HistoryDirection::Undo,
+                "event-live",
+                &current_manifest.state_hash,
+                None,
+            )
+            .required("begin live drift undo"),
+            &SnapshotRestoreInput {
+                snapshot_dir: &before_snapshot,
+                workspace_root: &workspace,
+                repo_root: &fixture.root,
+                pending: &pending,
+                sidequests_path: None,
+            },
+        )
+        .required("restore live drift undo");
+
+        assert_eq!(report.worktree_files, 1);
+        assert_eq!(
+            fs::read(fixture.root.join("tracked.txt")).required("read restored before image"),
+            b"before image"
+        );
+        let captured_manifest =
+            read_snapshot_manifest(&current_snapshot).required("read captured current manifest");
+        assert_eq!(captured_manifest.state_hash, current_manifest.state_hash);
+        assert_eq!(
+            fs::read(current_snapshot.join("worktree").join("tracked.txt"))
+                .required("read captured live file"),
+            b"live drift"
+        );
+        assert_eq!(
+            moved.stash,
+            Some(UndoSnapshotRef {
+                file: current_snapshot.to_string_lossy().into_owned(),
+                rel: "snapshot".to_owned(),
+                state_hash: current_manifest.state_hash.clone(),
+            })
+        );
+        let redo_probe_snapshot = root.join("redo-probe");
+        fs::write(fixture.root.join("tracked.txt"), b"redo drift").required("write redo drift");
+        let redo_drift_manifest = capture_snapshot(
+            &redo_probe_snapshot,
+            &SnapshotCaptureInput {
+                workspace_root: &workspace,
+                repo_root: &fixture.root,
+                worktree: "default",
+                head: Some(&head),
+                ref_name: Some("refs/heads/main"),
+                created_at: "2026-09-14T20:40:02Z",
+                pending: &pending,
+                sidequests_json: b"",
+                state_info: None,
+            },
+        )
+        .required("measure redo drift");
+        fs::remove_dir_all(&redo_probe_snapshot).required("remove redo probe");
+        let conflict = match begin_history_restore_with_drift(
+            &history_path,
+            &lock_dir,
+            HistoryDirection::Redo,
+            "event-live",
+            &redo_drift_manifest.state_hash,
+            None,
+        ) {
+            Ok(transaction) => restore_history_transaction(
+                transaction,
+                &SnapshotRestoreInput {
+                    snapshot_dir: &current_snapshot,
+                    workspace_root: &workspace,
+                    repo_root: &fixture.root,
+                    pending: &pending,
+                    sidequests_path: None,
+                },
+            )
+            .required_err("redo drift with a stash must fail before restore"),
+            Err(error) => HistoryRestoreExecutionError::History(error),
+        };
+        assert!(matches!(
+            conflict,
+            HistoryRestoreExecutionError::History(HistoryRestoreTransactionError::Move(
+                HistoryMoveError::DriftSnapshotConflict { .. }
+            ))
+        ));
+        assert_eq!(
+            fs::read(current_snapshot.join("worktree").join("tracked.txt"))
+                .required("read preserved live stash"),
+            b"live drift"
+        );
+        fs::write(fixture.root.join("tracked.txt"), b"before image")
+            .required("restore before image after conflict");
+
+        let (_, moved) = restore_history_transaction(
+            begin_history_restore_with_drift(
+                &history_path,
+                &lock_dir,
+                HistoryDirection::Redo,
+                "event-live",
+                &before_manifest.state_hash,
+                None,
+            )
+            .required("begin captured stash redo"),
+            &SnapshotRestoreInput {
+                snapshot_dir: &current_snapshot,
+                workspace_root: &workspace,
+                repo_root: &fixture.root,
+                pending: &pending,
+                sidequests_path: None,
+            },
+        )
+        .required("restore captured stash redo");
+
+        assert_eq!(
+            fs::read(fixture.root.join("tracked.txt")).required("read restored live drift"),
+            b"live drift"
+        );
+        assert!(moved.stash.is_none());
+        assert_eq!(
+            crate::undo::read_history(&history_path)
+                .required("read completed live history")
+                .undo[0]
+                .stash,
+            None
+        );
+        fs::remove_dir_all(root).required("cleanup live drift");
+
+        let failure_fixture = GitFixture::new("transaction-drift-capture-failure");
+        let failure_root = failure_fixture
+            .root
+            .parent()
+            .required("failure fixture root parent")
+            .to_path_buf();
+        let failure_workspace = failure_root.join("workspace");
+        let failure_history_path = undo_history_path(&failure_workspace);
+        let failure_lock_dir = failure_root.join("lock");
+        let failure_before_snapshot = failure_root.join("before");
+        fs::create_dir_all(&failure_workspace).required("create failure workspace");
+        let failure_pending = empty_pending();
+        let failure_head = failure_fixture.second_head.to_string();
+        fs::write(failure_fixture.root.join("tracked.txt"), b"before image")
+            .required("write failure before image");
+        let failure_before_manifest = capture_snapshot(
+            &failure_before_snapshot,
+            &SnapshotCaptureInput {
+                workspace_root: &failure_workspace,
+                repo_root: &failure_fixture.root,
+                worktree: "default",
+                head: Some(&failure_head),
+                ref_name: Some("refs/heads/main"),
+                created_at: "2026-09-14T20:40:02Z",
+                pending: &failure_pending,
+                sidequests_json: b"",
+                state_info: None,
+            },
+        )
+        .required("capture failure before image");
+        fs::write(failure_fixture.root.join("tracked.txt"), b"live drift")
+            .required("write failure live drift");
+        write_history(
+            &failure_history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: vec![UndoOperation {
+                    event_id: "event-failure".to_owned(),
+                    command: "edit".to_owned(),
+                    argv: Vec::new(),
+                    worktree: "default".to_owned(),
+                    status: UndoStatus::Ok,
+                    recorded_at: "2026-09-14T20:40:02Z".to_owned(),
+                    before: UndoSnapshotRef {
+                        file: failure_before_snapshot.to_string_lossy().into_owned(),
+                        rel: "snapshot".to_owned(),
+                        state_hash: failure_before_manifest.state_hash,
+                    },
+                    after: UndoSnapshotRef {
+                        file: failure_root
+                            .join("missing-operation-after")
+                            .to_string_lossy()
+                            .into_owned(),
+                        rel: "snapshot".to_owned(),
+                        state_hash: "recorded-after".to_owned(),
+                    },
+                    worktree_extra: None,
+                    stash: None,
+                }],
+                redo: Vec::new(),
+                stashes: None,
+            },
+        )
+        .required("write capture failure history");
+        let blocked_snapshot_root = crate::undo::snapshot_root(&failure_workspace);
+        fs::write(&blocked_snapshot_root, b"not a directory")
+            .required("block current snapshot root");
+        let history_before =
+            fs::read(&failure_history_path).required("read history before capture failure");
+        let worktree_before = fs::read(failure_fixture.root.join("tracked.txt"))
+            .required("read worktree before capture failure");
+
+        let error = restore_history_transaction(
+            begin_history_restore_with_drift(
+                &failure_history_path,
+                &failure_lock_dir,
+                HistoryDirection::Undo,
+                "event-failure",
+                &current_manifest.state_hash,
+                None,
+            )
+            .required("begin capture failure undo"),
+            &SnapshotRestoreInput {
+                snapshot_dir: &failure_before_snapshot,
+                workspace_root: &failure_workspace,
+                repo_root: &failure_fixture.root,
+                pending: &failure_pending,
+                sidequests_path: None,
+            },
+        )
+        .required_err("live capture failure must abort restore");
+
+        assert!(matches!(
+            error,
+            HistoryRestoreExecutionError::Snapshot(SnapshotRestoreError::Snapshot(
+                SnapshotCaptureError::Io { .. }
+            ))
+        ));
+        assert_eq!(
+            fs::read(&failure_history_path).required("read history after capture failure"),
+            history_before
+        );
+        assert_eq!(
+            fs::read(failure_fixture.root.join("tracked.txt"))
+                .required("read worktree after capture failure"),
+            worktree_before
+        );
+        fs::remove_dir_all(failure_root).required("cleanup capture failure");
     }
 
     #[test]

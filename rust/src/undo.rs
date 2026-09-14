@@ -655,6 +655,15 @@ pub struct HistoryRestoreTransaction {
     history: UndoHistory,
     history_after: UndoHistory,
     plan: HistoryRestorePlan,
+    pending_drift: Option<PendingHistoryDriftCapture>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingHistoryDriftCapture {
+    direction: HistoryDirection,
+    event_id: String,
+    expected_state_hash: String,
+    current_state_hash: String,
 }
 
 #[derive(Debug)]
@@ -741,6 +750,7 @@ pub fn begin_history_restore(
         history,
         history_after,
         plan,
+        pending_drift: None,
     })
 }
 
@@ -762,41 +772,65 @@ pub fn begin_history_restore_with_drift(
         event_id,
         current_state_hash,
         current_snapshot,
-    )
-    .map_err(HistoryRestoreTransactionError::Move)?;
-    let snapshot_dir = PathBuf::from(&transition.restore_snapshot.file);
-    let manifest = read_snapshot_manifest(&snapshot_dir)
-        .map_err(HistoryRestorePlanError::Manifest)
-        .map_err(HistoryRestoreTransactionError::Plan)?;
-    let plan = HistoryRestorePlan {
-        direction,
-        operation: transition.operation,
-        snapshot_dir,
-        manifest,
+    );
+    let (plan, pending_drift) = match transition {
+        Ok(transition) => (
+            history_restore_plan(
+                direction,
+                transition.operation,
+                &transition.restore_snapshot,
+            )?,
+            None,
+        ),
+        Err(HistoryMoveError::MissingDriftSnapshot {
+            direction,
+            expected,
+            actual,
+        }) => {
+            let operation = history_top(&history, direction, event_id)
+                .map_err(HistoryRestoreTransactionError::Move)?
+                .clone();
+            if operation.stash.is_some() {
+                return Err(HistoryRestoreTransactionError::Move(
+                    HistoryMoveError::DriftSnapshotConflict {
+                        direction,
+                        event_id: event_id.to_owned(),
+                    },
+                ));
+            }
+            let restore_snapshot = match direction {
+                HistoryDirection::Undo => operation.before.clone(),
+                HistoryDirection::Redo => operation
+                    .stash
+                    .clone()
+                    .unwrap_or_else(|| operation.after.clone()),
+            };
+            (
+                history_restore_plan(direction, operation, &restore_snapshot)?,
+                Some(PendingHistoryDriftCapture {
+                    direction,
+                    event_id: event_id.to_owned(),
+                    expected_state_hash: expected,
+                    current_state_hash: actual,
+                }),
+            )
+        }
+        Err(error) => return Err(HistoryRestoreTransactionError::Move(error)),
     };
     let journal_path = history_restore_journal_path(&history_path);
-    write_history_restore_journal(
-        &journal_path,
-        &HistoryRestoreJournal {
-            version: HISTORY_RESTORE_JOURNAL_VERSION,
-            direction,
-            event_id: event_id.to_owned(),
-            history_path: history_path.to_string_lossy().into_owned(),
-            snapshot_dir: plan.snapshot_dir.to_string_lossy().into_owned(),
-            phase: HistoryRestoreJournalPhase::Prepared,
-            history_before: history.clone(),
-            history_after: history_after.clone(),
-        },
-    )
-    .map_err(HistoryRestoreTransactionError::Journal)?;
-    Ok(HistoryRestoreTransaction {
+    let transaction = HistoryRestoreTransaction {
         lock,
         history_path,
         journal_path,
         history,
         history_after,
         plan,
-    })
+        pending_drift,
+    };
+    if transaction.pending_drift.is_none() {
+        transaction.write_prepared_journal()?;
+    }
+    Ok(transaction)
 }
 
 impl HistoryRestoreTransaction {
@@ -804,9 +838,44 @@ impl HistoryRestoreTransaction {
         &self.plan
     }
 
+    pub fn requires_drift_snapshot(&self) -> bool {
+        self.pending_drift.is_some()
+    }
+
+    pub fn attach_drift_snapshot(
+        &mut self,
+        current_snapshot: UndoSnapshotRef,
+    ) -> Result<(), HistoryRestoreTransactionError> {
+        let Some(pending_drift) = self.pending_drift.clone() else {
+            return Ok(());
+        };
+        let mut history_after = self.history.clone();
+        let transition = move_history_entry_with_drift(
+            &mut history_after,
+            pending_drift.direction,
+            &pending_drift.event_id,
+            &pending_drift.current_state_hash,
+            Some(current_snapshot),
+        )
+        .map_err(HistoryRestoreTransactionError::Move)?;
+        self.history_after = history_after;
+        self.plan.operation = transition.operation;
+        self.pending_drift = None;
+        self.write_prepared_journal()
+    }
+
     pub fn complete_after_restore(
         mut self,
     ) -> Result<UndoOperation, HistoryRestoreTransactionError> {
+        if let Some(pending_drift) = &self.pending_drift {
+            return Err(HistoryRestoreTransactionError::Move(
+                HistoryMoveError::MissingDriftSnapshot {
+                    direction: pending_drift.direction,
+                    expected: pending_drift.expected_state_hash.clone(),
+                    actual: pending_drift.current_state_hash.clone(),
+                },
+            ));
+        }
         self.lock
             .refresh()
             .map_err(HistoryRestoreTransactionError::Refresh)?;
@@ -831,6 +900,40 @@ impl HistoryRestoreTransaction {
             .map_err(HistoryRestoreTransactionError::Release)?;
         Ok(self.plan.operation)
     }
+
+    fn write_prepared_journal(&self) -> Result<(), HistoryRestoreTransactionError> {
+        write_history_restore_journal(
+            &self.journal_path,
+            &HistoryRestoreJournal {
+                version: HISTORY_RESTORE_JOURNAL_VERSION,
+                direction: self.plan.direction,
+                event_id: self.plan.operation.event_id.clone(),
+                history_path: self.history_path.to_string_lossy().into_owned(),
+                snapshot_dir: self.plan.snapshot_dir.to_string_lossy().into_owned(),
+                phase: HistoryRestoreJournalPhase::Prepared,
+                history_before: self.history.clone(),
+                history_after: self.history_after.clone(),
+            },
+        )
+        .map_err(HistoryRestoreTransactionError::Journal)
+    }
+}
+
+fn history_restore_plan(
+    direction: HistoryDirection,
+    operation: UndoOperation,
+    restore_snapshot: &UndoSnapshotRef,
+) -> Result<HistoryRestorePlan, HistoryRestoreTransactionError> {
+    let snapshot_dir = PathBuf::from(&restore_snapshot.file);
+    let manifest = read_snapshot_manifest(&snapshot_dir)
+        .map_err(HistoryRestorePlanError::Manifest)
+        .map_err(HistoryRestoreTransactionError::Plan)?;
+    Ok(HistoryRestorePlan {
+        direction,
+        operation,
+        snapshot_dir,
+        manifest,
+    })
 }
 
 pub fn prepare_history_restore(
