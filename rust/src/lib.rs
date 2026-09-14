@@ -1,6 +1,7 @@
 pub mod annotate;
 pub mod checkout_form;
 pub mod chunks;
+pub mod describe;
 pub mod diff;
 pub mod files;
 pub mod git_engine;
@@ -100,6 +101,7 @@ Commands:
                                          Assign changed chunks to a changelist
   chunk -d <file>:<start>-<end>         Return changed chunks to default
   chunks [<path>]                       Read changed chunk ownership
+  describe <cl>                         Read native commit summary
   diff                                  Read the native worktree diff
   files                                 Read tracked HEAD file paths
   labels                                Read native git tag names
@@ -250,6 +252,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "annotate"
             | "chunk"
             | "chunks"
+            | "describe"
             | "diff"
             | "files"
             | "labels"
@@ -274,6 +277,10 @@ fn run_workspace_command(
         }),
         "chunk" => run_chunk(args, repo_root),
         "chunks" => run_chunks(args, repo_root),
+        "describe" => crate::describe::run(args, repo_root).map_err(|error| match error {
+            crate::describe::DescribeError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::describe::DescribeError::Failed(message) => CliCommandError::Failed(message),
+        }),
         "diff" => crate::diff::run(args, repo_root).map_err(|error| match error {
             crate::diff::DiffError::Invalid(message) => CliCommandError::Invalid(message),
             crate::diff::DiffError::Failed(message) => CliCommandError::Failed(message),
@@ -885,7 +892,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  diff                                  Read the native worktree diff\n  files                                 Read tracked HEAD file paths\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  files                                 Read tracked HEAD file paths\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -1046,6 +1053,30 @@ mod tests {
         );
         assert!(!root.join(".sd").exists());
         assert_invalid(&render_at(root, ["labels", "release-*"]), "labels");
+    }
+
+    #[test]
+    fn describe_command_returns_native_head_commit_summary() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let value = assert_success(&render_at(root, ["describe", "HEAD"]), "describe");
+        let sha = GitRepository::discover(root)
+            .required("discover describe test repository")
+            .head_commit()
+            .required("read describe test HEAD")
+            .to_string();
+        assert_eq!(value["data"][0]["cl"], sha);
+        assert_eq!(value["data"][0]["commit"], sha);
+        let body = value["data"][0]["body"].as_str().required("describe body");
+        assert!(body.contains("workspace command test"));
+        assert!(body.contains("src/main.rs"));
+        assert!(!root.join(".sd").exists());
+        let unknown = assert_success(&render_at(root, ["describe", "deadbeef"]), "describe");
+        assert!(unknown["data"][0]["error"]
+            .as_str()
+            .required("describe unknown error")
+            .contains("unknown changelist"));
+        assert_invalid(&render_at(root, ["describe"]), "describe");
     }
 
     #[test]
