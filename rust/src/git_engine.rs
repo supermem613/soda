@@ -197,6 +197,15 @@ pub struct GitTreeEntry {
     pub kind: Option<git2::ObjectType>,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum GitFileMode {
+    Regular,
+    Executable,
+    Symlink,
+    Directory,
+    Missing,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct GitObjectEntry {
     pub oid: Oid,
@@ -1243,6 +1252,19 @@ impl GitRepository {
         })?;
         let head = head.target().ok_or_else(unborn_commit_head_error)?;
         self.commit_start(head).map(|_| head)
+    }
+
+    pub fn read_head_file_mode<P: AsRef<Path>>(
+        &self,
+        path: P,
+    ) -> Result<GitFileMode, GitRepositoryError> {
+        let path = path.as_ref();
+        validate_repository_relative_path(path)?;
+        let head = self.head_commit()?;
+        let Some(entry) = self.tree_path(head, path)? else {
+            return Ok(GitFileMode::Missing);
+        };
+        git_tree_file_mode(entry.mode)
     }
 
     pub fn first_commit(&self) -> Result<Option<Oid>, GitRepositoryError> {
@@ -2643,6 +2665,48 @@ impl GitRepository {
         }
     }
 
+    pub fn read_worktree_file_mode<P: AsRef<Path>>(
+        &self,
+        path: P,
+    ) -> Result<GitFileMode, GitRepositoryError> {
+        let path = path.as_ref();
+        validate_repository_relative_path(path)?;
+        let worktree = self.info.worktree.as_deref().ok_or_else(|| {
+            GitRepositoryError::Status(GitErrorDetails {
+                code: "MissingWorktree".to_owned(),
+                message: "repository has no configured worktree".to_owned(),
+            })
+        })?;
+        let worktree_path = worktree.join(path);
+        let metadata = match std::fs::symlink_metadata(&worktree_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(GitFileMode::Missing);
+            }
+            Err(error) => return Err(worktree_file_error(&worktree_path, error)),
+        };
+        let file_type = metadata.file_type();
+        if file_type.is_symlink() {
+            return Ok(GitFileMode::Symlink);
+        }
+        if file_type.is_dir() {
+            return Ok(GitFileMode::Directory);
+        }
+        if !file_type.is_file() {
+            return Err(unsupported_worktree_file_type_error(&worktree_path));
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            if metadata.permissions().mode() & 0o111 != 0 {
+                return Ok(GitFileMode::Executable);
+            }
+        }
+        Ok(GitFileMode::Regular)
+    }
+
     pub fn list_worktrees(&self) -> Result<Vec<GitWorktreeInfo>, GitRepositoryError> {
         let common_git_dir = self._repository.commondir();
         let main_path = common_git_dir.parent().ok_or_else(|| {
@@ -3321,6 +3385,26 @@ fn worktree_file_error(path: &Path, error: std::io::Error) -> GitRepositoryError
         code: format!("Io({:?})", error.kind()),
         message: format!("could not read worktree file {}: {error}", path.display()),
     })
+}
+
+fn unsupported_worktree_file_type_error(path: &Path) -> GitRepositoryError {
+    GitRepositoryError::Status(GitErrorDetails {
+        code: "UnsupportedFileType".to_owned(),
+        message: format!("unsupported worktree file type: {}", path.display()),
+    })
+}
+
+fn git_tree_file_mode(mode: i32) -> Result<GitFileMode, GitRepositoryError> {
+    match mode {
+        0o100644 => Ok(GitFileMode::Regular),
+        0o100755 => Ok(GitFileMode::Executable),
+        0o120000 => Ok(GitFileMode::Symlink),
+        0o040000 => Ok(GitFileMode::Directory),
+        mode => Err(GitRepositoryError::Reference(GitErrorDetails {
+            code: "UnsupportedFileMode".to_owned(),
+            message: format!("unsupported Git tree file mode: {mode:o}"),
+        })),
+    }
 }
 
 fn validate_sparse_checkout_paths<'a>(
@@ -4056,8 +4140,8 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 mod tests {
     use super::{
         ChangeKind, GitAuthenticationError, GitConfigEntry, GitCredential, GitCredentialProvider,
-        GitIndexEntry, GitRemote, GitRepository, GitRepositoryError, GitSignature, GitTreeEntry,
-        GitWorktreeInfo, ObjectFormat, RepositoryInfo, RepositoryState, TagSignature,
+        GitFileMode, GitIndexEntry, GitRemote, GitRepository, GitRepositoryError, GitSignature,
+        GitTreeEntry, GitWorktreeInfo, ObjectFormat, RepositoryInfo, RepositoryState, TagSignature,
         WorktreeEntry,
     };
     use crate::checkout_form::{CheckoutFormError, CheckoutFormPolicy};
@@ -7023,6 +7107,173 @@ mod tests {
             GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedFilter { filter })
                 if filter == "lfs"
         ));
+    }
+
+    #[test]
+    fn file_mode_reads_head_tree_and_worktree_metadata() {
+        let (test_repository, repository) = committed_test_repository("file-mode");
+        let regular_blob = repository
+            .blob(b"regular")
+            .required("create regular mode blob");
+        let executable_blob = repository
+            .blob(b"executable")
+            .required("create executable mode blob");
+        let symlink_blob = repository
+            .blob(b"regular.txt")
+            .required("create symlink mode blob");
+        let nested_blob = repository
+            .blob(b"nested")
+            .required("create nested mode blob");
+        let mut nested_tree_builder = repository
+            .treebuilder(None)
+            .required("create nested mode tree builder");
+        nested_tree_builder
+            .insert("nested.txt", nested_blob, 0o100644)
+            .required("add nested mode file");
+        let nested_tree_id = nested_tree_builder
+            .write()
+            .required("write nested mode tree");
+        drop(nested_tree_builder);
+
+        let mut tree_builder = repository
+            .treebuilder(None)
+            .required("create file mode tree builder");
+        tree_builder
+            .insert("regular.txt", regular_blob, 0o100644)
+            .required("add regular mode file");
+        tree_builder
+            .insert("executable.txt", executable_blob, 0o100755)
+            .required("add executable mode file");
+        tree_builder
+            .insert("link", symlink_blob, 0o120000)
+            .required("add symlink mode file");
+        tree_builder
+            .insert("nested", nested_tree_id, 0o040000)
+            .required("add directory mode entry");
+        let tree_id = tree_builder.write().required("write file mode tree");
+        drop(tree_builder);
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find file mode tree");
+        let parent = repository
+            .head()
+            .required("read file mode parent")
+            .peel_to_commit()
+            .required("find file mode parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create file mode signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "file modes",
+                &tree,
+                &[&parent],
+            )
+            .required("create file mode commit");
+        drop(parent);
+        drop(tree);
+
+        let worktree = repository
+            .workdir()
+            .required("file mode repository has a worktree")
+            .to_path_buf();
+        fs::write(worktree.join("regular.txt"), "regular").required("write regular worktree file");
+        fs::write(worktree.join("executable.txt"), "executable")
+            .required("write executable worktree file");
+        fs::create_dir_all(worktree.join("nested")).required("create worktree mode directory");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let executable_path = worktree.join("executable.txt");
+            let mut permissions = fs::metadata(&executable_path)
+                .required("read executable worktree permissions")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&executable_path, permissions)
+                .required("set executable worktree permissions");
+            std::os::unix::fs::symlink("regular.txt", worktree.join("link"))
+                .required("create worktree symlink");
+        }
+
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        assert_eq!(
+            discovered
+                .read_head_file_mode(Path::new("regular.txt"))
+                .required("read regular HEAD file mode"),
+            GitFileMode::Regular
+        );
+        assert_eq!(
+            discovered
+                .read_head_file_mode(Path::new("executable.txt"))
+                .required("read executable HEAD file mode"),
+            GitFileMode::Executable
+        );
+        assert_eq!(
+            discovered
+                .read_head_file_mode(Path::new("link"))
+                .required("read symlink HEAD file mode"),
+            GitFileMode::Symlink
+        );
+        assert_eq!(
+            discovered
+                .read_head_file_mode(Path::new("nested"))
+                .required("read directory HEAD file mode"),
+            GitFileMode::Directory
+        );
+        assert_eq!(
+            discovered
+                .read_head_file_mode(Path::new("missing.txt"))
+                .required("read missing HEAD file mode"),
+            GitFileMode::Missing
+        );
+
+        assert_eq!(
+            discovered
+                .read_worktree_file_mode(Path::new("regular.txt"))
+                .required("read regular worktree file mode"),
+            GitFileMode::Regular
+        );
+        assert_eq!(
+            discovered
+                .read_worktree_file_mode(Path::new("executable.txt"))
+                .required("read executable worktree file mode"),
+            if cfg!(unix) {
+                GitFileMode::Executable
+            } else {
+                GitFileMode::Regular
+            }
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            discovered
+                .read_worktree_file_mode(Path::new("link"))
+                .required("read symlink worktree file mode"),
+            GitFileMode::Symlink
+        );
+        assert_eq!(
+            discovered
+                .read_worktree_file_mode(Path::new("nested"))
+                .required("read directory worktree file mode"),
+            GitFileMode::Directory
+        );
+        assert_eq!(
+            discovered
+                .read_worktree_file_mode(Path::new("missing.txt"))
+                .required("read missing worktree file mode"),
+            GitFileMode::Missing
+        );
+
+        let error = discovered
+            .read_head_file_mode(Path::new("../regular.txt"))
+            .required_err("invalid file mode path must fail");
+        assert!(matches!(
+            error,
+            GitRepositoryError::Index(details) if details.code == "InvalidPath"
+        ));
+        drop(repository);
     }
 
     #[test]
