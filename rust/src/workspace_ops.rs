@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use crate::chunks::{
     change_segments, chunk_signature, chunk_views, drop_assignments, ChunkView, DEFAULT_CL,
 };
-use crate::git_engine::{rel_repo_path, GitIndexEntry, GitRepository, GitRepositoryError};
+use crate::git_engine::{
+    rel_repo_path, GitErrorDetails, GitIndexEntry, GitRepository, GitRepositoryError,
+};
 use crate::sidecar::{ChunkAssignment, OpenedFile, PendingState};
 use crate::workspace::{
     create_changelist as create_workspace_changelist, normalize_workspace_path,
@@ -585,6 +587,68 @@ pub fn staged_opened_files(
         .collect())
 }
 
+pub fn staged_opened_files_from_repository(
+    state: &PendingState,
+    repository: &GitRepository,
+    changelist: Option<&str>,
+) -> Result<Vec<OpenedView>, GitRepositoryError> {
+    let entries = repository
+        .worktree_status()?
+        .into_iter()
+        .filter_map(|entry| {
+            let stage = if entry.conflicted {
+                1
+            } else if !entry.staged.is_empty() {
+                0
+            } else {
+                return None;
+            };
+            Some(GitIndexEntry {
+                path: entry.path,
+                oid: git2::Oid::ZERO_SHA1,
+                mode: 0,
+                stage,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let opened = opened_files(state, changelist).map_err(|error| {
+        GitRepositoryError::InvalidInput(GitErrorDetails {
+            code: "WorkspaceOperation".to_owned(),
+            message: error.to_string(),
+        })
+    })?;
+    let mut normalized_state = state.clone();
+    for changelist_state in normalized_state.changelists.values_mut() {
+        for file in &mut changelist_state.files {
+            file.workspace_path = repository_relative_path(repository, &file.workspace_path)
+                .to_string_lossy()
+                .into_owned();
+        }
+    }
+    let normalized_staged =
+        staged_opened_files(&normalized_state, &entries, changelist).map_err(|error| {
+            GitRepositoryError::InvalidInput(GitErrorDetails {
+                code: "WorkspaceOperation".to_owned(),
+                message: error.to_string(),
+            })
+        })?;
+    let staged_paths: BTreeSet<String> = normalized_staged
+        .into_iter()
+        .map(|opened| opened.file.workspace_path)
+        .collect();
+
+    Ok(opened
+        .into_iter()
+        .filter(|opened| {
+            let path = repository_relative_path(repository, &opened.file.workspace_path)
+                .to_string_lossy()
+                .into_owned();
+            staged_paths.contains(&path)
+        })
+        .collect())
+}
+
 fn require_changelist(state: &PendingState, name: &str) -> Result<(), WorkspaceOpError> {
     if state.changelists.contains_key(name) {
         Ok(())
@@ -720,6 +784,54 @@ mod tests {
                 &[&parent],
             )
             .required("create test commit");
+    }
+
+    fn stage_path(repository: &Repository, path: &str) {
+        let mut index = repository.index().required("read test index for staging");
+        index.add_path(Path::new(path)).required("stage test path");
+        index.write().required("write staged test index");
+    }
+
+    fn remove_from_index(repository: &Repository, path: &str) {
+        let mut index = repository.index().required("read test index for deletion");
+        index
+            .remove_path(Path::new(path))
+            .required("remove test path from index");
+        index.write().required("write deletion test index");
+    }
+
+    fn add_index_conflict(repository: &Repository, path: &str) {
+        let ancestor = repository
+            .blob(b"ancestor")
+            .required("create ancestor conflict blob");
+        let ours = repository
+            .blob(b"ours")
+            .required("create ours conflict blob");
+        let theirs = repository
+            .blob(b"theirs")
+            .required("create theirs conflict blob");
+        let entry = |oid, stage: u16| git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0o100644,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id: oid,
+            flags: stage << 12,
+            flags_extended: 0,
+            path: path.as_bytes().to_vec(),
+        };
+        let ancestor = entry(ancestor, 1);
+        let ours = entry(ours, 2);
+        let theirs = entry(theirs, 3);
+        let mut index = repository.index().required("read test index for conflict");
+        index.add(&ancestor).required("add ancestor conflict entry");
+        index.add(&ours).required("add ours conflict entry");
+        index.add(&theirs).required("add theirs conflict entry");
+        index.write().required("write conflicted test index");
     }
 
     fn file(workspace_path: &str, depot_path: &str) -> OpenedFile {
@@ -1290,6 +1402,205 @@ mod tests {
             staged_opened_files(&state, &entries, Some("feature")).required("list staged files");
         assert_eq!(staged.len(), 1);
         assert_eq!(staged[0].file.workspace_path, "src/main.rs");
+    }
+
+    #[test]
+    fn repository_staged_opened_files_includes_staged_modification() {
+        let (test_repository, repository) = committed_test_repository("staged-modification");
+        commit_file(&repository, "src/main.rs", b"head\n");
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree");
+        fs::write(worktree.join("src/main.rs"), b"staged\n").required("write staged modification");
+        stage_path(&repository, "src/main.rs");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let mut state = state();
+        open_file(
+            &mut state,
+            "feature",
+            file("src/main.rs", "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open staged modification");
+
+        let staged = staged_opened_files_from_repository(&state, &discovered, Some("feature"))
+            .required("list staged modification");
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].file.workspace_path, "src/main.rs");
+    }
+
+    #[test]
+    fn repository_staged_opened_files_includes_staged_add() {
+        let (test_repository, repository) = committed_test_repository("staged-add");
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree");
+        fs::create_dir_all(worktree.join("src")).required("create staged add directory");
+        fs::write(worktree.join("src/added.rs"), b"added\n").required("write staged add");
+        stage_path(&repository, "src/added.rs");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let mut state = state();
+        open_file(
+            &mut state,
+            "feature",
+            file("src/added.rs", "//depot/src/added.rs"),
+            "opened",
+        )
+        .required("open staged add");
+
+        let staged = staged_opened_files_from_repository(&state, &discovered, Some("feature"))
+            .required("list staged add");
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].file.workspace_path, "src/added.rs");
+    }
+
+    #[test]
+    fn repository_staged_opened_files_includes_staged_deletion() {
+        let (test_repository, repository) = committed_test_repository("staged-deletion");
+        commit_file(&repository, "src/deleted.rs", b"deleted\n");
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree");
+        fs::remove_file(worktree.join("src/deleted.rs")).required("remove staged deletion");
+        remove_from_index(&repository, "src/deleted.rs");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let mut state = state();
+        open_file(
+            &mut state,
+            "feature",
+            file("src/deleted.rs", "//depot/src/deleted.rs"),
+            "opened",
+        )
+        .required("open staged deletion");
+
+        let staged = staged_opened_files_from_repository(&state, &discovered, Some("feature"))
+            .required("list staged deletion");
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].file.workspace_path, "src/deleted.rs");
+    }
+
+    #[test]
+    fn repository_staged_opened_files_excludes_unstaged_only_change() {
+        let (test_repository, repository) = committed_test_repository("unstaged-only");
+        commit_file(&repository, "src/main.rs", b"head\n");
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree");
+        fs::write(worktree.join("src/main.rs"), b"unstaged\n").required("write unstaged change");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let mut state = state();
+        open_file(
+            &mut state,
+            "feature",
+            file("src/main.rs", "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open unstaged change");
+
+        let staged = staged_opened_files_from_repository(&state, &discovered, Some("feature"))
+            .required("list unstaged-only change");
+        assert!(staged.is_empty());
+    }
+
+    #[test]
+    fn repository_staged_opened_files_excludes_unchanged_index_entry() {
+        let (test_repository, repository) = committed_test_repository("unchanged-index");
+        commit_file(&repository, "src/main.rs", b"head\n");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let mut state = state();
+        open_file(
+            &mut state,
+            "feature",
+            file("src/main.rs", "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open unchanged index entry");
+
+        let staged = staged_opened_files_from_repository(&state, &discovered, Some("feature"))
+            .required("list unchanged index entry");
+        assert!(staged.is_empty());
+    }
+
+    #[test]
+    fn repository_staged_opened_files_excludes_conflicted_path() {
+        let (test_repository, repository) = committed_test_repository("conflicted-path");
+        commit_file(&repository, "src/conflict.rs", b"base\n");
+        add_index_conflict(&repository, "src/conflict.rs");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let mut state = state();
+        open_file(
+            &mut state,
+            "feature",
+            file("src/conflict.rs", "//depot/src/conflict.rs"),
+            "opened",
+        )
+        .required("open conflicted path");
+
+        let staged = staged_opened_files_from_repository(&state, &discovered, Some("feature"))
+            .required("list conflicted path");
+        assert!(staged.is_empty());
+    }
+
+    #[test]
+    fn repository_staged_opened_files_filters_changelist() {
+        let (test_repository, repository) = committed_test_repository("changelist-filter");
+        commit_file(&repository, "src/main.rs", b"head\n");
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree");
+        fs::write(worktree.join("src/main.rs"), b"staged\n")
+            .required("write changelist filter change");
+        stage_path(&repository, "src/main.rs");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let mut state = state();
+        open_file(
+            &mut state,
+            "default",
+            file("src/main.rs", "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open default file");
+        open_file(
+            &mut state,
+            "feature",
+            file("src/other.rs", "//depot/src/other.rs"),
+            "opened",
+        )
+        .required("open feature file");
+
+        let staged = staged_opened_files_from_repository(&state, &discovered, Some("feature"))
+            .required("filter staged changelist");
+        assert!(staged.is_empty());
+        let staged = staged_opened_files_from_repository(&state, &discovered, Some("default"))
+            .required("filter default changelist");
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].changelist, "default");
+    }
+
+    #[test]
+    fn repository_staged_opened_files_normalizes_absolute_workspace_path() {
+        let (test_repository, repository) = committed_test_repository("absolute-path");
+        commit_file(&repository, "src/main.rs", b"head\n");
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree");
+        fs::write(worktree.join("src/main.rs"), b"staged\n").required("write absolute-path change");
+        stage_path(&repository, "src/main.rs");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let absolute_path = worktree.join("src/main.rs").to_string_lossy().into_owned();
+        let mut state = state();
+        open_file(
+            &mut state,
+            "feature",
+            file(&absolute_path, "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open absolute-path file");
+
+        let staged = staged_opened_files_from_repository(&state, &discovered, Some("feature"))
+            .required("list absolute-path file");
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].file.workspace_path, absolute_path);
     }
 
     #[test]
