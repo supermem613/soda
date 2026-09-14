@@ -5,6 +5,7 @@ pub mod git_engine;
 pub mod journal;
 pub mod locks;
 pub mod path_policy;
+pub mod print;
 pub mod restore;
 pub mod sidecar;
 pub mod snapshot;
@@ -97,6 +98,7 @@ Commands:
   chunks [<path>]                       Read changed chunk ownership
   diff                                  Read the native worktree diff
   opened [-c <changelist>]              Read opened files
+  print <path>                          Read native HEAD file text
   reopen -c <changelist> <path>         Move an opened file to a changelist
   status                                 Read repository and workspace status
 ";
@@ -237,7 +239,15 @@ enum CliCommandError {
 fn is_workspace_command(command: &str) -> bool {
     matches!(
         command,
-        "change" | "assign" | "chunk" | "chunks" | "diff" | "opened" | "reopen" | "status"
+        "change"
+            | "assign"
+            | "chunk"
+            | "chunks"
+            | "diff"
+            | "opened"
+            | "print"
+            | "reopen"
+            | "status"
     )
 }
 
@@ -256,6 +266,10 @@ fn run_workspace_command(
             crate::diff::DiffError::Failed(message) => CliCommandError::Failed(message),
         }),
         "opened" => run_opened(args, repo_root),
+        "print" => crate::print::run(args, repo_root).map_err(|error| match error {
+            crate::print::PrintError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::print::PrintError::Failed(message) => CliCommandError::Failed(message),
+        }),
         "reopen" => run_reopen(args, repo_root),
         "status" => crate::status::run(args, repo_root).map_err(|error| match error {
             crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
@@ -850,7 +864,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  diff                                  Read the native worktree diff\n  opened [-c <changelist>]              Read opened files\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  diff                                  Read the native worktree diff\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -866,6 +880,23 @@ mod tests {
                 exit_code: SUCCESS_EXIT_CODE,
             }
         );
+    }
+
+    #[test]
+    fn print_command_returns_native_head_text() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+
+        let output = assert_success(&render_at(root, ["print", "src/main.rs"]), "print");
+
+        assert_eq!(
+            output["data"],
+            serde_json::json!([{
+                "path": "src/main.rs",
+                "content": "a\nb\nc\n",
+            }])
+        );
+        assert!(!root.join(".sd").exists());
     }
 
     #[test]
