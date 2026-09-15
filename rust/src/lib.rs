@@ -4,6 +4,7 @@ pub mod chunks;
 pub mod conflicts;
 pub mod describe;
 pub mod diff;
+pub mod filelog;
 pub mod files;
 pub mod git_engine;
 pub mod journal;
@@ -105,6 +106,7 @@ Commands:
   conflicts                             Read native whole-file conflicts
   describe <cl>                         Read native commit summary
   diff                                  Read the native worktree diff
+  filelog <path>                       Read native file revision history
   files                                 Read tracked HEAD file paths
   labels                                Read native git tag names
   opened [-c <changelist>]              Read opened files
@@ -257,6 +259,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "conflicts"
             | "describe"
             | "diff"
+            | "filelog"
             | "files"
             | "labels"
             | "opened"
@@ -291,6 +294,10 @@ fn run_workspace_command(
         "diff" => crate::diff::run(args, repo_root).map_err(|error| match error {
             crate::diff::DiffError::Invalid(message) => CliCommandError::Invalid(message),
             crate::diff::DiffError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "filelog" => crate::filelog::run(args, repo_root).map_err(|error| match error {
+            crate::filelog::FilelogError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::filelog::FilelogError::Failed(message) => CliCommandError::Failed(message),
         }),
         "files" => crate::files::run(args, repo_root).map_err(|error| match error {
             crate::files::FilesError::Invalid(message) => CliCommandError::Invalid(message),
@@ -824,8 +831,8 @@ mod tests {
     use crate::sidecar::OpenedFile;
     use crate::test_support::Required;
     use crate::workspace::DEFAULT_CHANGELIST;
-    use git2::{IndexEntry, IndexTime, Repository, Signature};
-    use serde_json::Value;
+    use git2::{IndexEntry, IndexTime, Repository, Signature, Time};
+    use serde_json::{json, Value};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -899,7 +906,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  files                                 Read tracked HEAD file paths\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -914,6 +921,100 @@ mod tests {
                 stdout: expected.to_owned(),
                 exit_code: SUCCESS_EXIT_CODE,
             }
+        );
+    }
+
+    #[test]
+    fn filelog_command_returns_newest_first_file_revisions_and_rejects_invalid_arity() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open filelog test repository");
+        let initial = git
+            .head()
+            .required("read filelog test HEAD")
+            .peel_to_commit()
+            .required("read filelog test parent");
+
+        fs::write(root.join("src/history.txt"), b"one\n").required("write filelog history");
+        let mut index = git.index().required("read filelog first index");
+        index
+            .add_path(Path::new("src/history.txt"))
+            .required("stage filelog history");
+        let first_tree_id = index.write_tree().required("write filelog first tree");
+        index.write().required("persist filelog first index");
+        let first_tree = git
+            .find_tree(first_tree_id)
+            .required("find filelog first tree");
+        let first_signature = Signature::new(
+            "Soda Test",
+            "soda-test@example.invalid",
+            &Time::new(1_700_000_000, 0),
+        )
+        .required("create filelog first signature");
+        let first = git
+            .commit(
+                Some("HEAD"),
+                &first_signature,
+                &first_signature,
+                "add history file",
+                &first_tree,
+                &[&initial],
+            )
+            .required("create filelog first commit");
+
+        fs::write(root.join("src/history.txt"), b"two\n").required("update filelog history");
+        let mut index = git.index().required("read filelog second index");
+        index
+            .add_path(Path::new("src/history.txt"))
+            .required("stage filelog update");
+        let second_tree_id = index.write_tree().required("write filelog second tree");
+        index.write().required("persist filelog second index");
+        let second_tree = git
+            .find_tree(second_tree_id)
+            .required("find filelog second tree");
+        let first_parent = git.find_commit(first).required("read filelog first commit");
+        let second_signature = Signature::new(
+            "Soda Test",
+            "soda-test@example.invalid",
+            &Time::new(1_700_000_600, 0),
+        )
+        .required("create filelog second signature");
+        let second = git
+            .commit(
+                Some("HEAD"),
+                &second_signature,
+                &second_signature,
+                "update history file",
+                &second_tree,
+                &[&first_parent],
+            )
+            .required("create filelog second commit");
+
+        let output = assert_success(&render_at(root, ["filelog", "src/history.txt"]), "filelog");
+        assert_eq!(
+            output["data"],
+            json!({
+                "files": [{
+                    "path": "src/history.txt",
+                    "revisions": [
+                        {
+                            "cl": second.to_string(),
+                            "date": "2023-11-14T22:23:20.000Z",
+                            "description": "update history file",
+                        },
+                        {
+                            "cl": first.to_string(),
+                            "date": "2023-11-14T22:13:20.000Z",
+                            "description": "add history file",
+                        },
+                    ],
+                }],
+            })
+        );
+        assert_invalid(&render_at(root, ["filelog"]), "filelog");
+        assert_invalid(
+            &render_at(root, ["filelog", "src/history.txt", "extra"]),
+            "filelog",
         );
     }
 
