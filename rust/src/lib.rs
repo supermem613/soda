@@ -7,6 +7,7 @@ pub mod diff;
 pub mod filelog;
 pub mod files;
 pub mod git_engine;
+pub mod history;
 pub mod journal;
 pub mod labels;
 pub mod locks;
@@ -108,6 +109,7 @@ Commands:
   diff                                  Read the native worktree diff
   filelog <path>                       Read native file revision history
   files                                 Read tracked HEAD file paths
+  history                              Read native submitted commit history
   labels                                Read native git tag names
   opened [-c <changelist>]              Read opened files
   print <path>                          Read native HEAD file text
@@ -261,6 +263,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "diff"
             | "filelog"
             | "files"
+            | "history"
             | "labels"
             | "opened"
             | "print"
@@ -298,6 +301,10 @@ fn run_workspace_command(
         "filelog" => crate::filelog::run(args, repo_root).map_err(|error| match error {
             crate::filelog::FilelogError::Invalid(message) => CliCommandError::Invalid(message),
             crate::filelog::FilelogError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "history" => crate::history::run(args, repo_root).map_err(|error| match error {
+            crate::history::HistoryError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::history::HistoryError::Failed(message) => CliCommandError::Failed(message),
         }),
         "files" => crate::files::run(args, repo_root).map_err(|error| match error {
             crate::files::FilesError::Invalid(message) => CliCommandError::Invalid(message),
@@ -906,7 +913,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -922,6 +929,81 @@ mod tests {
                 exit_code: SUCCESS_EXIT_CODE,
             }
         );
+    }
+
+    #[test]
+    fn history_command_returns_newest_first_submitted_commits_and_rejects_invalid_arity() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .required("test clock is before Unix epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("soda-history-command-{unique}"));
+        fs::create_dir_all(&path).required("create history test repository");
+        let repository = TestRepository { path };
+        let root = repository.path.as_path();
+        let git = Repository::init(root).required("initialize history test repository");
+        let mut index = git.index().required("read history test index");
+        let tree_id = index.write_tree().required("write history test tree");
+        let tree = git.find_tree(tree_id).required("find history test tree");
+
+        let first_signature = Signature::new(
+            "History One",
+            "history-one@example.invalid",
+            &Time::new(1_700_000_000, 0),
+        )
+        .required("create history first signature");
+        let first = git
+            .commit(
+                Some("HEAD"),
+                &first_signature,
+                &first_signature,
+                "first submitted change",
+                &tree,
+                &[],
+            )
+            .required("create history first commit");
+        let first_parent = git.find_commit(first).required("read history first commit");
+        let second_signature = Signature::new(
+            "History Two",
+            "history-two@example.invalid",
+            &Time::new(1_700_000_600, 0),
+        )
+        .required("create history second signature");
+        let second = git
+            .commit(
+                Some("HEAD"),
+                &second_signature,
+                &second_signature,
+                "second submitted change",
+                &tree,
+                &[&first_parent],
+            )
+            .required("create history second commit");
+
+        let output = assert_success(&render_at(root, ["history"]), "history");
+        assert_eq!(
+            output["data"],
+            json!({
+                "streams": [],
+                "submitted": [
+                    {
+                        "cl": second.to_string(),
+                        "date": "2023-11-14T22:23:20.000Z",
+                        "user": "History Two",
+                        "description": "second submitted change",
+                    },
+                    {
+                        "cl": first.to_string(),
+                        "date": "2023-11-14T22:13:20.000Z",
+                        "user": "History One",
+                        "description": "first submitted change",
+                    },
+                ],
+            })
+        );
+        let invalid = render_at(root, ["history", "extra"]);
+        assert_invalid(&invalid, "history");
+        assert_eq!(json_output(&invalid)["error"], "soda: usage: history");
     }
 
     #[test]
@@ -1374,6 +1456,7 @@ mod tests {
             "conflicts",
             "diff",
             "files",
+            "history",
             "opened",
             "reopen",
         ] {
