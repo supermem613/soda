@@ -984,7 +984,12 @@ mod tests {
         assert_eq!(
             output["data"],
             json!({
-                "streams": [],
+                "streams": [{
+                    "name": "default",
+                    "current": true,
+                    "ahead": 0,
+                    "commits": [],
+                }],
                 "submitted": [
                     {
                         "cl": second.to_string(),
@@ -1016,6 +1021,82 @@ mod tests {
         assert_eq!(
             json_output(&invalid)["error"],
             "soda: usage: history [-m <count>]"
+        );
+    }
+
+    #[test]
+    fn history_command_reports_current_named_stream_commits_without_initializing_workspace() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open stream history repository");
+        let first = git
+            .head()
+            .required("read stream history HEAD")
+            .target()
+            .required("stream history HEAD has a target");
+        let first_commit = git
+            .find_commit(first)
+            .required("read stream history first commit");
+        let mut index = git.index().required("read stream history index");
+        let tree_id = index
+            .write_tree()
+            .required("write stream history second tree");
+        let tree = git
+            .find_tree(tree_id)
+            .required("find stream history second tree");
+        let signature = Signature::new(
+            "Stream Author",
+            "stream@example.invalid",
+            &Time::new(1_700_001_200, 0),
+        )
+        .required("create stream history signature");
+        let second = git
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "named stream change",
+                &tree,
+                &[&first_commit],
+            )
+            .required("create stream history second commit");
+
+        let streams_path = root.join(".sd").join("streams.json");
+        let streams = format!(
+            r#"{{
+  "schemaVersion": 4,
+  "streams": {{
+    "default": {{}},
+    "feature": {{"tip": "{second}", "baseSha": "{first}"}}
+  }},
+  "current": {{"main": "feature"}}
+}}"#
+        );
+        fs::create_dir_all(streams_path.parent().required("stream state parent"))
+            .required("create stream state directory");
+        fs::write(&streams_path, &streams).required("write stream state");
+
+        let output = assert_success(&render_at(root, ["history"]), "history");
+        assert_eq!(
+            output["data"]["streams"],
+            json!([{
+                "name": "feature",
+                "current": true,
+                "ahead": 1,
+                "commits": [{
+                    "sha": second.to_string(),
+                    "subject": "named stream change",
+                }],
+            }, {
+                "name": "default",
+                "current": false,
+                "ahead": 0,
+                "commits": [],
+            }])
+        );
+        assert_eq!(
+            fs::read(&streams_path).required("read unchanged stream state"),
+            streams.as_bytes()
         );
     }
 

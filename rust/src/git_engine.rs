@@ -1242,6 +1242,44 @@ impl GitRepository {
             .collect()
     }
 
+    pub fn list_commits_between(
+        &self,
+        base: Oid,
+        tip: Oid,
+    ) -> Result<Vec<GitCommit>, GitRepositoryError> {
+        self.commit_start(base)?;
+        self.commit_start(tip)?;
+        if base == tip {
+            return Ok(Vec::new());
+        }
+
+        let mut revwalk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .hide(base)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .push(tip)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        revwalk
+            .map(|result| {
+                let oid =
+                    result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                let commit = self
+                    ._repository
+                    .find_commit(oid)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                commit_value(&commit)
+            })
+            .collect()
+    }
+
     pub fn head_commit(&self) -> Result<Oid, GitRepositoryError> {
         let head = self._repository.head().map_err(|error| {
             if error.code() == ErrorCode::UnbornBranch {
