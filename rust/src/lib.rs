@@ -1001,9 +1001,22 @@ mod tests {
                 ],
             })
         );
+        let limited = assert_success(&render_at(root, ["history", "-m", "1"]), "history");
+        assert_eq!(
+            limited["data"]["submitted"],
+            json!([{
+                "cl": second.to_string(),
+                "date": "2023-11-14T22:23:20.000Z",
+                "user": "History Two",
+                "description": "second submitted change",
+            }])
+        );
         let invalid = render_at(root, ["history", "extra"]);
         assert_invalid(&invalid, "history");
-        assert_eq!(json_output(&invalid)["error"], "soda: usage: history");
+        assert_eq!(
+            json_output(&invalid)["error"],
+            "soda: usage: history [-m <count>]"
+        );
     }
 
     #[test]

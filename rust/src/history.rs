@@ -22,17 +22,16 @@ impl fmt::Display for HistoryError {
 impl std::error::Error for HistoryError {}
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, HistoryError> {
-    if !args.is_empty() {
-        return Err(HistoryError::Invalid("usage: history".to_owned()));
-    }
+    let limit = parse_args(args)?;
 
     let repository = GitRepository::discover(requested_root)
         .map_err(|error| HistoryError::Failed(error.to_string()))?;
     let commit_count = repository
         .count_commits(None)
         .map_err(|error| HistoryError::Failed(error.to_string()))?;
+    let limit = limit.unwrap_or(commit_count).min(commit_count);
     let commits = repository
-        .list_commits(None, commit_count)
+        .list_commits(None, limit)
         .map_err(|error| HistoryError::Failed(error.to_string()))?;
 
     let submitted = commits
@@ -57,6 +56,20 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, HistoryError
         "streams": [],
         "submitted": submitted,
     }))
+}
+
+fn parse_args(args: &[String]) -> Result<Option<usize>, HistoryError> {
+    match args {
+        [] => Ok(None),
+        [flag, value] if flag == "-m" => value.parse::<usize>().map(Some).map_err(|_| {
+            HistoryError::Invalid(format!(
+                "history count '{value}' must be a non-negative integer"
+            ))
+        }),
+        _ => Err(HistoryError::Invalid(
+            "usage: history [-m <count>]".to_owned(),
+        )),
+    }
 }
 
 fn chrono_like_iso(millis: i64) -> Option<String> {
