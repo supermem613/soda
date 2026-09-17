@@ -636,16 +636,65 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             changes.push(crate::git_engine::GitCommitFile::Delete { path });
             continue;
         }
-        let contents = context
-            .repository
-            .read_worktree_bytes(&path)
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?
-            .ok_or_else(|| {
-                CliCommandError::Failed(format!(
-                    "opened file is missing: {}",
-                    target.file.workspace_path
-                ))
-            })?;
+        let contents = if target.file.action == "edit" {
+            let assignments = state
+                .chunk_ownership
+                .as_ref()
+                .and_then(|ownership| ownership.get(&target.file.depot_path))
+                .cloned()
+                .unwrap_or_default();
+            if assignments.is_empty() {
+                context
+                    .repository
+                    .read_worktree_bytes(&path)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                    .ok_or_else(|| {
+                        CliCommandError::Failed(format!(
+                            "opened file is missing: {}",
+                            target.file.workspace_path
+                        ))
+                    })?
+            } else {
+                let head_form = context
+                    .repository
+                    .read_head_worktree_form(&path)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                    .ok_or_else(|| {
+                        CliCommandError::Failed(format!(
+                            "opened file has no HEAD version for chunk submit: {}",
+                            target.file.workspace_path
+                        ))
+                    })?;
+                let worktree = context
+                    .repository
+                    .read_worktree_bytes(&path)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                    .ok_or_else(|| {
+                        CliCommandError::Failed(format!(
+                            "opened file is missing: {}",
+                            target.file.workspace_path
+                        ))
+                    })?;
+                crate::chunks::materialize_with_ownership(
+                    &head_form,
+                    &worktree,
+                    &assignments,
+                    changelist,
+                    DEFAULT_CHANGELIST,
+                )
+            }
+        } else {
+            context
+                .repository
+                .read_worktree_bytes(&path)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .ok_or_else(|| {
+                    CliCommandError::Failed(format!(
+                        "opened file is missing: {}",
+                        target.file.workspace_path
+                    ))
+                })?
+        };
         let mode = match context
             .repository
             .read_worktree_file_mode(&path)
@@ -2196,6 +2245,104 @@ mod tests {
     }
 
     #[test]
+    fn submit_commits_only_owned_edit_chunks_and_preserves_unassigned_work() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open partial submit repository");
+        let mut config = git.config().required("open partial submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure partial submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure partial submit author email");
+        let before = git
+            .head()
+            .required("read partial submit HEAD")
+            .target()
+            .required("partial submit HEAD has an object id");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        fs::write(root.join("src/main.rs"), b"A\nb\nC\n").required("write partially edited file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open partial submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open partial submit file");
+        let mut pending = context
+            .store
+            .read("seed")
+            .required("read partial submit pending state");
+        pending.chunk_ownership = Some(BTreeMap::from([(
+            "//depot/src/main.rs".to_owned(),
+            vec![ChunkAssignment {
+                head_start: 0,
+                head_lines: 1,
+                cl: "feature".to_owned(),
+                sig: None,
+            }],
+        )]));
+        sidecar::write_pending(&context.store.pending_path(), &pending)
+            .required("write partial submit ownership");
+        let result = assert_success(
+            &render_at(root, ["submit", "-c", "feature", "-d", "Submit one chunk"]),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("partial submit output contains commit id");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse partial submit commit id");
+        assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
+        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        assert_ne!(
+            git.head()
+                .required("read partial submit updated HEAD")
+                .target()
+                .required("partial submit updated HEAD has an object id"),
+            before
+        );
+
+        let blob = git
+            .find_commit(commit_id)
+            .required("find partial submitted commit")
+            .tree()
+            .required("read partial submitted tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("find partially submitted file")
+            .to_object(&git)
+            .required("read partially submitted blob")
+            .peel_to_blob()
+            .required("read partially submitted blob contents");
+        assert_eq!(blob.content(), b"A\nb\nc\n");
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen partial submit workspace")
+            .store
+            .read("verify")
+            .required("read partial submit pending state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(persisted.changelists[DEFAULT_CHANGELIST].files.is_empty());
+        assert!(persisted.chunk_ownership.is_none());
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read preserved partial worktree"),
+            b"A\nb\nC\n"
+        );
+    }
+
+    #[test]
     fn submit_deletes_tracked_files_and_clears_pending_state() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
@@ -2305,7 +2452,7 @@ mod tests {
                 OpenedFile {
                     workspace_path: "src/main.rs".to_owned(),
                     depot_path: "//depot/src/main.rs".to_owned(),
-                    action: "edit".to_owned(),
+                    action: "integrate".to_owned(),
                     file_type: "text".to_owned(),
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
@@ -2314,21 +2461,6 @@ mod tests {
                 "seed",
             )
             .required("open unsupported submit file");
-        let mut pending = context
-            .store
-            .read("seed")
-            .required("read chunk-owned submit state");
-        pending.chunk_ownership = Some(BTreeMap::from([(
-            "//depot/src/main.rs".to_owned(),
-            vec![ChunkAssignment {
-                head_start: 0,
-                head_lines: 1,
-                cl: DEFAULT_CHANGELIST.to_owned(),
-                sig: None,
-            }],
-        )]));
-        sidecar::write_pending(&context.store.pending_path(), &pending)
-            .required("write chunk-owned submit state");
         let pending_before =
             fs::read(context.store.pending_path()).required("read pending before refusal");
         let head_before = git
@@ -2341,7 +2473,7 @@ mod tests {
         assert_failed(&unsupported, "submit");
         assert_eq!(
             json_output(&unsupported)["error"],
-            "soda: submit does not support chunk-owned edit for src/main.rs"
+            "soda: submit does not support action 'integrate' for src/main.rs"
         );
         assert_eq!(
             fs::read(context.store.pending_path()).required("read pending after refusal"),
