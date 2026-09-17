@@ -1440,6 +1440,133 @@ mod tests {
             .required("create child commit")
     }
 
+    fn seed_changed_unsubmit_transaction(
+        repository: &TestRepository,
+        phase: &str,
+    ) -> (Oid, Oid, PathBuf) {
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open seeded recovery repository");
+        let parent = git
+            .head()
+            .required("read seeded recovery parent")
+            .target()
+            .required("seeded recovery parent has a target");
+        let old_tip = commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        let target_ref = git
+            .head()
+            .required("read seeded recovery target ref")
+            .name()
+            .required("seeded recovery target ref has a name")
+            .to_owned();
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open seeded workspace");
+        let operation_id = format!("seed-{phase}");
+        let recovery_ref = format!("refs/sd/recovery/unsubmit/{operation_id}");
+        git.reference(&recovery_ref, old_tip, true, "seed recovery ref")
+            .required("write seeded recovery ref");
+        let parent_blob = git
+            .find_commit(parent)
+            .required("read seeded recovery parent commit")
+            .tree()
+            .required("read seeded recovery parent tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read seeded recovery parent path")
+            .id()
+            .to_string();
+        let old_blob = git
+            .find_commit(old_tip)
+            .required("read seeded recovery old commit")
+            .tree()
+            .required("read seeded recovery old tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read seeded recovery old path")
+            .id()
+            .to_string();
+
+        if phase != "prepared" {
+            git.reference(&target_ref, parent, true, "move seeded recovery ref")
+                .required("move seeded recovery ref");
+        }
+        if matches!(
+            phase,
+            "index-restored" | "pending-recorded" | "state-updated" | "complete"
+        ) {
+            let parent_tree = git
+                .find_commit(parent)
+                .required("read seeded recovery parent for index")
+                .tree()
+                .required("read seeded recovery parent tree for index");
+            let mut index = git.index().required("read seeded recovery index");
+            index
+                .read_tree(&parent_tree)
+                .required("restore seeded recovery index");
+            index.write().required("write seeded recovery index");
+        }
+        if matches!(phase, "pending-recorded" | "state-updated" | "complete") {
+            let mut pending = crate::workspace::default_pending_state("seed".to_owned());
+            pending.changelists.insert(
+                format!("unsubmit-{operation_id}"),
+                PendingChangelist {
+                    description: format!("Unsubmit of {old_tip}."),
+                    files: vec![OpenedFile {
+                        workspace_path: root.join("src/main.rs").to_string_lossy().into_owned(),
+                        depot_path: "//depot/src/main.rs".to_owned(),
+                        action: "edit".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev: parent_blob.clone(),
+                        opened_at: "seed".to_owned(),
+                        auto: None,
+                    }],
+                    created_at: "seed".to_owned(),
+                    updated_at: "seed".to_owned(),
+                    blocks: None,
+                },
+            );
+            sidecar::write_pending(&context.store.lock_path().join("pending.json"), &pending)
+                .required("write seeded recovery pending");
+        }
+        if matches!(phase, "state-updated" | "complete") {
+            sidecar::write_state(
+                &context.store.lock_path().join("state.json"),
+                &WorkspaceState {
+                    version: STATE_VERSION,
+                    last_known_head: Some(parent.to_string()),
+                    last_reconcile_at: Some("seed".to_owned()),
+                    stale_checkout: None,
+                },
+            )
+            .required("write seeded recovery state");
+        }
+
+        let transaction = json!({
+            "version": 1,
+            "operationId": operation_id,
+            "targetRef": target_ref,
+            "stream": null,
+            "oldTip": old_tip.to_string(),
+            "parent": parent.to_string(),
+            "expected": [{
+                "path": "src/main.rs",
+                "action": "edit",
+                "oldBlob": old_blob,
+                "parentBlob": parent_blob,
+                "type": "text"
+            }],
+            "changelist": format!("unsubmit-{operation_id}"),
+            "recoveryRef": recovery_ref,
+            "phase": phase,
+            "createdAt": "seed",
+            "updatedAt": "seed"
+        });
+        let transaction_path = context.store.lock_path().join("unsubmit-transaction.json");
+        fs::write(
+            &transaction_path,
+            serde_json::to_vec(&transaction).required("serialize seeded recovery transaction"),
+        )
+        .required("write seeded recovery transaction");
+        (parent, old_tip, transaction_path)
+    }
+
     #[test]
     fn submit_lock_failure_preserves_commit_id() {
         let release = map_submit_lock_error(
@@ -1773,6 +1900,196 @@ mod tests {
     }
 
     #[test]
+    fn unsubmit_resumes_existing_prepared_transaction() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open unsubmit recovery repository");
+        let parent = git
+            .head()
+            .required("read unsubmit recovery parent")
+            .target()
+            .required("unsubmit recovery parent has a target");
+        let parent_commit = git
+            .find_commit(parent)
+            .required("read unsubmit recovery parent commit");
+        let signature = Signature::now("Soda Recovery", "soda-recovery@example.invalid")
+            .required("create unsubmit recovery signature");
+        let old_tip = git
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "unsubmit recovery target",
+                &parent_commit.tree().required("read unsubmit recovery tree"),
+                &[&parent_commit],
+            )
+            .required("create unsubmit recovery target");
+        let target_ref = git
+            .head()
+            .required("read unsubmit recovery target ref")
+            .name()
+            .required("unsubmit recovery target ref has a name")
+            .to_owned();
+        let recovery_ref = "refs/sd/recovery/unsubmit/seed-operation";
+        git.reference(recovery_ref, old_tip, true, "seed unsubmit recovery ref")
+            .required("write unsubmit recovery ref");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open unsubmit recovery workspace");
+        let transaction = json!({
+            "version": 1,
+            "operationId": "seed-operation",
+            "targetRef": target_ref,
+            "stream": null,
+            "oldTip": old_tip.to_string(),
+            "parent": parent.to_string(),
+            "expected": [],
+            "changelist": "unsubmit-seed-operation",
+            "recoveryRef": recovery_ref,
+            "phase": "prepared",
+            "createdAt": "seed",
+            "updatedAt": "seed"
+        });
+        fs::write(
+            context.store.lock_path().join("unsubmit-transaction.json"),
+            serde_json::to_vec(&transaction).required("serialize recovery transaction"),
+        )
+        .required("write recovery transaction");
+
+        let output = assert_success(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert_eq!(output["data"]["oldTip"], old_tip.to_string());
+        assert_eq!(output["data"]["newTip"], parent.to_string());
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen unsubmit recovery repository")
+                .head()
+                .required("read resumed unsubmit head")
+                .target(),
+            Some(parent)
+        );
+        assert!(!context
+            .store
+            .lock_path()
+            .join("unsubmit-transaction.json")
+            .exists());
+    }
+
+    #[test]
+    fn unsubmit_resumes_after_state_update_without_duplicate_pending() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let (parent, old_tip, transaction_path) =
+            seed_changed_unsubmit_transaction(&repository, "state-updated");
+
+        let output = assert_success(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert_eq!(output["data"]["oldTip"], old_tip.to_string());
+        assert_eq!(output["data"]["newTip"], parent.to_string());
+        assert!(!transaction_path.exists());
+
+        let context = crate::workspace_init::cli_workspace(root, "verify")
+            .required("open resumed state workspace");
+        let pending = context
+            .store
+            .read("verify")
+            .required("read resumed state pending");
+        let changelist = output["data"]["changelist"]
+            .as_str()
+            .required("resumed state changelist");
+        assert_eq!(pending.changelists[changelist].files.len(), 1);
+        assert_eq!(pending.changelists[changelist].files[0].action, "edit");
+    }
+
+    #[test]
+    fn unsubmit_recovery_refuses_worktree_drift() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let (parent, old_tip, transaction_path) =
+            seed_changed_unsubmit_transaction(&repository, "prepared");
+        fs::write(root.join("src/main.rs"), b"drift\n").required("write recovery drift");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("worktree drift error")
+            .contains("src/main.rs"));
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen worktree drift repository")
+                .head()
+                .required("read worktree drift head")
+                .target(),
+            Some(parent)
+        );
+        assert_ne!(parent, old_tip);
+        assert!(transaction_path.exists());
+    }
+
+    #[test]
+    fn unsubmit_recovery_refuses_index_drift() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let (parent, old_tip, transaction_path) =
+            seed_changed_unsubmit_transaction(&repository, "index-restored");
+        let git = Repository::open(root).required("open index drift repository");
+        let mut index = git.index().required("read index drift index");
+        index
+            .remove_path(Path::new("src/main.rs"))
+            .required("remove index drift path");
+        index.write().required("write index drift index");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("index drift error")
+            .contains("index no longer matches"));
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen index drift repository")
+                .head()
+                .required("read index drift head")
+                .target(),
+            Some(parent)
+        );
+        assert_ne!(parent, old_tip);
+        assert!(transaction_path.exists());
+    }
+
+    #[test]
+    fn unsubmit_recovery_refuses_workspace_state_drift() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let (parent, old_tip, transaction_path) =
+            seed_changed_unsubmit_transaction(&repository, "state-updated");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open state drift workspace");
+        sidecar::write_state(
+            &context.store.lock_path().join("state.json"),
+            &WorkspaceState {
+                version: STATE_VERSION,
+                last_known_head: Some("1111111111111111111111111111111111111111".to_owned()),
+                last_reconcile_at: Some("drift".to_owned()),
+                stale_checkout: None,
+            },
+        )
+        .required("write state drift");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("state drift error")
+            .contains("completed unsubmit transaction"));
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen state drift repository")
+                .head()
+                .required("read state drift head")
+                .target(),
+            Some(parent)
+        );
+        assert_ne!(parent, old_tip);
+        assert!(transaction_path.exists());
+    }
+
+    #[test]
     fn unsubmit_range_mode_is_an_explicit_bounded_scope_refusal() {
         let repository = TestRepository::new();
         let output = render_at(repository.path.clone(), ["unsubmit", "-a"]);
@@ -1940,7 +2257,7 @@ mod tests {
     }
 
     #[test]
-    fn unsubmit_refuses_existing_transaction() {
+    fn unsubmit_refuses_invalid_existing_transaction() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
         let context = crate::workspace_init::cli_workspace(root, "seed")
@@ -1968,8 +2285,8 @@ mod tests {
         let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
         assert!(output["error"]
             .as_str()
-            .required("existing-transaction error")
-            .contains("incomplete unsubmit transaction"));
+            .required("invalid-transaction error")
+            .contains("drifted"));
     }
 
     #[test]

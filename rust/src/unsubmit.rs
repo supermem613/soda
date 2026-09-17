@@ -34,7 +34,7 @@ impl fmt::Display for UnsubmitError {
 
 impl std::error::Error for UnsubmitError {}
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ExpectedPath {
     path: String,
@@ -47,7 +47,7 @@ struct ExpectedPath {
     file_type: String,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum TransactionPhase {
     Prepared,
@@ -121,21 +121,18 @@ fn run_locked(
     context: &UnsubmitContext,
     timestamp: &str,
 ) -> Result<Value, UnsubmitError> {
-    let transaction_path = context
-        .workspace
-        .unsubmit_transaction_path(&context.worktree);
-    if let Some(transaction) = read_transaction(&transaction_path)? {
-        return Err(UnsubmitError::Failed(format!(
-            "an incomplete unsubmit transaction already exists: {}",
-            transaction.operation_id
-        )));
-    }
-
     let merge_path = context.workspace.merge_transaction_path(&context.worktree);
     if fs::metadata(&merge_path).is_ok() {
         return Err(UnsubmitError::Failed(
             "a merge transaction is in progress; unsubmit is blocked".to_owned(),
         ));
+    }
+
+    let transaction_path = context
+        .workspace
+        .unsubmit_transaction_path(&context.worktree);
+    if let Some(transaction) = read_transaction(&transaction_path)? {
+        return resume_transaction(repository, context, &transaction_path, transaction);
     }
 
     if repository.info().detached {
@@ -233,7 +230,7 @@ fn run_locked(
         .update_reference(&recovery_ref, old_tip)
         .map_err(git_error)?;
 
-    let mut transaction = UnsubmitTransaction {
+    let transaction = UnsubmitTransaction {
         version: TRANSACTION_VERSION,
         operation_id,
         target_ref,
@@ -248,46 +245,92 @@ fn run_locked(
         updated_at: timestamp.to_owned(),
     };
     write_transaction(&transaction_path, &transaction)?;
+    resume_transaction(repository, context, &transaction_path, transaction)
+}
 
-    repository
-        .update_reference_cas(&transaction.target_ref, parent, Some(old_tip))
-        .map_err(git_error)?;
-    transaction.phase = TransactionPhase::RefMoved;
-    transaction.updated_at = current_timestamp()?;
-    write_transaction(&transaction_path, &transaction)?;
+fn resume_transaction(
+    repository: &GitRepository,
+    context: &UnsubmitContext,
+    transaction_path: &Path,
+    mut transaction: UnsubmitTransaction,
+) -> Result<Value, UnsubmitError> {
+    let old_tip = parse_transaction_oid(&transaction.old_tip, "old tip")?;
+    let parent = parse_transaction_oid(&transaction.parent, "parent")?;
+    validate_transaction(repository, &transaction, old_tip, parent)?;
 
-    let parent_tree = repository.commit_tree_id(parent).map_err(git_error)?;
-    repository.read_tree(parent_tree).map_err(git_error)?;
-    let index_tree = repository.write_tree().map_err(git_error)?;
-    if index_tree != parent_tree {
-        return Err(UnsubmitError::Failed(
-            "restored index does not match the unsubmitted parent".to_owned(),
-        ));
+    if !phase_at_least(transaction.phase, TransactionPhase::RefMoved) {
+        let target = repository
+            .resolve_reference(&transaction.target_ref)
+            .map_err(git_error)?
+            .target;
+        match target {
+            Some(target) if target == old_tip => {
+                repository
+                    .update_reference_cas(&transaction.target_ref, parent, Some(old_tip))
+                    .map_err(git_error)?;
+            }
+            Some(target) if target == parent => {}
+            Some(target) => {
+                return Err(UnsubmitError::Failed(format!(
+                    "unsubmit target ref {} is {target}, expected {} or {}",
+                    transaction.target_ref, old_tip, parent
+                )));
+            }
+            None => {
+                return Err(UnsubmitError::Failed(format!(
+                    "unsubmit target ref {} has no commit target",
+                    transaction.target_ref
+                )));
+            }
+        }
+        transaction.phase = TransactionPhase::RefMoved;
+        transaction.updated_at = current_timestamp()?;
+        write_transaction(transaction_path, &transaction)?;
+    } else {
+        assert_target_at_parent(repository, &transaction, parent)?;
     }
-    transaction.phase = TransactionPhase::IndexRestored;
-    transaction.updated_at = current_timestamp()?;
-    write_transaction(&transaction_path, &transaction)?;
 
-    let mut pending = pending;
-    let pending_changelist = PendingChangelist {
-        description: format!("Unsubmit of {}.", transaction.old_tip),
-        files: transaction
-            .expected
-            .iter()
-            .map(|entry| opened_file(context, entry, &transaction.updated_at))
-            .collect(),
-        created_at: transaction.updated_at.clone(),
-        updated_at: transaction.updated_at.clone(),
-        blocks: None,
-    };
-    pending
-        .changelists
-        .insert(transaction.changelist.clone(), pending_changelist);
-    sidecar::write_pending(&pending_path, &pending)
-        .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
-    transaction.phase = TransactionPhase::PendingRecorded;
-    transaction.updated_at = current_timestamp()?;
-    write_transaction(&transaction_path, &transaction)?;
+    assert_worktree_matches_old_tip(repository, &transaction, old_tip)?;
+
+    if !phase_at_least(transaction.phase, TransactionPhase::IndexRestored) {
+        let old_tree = repository.commit_tree_id(old_tip).map_err(git_error)?;
+        let current_tree = repository.write_tree().map_err(git_error)?;
+        if current_tree != old_tree {
+            return Err(UnsubmitError::Failed(
+                "index changed while recovering unsubmit transaction".to_owned(),
+            ));
+        }
+        let parent_tree = repository.commit_tree_id(parent).map_err(git_error)?;
+        repository.read_tree(parent_tree).map_err(git_error)?;
+        let index_tree = repository.write_tree().map_err(git_error)?;
+        if index_tree != parent_tree {
+            return Err(UnsubmitError::Failed(
+                "restored index does not match the unsubmitted parent".to_owned(),
+            ));
+        }
+        transaction.phase = TransactionPhase::IndexRestored;
+        transaction.updated_at = current_timestamp()?;
+        write_transaction(transaction_path, &transaction)?;
+    } else {
+        assert_index_matches_parent(repository, &transaction, parent)?;
+    }
+
+    let pending_path = context.workspace.pending_path(&context.worktree);
+    let (mut pending, _) = sidecar::read_pending(
+        &pending_path,
+        default_pending_state(transaction.updated_at.clone()),
+    )
+    .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
+    if !phase_at_least(transaction.phase, TransactionPhase::PendingRecorded) {
+        record_pending(&mut pending, context, &transaction)?;
+        sidecar::write_pending(&pending_path, &pending)
+            .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
+        transaction.phase = TransactionPhase::PendingRecorded;
+        transaction.updated_at = current_timestamp()?;
+        write_transaction(transaction_path, &transaction)?;
+    } else {
+        assert_pending_matches(&pending, &transaction)?;
+    }
 
     let state_path = context.workspace.state_path(&context.worktree);
     let mut state = sidecar::read_state(
@@ -300,27 +343,35 @@ fn run_locked(
         },
     )
     .value;
-    if state
-        .last_known_head
-        .as_deref()
-        .is_some_and(|head| head != transaction.old_tip && head != transaction.parent)
-    {
+    if !phase_at_least(transaction.phase, TransactionPhase::StateUpdated) {
+        if state
+            .last_known_head
+            .as_deref()
+            .is_some_and(|head| head != transaction.old_tip && head != transaction.parent)
+        {
+            return Err(UnsubmitError::Failed(
+                "workspace state does not match the unsubmit transaction".to_owned(),
+            ));
+        }
+        state.last_known_head = Some(transaction.parent.clone());
+        state.last_reconcile_at = Some(current_timestamp()?);
+        sidecar::write_state(&state_path, &state)
+            .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
+        transaction.phase = TransactionPhase::StateUpdated;
+        transaction.updated_at = current_timestamp()?;
+        write_transaction(transaction_path, &transaction)?;
+    } else if state.last_known_head.as_deref() != Some(transaction.parent.as_str()) {
         return Err(UnsubmitError::Failed(
-            "workspace state does not match the unsubmit transaction".to_owned(),
+            "workspace state does not match the completed unsubmit transaction".to_owned(),
         ));
     }
-    state.last_known_head = Some(transaction.parent.clone());
-    state.last_reconcile_at = Some(current_timestamp()?);
-    sidecar::write_state(&state_path, &state)
-        .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
-    transaction.phase = TransactionPhase::StateUpdated;
-    transaction.updated_at = current_timestamp()?;
-    write_transaction(&transaction_path, &transaction)?;
 
-    transaction.phase = TransactionPhase::Complete;
-    transaction.updated_at = current_timestamp()?;
-    write_transaction(&transaction_path, &transaction)?;
-    fs::remove_file(&transaction_path).map_err(|source| {
+    if !phase_at_least(transaction.phase, TransactionPhase::Complete) {
+        transaction.phase = TransactionPhase::Complete;
+        transaction.updated_at = current_timestamp()?;
+        write_transaction(transaction_path, &transaction)?;
+    }
+    fs::remove_file(transaction_path).map_err(|source| {
         UnsubmitError::Failed(format!(
             "could not remove completed unsubmit transaction {}: {source}",
             transaction_path.display()
@@ -348,6 +399,274 @@ fn run_locked(
         "recoveryRef": transaction.recovery_ref,
         "reopened": reopened,
     }))
+}
+
+fn validate_transaction(
+    repository: &GitRepository,
+    transaction: &UnsubmitTransaction,
+    old_tip: Oid,
+    parent: Oid,
+) -> Result<(), UnsubmitError> {
+    if transaction.stream.is_some() {
+        return Err(UnsubmitError::Failed(
+            "named-stream unsubmit recovery is not implemented in this native slice".to_owned(),
+        ));
+    }
+    if repository.info().detached {
+        return Err(UnsubmitError::Failed(
+            "cannot resume unsubmit on detached HEAD outside a named Soda stream".to_owned(),
+        ));
+    }
+    if repository.info().state != crate::git_engine::RepositoryState::Clean {
+        return Err(UnsubmitError::Failed(
+            "a repository operation is in progress; unsubmit recovery is blocked".to_owned(),
+        ));
+    }
+    let target_ref =
+        repository.info().head_name.clone().ok_or_else(|| {
+            UnsubmitError::Failed("cannot identify the active branch ref".to_owned())
+        })?;
+    if target_ref != transaction.target_ref {
+        return Err(UnsubmitError::Failed(format!(
+            "unsubmit transaction targets {}, but HEAD is on {target_ref}",
+            transaction.target_ref
+        )));
+    }
+    let head = repository.head_commit().map_err(git_error)?;
+    let active_target = repository
+        .resolve_reference(&transaction.target_ref)
+        .map_err(git_error)?
+        .target;
+    if !matches!(active_target, Some(target) if target == old_tip || target == parent)
+        || !matches!(head, current if current == old_tip || current == parent)
+        || active_target != Some(head)
+    {
+        return Err(UnsubmitError::Failed(format!(
+            "unsubmit transaction target {} drifted from {} or {}",
+            transaction.target_ref, old_tip, parent
+        )));
+    }
+    let recovery_target = repository
+        .resolve_reference(&transaction.recovery_ref)
+        .map_err(git_error)?
+        .target;
+    if recovery_target != Some(old_tip) {
+        return Err(UnsubmitError::Failed(format!(
+            "unsubmit recovery ref {} does not point at {}",
+            transaction.recovery_ref, old_tip
+        )));
+    }
+    let parents = repository.commit_parents(old_tip).map_err(git_error)?;
+    if parents != [parent] {
+        return Err(UnsubmitError::Failed(format!(
+            "unsubmit transaction parent does not match the single parent of {}",
+            old_tip
+        )));
+    }
+    if transaction.recovery_ref != format!("{RECOVERY_REF_PREFIX}{}", transaction.operation_id)
+        || transaction.changelist != format!("unsubmit-{}", transaction.operation_id)
+    {
+        return Err(UnsubmitError::Failed(
+            "unsubmit transaction metadata does not match its operation id".to_owned(),
+        ));
+    }
+    let expected = derive_expected_paths(repository, parent, old_tip)?;
+    if expected != transaction.expected {
+        return Err(UnsubmitError::Failed(
+            "unsubmit transaction path expectations do not match repository history".to_owned(),
+        ));
+    }
+    let published = repository
+        .remote_branches_containing(old_tip)
+        .map_err(git_error)?;
+    if let Some(remote) = published.first() {
+        return Err(UnsubmitError::Failed(format!(
+            "cannot resume unsubmit {old_tip}; it is published or reachable from {remote}"
+        )));
+    }
+    Ok(())
+}
+
+fn assert_target_at_parent(
+    repository: &GitRepository,
+    transaction: &UnsubmitTransaction,
+    parent: Oid,
+) -> Result<(), UnsubmitError> {
+    let target = repository
+        .resolve_reference(&transaction.target_ref)
+        .map_err(git_error)?
+        .target;
+    if target != Some(parent) || repository.head_commit().map_err(git_error)? != parent {
+        return Err(UnsubmitError::Failed(format!(
+            "unsubmit target ref {} is not at parent {}",
+            transaction.target_ref, parent
+        )));
+    }
+    Ok(())
+}
+
+fn assert_worktree_matches_old_tip(
+    repository: &GitRepository,
+    transaction: &UnsubmitTransaction,
+    old_tip: Oid,
+) -> Result<(), UnsubmitError> {
+    for entry in &transaction.expected {
+        let actual = repository
+            .read_worktree_bytes(Path::new(&entry.path))
+            .map_err(git_error)?;
+        let expected = entry
+            .old_blob
+            .as_deref()
+            .map(Oid::from_str)
+            .transpose()
+            .map_err(|error| {
+                UnsubmitError::Failed(format!("invalid old blob for {}: {error}", entry.path))
+            })?
+            .map(|oid| repository.read_blob(oid))
+            .transpose()
+            .map_err(git_error)?;
+        if actual != expected {
+            return Err(UnsubmitError::Failed(format!(
+                "worktree path {} no longer matches old tip {}",
+                entry.path, old_tip
+            )));
+        }
+    }
+    for entry in repository.worktree_status().map_err(git_error)? {
+        if is_workspace_artifact(&entry.path)
+            || transaction
+                .expected
+                .iter()
+                .any(|expected| expected.path == entry.path)
+        {
+            continue;
+        }
+        if !entry.staged.is_empty() || !entry.worktree.is_empty() || entry.conflicted {
+            return Err(UnsubmitError::Failed(format!(
+                "worktree or index changes block unsubmit recovery: {}",
+                entry.path
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn assert_index_matches_parent(
+    repository: &GitRepository,
+    transaction: &UnsubmitTransaction,
+    parent: Oid,
+) -> Result<(), UnsubmitError> {
+    let expected_tree = repository.commit_tree_id(parent).map_err(git_error)?;
+    let actual_tree = repository.write_tree().map_err(git_error)?;
+    if actual_tree != expected_tree {
+        return Err(UnsubmitError::Failed(format!(
+            "index no longer matches unsubmitted parent {} for operation {}",
+            parent, transaction.operation_id
+        )));
+    }
+    Ok(())
+}
+
+fn record_pending(
+    pending: &mut crate::sidecar::PendingState,
+    context: &UnsubmitContext,
+    transaction: &UnsubmitTransaction,
+) -> Result<(), UnsubmitError> {
+    if pending_matches(pending, transaction) {
+        return Ok(());
+    }
+    if pending
+        .changelists
+        .values()
+        .any(|changelist| !changelist.files.is_empty())
+    {
+        return Err(UnsubmitError::Failed(
+            "pending state contains changes that do not belong to the unsubmit transaction"
+                .to_owned(),
+        ));
+    }
+    let timestamp = current_timestamp()?;
+    pending.changelists.insert(
+        transaction.changelist.clone(),
+        PendingChangelist {
+            description: format!("Unsubmit of {}.", transaction.old_tip),
+            files: transaction
+                .expected
+                .iter()
+                .map(|entry| opened_file(context, entry, &timestamp))
+                .collect(),
+            created_at: timestamp.clone(),
+            updated_at: timestamp,
+            blocks: None,
+        },
+    );
+    Ok(())
+}
+
+fn assert_pending_matches(
+    pending: &crate::sidecar::PendingState,
+    transaction: &UnsubmitTransaction,
+) -> Result<(), UnsubmitError> {
+    if pending_matches(pending, transaction) {
+        Ok(())
+    } else {
+        Err(UnsubmitError::Failed(
+            "pending reconstruction is incomplete or contains unexpected paths".to_owned(),
+        ))
+    }
+}
+
+fn pending_matches(
+    pending: &crate::sidecar::PendingState,
+    transaction: &UnsubmitTransaction,
+) -> bool {
+    if !pending.changelists.contains_key(&transaction.changelist) {
+        return false;
+    }
+    let mut actual = pending
+        .changelists
+        .iter()
+        .flat_map(|(name, changelist)| {
+            changelist
+                .files
+                .iter()
+                .map(|file| (name.clone(), file.depot_path.clone(), file.action.clone()))
+        })
+        .collect::<Vec<_>>();
+    actual.sort();
+    let mut expected = transaction
+        .expected
+        .iter()
+        .map(|entry| {
+            (
+                transaction.changelist.clone(),
+                format!("//depot/{}", entry.path),
+                entry.action.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    expected.sort();
+    actual == expected
+}
+
+fn parse_transaction_oid(value: &str, label: &str) -> Result<Oid, UnsubmitError> {
+    Oid::from_str(value)
+        .map_err(|error| UnsubmitError::Failed(format!("invalid transaction {label}: {error}")))
+}
+
+fn phase_at_least(current: TransactionPhase, required: TransactionPhase) -> bool {
+    phase_rank(current) >= phase_rank(required)
+}
+
+fn phase_rank(phase: TransactionPhase) -> u8 {
+    match phase {
+        TransactionPhase::Prepared => 0,
+        TransactionPhase::RefMoved => 1,
+        TransactionPhase::IndexRestored => 2,
+        TransactionPhase::PendingRecorded => 3,
+        TransactionPhase::StateUpdated => 4,
+        TransactionPhase::Complete => 5,
+    }
 }
 
 fn derive_expected_paths(
