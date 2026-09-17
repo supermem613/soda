@@ -37,6 +37,7 @@ pub const COMMAND_ERROR_EXIT_CODE: u8 = 1;
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -626,45 +627,64 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         timestamp_seconds: seconds,
         offset_minutes: 0,
     };
-    let files = targets
-        .iter()
-        .map(|target| {
-            let path = PathBuf::from(&target.file.workspace_path);
-            let contents = context
-                .repository
-                .read_worktree_bytes(&path)
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                .ok_or_else(|| {
-                    CliCommandError::Failed(format!(
-                        "opened added file is missing: {}",
-                        target.file.workspace_path
-                    ))
-                })?;
-            let mode = match context
-                .repository
-                .read_worktree_file_mode(&path)
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?
-            {
-                crate::git_engine::GitFileMode::Regular => 0o100644,
-                crate::git_engine::GitFileMode::Executable => 0o100755,
-                _ => {
-                    return Err(CliCommandError::Failed(format!(
-                        "submit does not support non-regular file: {}",
-                        target.file.workspace_path
-                    )));
-                }
-            };
-            Ok((path, contents, mode))
-        })
-        .collect::<Result<Vec<_>, CliCommandError>>()?;
+    let mut changes = Vec::new();
+    let mut deleted_paths = Vec::new();
+    for target in &targets {
+        let path = PathBuf::from(&target.file.workspace_path);
+        if target.file.action == "delete" {
+            deleted_paths.push(path.clone());
+            changes.push(crate::git_engine::GitCommitFile::Delete { path });
+            continue;
+        }
+        let contents = context
+            .repository
+            .read_worktree_bytes(&path)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            .ok_or_else(|| {
+                CliCommandError::Failed(format!(
+                    "opened file is missing: {}",
+                    target.file.workspace_path
+                ))
+            })?;
+        let mode = match context
+            .repository
+            .read_worktree_file_mode(&path)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        {
+            crate::git_engine::GitFileMode::Regular => 0o100644,
+            crate::git_engine::GitFileMode::Executable => 0o100755,
+            _ => {
+                return Err(CliCommandError::Failed(format!(
+                    "submit does not support non-regular file: {}",
+                    target.file.workspace_path
+                )));
+            }
+        };
+        changes.push(crate::git_engine::GitCommitFile::Upsert {
+            path,
+            contents,
+            mode,
+        });
+    }
     let commit = context
         .repository
-        .commit_added_files(&files, &message, &signature, &signature)
+        .commit_files(&changes, &message, &signature, &signature)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     context
         .repository
         .update_reference_cas(reference, commit, Some(head))
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    for path in deleted_paths {
+        let worktree_path = repo_root.join(&path);
+        if worktree_path.exists() {
+            fs::remove_file(&worktree_path).map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "submitted {commit}, but deleting {} failed: {error}",
+                    worktree_path.display()
+                ))
+            })?;
+        }
+    }
     let paths = targets
         .iter()
         .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
@@ -2173,6 +2193,93 @@ mod tests {
             fs::read(root.join("src/main.rs")).required("read edited worktree file"),
             b"a\nedited\nc\n"
         );
+    }
+
+    #[test]
+    fn submit_deletes_tracked_files_and_clears_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open delete submit repository");
+        let mut config = git.config().required("open delete submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure delete submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure delete submit author email");
+        let before = git
+            .head()
+            .required("read delete submit HEAD")
+            .target()
+            .required("delete submit HEAD has an object id");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        assert!(root.join("src/main.rs").exists());
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open delete submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "delete".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open delete submit file");
+
+        let result = assert_success(
+            &render_at(
+                root,
+                ["submit", "-c", "feature", "-d", "Delete tracked file"],
+            ),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("delete submit output contains commit id");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse delete submit commit id");
+        assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
+        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+
+        let head = git
+            .head()
+            .required("read delete submit updated HEAD")
+            .target()
+            .required("updated delete submit HEAD has an object id");
+        assert_eq!(head, commit_id);
+        assert_ne!(head, before);
+        let commit = git
+            .find_commit(commit_id)
+            .required("find delete submitted commit");
+        assert_eq!(
+            commit.parent_id(0).required("read delete submitted parent"),
+            before
+        );
+        assert_eq!(
+            commit.message().required("read delete submitted message"),
+            "Delete tracked file"
+        );
+        assert!(commit
+            .tree()
+            .required("read delete submitted tree")
+            .get_path(Path::new("src/main.rs"))
+            .is_err());
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen delete submit workspace")
+            .store
+            .read("verify")
+            .required("read delete submit pending state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(persisted.changelists["default"].files.is_empty());
+        assert!(!root.join("src/main.rs").exists());
     }
 
     #[test]

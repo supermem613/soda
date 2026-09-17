@@ -207,6 +207,18 @@ pub enum GitFileMode {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+pub enum GitCommitFile {
+    Upsert {
+        path: PathBuf,
+        contents: Vec<u8>,
+        mode: i32,
+    },
+    Delete {
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct GitObjectEntry {
     pub oid: Oid,
     pub path: Option<String>,
@@ -3140,6 +3152,24 @@ impl GitRepository {
         author: &GitSignature,
         committer: &GitSignature,
     ) -> Result<Oid, GitRepositoryError> {
+        let changes = files
+            .iter()
+            .map(|(path, contents, mode)| GitCommitFile::Upsert {
+                path: path.clone(),
+                contents: contents.clone(),
+                mode: *mode,
+            })
+            .collect::<Vec<_>>();
+        self.commit_files(&changes, message, author, committer)
+    }
+
+    pub fn commit_files(
+        &self,
+        files: &[GitCommitFile],
+        message: &str,
+        author: &GitSignature,
+        committer: &GitSignature,
+    ) -> Result<Oid, GitRepositoryError> {
         let parent = self.head_commit()?;
         let parent_commit = self
             ._repository
@@ -3154,36 +3184,50 @@ impl GitRepository {
             .read_tree(&parent_tree)
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
 
-        for (path, contents, mode) in files {
-            validate_repository_relative_path(path)?;
-            let path_text = path.to_str().ok_or(GitRepositoryError::NonUtf8Path)?;
-            let oid = self
-                ._repository
-                .blob(contents)
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            let prior_entry = index.get_path(path, 0);
-            let mut entry = prior_entry.unwrap_or(git2::IndexEntry {
-                ctime: git2::IndexTime::new(0, 0),
-                mtime: git2::IndexTime::new(0, 0),
-                dev: 0,
-                ino: 0,
-                mode: 0,
-                uid: 0,
-                gid: 0,
-                file_size: contents.len() as u32,
-                id: oid,
-                flags: 0,
-                flags_extended: 0,
-                path: path_text.as_bytes().to_vec(),
-            });
-            entry.id = oid;
-            entry.mode = *mode as u32;
-            entry.file_size = contents.len() as u32;
-            entry.flags &= !0x3000;
-            entry.path = path_text.as_bytes().to_vec();
-            index
-                .add(&entry)
-                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        for file in files {
+            match file {
+                GitCommitFile::Upsert {
+                    path,
+                    contents,
+                    mode,
+                } => {
+                    validate_repository_relative_path(path)?;
+                    let path_text = path.to_str().ok_or(GitRepositoryError::NonUtf8Path)?;
+                    let oid = self
+                        ._repository
+                        .blob(contents)
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                    let prior_entry = index.get_path(path, 0);
+                    let mut entry = prior_entry.unwrap_or(git2::IndexEntry {
+                        ctime: git2::IndexTime::new(0, 0),
+                        mtime: git2::IndexTime::new(0, 0),
+                        dev: 0,
+                        ino: 0,
+                        mode: 0,
+                        uid: 0,
+                        gid: 0,
+                        file_size: contents.len() as u32,
+                        id: oid,
+                        flags: 0,
+                        flags_extended: 0,
+                        path: path_text.as_bytes().to_vec(),
+                    });
+                    entry.id = oid;
+                    entry.mode = *mode as u32;
+                    entry.file_size = contents.len() as u32;
+                    entry.flags &= !0x3000;
+                    entry.path = path_text.as_bytes().to_vec();
+                    index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+                GitCommitFile::Delete { path } => {
+                    validate_repository_relative_path(path)?;
+                    index
+                        .remove_path(path)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+            }
         }
 
         let tree = index

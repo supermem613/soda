@@ -295,7 +295,7 @@ pub fn select_submit_targets(
         .collect::<Vec<_>>();
     for target in &targets {
         match target.file.action.as_str() {
-            "add" => {}
+            "add" | "delete" => {}
             "edit" if assignments_for(state, &target.file.depot_path).is_empty() => {}
             "edit" => {
                 return Err(WorkspaceOpError::ChunkOwnedEditSubmitUnsupported {
