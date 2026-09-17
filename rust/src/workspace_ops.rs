@@ -26,6 +26,8 @@ pub enum WorkspaceOpError {
     RevertAllWithExplicitFiles,
     RevertRequiresTargets,
     UnsupportedRevertAction { path: String, action: String },
+    SubmitChangelistEmpty(String),
+    UnsupportedSubmitAction { path: String, action: String },
     InvalidChunkIndex { index: usize, available: usize },
     ChunkNotAssigned { depot_path: String, index: usize },
     EmptyIndexPath,
@@ -64,6 +66,15 @@ impl fmt::Display for WorkspaceOpError {
                 write!(
                     formatter,
                     "revert does not support action '{action}' for {path}"
+                )
+            }
+            Self::SubmitChangelistEmpty(name) => {
+                write!(formatter, "changelist {name} has no files to submit")
+            }
+            Self::UnsupportedSubmitAction { path, action } => {
+                write!(
+                    formatter,
+                    "submit does not support action '{action}' for {path}"
                 )
             }
             Self::InvalidChunkIndex { index, available } => {
@@ -114,6 +125,12 @@ pub struct OpenedView {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RevertTarget {
+    pub changelist: String,
+    pub file: OpenedFile,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubmitTarget {
     pub changelist: String,
     pub file: OpenedFile,
 }
@@ -190,6 +207,7 @@ pub fn select_revert_targets(
     if all && !paths.is_empty() {
         return Err(WorkspaceOpError::RevertAllWithExplicitFiles);
     }
+
     if !all && paths.is_empty() {
         return Err(WorkspaceOpError::RevertRequiresTargets);
     }
@@ -244,6 +262,77 @@ pub fn select_revert_targets(
         }
     }
     Ok(targets)
+}
+
+pub fn select_submit_targets(
+    state: &PendingState,
+    changelist: &str,
+) -> Result<Vec<SubmitTarget>, WorkspaceOpError> {
+    let value = state
+        .changelists
+        .get(changelist)
+        .ok_or_else(|| WorkspaceOpError::MissingChangelist(changelist.to_owned()))?;
+    if value.files.is_empty() {
+        return Err(WorkspaceOpError::SubmitChangelistEmpty(
+            changelist.to_owned(),
+        ));
+    }
+
+    let targets = value
+        .files
+        .iter()
+        .map(|file| SubmitTarget {
+            changelist: changelist.to_owned(),
+            file: file.clone(),
+        })
+        .collect::<Vec<_>>();
+    for target in &targets {
+        if target.file.action != "add" {
+            return Err(WorkspaceOpError::UnsupportedSubmitAction {
+                path: target.file.workspace_path.clone(),
+                action: target.file.action.clone(),
+            });
+        }
+    }
+    Ok(targets)
+}
+
+pub fn remove_submitted_files(
+    state: &mut PendingState,
+    changelist: &str,
+    paths: &[String],
+    timestamp: &str,
+) -> Result<(), WorkspaceOpError> {
+    let normalized_paths = paths
+        .iter()
+        .map(|path| normalize_workspace_path(path))
+        .collect::<BTreeSet<_>>();
+    let value = state
+        .changelists
+        .get_mut(changelist)
+        .ok_or_else(|| WorkspaceOpError::MissingChangelist(changelist.to_owned()))?;
+    let before = value.files.len();
+    let mut removed_depot_paths = Vec::new();
+    value.files.retain(|file| {
+        let remove = normalized_paths.contains(&normalize_workspace_path(&file.workspace_path));
+        if remove {
+            removed_depot_paths.push(file.depot_path.clone());
+        }
+        !remove
+    });
+    if before == value.files.len() {
+        return Err(WorkspaceOpError::FileNotOpened(
+            paths.first().cloned().unwrap_or_default(),
+        ));
+    }
+    value.updated_at = timestamp.to_owned();
+    if let Some(ownership) = state.chunk_ownership.as_mut() {
+        for depot_path in removed_depot_paths {
+            drop_assignments(ownership, &depot_path, changelist);
+        }
+    }
+    prune_empty_named_changelists(state);
+    Ok(())
 }
 
 pub fn remove_reverted_files(

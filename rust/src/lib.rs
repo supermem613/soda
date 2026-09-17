@@ -26,7 +26,7 @@ pub mod workspace_repair;
 pub mod workspace_store;
 pub use git_engine::{
     rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
-    ObjectFormat, RepositoryInfo, RepositoryState,
+    GitSignature, ObjectFormat, RepositoryInfo, RepositoryState,
 };
 
 pub const VERSION: &str = "0.1.0";
@@ -37,7 +37,7 @@ pub const COMMAND_ERROR_EXIT_CODE: u8 = 1;
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -103,6 +103,8 @@ Commands:
                                          Update a pending changelist description
   revert [-a] [-c <changelist>] <path>...
                                          Revert opened added files
+  submit [-c <changelist>] [-d <description>]
+                                         Submit opened added files
   assign -c <changelist> <path>         Move an opened file to a changelist
   annotate <path>                       Read native HEAD line attribution
   chunk -c <changelist> <file>:<start>-<end>
@@ -261,6 +263,7 @@ fn is_workspace_command(command: &str) -> bool {
         "change"
             | "reword"
             | "revert"
+            | "submit"
             | "assign"
             | "annotate"
             | "chunk"
@@ -288,6 +291,7 @@ fn run_workspace_command(
         "change" => run_change(args, repo_root),
         "reword" => run_reword(args, repo_root),
         "revert" => run_revert(args, repo_root),
+        "submit" => run_submit(args, repo_root),
         "assign" => run_assign(args, repo_root),
         "annotate" => crate::annotate::run(args, repo_root).map_err(|error| match error {
             crate::annotate::AnnotateError::Invalid(message) => CliCommandError::Invalid(message),
@@ -482,6 +486,7 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 };
                 changelist = Some(name.as_str());
             }
+
             argument if argument.starts_with('-') => {
                 return Err(CliCommandError::Invalid(
                     "usage: revert [-a] [-c <changelist>] <path>...".to_owned(),
@@ -520,6 +525,164 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         })
         .collect::<Vec<_>>();
     Ok(json!(records))
+}
+
+fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let mut changelist = DEFAULT_CHANGELIST;
+    let mut description = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-c" => {
+                index += 1;
+                let Some(name) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(
+                        "usage: submit [-c <changelist>] [-d <description>]".to_owned(),
+                    ));
+                };
+                changelist = name;
+            }
+            "-d" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(
+                        "usage: submit [-c <changelist>] [-d <description>]".to_owned(),
+                    ));
+                };
+                description = Some(value.as_str());
+            }
+            _ => {
+                return Err(CliCommandError::Invalid(
+                    "usage: submit [-c <changelist>] [-d <description>]".to_owned(),
+                ));
+            }
+        }
+        index += 1;
+    }
+
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    let state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let targets = crate::workspace_ops::select_submit_targets(&state, changelist)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let message = match description {
+        Some(value)
+            if !value.trim().is_empty() && !value.eq_ignore_ascii_case(DEFAULT_CHANGELIST) =>
+        {
+            value.to_owned()
+        }
+        Some(_) if changelist == DEFAULT_CHANGELIST => {
+            return Err(CliCommandError::Failed(
+                "submitting the default changelist requires a real description".to_owned(),
+            ));
+        }
+        Some(value) => value.to_owned(),
+        None if changelist == DEFAULT_CHANGELIST => {
+            return Err(CliCommandError::Failed(
+                "submitting the default changelist requires a real description".to_owned(),
+            ));
+        }
+        None => state
+            .changelists
+            .get(changelist)
+            .map(|value| value.description.clone())
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| format!("Submitted from soda CL {changelist}")),
+    };
+
+    let head = context
+        .repository
+        .head_commit()
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let Some(reference) = context.repository.info().head_name.as_deref() else {
+        return Err(CliCommandError::Failed(
+            "cannot submit on detached HEAD".to_owned(),
+        ));
+    };
+    let name = context
+        .repository
+        .local_config_value("user.name")
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .ok_or_else(|| {
+            CliCommandError::Failed("repository user.name is not configured".to_owned())
+        })?;
+    let email = context
+        .repository
+        .local_config_value("user.email")
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .ok_or_else(|| {
+            CliCommandError::Failed("repository user.email is not configured".to_owned())
+        })?;
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| CliCommandError::Failed("system clock is before Unix epoch".to_owned()))?
+        .as_secs() as i64;
+    let signature = GitSignature {
+        name,
+        email,
+        timestamp_seconds: seconds,
+        offset_minutes: 0,
+    };
+    let files = targets
+        .iter()
+        .map(|target| {
+            let path = PathBuf::from(&target.file.workspace_path);
+            let contents = context
+                .repository
+                .read_worktree_bytes(&path)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .ok_or_else(|| {
+                    CliCommandError::Failed(format!(
+                        "opened added file is missing: {}",
+                        target.file.workspace_path
+                    ))
+                })?;
+            let mode = match context
+                .repository
+                .read_worktree_file_mode(&path)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            {
+                crate::git_engine::GitFileMode::Regular => 0o100644,
+                crate::git_engine::GitFileMode::Executable => 0o100755,
+                _ => {
+                    return Err(CliCommandError::Failed(format!(
+                        "submit does not support non-regular file: {}",
+                        target.file.workspace_path
+                    )));
+                }
+            };
+            Ok((path, contents, mode))
+        })
+        .collect::<Result<Vec<_>, CliCommandError>>()?;
+    let commit = context
+        .repository
+        .commit_added_files(&files, &message, &signature, &signature)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    context
+        .repository
+        .update_reference_cas(reference, commit, Some(head))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let paths = targets
+        .iter()
+        .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
+        .collect::<Vec<_>>();
+    context
+        .store
+        .submit_added_files(changelist, &paths, &timestamp)
+        .map_err(|error| {
+            CliCommandError::Failed(format!(
+                "submitted {commit}, but pending cleanup failed: {error}"
+            ))
+        })?;
+
+    Ok(json!([{
+        "submittedChange": commit.to_string(),
+        "commit": commit.to_string(),
+        "files": paths,
+    }]))
 }
 
 fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
@@ -1033,7 +1196,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened added files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened added files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened added files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -1805,6 +1968,335 @@ mod tests {
         assert_eq!(
             json_output(&unknown)["error"],
             "soda: Change missing unknown."
+        );
+    }
+
+    #[test]
+    fn submit_commits_added_files_and_clears_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submit test repository");
+        let mut config = git.config().required("open submit test config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure submit author email");
+        let before = git
+            .head()
+            .required("read submit test HEAD")
+            .target()
+            .required("submit test HEAD has an object id");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let added_path = root.join("src/added.txt");
+        fs::write(&added_path, b"submitted content\n").required("write submit file");
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/added.txt".to_owned(),
+                    depot_path: "//depot/src/added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open submit file");
+
+        let result = assert_success(
+            &render_at(
+                root,
+                ["submit", "-c", "feature", "-d", "Add submitted file"],
+            ),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("submit output contains commit id");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse submitted commit id");
+        assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
+        assert_eq!(result["data"][0]["files"], json!(["src/added.txt"]));
+
+        let head = git
+            .head()
+            .required("read submit test updated HEAD")
+            .target()
+            .required("updated submit test HEAD has an object id");
+        assert_eq!(head, commit_id);
+        assert_ne!(head, before);
+
+        let commit = git.find_commit(commit_id).required("find submitted commit");
+        assert_eq!(
+            commit.parent_id(0).required("read submitted parent"),
+            before
+        );
+        assert_eq!(
+            commit.message().required("read submitted message"),
+            "Add submitted file"
+        );
+        assert_eq!(
+            commit
+                .author()
+                .name()
+                .required("read submitted author name"),
+            "Submit Author"
+        );
+        assert_eq!(
+            commit
+                .author()
+                .email()
+                .required("read submitted author email"),
+            "submit-author@example.invalid"
+        );
+        assert_eq!(
+            commit
+                .committer()
+                .name()
+                .required("read submitted committer name"),
+            "Submit Author"
+        );
+        assert_eq!(
+            commit
+                .committer()
+                .email()
+                .required("read submitted committer email"),
+            "submit-author@example.invalid"
+        );
+        let blob = commit
+            .tree()
+            .required("read submitted tree")
+            .get_path(Path::new("src/added.txt"))
+            .required("find submitted file")
+            .to_object(&git)
+            .required("read submitted blob")
+            .peel_to_blob()
+            .required("read submitted blob contents");
+        assert_eq!(blob.content(), b"submitted content\n");
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen submitted workspace")
+            .store
+            .read("verify")
+            .required("read submitted pending state");
+        assert!(persisted.changelists["default"].files.is_empty());
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(added_path.exists());
+    }
+
+    #[test]
+    fn submit_rejects_invalid_pending_state_without_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submit refusal repository");
+        let mut config = git
+            .config()
+            .required("open submit refusal repository config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure submit refusal author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure submit refusal author email");
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open unsupported submit file");
+        let pending_before =
+            fs::read(context.store.pending_path()).required("read pending before refusal");
+        let head_before = git
+            .head()
+            .required("read HEAD before refusal")
+            .target()
+            .required("HEAD before refusal has an object id");
+
+        let unsupported = render_at(root, ["submit", "-d", "Unsupported edit"]);
+        assert_failed(&unsupported, "submit");
+        assert_eq!(
+            json_output(&unsupported)["error"],
+            "soda: submit does not support action 'edit' for src/main.rs"
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending after refusal"),
+            pending_before
+        );
+        assert_eq!(
+            git.head()
+                .required("read HEAD after refusal")
+                .target()
+                .required("HEAD after refusal has an object id"),
+            head_before
+        );
+
+        assert_success(&render_at(root, ["change", "empty"]), "change");
+        let empty = render_at(root, ["submit", "-c", "empty"]);
+        assert_failed(&empty, "submit");
+        assert_eq!(
+            json_output(&empty)["error"],
+            "soda: changelist empty has no files to submit"
+        );
+
+        let unknown = render_at(root, ["submit", "-c", "missing"]);
+        assert_failed(&unknown, "submit");
+        assert_eq!(
+            json_output(&unknown)["error"],
+            "soda: changelist 'missing' does not exist"
+        );
+    }
+
+    #[test]
+    fn submit_requires_default_description_repository_metadata_and_attached_head() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submit description repository");
+        let mut config = git
+            .config()
+            .required("open submit description repository config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure submit description author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure submit description author email");
+        let added_path = root.join("src/default-added.txt");
+        fs::write(&added_path, b"default submit\n").required("write default submit file");
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/default-added.txt".to_owned(),
+                    depot_path: "//depot/src/default-added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open default submit file");
+        let pending_before = fs::read(context.store.pending_path())
+            .required("read pending before description refusal");
+
+        let missing_description = render_at(root, ["submit"]);
+        assert_failed(&missing_description, "submit");
+        assert_eq!(
+            json_output(&missing_description)["error"],
+            "soda: submitting the default changelist requires a real description"
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path())
+                .required("read pending after description refusal"),
+            pending_before
+        );
+
+        let repository_without_metadata = TestRepository::new();
+        let missing_root = repository_without_metadata.path.as_path();
+        let missing_path = missing_root.join("src/missing-metadata.txt");
+        fs::write(&missing_path, b"missing metadata\n").required("write missing metadata file");
+        assert_success(&render_at(missing_root, ["change", "feature"]), "change");
+        let missing_context = crate::workspace_init::cli_workspace(missing_root, "seed")
+            .required("open missing metadata workspace");
+        missing_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/missing-metadata.txt".to_owned(),
+                    depot_path: "//depot/src/missing-metadata.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open missing metadata file");
+        let missing_metadata = render_at(
+            missing_root,
+            ["submit", "-c", "feature", "-d", "Missing metadata"],
+        );
+        assert_failed(&missing_metadata, "submit");
+        assert_eq!(
+            json_output(&missing_metadata)["error"],
+            "soda: repository user.name is not configured"
+        );
+
+        let detached_repository = TestRepository::new();
+        let detached_root = detached_repository.path.as_path();
+        let detached_git =
+            Repository::open(detached_root).required("open detached submit repository");
+        let mut detached_config = detached_git
+            .config()
+            .required("open detached submit config");
+        detached_config
+            .set_str("user.name", "Submit Author")
+            .required("configure detached submit author name");
+        detached_config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure detached submit author email");
+        let detached_path = detached_root.join("src/detached.txt");
+        fs::write(&detached_path, b"detached submit\n").required("write detached submit file");
+        assert_success(&render_at(detached_root, ["change", "feature"]), "change");
+        let detached_context = crate::workspace_init::cli_workspace(detached_root, "seed")
+            .required("open detached submit workspace");
+        detached_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/detached.txt".to_owned(),
+                    depot_path: "//depot/src/detached.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open detached submit file");
+        let detached_head = detached_git
+            .head()
+            .required("read detached submit HEAD")
+            .target()
+            .required("detached submit HEAD has an object id");
+        detached_git
+            .set_head_detached(detached_head)
+            .required("detach submit test HEAD");
+        let detached = render_at(
+            detached_root,
+            ["submit", "-c", "feature", "-d", "Detached submit"],
+        );
+        assert_failed(&detached, "submit");
+        assert_eq!(
+            json_output(&detached)["error"],
+            "soda: cannot submit on detached HEAD"
         );
     }
 

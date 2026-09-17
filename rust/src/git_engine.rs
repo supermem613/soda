@@ -3133,6 +3133,65 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Index(error_details(error)))
     }
 
+    pub fn commit_added_files(
+        &self,
+        files: &[(PathBuf, Vec<u8>, i32)],
+        message: &str,
+        author: &GitSignature,
+        committer: &GitSignature,
+    ) -> Result<Oid, GitRepositoryError> {
+        let parent = self.head_commit()?;
+        let parent_commit = self
+            ._repository
+            .find_commit(parent)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let parent_tree = parent_commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut index =
+            git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .read_tree(&parent_tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+
+        for (path, contents, mode) in files {
+            validate_repository_relative_path(path)?;
+            let path_text = path.to_str().ok_or(GitRepositoryError::NonUtf8Path)?;
+            let oid = self
+                ._repository
+                .blob(contents)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let prior_entry = index.get_path(path, 0);
+            let mut entry = prior_entry.unwrap_or(git2::IndexEntry {
+                ctime: git2::IndexTime::new(0, 0),
+                mtime: git2::IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode: 0,
+                uid: 0,
+                gid: 0,
+                file_size: contents.len() as u32,
+                id: oid,
+                flags: 0,
+                flags_extended: 0,
+                path: path_text.as_bytes().to_vec(),
+            });
+            entry.id = oid;
+            entry.mode = *mode as u32;
+            entry.file_size = contents.len() as u32;
+            entry.flags &= !0x3000;
+            entry.path = path_text.as_bytes().to_vec();
+            index
+                .add(&entry)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+
+        let tree = index
+            .write_tree_to(&self._repository)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        self.commit_object(tree, &[parent], message, author, committer)
+    }
+
     pub fn commit_object(
         &self,
         tree: Oid,

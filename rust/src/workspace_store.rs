@@ -300,6 +300,17 @@ impl WorkspaceStore {
         ))
     }
 
+    pub fn submit_added_files(
+        &self,
+        changelist: &str,
+        paths: &[String],
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.mutate(timestamp, |state| {
+            workspace_ops::remove_submitted_files(state, changelist, paths, timestamp)
+        })
+    }
+
     pub fn open_file(
         &self,
         changelist: &str,
