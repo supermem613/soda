@@ -593,6 +593,18 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| format!("Submitted from soda CL {changelist}")),
     };
+    let staged = crate::workspace_ops::staged_opened_files_from_repository(
+        &state,
+        &context.repository,
+        Some(changelist),
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if let Some(opened) = staged.first() {
+        return Err(CliCommandError::Failed(format!(
+            "{} - has staged changes in the git index.",
+            opened.file.depot_path
+        )));
+    }
 
     let head = context
         .repository
@@ -2340,6 +2352,135 @@ mod tests {
             fs::read(root.join("src/main.rs")).required("read preserved partial worktree"),
             b"A\nb\nC\n"
         );
+    }
+
+    #[test]
+    fn submit_rejects_opened_staged_index_changes_without_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open staged submit repository");
+        let mut config = git.config().required("open staged submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure staged submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure staged submit author email");
+        fs::write(root.join("src/main.rs"), b"staged\n").required("write staged submit file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open staged submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open staged submit file");
+        let mut index = git.index().required("read staged submit index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage opened submit file");
+        index.write().required("write staged submit index");
+
+        let pending_before =
+            fs::read(context.store.pending_path()).required("read pending before staged refusal");
+        let head_before = git
+            .head()
+            .required("read HEAD before staged refusal")
+            .target()
+            .required("HEAD before staged refusal has an object id");
+        let output = render_at(root, ["submit", "-d", "Staged edit"]);
+        assert_failed(&output, "submit");
+        assert_eq!(
+            json_output(&output)["error"],
+            "soda: //depot/src/main.rs - has staged changes in the git index."
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending after staged refusal"),
+            pending_before
+        );
+        assert_eq!(
+            git.head()
+                .required("read HEAD after staged refusal")
+                .target()
+                .required("HEAD after staged refusal has an object id"),
+            head_before
+        );
+    }
+
+    #[test]
+    fn submit_allows_unrelated_staged_index_changes() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open unrelated staged submit repository");
+        let mut config = git.config().required("open unrelated staged submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure unrelated staged submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure unrelated staged submit author email");
+        fs::write(root.join("src/main.rs"), b"submitted\n")
+            .required("write unrelated staged submit file");
+        fs::write(root.join("src/unrelated.rs"), b"unrelated\n")
+            .required("write unrelated staged path");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open unrelated staged submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open unrelated staged submit file");
+        let mut index = git.index().required("read unrelated staged submit index");
+        index
+            .add_path(Path::new("src/unrelated.rs"))
+            .required("stage unrelated path");
+        index
+            .write()
+            .required("write unrelated staged submit index");
+
+        let result = assert_success(
+            &render_at(root, ["submit", "-d", "Submit with unrelated staged path"]),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("unrelated staged submit output contains commit id");
+        let commit_id =
+            git2::Oid::from_str(commit_id).required("parse unrelated staged submit commit id");
+        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        let tree = git
+            .find_commit(commit_id)
+            .required("find unrelated staged submit commit")
+            .tree()
+            .required("read unrelated staged submit tree");
+        assert!(tree.get_path(Path::new("src/main.rs")).is_ok());
+        assert!(tree.get_path(Path::new("src/unrelated.rs")).is_err());
+        assert!(git
+            .index()
+            .required("read index after unrelated staged submit")
+            .get_path(Path::new("src/unrelated.rs"), 0)
+            .is_some());
     }
 
     #[test]
