@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::chunks::ChunkView;
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
-use crate::sidecar::{self, OpenedFile, PendingState, SidecarError};
+use crate::sidecar::{self, OpenedFile, PendingState, SidecarError, WorkspaceState, STATE_VERSION};
 use crate::workspace::default_pending_state;
 use crate::workspace_ops::{self, ChunkAssignmentRequest, WorkspaceOpError};
 use crate::workspace_paths::WorkspacePaths;
@@ -309,6 +309,35 @@ impl WorkspaceStore {
         self.mutate(timestamp, |state| {
             workspace_ops::remove_submitted_files(state, changelist, paths, timestamp)
         })
+    }
+
+    pub fn record_submitted_head(
+        &self,
+        head: &str,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        let state_path = self.paths.state_path(&self.worktree);
+        let lock_path = self.lock_path();
+        map_guarded(locks::run_guarded(
+            lock_path,
+            locks::LockOptions::default(),
+            || {
+                let mut state = sidecar::read_state(
+                    &state_path,
+                    WorkspaceState {
+                        version: STATE_VERSION,
+                        last_known_head: None,
+                        last_reconcile_at: None,
+                        stale_checkout: None,
+                    },
+                )
+                .value;
+                state.last_known_head = Some(head.to_owned());
+                state.last_reconcile_at = Some(timestamp.to_owned());
+                sidecar::write_state(&state_path, &state).map_err(MutationError::Sidecar)?;
+                Ok(())
+            },
+        ))
     }
 
     pub fn open_file(

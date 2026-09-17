@@ -758,6 +758,14 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 "submitted {commit}, but pending cleanup failed: {error}"
             ))
         })?;
+    context
+        .store
+        .record_submitted_head(&commit.to_string(), &timestamp)
+        .map_err(|error| {
+            CliCommandError::Failed(format!(
+                "submitted {commit}, but workspace state update failed: {error}"
+            ))
+        })?;
 
     Ok(json!([{
         "submittedChange": commit.to_string(),
@@ -1186,7 +1194,7 @@ mod tests {
         COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SUCCESS_EXIT_CODE,
         VERSION,
     };
-    use crate::sidecar::{self, ChunkAssignment, OpenedFile};
+    use crate::sidecar::{self, ChunkAssignment, OpenedFile, WorkspaceState, STATE_VERSION};
     use crate::test_support::Required;
     use crate::workspace::DEFAULT_CHANGELIST;
     use git2::{IndexEntry, IndexTime, Repository, Signature, Time};
@@ -2211,6 +2219,17 @@ mod tests {
                 "seed",
             )
             .required("open edit submit file");
+        let state_path = context.store.lock_path().join("state.json");
+        sidecar::write_state(
+            &state_path,
+            &WorkspaceState {
+                version: STATE_VERSION,
+                last_known_head: Some(before.to_string()),
+                last_reconcile_at: Some("before-submit".to_owned()),
+                stale_checkout: None,
+            },
+        )
+        .required("write edit submit workspace state");
 
         let result = assert_success(
             &render_at(root, ["submit", "-c", "feature", "-d", "Edit tracked file"]),
@@ -2253,6 +2272,20 @@ mod tests {
         assert_eq!(
             fs::read(root.join("src/main.rs")).required("read edited worktree file"),
             b"a\nedited\nc\n"
+        );
+        assert_eq!(
+            sidecar::read_state(
+                &state_path,
+                WorkspaceState {
+                    version: STATE_VERSION,
+                    last_known_head: None,
+                    last_reconcile_at: None,
+                    stale_checkout: None,
+                },
+            )
+            .value
+            .last_known_head,
+            Some(commit_id.to_string())
         );
     }
 
