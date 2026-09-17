@@ -101,6 +101,8 @@ Commands:
   change <name>                         Create a named changelist
   reword -c <changelist> -d <description>
                                          Update a pending changelist description
+  revert [-a] [-c <changelist>] <path>...
+                                         Revert opened added files
   assign -c <changelist> <path>         Move an opened file to a changelist
   annotate <path>                       Read native HEAD line attribution
   chunk -c <changelist> <file>:<start>-<end>
@@ -258,6 +260,7 @@ fn is_workspace_command(command: &str) -> bool {
         command,
         "change"
             | "reword"
+            | "revert"
             | "assign"
             | "annotate"
             | "chunk"
@@ -284,6 +287,7 @@ fn run_workspace_command(
     match command {
         "change" => run_change(args, repo_root),
         "reword" => run_reword(args, repo_root),
+        "revert" => run_revert(args, repo_root),
         "assign" => run_assign(args, repo_root),
         "annotate" => crate::annotate::run(args, repo_root).map_err(|error| match error {
             crate::annotate::AnnotateError::Invalid(message) => CliCommandError::Invalid(message),
@@ -459,6 +463,63 @@ fn run_reword(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         }
         Err(error) => Err(CliCommandError::Failed(error.to_string())),
     }
+}
+
+fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let mut all = false;
+    let mut changelist = None;
+    let mut paths = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-a" => all = true,
+            "-c" => {
+                index += 1;
+                let Some(name) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(
+                        "usage: revert [-a] [-c <changelist>] <path>...".to_owned(),
+                    ));
+                };
+                changelist = Some(name.as_str());
+            }
+            argument if argument.starts_with('-') => {
+                return Err(CliCommandError::Invalid(
+                    "usage: revert [-a] [-c <changelist>] <path>...".to_owned(),
+                ));
+            }
+            path => paths.push(repo_relative_argument(repo_root, path)?),
+        }
+        index += 1;
+    }
+    if all && !paths.is_empty() {
+        return Err(CliCommandError::Invalid(
+            "-a and file arguments are mutually exclusive".to_owned(),
+        ));
+    }
+    if !all && paths.is_empty() {
+        return Err(CliCommandError::Invalid(
+            "revert requires -a or at least one file path".to_owned(),
+        ));
+    }
+
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    let targets = context
+        .store
+        .revert_added_files(&context.repo_root, &paths, changelist, all, &timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let records = targets
+        .into_iter()
+        .map(|target| {
+            json!({
+                "path": state_relative_path(repo_root, &target.file.workspace_path),
+                "action": "reverted",
+                "cl": target.changelist,
+                "was": target.file.action,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!(records))
 }
 
 fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
@@ -972,7 +1033,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened added files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -1744,6 +1805,143 @@ mod tests {
         assert_eq!(
             json_output(&unknown)["error"],
             "soda: Change missing unknown."
+        );
+    }
+
+    #[test]
+    fn revert_unlinks_added_file_and_clears_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let added_path = root.join("src/added.txt");
+        fs::write(&added_path, b"new file\n").required("write added file");
+
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/added.txt".to_owned(),
+                    depot_path: "//depot/src/added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open added file");
+
+        let result = assert_success(&render_at(root, ["revert", "src/added.txt"]), "revert");
+        assert_eq!(
+            result["data"],
+            json!([{
+                "path": "src/added.txt",
+                "action": "reverted",
+                "cl": "feature",
+                "was": "add",
+            }])
+        );
+        assert!(!added_path.exists());
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen reverted workspace")
+            .store
+            .read("verify")
+            .required("read reverted pending state");
+        assert!(persisted.changelists["default"].files.is_empty());
+        assert!(!persisted.changelists.contains_key("feature"));
+    }
+
+    #[test]
+    fn revert_all_can_scope_added_files_to_one_changelist() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        assert_success(&render_at(root, ["change", "other"]), "change");
+        let feature_path = root.join("src/feature.txt");
+        let other_path = root.join("src/other.txt");
+        fs::write(&feature_path, b"feature\n").required("write feature file");
+        fs::write(&other_path, b"other\n").required("write other file");
+
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        for (changelist, path) in [("feature", "src/feature.txt"), ("other", "src/other.txt")] {
+            context
+                .store
+                .open_file(
+                    changelist,
+                    OpenedFile {
+                        workspace_path: path.to_owned(),
+                        depot_path: format!("//depot/{path}"),
+                        action: "add".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev: "0".to_owned(),
+                        opened_at: "seed".to_owned(),
+                        auto: None,
+                    },
+                    "seed",
+                )
+                .required("open added file");
+        }
+
+        let result = assert_success(
+            &render_at(root, ["revert", "-a", "-c", "feature"]),
+            "revert",
+        );
+        assert_eq!(result["data"].as_array().map(Vec::len), Some(1));
+        assert!(!feature_path.exists());
+        assert!(other_path.exists());
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen scoped revert workspace")
+            .store
+            .read("verify")
+            .required("read scoped revert state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert_eq!(persisted.changelists["other"].files.len(), 1);
+    }
+
+    #[test]
+    fn revert_rejects_non_add_files_and_mixed_all_arguments_without_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open edited file");
+        let before = fs::read(context.store.pending_path()).required("read pending before refusal");
+
+        let unsupported = render_at(root, ["revert", "src/main.rs"]);
+        assert_failed(&unsupported, "revert");
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending after refusal"),
+            before
+        );
+        assert!(root.join("src/main.rs").exists());
+
+        let mixed = render_at(root, ["revert", "-a", "src/main.rs"]);
+        assert_invalid(&mixed, "revert");
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending after mixed refusal"),
+            before
         );
     }
 

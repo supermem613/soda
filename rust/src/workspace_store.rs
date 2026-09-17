@@ -1,5 +1,7 @@
 use std::fmt;
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use crate::chunks::ChunkView;
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
@@ -17,6 +19,7 @@ pub enum WorkspaceStoreError {
     Sidecar(SidecarError),
     Workspace(WorkspaceOpError),
     WorkspaceRepair(WorkspaceRepairError),
+    Filesystem { path: PathBuf, source: io::Error },
 }
 
 impl fmt::Display for WorkspaceStoreError {
@@ -28,6 +31,13 @@ impl fmt::Display for WorkspaceStoreError {
             Self::Sidecar(error) => error.fmt(formatter),
             Self::Workspace(error) => error.fmt(formatter),
             Self::WorkspaceRepair(error) => error.fmt(formatter),
+            Self::Filesystem { path, source } => {
+                write!(
+                    formatter,
+                    "could not mutate workspace file {}: {source}",
+                    path.display()
+                )
+            }
         }
     }
 }
@@ -40,6 +50,7 @@ impl std::error::Error for WorkspaceStoreError {
             Self::Sidecar(error) => Some(error),
             Self::Workspace(error) => Some(error),
             Self::WorkspaceRepair(error) => Some(error),
+            Self::Filesystem { source, .. } => Some(source),
         }
     }
 }
@@ -61,6 +72,7 @@ enum MutationError {
     Sidecar(SidecarError),
     Workspace(WorkspaceOpError),
     WorkspaceRepair(WorkspaceRepairError),
+    Filesystem { path: PathBuf, source: io::Error },
 }
 
 impl From<SidecarError> for MutationError {
@@ -87,6 +99,13 @@ impl fmt::Display for MutationError {
             Self::Sidecar(error) => error.fmt(formatter),
             Self::Workspace(error) => error.fmt(formatter),
             Self::WorkspaceRepair(error) => error.fmt(formatter),
+            Self::Filesystem { path, source } => {
+                write!(
+                    formatter,
+                    "could not mutate workspace file {}: {source}",
+                    path.display()
+                )
+            }
         }
     }
 }
@@ -107,6 +126,9 @@ fn map_guarded<T>(
         }
         Err(GuardedError::Operation(MutationError::WorkspaceRepair(error))) => {
             Err(WorkspaceStoreError::WorkspaceRepair(error))
+        }
+        Err(GuardedError::Operation(MutationError::Filesystem { path, source })) => {
+            Err(WorkspaceStoreError::Filesystem { path, source })
         }
     }
 }
@@ -220,6 +242,64 @@ impl WorkspaceStore {
         })
     }
 
+    pub fn revert_added_files(
+        &self,
+        repo_root: &Path,
+        paths: &[String],
+        changelist: Option<&str>,
+        all: bool,
+        timestamp: &str,
+    ) -> Result<Vec<workspace_ops::RevertTarget>, WorkspaceStoreError> {
+        let pending_path = self.pending_path();
+        let lock_path = self.lock_path();
+        let fallback = default_pending_state(timestamp);
+        let repo_root = repo_root.to_path_buf();
+        map_guarded(locks::run_guarded(
+            lock_path,
+            locks::LockOptions::default(),
+            || {
+                let (mut state, _) = sidecar::read_pending(&pending_path, fallback)
+                    .map_err(MutationError::Sidecar)?;
+                let targets = workspace_ops::select_revert_targets(&state, paths, changelist, all)
+                    .map_err(MutationError::Workspace)?;
+                let backups = targets
+                    .iter()
+                    .map(|target| {
+                        let path = repo_root.join(&target.file.workspace_path);
+                        let bytes =
+                            fs::read(&path).map_err(|source| MutationError::Filesystem {
+                                path: path.clone(),
+                                source,
+                            })?;
+                        Ok((path, bytes))
+                    })
+                    .collect::<Result<Vec<_>, MutationError>>()?;
+                let mut removed = Vec::new();
+                for (path, bytes) in &backups {
+                    if let Err(source) = fs::remove_file(path) {
+                        Self::restore_files(&removed)?;
+                        return Err(MutationError::Filesystem {
+                            path: path.clone(),
+                            source,
+                        });
+                    }
+                    removed.push((path.clone(), bytes.clone()));
+                }
+                if let Err(error) =
+                    workspace_ops::remove_reverted_files(&mut state, &targets, timestamp)
+                {
+                    Self::restore_files(&backups)?;
+                    return Err(MutationError::Workspace(error));
+                }
+                if let Err(error) = sidecar::write_pending(&pending_path, &state) {
+                    Self::restore_files(&backups)?;
+                    return Err(MutationError::Sidecar(error));
+                }
+                Ok(targets)
+            },
+        ))
+    }
+
     pub fn open_file(
         &self,
         changelist: &str,
@@ -229,6 +309,16 @@ impl WorkspaceStore {
         self.mutate(timestamp, |state| {
             workspace_ops::open_file(state, changelist, file, timestamp)
         })
+    }
+
+    fn restore_files(files: &[(PathBuf, Vec<u8>)]) -> Result<(), MutationError> {
+        for (path, bytes) in files {
+            fs::write(path, bytes).map_err(|source| MutationError::Filesystem {
+                path: path.clone(),
+                source,
+            })?;
+        }
+        Ok(())
     }
 
     pub fn reopen_file(

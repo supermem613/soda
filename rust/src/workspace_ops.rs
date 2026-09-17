@@ -23,6 +23,9 @@ pub enum WorkspaceOpError {
     AlreadyInChangelist(String),
     DefaultChangelistCannotBeDeleted,
     ChangelistHasOpenedFiles { name: String, count: usize },
+    RevertAllWithExplicitFiles,
+    RevertRequiresTargets,
+    UnsupportedRevertAction { path: String, action: String },
     InvalidChunkIndex { index: usize, available: usize },
     ChunkNotAssigned { depot_path: String, index: usize },
     EmptyIndexPath,
@@ -51,6 +54,18 @@ impl fmt::Display for WorkspaceOpError {
                 formatter,
                 "Change {name} has {count} opened file(s) associated with it and can't be deleted."
             ),
+            Self::RevertAllWithExplicitFiles => {
+                formatter.write_str("-a and file arguments are mutually exclusive")
+            }
+            Self::RevertRequiresTargets => {
+                formatter.write_str("revert requires -a or at least one file path")
+            }
+            Self::UnsupportedRevertAction { path, action } => {
+                write!(
+                    formatter,
+                    "revert does not support action '{action}' for {path}"
+                )
+            }
             Self::InvalidChunkIndex { index, available } => {
                 write!(
                     formatter,
@@ -93,6 +108,12 @@ impl From<ChangelistError> for WorkspaceOpError {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenedView {
+    pub changelist: String,
+    pub file: OpenedFile,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevertTarget {
     pub changelist: String,
     pub file: OpenedFile,
 }
@@ -157,6 +178,107 @@ pub fn reword_changelist(
         .ok_or_else(|| WorkspaceOpError::MissingChangelist(name.to_owned()))?;
     changelist.description = description.to_owned();
     changelist.updated_at = timestamp.to_owned();
+    Ok(())
+}
+
+pub fn select_revert_targets(
+    state: &PendingState,
+    paths: &[String],
+    changelist: Option<&str>,
+    all: bool,
+) -> Result<Vec<RevertTarget>, WorkspaceOpError> {
+    if all && !paths.is_empty() {
+        return Err(WorkspaceOpError::RevertAllWithExplicitFiles);
+    }
+    if !all && paths.is_empty() {
+        return Err(WorkspaceOpError::RevertRequiresTargets);
+    }
+    if let Some(changelist) = changelist {
+        require_changelist(state, changelist)?;
+    }
+
+    let mut targets = Vec::new();
+    let mut seen = BTreeSet::new();
+    if all {
+        for (name, value) in &state.changelists {
+            if changelist.is_some_and(|requested| requested != name) {
+                continue;
+            }
+            for file in &value.files {
+                targets.push(RevertTarget {
+                    changelist: name.clone(),
+                    file: file.clone(),
+                });
+            }
+        }
+    } else {
+        for path in paths {
+            let normalized = normalize_workspace_path(path);
+            if !seen.insert(normalized.clone()) {
+                continue;
+            }
+            let Some((name, file)) = state.changelists.iter().find_map(|(name, value)| {
+                if changelist.is_some_and(|requested| requested != name) {
+                    return None;
+                }
+                value.files.iter().find_map(|file| {
+                    (normalize_workspace_path(&file.workspace_path) == normalized)
+                        .then(|| (name.clone(), file.clone()))
+                })
+            }) else {
+                return Err(WorkspaceOpError::FileNotOpened(path.clone()));
+            };
+            targets.push(RevertTarget {
+                changelist: name,
+                file,
+            });
+        }
+    }
+
+    for target in &targets {
+        if target.file.action != "add" {
+            return Err(WorkspaceOpError::UnsupportedRevertAction {
+                path: target.file.workspace_path.clone(),
+                action: target.file.action.clone(),
+            });
+        }
+    }
+    Ok(targets)
+}
+
+pub fn remove_reverted_files(
+    state: &mut PendingState,
+    targets: &[RevertTarget],
+    timestamp: &str,
+) -> Result<(), WorkspaceOpError> {
+    for target in targets {
+        let Some(changelist) = state.changelists.get_mut(&target.changelist) else {
+            return Err(WorkspaceOpError::MissingChangelist(
+                target.changelist.clone(),
+            ));
+        };
+        let before = changelist.files.len();
+        let normalized = normalize_workspace_path(&target.file.workspace_path);
+        changelist
+            .files
+            .retain(|file| normalize_workspace_path(&file.workspace_path) != normalized);
+        if changelist.files.len() == before {
+            return Err(WorkspaceOpError::FileNotOpened(
+                target.file.workspace_path.clone(),
+            ));
+        }
+        changelist.updated_at = timestamp.to_owned();
+    }
+
+    if let Some(ownership) = state.chunk_ownership.as_mut() {
+        for target in targets {
+            drop_assignments(ownership, &target.file.depot_path, &target.changelist);
+        }
+        if ownership.is_empty() {
+            state.chunk_ownership = None;
+        }
+    }
+    prune_empty_named_changelists(state);
     Ok(())
 }
 
