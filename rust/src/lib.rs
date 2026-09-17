@@ -104,7 +104,7 @@ Commands:
   revert [-a] [-c <changelist>] <path>...
                                          Revert opened added files
   submit [-c <changelist>] [-d <description>]
-                                         Submit opened added files
+                                         Submit opened add/edit files
   assign -c <changelist> <path>         Move an opened file to a changelist
   annotate <path>                       Read native HEAD line attribution
   chunk -c <changelist> <file>:<start>-<end>
@@ -1110,6 +1110,7 @@ mod tests {
     use crate::workspace::DEFAULT_CHANGELIST;
     use git2::{IndexEntry, IndexTime, Repository, Signature, Time};
     use serde_json::{json, Value};
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1196,7 +1197,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened added files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened added files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened added files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -2092,6 +2093,89 @@ mod tests {
     }
 
     #[test]
+    fn submit_commits_whole_file_edits_and_clears_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open edit submit repository");
+        let mut config = git.config().required("open edit submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure edit submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure edit submit author email");
+        let before = git
+            .head()
+            .required("read edit submit HEAD")
+            .target()
+            .required("edit submit HEAD has an object id");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        fs::write(root.join("src/main.rs"), b"a\nedited\nc\n").required("write edited file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open edit submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open edit submit file");
+
+        let result = assert_success(
+            &render_at(root, ["submit", "-c", "feature", "-d", "Edit tracked file"]),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("edit submit output contains commit id");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse edit submit commit id");
+        assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
+        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+
+        let head = git
+            .head()
+            .required("read edit submit updated HEAD")
+            .target()
+            .required("updated edit submit HEAD has an object id");
+        assert_eq!(head, commit_id);
+        assert_ne!(head, before);
+        let blob = git
+            .find_commit(commit_id)
+            .required("find edit submitted commit")
+            .tree()
+            .required("read edit submitted tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("find edited file")
+            .to_object(&git)
+            .required("read edited blob")
+            .peel_to_blob()
+            .required("read edited blob contents");
+        assert_eq!(blob.content(), b"a\nedited\nc\n");
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen edit submit workspace")
+            .store
+            .read("verify")
+            .required("read edit submit pending state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(persisted.changelists["default"].files.is_empty());
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read edited worktree file"),
+            b"a\nedited\nc\n"
+        );
+    }
+
+    #[test]
     fn submit_rejects_invalid_pending_state_without_mutation() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
@@ -2123,6 +2207,21 @@ mod tests {
                 "seed",
             )
             .required("open unsupported submit file");
+        let mut pending = context
+            .store
+            .read("seed")
+            .required("read chunk-owned submit state");
+        pending.chunk_ownership = Some(BTreeMap::from([(
+            "//depot/src/main.rs".to_owned(),
+            vec![ChunkAssignment {
+                head_start: 0,
+                head_lines: 1,
+                cl: DEFAULT_CHANGELIST.to_owned(),
+                sig: None,
+            }],
+        )]));
+        sidecar::write_pending(&context.store.pending_path(), &pending)
+            .required("write chunk-owned submit state");
         let pending_before =
             fs::read(context.store.pending_path()).required("read pending before refusal");
         let head_before = git
@@ -2135,7 +2234,7 @@ mod tests {
         assert_failed(&unsupported, "submit");
         assert_eq!(
             json_output(&unsupported)["error"],
-            "soda: submit does not support action 'edit' for src/main.rs"
+            "soda: submit does not support chunk-owned edit for src/main.rs"
         );
         assert_eq!(
             fs::read(context.store.pending_path()).required("read pending after refusal"),

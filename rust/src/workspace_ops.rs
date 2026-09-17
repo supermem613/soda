@@ -28,6 +28,7 @@ pub enum WorkspaceOpError {
     UnsupportedRevertAction { path: String, action: String },
     SubmitChangelistEmpty(String),
     UnsupportedSubmitAction { path: String, action: String },
+    ChunkOwnedEditSubmitUnsupported { path: String },
     InvalidChunkIndex { index: usize, available: usize },
     ChunkNotAssigned { depot_path: String, index: usize },
     EmptyIndexPath,
@@ -75,6 +76,12 @@ impl fmt::Display for WorkspaceOpError {
                 write!(
                     formatter,
                     "submit does not support action '{action}' for {path}"
+                )
+            }
+            Self::ChunkOwnedEditSubmitUnsupported { path } => {
+                write!(
+                    formatter,
+                    "submit does not support chunk-owned edit for {path}"
                 )
             }
             Self::InvalidChunkIndex { index, available } => {
@@ -287,11 +294,20 @@ pub fn select_submit_targets(
         })
         .collect::<Vec<_>>();
     for target in &targets {
-        if target.file.action != "add" {
-            return Err(WorkspaceOpError::UnsupportedSubmitAction {
-                path: target.file.workspace_path.clone(),
-                action: target.file.action.clone(),
-            });
+        match target.file.action.as_str() {
+            "add" => {}
+            "edit" if assignments_for(state, &target.file.depot_path).is_empty() => {}
+            "edit" => {
+                return Err(WorkspaceOpError::ChunkOwnedEditSubmitUnsupported {
+                    path: target.file.workspace_path.clone(),
+                });
+            }
+            action => {
+                return Err(WorkspaceOpError::UnsupportedSubmitAction {
+                    path: target.file.workspace_path.clone(),
+                    action: action.to_owned(),
+                });
+            }
         }
     }
     Ok(targets)
