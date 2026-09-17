@@ -13,6 +13,7 @@ pub mod labels;
 pub mod locks;
 pub mod path_policy;
 pub mod print;
+pub mod resolve;
 pub mod restore;
 pub mod sidecar;
 pub mod snapshot;
@@ -115,9 +116,10 @@ Commands:
   chunk -d <file>:<start>-<end>         Return changed chunks to default
   chunks [<path>]                       Read changed chunk ownership
   conflicts                             Read native whole-file conflicts
+  resolve <file> -u|-i|-b               Resolve one native index conflict
   describe <cl>                         Read native commit summary
   diff                                  Read the native worktree diff
-  filelog <path>                       Read native file revision history
+  filelog <path>                        Read native file revision history
   files                                 Read tracked HEAD file paths
   history                              Read native submitted commit history
   labels                                Read native git tag names
@@ -273,6 +275,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "chunk"
             | "chunks"
             | "conflicts"
+            | "resolve"
             | "describe"
             | "diff"
             | "filelog"
@@ -310,6 +313,10 @@ fn run_workspace_command(
         "conflicts" => crate::conflicts::run(args, repo_root).map_err(|error| match error {
             crate::conflicts::ConflictsError::Invalid(message) => CliCommandError::Invalid(message),
             crate::conflicts::ConflictsError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "resolve" => crate::resolve::run(args, repo_root).map_err(|error| match error {
+            crate::resolve::ResolveError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::resolve::ResolveError::Failed(message) => CliCommandError::Failed(message),
         }),
         "describe" => crate::describe::run(args, repo_root).map_err(|error| match error {
             crate::describe::DescribeError::Invalid(message) => CliCommandError::Invalid(message),
@@ -1326,6 +1333,40 @@ mod tests {
         }
     }
 
+    fn seed_index_conflict(repository: &TestRepository) -> (Oid, Oid, Oid) {
+        let git = Repository::open(&repository.path).required("open seeded conflict repository");
+        let base = git.blob(b"base\n").required("create seeded base blob");
+        let ours = git.blob(b"ours\n").required("create seeded ours blob");
+        let theirs = git.blob(b"theirs\n").required("create seeded theirs blob");
+        let path = Path::new("conflict.txt");
+        let mut index = git.index().required("read seeded conflict index");
+        index
+            .remove_path(path)
+            .required("remove seeded stage zero entry");
+        for (stage, oid) in [(1, base), (2, ours), (3, theirs)] {
+            index
+                .add(&IndexEntry {
+                    ctime: IndexTime::new(0, 0),
+                    mtime: IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o100644,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: oid,
+                    flags: (stage << 12) as u16,
+                    flags_extended: 0,
+                    path: path.as_os_str().as_encoded_bytes().to_vec(),
+                })
+                .required("add seeded conflict stage");
+        }
+        index.write().required("write seeded conflict index");
+        fs::write(repository.path.join(path), b"<<<<<<< ours\nconflict\n")
+            .required("write seeded conflict markers");
+        (base, ours, theirs)
+    }
+
     fn json_output(output: &CliOutput) -> Value {
         serde_json::from_str(&output.stdout).required("parse CLI JSON")
     }
@@ -1435,11 +1476,11 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened added files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened added files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
         let expected = expected.replace(
-                  "Submit opened add/edit files\n  assign -c",
-                  "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
-              );
+            "Submit opened add/edit files\n  assign -c",
+            "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
+        );
 
         assert_eq!(
             render(["-h"]),
@@ -2109,6 +2150,122 @@ mod tests {
         );
         assert!(!root.join(".sd").exists());
         assert_invalid(&render_at(root, ["conflicts", "extra"]), "conflicts");
+    }
+
+    #[test]
+    fn resolve_current_index_conflict_selects_ours_and_clears_conflict() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open resolve test repository");
+        let base = git.blob(b"base\n").required("create resolve base blob");
+        let ours = git.blob(b"ours\n").required("create resolve ours blob");
+        let theirs = git.blob(b"theirs\n").required("create resolve theirs blob");
+        let path = Path::new("conflict.txt");
+        let mut index = git.index().required("read resolve conflict index");
+        index
+            .remove_path(path)
+            .required("remove resolve stage zero entry");
+        for (stage, oid) in [(1, base), (2, ours), (3, theirs)] {
+            index
+                .add(&IndexEntry {
+                    ctime: IndexTime::new(0, 0),
+                    mtime: IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o100644,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: oid,
+                    flags: (stage << 12) as u16,
+                    flags_extended: 0,
+                    path: path.as_os_str().as_encoded_bytes().to_vec(),
+                })
+                .required("add resolve conflict stage");
+        }
+        index.write().required("write resolve conflict index");
+        fs::write(root.join(path), b"<<<<<<< ours\nconflict\n").required("write resolve markers");
+
+        let output = render_at(root, ["resolve", "conflict.txt", "-u"]);
+        let value = assert_success(&output, "resolve");
+        assert_eq!(
+            value["data"],
+            json!([{
+                "status": "resolved",
+                "path": "conflict.txt",
+                "accepted": "current",
+            }])
+        );
+        assert_eq!(
+            fs::read(root.join(path)).required("read resolved worktree"),
+            b"ours\n"
+        );
+        let entries = Repository::open(root)
+            .required("reopen resolved repository")
+            .index()
+            .required("read resolved index")
+            .iter()
+            .filter(|entry| entry.path == b"conflict.txt")
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].flags >> 12) & 0x3, 0);
+        assert_eq!(entries[0].id, ours);
+    }
+
+    #[test]
+    fn resolve_index_conflict_selects_incoming_and_base() {
+        for (flag, accepted, expected) in [
+            ("-i", "incoming", b"theirs\n".as_slice()),
+            ("-b", "base", b"base\n".as_slice()),
+        ] {
+            let repository = TestRepository::new();
+            let (base, _ours, theirs) = seed_index_conflict(&repository);
+            let selected = if flag == "-i" { theirs } else { base };
+
+            let value = assert_success(
+                &render_at(repository.path.as_path(), ["resolve", "conflict.txt", flag]),
+                "resolve",
+            );
+            assert_eq!(
+                value["data"],
+                json!([{
+                    "status": "resolved",
+                    "path": "conflict.txt",
+                    "accepted": accepted,
+                }])
+            );
+            assert_eq!(
+                fs::read(repository.path.join("conflict.txt")).required("read selected side"),
+                expected
+            );
+            let entries = Repository::open(&repository.path)
+                .required("reopen selected-side repository")
+                .index()
+                .required("read selected-side index")
+                .iter()
+                .filter(|entry| entry.path == b"conflict.txt")
+                .collect::<Vec<_>>();
+            assert_eq!(entries.len(), 1);
+            assert_eq!((entries[0].flags >> 12) & 0x3, 0);
+            assert_eq!(entries[0].id, selected);
+        }
+    }
+
+    #[test]
+    fn resolve_refuses_invalid_operand_and_non_conflicted_path() {
+        let repository = TestRepository::new();
+        assert_invalid(
+            &render_at(repository.path.as_path(), ["resolve", "src/main.rs", "-x"]),
+            "resolve",
+        );
+        let error = assert_failed(
+            &render_at(repository.path.as_path(), ["resolve", "src/main.rs", "-u"]),
+            "resolve",
+        );
+        assert!(error["error"]
+            .as_str()
+            .required("resolve missing-conflict error")
+            .contains("no unresolved index conflict"));
     }
 
     #[test]
