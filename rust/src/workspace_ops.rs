@@ -10,8 +10,8 @@ use crate::git_engine::{
 };
 use crate::sidecar::{ChunkAssignment, OpenedFile, PendingState};
 use crate::workspace::{
-    create_changelist as create_workspace_changelist, normalize_workspace_path,
-    prune_empty_named_changelists, ChangelistError,
+    create_changelist as create_workspace_changelist, drain_changelist, normalize_workspace_path,
+    prune_empty_named_changelists, ChangelistError, DEFAULT_CHANGELIST,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -21,6 +21,8 @@ pub enum WorkspaceOpError {
     AlreadyOpened(String),
     FileNotOpened(String),
     AlreadyInChangelist(String),
+    DefaultChangelistCannotBeDeleted,
+    ChangelistHasOpenedFiles { name: String, count: usize },
     InvalidChunkIndex { index: usize, available: usize },
     ChunkNotAssigned { depot_path: String, index: usize },
     EmptyIndexPath,
@@ -42,6 +44,13 @@ impl fmt::Display for WorkspaceOpError {
             Self::AlreadyInChangelist(name) => {
                 write!(formatter, "file is already in changelist '{name}'")
             }
+            Self::DefaultChangelistCannotBeDeleted => {
+                formatter.write_str("Default change can't be deleted.")
+            }
+            Self::ChangelistHasOpenedFiles { name, count } => write!(
+                formatter,
+                "Change {name} has {count} opened file(s) associated with it and can't be deleted."
+            ),
             Self::InvalidChunkIndex { index, available } => {
                 write!(
                     formatter,
@@ -115,6 +124,25 @@ pub fn create_changelist(
     timestamp: &str,
 ) -> Result<(), WorkspaceOpError> {
     create_workspace_changelist(state, name, description, timestamp).map_err(Into::into)
+}
+
+pub fn delete_changelist(state: &mut PendingState, name: &str) -> Result<(), WorkspaceOpError> {
+    if name == DEFAULT_CHANGELIST {
+        return Err(WorkspaceOpError::DefaultChangelistCannotBeDeleted);
+    }
+
+    let Some(changelist) = state.changelists.get(name) else {
+        return Err(WorkspaceOpError::MissingChangelist(name.to_owned()));
+    };
+    if !changelist.files.is_empty() {
+        return Err(WorkspaceOpError::ChangelistHasOpenedFiles {
+            name: name.to_owned(),
+            count: changelist.files.len(),
+        });
+    }
+
+    drain_changelist(state, name);
+    Ok(())
 }
 
 pub fn open_file(

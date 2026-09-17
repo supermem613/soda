@@ -395,8 +395,22 @@ fn opened_entry(
 }
 
 fn run_change(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
-    let [name] = args else {
-        return Err(CliCommandError::Invalid("usage: change <name>".to_owned()));
+    let name = match args {
+        [name] => name.as_str(),
+        [command, name] if command == "delete" => {
+            let context = workspace_context(repo_root)?;
+            let timestamp = timestamp_now()?;
+            context
+                .store
+                .delete_changelist(name, &timestamp)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            return Ok(json!([{ "cl": name, "action": "deleted" }]));
+        }
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: change <name> | change delete <cl>".to_owned(),
+            ));
+        }
     };
     let context = workspace_context(repo_root)?;
     let timestamp = timestamp_now()?;
@@ -833,9 +847,10 @@ fn escape_json(value: &str) -> String {
 mod tests {
     use super::{
         classify, render, render_at, Classification, CliOutput, GitRepository,
-        INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SUCCESS_EXIT_CODE, VERSION,
+        COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SUCCESS_EXIT_CODE,
+        VERSION,
     };
-    use crate::sidecar::OpenedFile;
+    use crate::sidecar::{self, ChunkAssignment, OpenedFile};
     use crate::test_support::Required;
     use crate::workspace::DEFAULT_CHANGELIST;
     use git2::{IndexEntry, IndexTime, Repository, Signature, Time};
@@ -909,6 +924,19 @@ mod tests {
         assert_eq!(value["ok"], false);
         assert_eq!(value["command"], command);
         assert!(value["error"].as_str().is_some());
+    }
+
+    fn assert_failed(output: &CliOutput, command: &str) -> Value {
+        assert_eq!(
+            output.exit_code, COMMAND_ERROR_EXIT_CODE,
+            "{}",
+            output.stdout
+        );
+        let value = json_output(output);
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["command"], command);
+        assert!(value["error"].as_str().is_some());
+        value
     }
 
     #[test]
@@ -1523,6 +1551,109 @@ mod tests {
                 .required("read persisted chunk ownership")["//depot/src/main.rs"][0]
                 .cl,
             "feature"
+        );
+    }
+
+    #[test]
+    fn change_delete_removes_named_changelist_and_chunk_ownership() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        let mut state = context
+            .store
+            .read("read before delete")
+            .required("read pending state");
+        state.chunk_ownership = Some(
+            [(
+                "//depot/src/main.rs".to_owned(),
+                vec![ChunkAssignment {
+                    head_start: 1,
+                    head_lines: 1,
+                    cl: "feature".to_owned(),
+                    sig: None,
+                }],
+            )]
+            .into_iter()
+            .collect(),
+        );
+        sidecar::write_pending(&context.store.pending_path(), &state)
+            .required("write chunk ownership fixture");
+
+        let deleted = assert_success(&render_at(root, ["change", "delete", "feature"]), "change");
+        assert_eq!(
+            deleted["data"],
+            json!([{
+                "cl": "feature",
+                "action": "deleted",
+            }])
+        );
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen deleted workspace")
+            .store
+            .read("verify")
+            .required("read deleted pending state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert_eq!(persisted.chunk_ownership, None);
+    }
+
+    #[test]
+    fn change_delete_refuses_default_and_unknown_changelists() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let default_result = render_at(root, ["change", "delete", DEFAULT_CHANGELIST]);
+        assert_failed(&default_result, "change");
+        assert_eq!(
+            json_output(&default_result)["error"],
+            "soda: Default change can't be deleted."
+        );
+
+        let unknown_result = render_at(root, ["change", "delete", "missing"]);
+        assert_failed(&unknown_result, "change");
+        assert_eq!(
+            json_output(&unknown_result)["error"],
+            "soda: changelist 'missing' does not exist"
+        );
+    }
+
+    #[test]
+    fn change_delete_refuses_opened_files_without_mutating_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open file in feature changelist");
+        let before =
+            fs::read(context.store.pending_path()).required("read pending state before refusal");
+
+        let result = render_at(root, ["change", "delete", "feature"]);
+        assert_failed(&result, "change");
+        assert_eq!(
+            json_output(&result)["error"],
+            "soda: Change feature has 1 opened file(s) associated with it and can't be deleted."
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending state after refusal"),
+            before
         );
     }
 

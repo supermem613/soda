@@ -199,6 +199,16 @@ impl WorkspaceStore {
         })
     }
 
+    pub fn delete_changelist(
+        &self,
+        name: &str,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.mutate(timestamp, |state| {
+            workspace_ops::delete_changelist(state, name)
+        })
+    }
+
     pub fn open_file(
         &self,
         changelist: &str,
