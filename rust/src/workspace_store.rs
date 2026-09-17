@@ -209,6 +209,17 @@ impl WorkspaceStore {
         })
     }
 
+    pub fn reword_changelist(
+        &self,
+        name: &str,
+        description: &str,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.mutate(timestamp, |state| {
+            workspace_ops::reword_changelist(state, name, description, timestamp)
+        })
+    }
+
     pub fn open_file(
         &self,
         changelist: &str,

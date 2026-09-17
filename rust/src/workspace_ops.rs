@@ -145,6 +145,21 @@ pub fn delete_changelist(state: &mut PendingState, name: &str) -> Result<(), Wor
     Ok(())
 }
 
+pub fn reword_changelist(
+    state: &mut PendingState,
+    name: &str,
+    description: &str,
+    timestamp: &str,
+) -> Result<(), WorkspaceOpError> {
+    let changelist = state
+        .changelists
+        .get_mut(name)
+        .ok_or_else(|| WorkspaceOpError::MissingChangelist(name.to_owned()))?;
+    changelist.description = description.to_owned();
+    changelist.updated_at = timestamp.to_owned();
+    Ok(())
+}
+
 pub fn open_file(
     state: &mut PendingState,
     changelist: &str,

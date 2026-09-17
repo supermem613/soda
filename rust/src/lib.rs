@@ -45,7 +45,8 @@ use crate::chunks::ChunkView;
 use crate::sidecar::PendingState;
 use crate::workspace::{normalize_workspace_path, DEFAULT_CHANGELIST};
 use crate::workspace_init::{cli_workspace, WorkspaceContext};
-use crate::workspace_ops::ChunkAssignmentRequest;
+use crate::workspace_ops::{ChunkAssignmentRequest, WorkspaceOpError};
+use crate::workspace_store::WorkspaceStoreError;
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -98,6 +99,8 @@ Options:
 
 Commands:
   change <name>                         Create a named changelist
+  reword -c <changelist> -d <description>
+                                         Update a pending changelist description
   assign -c <changelist> <path>         Move an opened file to a changelist
   annotate <path>                       Read native HEAD line attribution
   chunk -c <changelist> <file>:<start>-<end>
@@ -254,6 +257,7 @@ fn is_workspace_command(command: &str) -> bool {
     matches!(
         command,
         "change"
+            | "reword"
             | "assign"
             | "annotate"
             | "chunk"
@@ -279,6 +283,7 @@ fn run_workspace_command(
 ) -> Result<Value, CliCommandError> {
     match command {
         "change" => run_change(args, repo_root),
+        "reword" => run_reword(args, repo_root),
         "assign" => run_assign(args, repo_root),
         "annotate" => crate::annotate::run(args, repo_root).map_err(|error| match error {
             crate::annotate::AnnotateError::Invalid(message) => CliCommandError::Invalid(message),
@@ -428,6 +433,32 @@ fn run_change(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         "created"
     };
     Ok(json!([{ "cl": name, "action": action }]))
+}
+
+fn run_reword(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let [changelist_flag, name, description_flag, description] = args else {
+        return Err(CliCommandError::Invalid(
+            "usage: reword -c <changelist> -d <description>".to_owned(),
+        ));
+    };
+    if changelist_flag != "-c" || description_flag != "-d" {
+        return Err(CliCommandError::Invalid(
+            "usage: reword -c <changelist> -d <description>".to_owned(),
+        ));
+    }
+
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    match context
+        .store
+        .reword_changelist(name, description, &timestamp)
+    {
+        Ok(()) => Ok(json!([{ "cl": name, "description": description }])),
+        Err(WorkspaceStoreError::Workspace(WorkspaceOpError::MissingChangelist(_))) => {
+            Err(CliCommandError::Failed(format!("Change {name} unknown.")))
+        }
+        Err(error) => Err(CliCommandError::Failed(error.to_string())),
+    }
 }
 
 fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
@@ -941,7 +972,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
 
         assert_eq!(
             render(["-h"]),
@@ -1654,6 +1685,65 @@ mod tests {
         assert_eq!(
             fs::read(context.store.pending_path()).required("read pending state after refusal"),
             before
+        );
+    }
+
+    #[test]
+    fn reword_updates_pending_changelist_description() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let before = crate::workspace_init::cli_workspace(root, "before")
+            .required("open workspace before reword")
+            .store
+            .read("before")
+            .required("read pending state before reword")
+            .changelists["feature"]
+            .updated_at
+            .clone();
+
+        let result = assert_success(
+            &render_at(
+                root,
+                ["reword", "-c", "feature", "-d", "Updated description"],
+            ),
+            "reword",
+        );
+        assert_eq!(
+            result["data"],
+            json!([{
+                "cl": "feature",
+                "description": "Updated description",
+            }])
+        );
+
+        let persisted = crate::workspace_init::cli_workspace(root, "after")
+            .required("reopen workspace after reword")
+            .store
+            .read("after")
+            .required("read pending state after reword");
+        assert_eq!(
+            persisted.changelists["feature"].description,
+            "Updated description"
+        );
+        assert_ne!(persisted.changelists["feature"].updated_at, before);
+    }
+
+    #[test]
+    fn reword_rejects_invalid_shape_and_unknown_pending_changelist() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let invalid = render_at(root, ["reword", "-c", "feature"]);
+        assert_invalid(&invalid, "reword");
+
+        let unknown = render_at(
+            root,
+            ["reword", "-c", "missing", "-d", "Updated description"],
+        );
+        assert_failed(&unknown, "reword");
+        assert_eq!(
+            json_output(&unknown)["error"],
+            "soda: Change missing unknown."
         );
     }
 
