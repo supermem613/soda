@@ -1999,6 +1999,29 @@ mod tests {
     }
 
     #[test]
+    fn unsubmit_resumes_after_each_intermediate_phase() {
+        for phase in ["ref-moved", "index-restored", "pending-recorded"] {
+            let repository = TestRepository::new();
+            let root = repository.path.as_path();
+            let (parent, old_tip, transaction_path) =
+                seed_changed_unsubmit_transaction(&repository, phase);
+
+            let output = assert_success(&render_at(root, ["unsubmit"]), "unsubmit");
+            assert_eq!(output["data"]["oldTip"], old_tip.to_string());
+            assert_eq!(output["data"]["newTip"], parent.to_string());
+            assert!(!transaction_path.exists());
+            assert_eq!(
+                Repository::open(root)
+                    .required("reopen intermediate recovery repository")
+                    .head()
+                    .required("read intermediate recovery head")
+                    .target(),
+                Some(parent)
+            );
+        }
+    }
+
+    #[test]
     fn unsubmit_recovery_refuses_worktree_drift() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
@@ -2017,7 +2040,7 @@ mod tests {
                 .head()
                 .required("read worktree drift head")
                 .target(),
-            Some(parent)
+            Some(old_tip)
         );
         assert_ne!(parent, old_tip);
         assert!(transaction_path.exists());
@@ -2046,6 +2069,31 @@ mod tests {
                 .required("reopen index drift repository")
                 .head()
                 .required("read index drift head")
+                .target(),
+            Some(parent)
+        );
+        assert_ne!(parent, old_tip);
+        assert!(transaction_path.exists());
+    }
+
+    #[test]
+    fn unsubmit_recovery_refuses_ref_moved_worktree_drift_before_index_restore() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let (parent, old_tip, transaction_path) =
+            seed_changed_unsubmit_transaction(&repository, "ref-moved");
+        fs::write(root.join("src/main.rs"), b"drift\n").required("write ref-moved recovery drift");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("ref-moved drift error")
+            .contains("src/main.rs"));
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen ref-moved drift repository")
+                .head()
+                .required("read ref-moved drift head")
                 .target(),
             Some(parent)
         );

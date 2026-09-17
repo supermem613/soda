@@ -257,6 +257,10 @@ fn resume_transaction(
     let old_tip = parse_transaction_oid(&transaction.old_tip, "old tip")?;
     let parent = parse_transaction_oid(&transaction.parent, "parent")?;
     validate_transaction(repository, &transaction, old_tip, parent)?;
+    assert_worktree_matches_old_tip(repository, &transaction, old_tip)?;
+    if !phase_at_least(transaction.phase, TransactionPhase::IndexRestored) {
+        assert_index_matches_old_tip(repository, old_tip)?;
+    }
 
     if !phase_at_least(transaction.phase, TransactionPhase::RefMoved) {
         let target = repository
@@ -290,16 +294,9 @@ fn resume_transaction(
         assert_target_at_parent(repository, &transaction, parent)?;
     }
 
-    assert_worktree_matches_old_tip(repository, &transaction, old_tip)?;
-
     if !phase_at_least(transaction.phase, TransactionPhase::IndexRestored) {
-        let old_tree = repository.commit_tree_id(old_tip).map_err(git_error)?;
-        let current_tree = repository.write_tree().map_err(git_error)?;
-        if current_tree != old_tree {
-            return Err(UnsubmitError::Failed(
-                "index changed while recovering unsubmit transaction".to_owned(),
-            ));
-        }
+        assert_worktree_matches_old_tip(repository, &transaction, old_tip)?;
+        assert_index_matches_old_tip(repository, old_tip)?;
         let parent_tree = repository.commit_tree_id(parent).map_err(git_error)?;
         repository.read_tree(parent_tree).map_err(git_error)?;
         let index_tree = repository.write_tree().map_err(git_error)?;
@@ -547,6 +544,20 @@ fn assert_worktree_matches_old_tip(
                 entry.path
             )));
         }
+    }
+    Ok(())
+}
+
+fn assert_index_matches_old_tip(
+    repository: &GitRepository,
+    old_tip: Oid,
+) -> Result<(), UnsubmitError> {
+    let expected_tree = repository.commit_tree_id(old_tip).map_err(git_error)?;
+    let actual_tree = repository.write_tree().map_err(git_error)?;
+    if actual_tree != expected_tree {
+        return Err(UnsubmitError::Failed(
+            "index changed while recovering unsubmit transaction".to_owned(),
+        ));
     }
     Ok(())
 }
