@@ -105,7 +105,7 @@ Commands:
   reword -c <changelist> -d <description>
                                          Update a pending changelist description
   revert [-a] [-c <changelist>] <path>...
-                                         Revert opened added files
+                                         Revert opened add/edit files
   submit [-c <changelist>] [-d <description>]
                                          Submit opened add/edit files
   unsubmit                               Move the unpublished branch tip back and reopen its changes
@@ -526,7 +526,7 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     let timestamp = timestamp_now()?;
     let targets = context
         .store
-        .revert_added_files(&context.repo_root, &paths, changelist, all, &timestamp)
+        .revert_opened_files(&context.repo_root, &paths, changelist, all, &timestamp)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let records = targets
         .into_iter()
@@ -1603,7 +1603,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened added files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
         let expected = expected.replace(
             "Submit opened add/edit files\n  assign -c",
             "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
@@ -4433,7 +4433,148 @@ mod tests {
     }
 
     #[test]
-    fn revert_rejects_non_add_files_and_mixed_all_arguments_without_mutation() {
+    fn revert_all_can_scope_tracked_edits_to_one_changelist() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open scoped edit revert repository");
+        let head = git
+            .head()
+            .required("read scoped edit revert HEAD")
+            .target()
+            .required("scoped edit revert HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find scoped edit revert HEAD")
+            .tree()
+            .required("read scoped edit revert tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read scoped edit revert path")
+            .id()
+            .to_string();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        assert_success(&render_at(root, ["change", "other"]), "change");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open scoped edit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open scoped edit file");
+        let added_path = root.join("src/other.txt");
+        fs::write(&added_path, b"other\n").required("write scoped added file");
+        context
+            .store
+            .open_file(
+                "other",
+                OpenedFile {
+                    workspace_path: "src/other.txt".to_owned(),
+                    depot_path: "//depot/src/other.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open scoped added file");
+        fs::write(root.join("src/main.rs"), b"scoped\n").required("write scoped edit");
+
+        let result = assert_success(
+            &render_at(root, ["revert", "-a", "-c", "feature"]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["was"], "edit");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read scoped restored edit"),
+            b"a\nb\nc\n"
+        );
+        assert!(added_path.exists());
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen scoped edit workspace")
+            .store
+            .read("verify")
+            .required("read scoped edit state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert_eq!(persisted.changelists["other"].files.len(), 1);
+    }
+
+    #[test]
+    fn revert_tracked_edit_restores_recorded_baseline_and_clears_pending() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open tracked edit revert repository");
+        let head = git
+            .head()
+            .required("read tracked edit revert HEAD")
+            .target()
+            .required("tracked edit revert HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find tracked edit revert HEAD")
+            .tree()
+            .required("read tracked edit revert tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read tracked edit revert path")
+            .id()
+            .to_string();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open tracked edit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open tracked edit file");
+        fs::write(root.join("src/main.rs"), b"a\nB\nc\n").required("write tracked edit");
+
+        let result = assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        assert_eq!(
+            result["data"],
+            json!([{
+                "path": "src/main.rs",
+                "action": "reverted",
+                "cl": DEFAULT_CHANGELIST,
+                "was": "edit",
+            }])
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read restored tracked edit"),
+            b"a\nb\nc\n"
+        );
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen tracked edit workspace")
+            .store
+            .read("verify")
+            .required("read restored tracked edit state");
+        assert!(persisted.changelists[DEFAULT_CHANGELIST].files.is_empty());
+    }
+
+    #[test]
+    fn revert_rejects_unsupported_files_and_mixed_all_arguments_without_mutation() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
         let context =
@@ -4445,7 +4586,7 @@ mod tests {
                 OpenedFile {
                     workspace_path: "src/main.rs".to_owned(),
                     depot_path: "//depot/src/main.rs".to_owned(),
-                    action: "edit".to_owned(),
+                    action: "delete".to_owned(),
                     file_type: "text".to_owned(),
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
@@ -4468,6 +4609,47 @@ mod tests {
         assert_invalid(&mixed, "revert");
         assert_eq!(
             fs::read(context.store.pending_path()).required("read pending after mixed refusal"),
+            before
+        );
+    }
+
+    #[test]
+    fn revert_rejects_invalid_tracked_edit_revision_without_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open invalid edit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "not-a-blob".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open invalid edit file");
+        fs::write(root.join("src/main.rs"), b"dirty\n").required("write invalid edit");
+        let before = fs::read(context.store.pending_path()).required("read invalid edit pending");
+
+        let output = assert_failed(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        assert!(output["error"]
+            .as_str()
+            .required("invalid edit revision error")
+            .contains("invalid recorded revision"));
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read invalid edit after refusal"),
+            b"dirty\n"
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path())
+                .required("read invalid edit pending after refusal"),
             before
         );
     }

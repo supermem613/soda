@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::chunks::ChunkView;
+use crate::git_engine::GitRepository;
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
 use crate::sidecar::{self, OpenedFile, PendingState, SidecarError, WorkspaceState, STATE_VERSION};
 use crate::workspace::default_pending_state;
@@ -22,6 +23,7 @@ pub enum WorkspaceStoreError {
     CarryJournal,
     CarriedConflict(String),
     Filesystem { path: PathBuf, source: io::Error },
+    Git(String),
 }
 
 impl fmt::Display for WorkspaceStoreError {
@@ -48,6 +50,7 @@ impl fmt::Display for WorkspaceStoreError {
                     path.display()
                 )
             }
+            Self::Git(error) => formatter.write_str(error),
         }
     }
 }
@@ -62,6 +65,7 @@ impl std::error::Error for WorkspaceStoreError {
             Self::WorkspaceRepair(error) => Some(error),
             Self::CarryJournal | Self::CarriedConflict(_) => None,
             Self::Filesystem { source, .. } => Some(source),
+            Self::Git(_) => None,
         }
     }
 }
@@ -86,6 +90,7 @@ enum MutationError {
     CarryJournal,
     CarriedConflict(String),
     Filesystem { path: PathBuf, source: io::Error },
+    Git(String),
 }
 
 impl From<SidecarError> for MutationError {
@@ -127,6 +132,7 @@ impl fmt::Display for MutationError {
                     path.display()
                 )
             }
+            Self::Git(error) => formatter.write_str(error),
         }
     }
 }
@@ -141,6 +147,7 @@ fn map_mutation_error(error: MutationError) -> WorkspaceStoreError {
         MutationError::Filesystem { path, source } => {
             WorkspaceStoreError::Filesystem { path, source }
         }
+        MutationError::Git(error) => WorkspaceStoreError::Git(error),
     }
 }
 
@@ -169,6 +176,9 @@ fn map_guarded<T>(
         }
         Err(GuardedError::Operation(MutationError::Filesystem { path, source })) => {
             Err(WorkspaceStoreError::Filesystem { path, source })
+        }
+        Err(GuardedError::Operation(MutationError::Git(error))) => {
+            Err(WorkspaceStoreError::Git(error))
         }
     }
 }
@@ -389,7 +399,7 @@ impl WorkspaceStore {
         })
     }
 
-    pub fn revert_added_files(
+    pub fn revert_opened_files(
         &self,
         repo_root: &Path,
         paths: &[String],
@@ -409,37 +419,81 @@ impl WorkspaceStore {
                     .map_err(MutationError::Sidecar)?;
                 let targets = workspace_ops::select_revert_targets(&state, paths, changelist, all)
                     .map_err(MutationError::Workspace)?;
+                let repository = if targets.iter().any(|target| target.file.action == "edit") {
+                    Some(
+                        GitRepository::discover(&repo_root)
+                            .map_err(|error| MutationError::Git(error.to_string()))?,
+                    )
+                } else {
+                    None
+                };
                 let backups = targets
                     .iter()
                     .map(|target| {
                         let path = repo_root.join(&target.file.workspace_path);
-                        let bytes =
+                        let before =
                             fs::read(&path).map_err(|source| MutationError::Filesystem {
                                 path: path.clone(),
                                 source,
                             })?;
-                        Ok((path, bytes))
+                        let replacement = match target.file.action.as_str() {
+                            "add" => None,
+                            "edit" => {
+                                let revision =
+                                    target.file.have_rev.parse::<git2::Oid>().map_err(|_| {
+                                        MutationError::Git(format!(
+                                            "could not restore {}: invalid recorded revision '{}'.",
+                                            target.file.workspace_path, target.file.have_rev
+                                        ))
+                                    })?;
+                                let repository = repository.as_ref().ok_or_else(|| {
+                                    MutationError::Git(
+                                        "could not restore tracked edit without a repository."
+                                            .to_owned(),
+                                    )
+                                })?;
+                                Some(repository.read_blob(revision).map_err(|error| {
+                                    MutationError::Git(format!(
+                                        "could not restore {} from recorded revision {}: {error}",
+                                        target.file.workspace_path, target.file.have_rev
+                                    ))
+                                })?)
+                            }
+                            action => {
+                                return Err(MutationError::Git(format!(
+                                    "cannot revert unsupported action '{action}' for {}.",
+                                    target.file.workspace_path
+                                )));
+                            }
+                        };
+                        Ok((path, before, replacement))
                     })
                     .collect::<Result<Vec<_>, MutationError>>()?;
-                let mut removed = Vec::new();
-                for (path, bytes) in &backups {
-                    if let Err(source) = fs::remove_file(path) {
-                        Self::restore_files(&removed)?;
+                let original_files = backups
+                    .iter()
+                    .map(|(path, before, _)| (path.clone(), before.clone()))
+                    .collect::<Vec<_>>();
+                for (path, _, replacement) in &backups {
+                    let result = match replacement {
+                        Some(bytes) => fs::write(path, bytes),
+                        None => fs::remove_file(path),
+                    };
+                    if let Err(source) = result {
+                        Self::restore_files(&original_files)?;
                         return Err(MutationError::Filesystem {
                             path: path.clone(),
                             source,
                         });
                     }
-                    removed.push((path.clone(), bytes.clone()));
                 }
                 if let Err(error) =
                     workspace_ops::remove_reverted_files(&mut state, &targets, timestamp)
                 {
-                    Self::restore_files(&backups)?;
+                    Self::restore_files(&original_files)?;
                     return Err(MutationError::Workspace(error));
                 }
                 if let Err(error) = sidecar::write_pending(&pending_path, &state) {
-                    Self::restore_files(&backups)?;
+                    Self::restore_files(&original_files)?;
                     return Err(MutationError::Sidecar(error));
                 }
                 Ok(targets)
