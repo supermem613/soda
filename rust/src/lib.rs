@@ -750,9 +750,44 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         .iter()
         .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
         .collect::<Vec<_>>();
+    let consumed_sibling_paths = targets
+        .iter()
+        .map(|target| {
+            let path = PathBuf::from(&target.file.workspace_path);
+            let head_bytes = context
+                .repository
+                .read_head_worktree_form(&path)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let worktree_bytes = context
+                .repository
+                .read_worktree_bytes(&path)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let consumed = match (&head_bytes, &worktree_bytes) {
+                (None, None) => true,
+                (Some(head_bytes), Some(worktree_bytes)) => head_bytes == worktree_bytes,
+                _ => false,
+            };
+            if consumed {
+                Ok(Some(state_relative_path(
+                    repo_root,
+                    &target.file.workspace_path,
+                )))
+            } else {
+                Ok(None)
+            }
+        })
+        .collect::<Result<Vec<_>, CliCommandError>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     context
         .store
-        .submit_added_files(changelist, &paths, &timestamp)
+        .submit_added_files_with_consumed_siblings(
+            changelist,
+            &paths,
+            &consumed_sibling_paths,
+            &timestamp,
+        )
         .map_err(|error| {
             CliCommandError::Failed(format!(
                 "submitted {commit}, but pending cleanup failed: {error}"
@@ -1194,7 +1229,9 @@ mod tests {
         COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SUCCESS_EXIT_CODE,
         VERSION,
     };
-    use crate::sidecar::{self, ChunkAssignment, OpenedFile, WorkspaceState, STATE_VERSION};
+    use crate::sidecar::{
+        self, ChunkAssignment, OpenedFile, PendingChangelist, WorkspaceState, STATE_VERSION,
+    };
     use crate::test_support::Required;
     use crate::workspace::DEFAULT_CHANGELIST;
     use git2::{IndexEntry, IndexTime, Repository, Signature, Time};
@@ -2331,6 +2368,24 @@ mod tests {
             .store
             .read("seed")
             .required("read partial submit pending state");
+        pending.changelists.insert(
+            "sibling".to_owned(),
+            PendingChangelist {
+                description: "Sibling work".to_owned(),
+                files: vec![OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                }],
+                created_at: "seed".to_owned(),
+                updated_at: "seed".to_owned(),
+                blocks: None,
+            },
+        );
         pending.chunk_ownership = Some(BTreeMap::from([(
             "//depot/src/main.rs".to_owned(),
             vec![ChunkAssignment {
@@ -2379,11 +2434,85 @@ mod tests {
             .read("verify")
             .required("read partial submit pending state");
         assert!(!persisted.changelists.contains_key("feature"));
+        assert!(persisted.changelists.contains_key("sibling"));
         assert!(persisted.changelists[DEFAULT_CHANGELIST].files.is_empty());
         assert!(persisted.chunk_ownership.is_none());
         assert_eq!(
             fs::read(root.join("src/main.rs")).required("read preserved partial worktree"),
             b"A\nb\nC\n"
+        );
+    }
+
+    #[test]
+    fn submit_prunes_consumed_sibling_opens_but_preserves_partial_work() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open sibling cleanup repository");
+        let mut config = git.config().required("open sibling cleanup config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure sibling cleanup author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure sibling cleanup author email");
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        fs::write(root.join("src/main.rs"), b"submitted\n").required("write sibling cleanup file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open sibling cleanup workspace");
+        let opened = OpenedFile {
+            workspace_path: "src/main.rs".to_owned(),
+            depot_path: "//depot/src/main.rs".to_owned(),
+            action: "edit".to_owned(),
+            file_type: "text".to_owned(),
+            have_rev: "1".to_owned(),
+            opened_at: "seed".to_owned(),
+            auto: None,
+        };
+        context
+            .store
+            .open_file("feature", opened.clone(), "seed")
+            .required("open sibling cleanup source file");
+        let mut pending = context
+            .store
+            .read("seed")
+            .required("read sibling cleanup pending");
+        pending.changelists.insert(
+            "sibling".to_owned(),
+            PendingChangelist {
+                description: "Sibling work".to_owned(),
+                files: vec![opened],
+                created_at: "seed".to_owned(),
+                updated_at: "seed".to_owned(),
+                blocks: None,
+            },
+        );
+        sidecar::write_pending(&context.store.pending_path(), &pending)
+            .required("write sibling cleanup pending");
+
+        let result = assert_success(
+            &render_at(
+                root,
+                ["submit", "-c", "feature", "-d", "Submit sibling cleanup"],
+            ),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("sibling cleanup output contains commit id");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse sibling cleanup commit id");
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen sibling cleanup workspace")
+            .store
+            .read("verify")
+            .required("read sibling cleanup result");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(!persisted.changelists.contains_key("sibling"));
+        assert_eq!(
+            git.head()
+                .required("read sibling cleanup HEAD")
+                .target()
+                .required("sibling cleanup HEAD has an object id"),
+            commit_id
         );
     }
 

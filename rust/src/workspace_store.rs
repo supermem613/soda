@@ -311,6 +311,24 @@ impl WorkspaceStore {
         })
     }
 
+    pub fn submit_added_files_with_consumed_siblings(
+        &self,
+        changelist: &str,
+        paths: &[String],
+        consumed_sibling_paths: &[String],
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.mutate(timestamp, |state| {
+            workspace_ops::remove_submitted_files_with_consumed_siblings(
+                state,
+                changelist,
+                paths,
+                consumed_sibling_paths,
+                timestamp,
+            )
+        })
+    }
+
     pub fn record_submitted_head(
         &self,
         head: &str,

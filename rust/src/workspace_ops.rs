@@ -306,7 +306,21 @@ pub fn remove_submitted_files(
     paths: &[String],
     timestamp: &str,
 ) -> Result<(), WorkspaceOpError> {
+    remove_submitted_files_with_consumed_siblings(state, changelist, paths, &[], timestamp)
+}
+
+pub fn remove_submitted_files_with_consumed_siblings(
+    state: &mut PendingState,
+    changelist: &str,
+    paths: &[String],
+    consumed_sibling_paths: &[String],
+    timestamp: &str,
+) -> Result<(), WorkspaceOpError> {
     let normalized_paths = paths
+        .iter()
+        .map(|path| normalize_workspace_path(path))
+        .collect::<BTreeSet<_>>();
+    let normalized_consumed_sibling_paths = consumed_sibling_paths
         .iter()
         .map(|path| normalize_workspace_path(path))
         .collect::<BTreeSet<_>>();
@@ -332,6 +346,37 @@ pub fn remove_submitted_files(
     if let Some(ownership) = state.chunk_ownership.as_mut() {
         for depot_path in removed_depot_paths {
             drop_assignments(ownership, &depot_path, changelist);
+        }
+    }
+    if !normalized_consumed_sibling_paths.is_empty() {
+        let mut consumed_sibling_depot_paths = Vec::new();
+        for (name, sibling) in &mut state.changelists {
+            if name == changelist {
+                continue;
+            }
+            let mut removed_from_sibling = false;
+            sibling.files.retain(|file| {
+                let remove = normalized_consumed_sibling_paths
+                    .contains(&normalize_workspace_path(&file.workspace_path));
+                if remove {
+                    removed_from_sibling = true;
+                    consumed_sibling_depot_paths.push((name.clone(), file.depot_path.clone()));
+                }
+                !remove
+            });
+            if removed_from_sibling {
+                sibling.updated_at = timestamp.to_owned();
+            }
+        }
+        if let Some(ownership) = state.chunk_ownership.as_mut() {
+            for (sibling, depot_path) in consumed_sibling_depot_paths {
+                drop_assignments(ownership, &depot_path, &sibling);
+            }
+        }
+    }
+    if let Some(ownership) = state.chunk_ownership.as_mut() {
+        if ownership.is_empty() {
+            state.chunk_ownership = None;
         }
     }
     prune_empty_named_changelists(state);
