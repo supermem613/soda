@@ -19,6 +19,8 @@ pub enum WorkspaceStoreError {
     Sidecar(SidecarError),
     Workspace(WorkspaceOpError),
     WorkspaceRepair(WorkspaceRepairError),
+    CarryJournal,
+    CarriedConflict(String),
     Filesystem { path: PathBuf, source: io::Error },
 }
 
@@ -31,6 +33,14 @@ impl fmt::Display for WorkspaceStoreError {
             Self::Sidecar(error) => error.fmt(formatter),
             Self::Workspace(error) => error.fmt(formatter),
             Self::WorkspaceRepair(error) => error.fmt(formatter),
+            Self::CarryJournal => formatter
+                .write_str("a previous pull was interrupted with carried work not yet recorded."),
+            Self::CarriedConflict(paths) => {
+                write!(
+                    formatter,
+                    "cannot submit; unresolved carried conflict in {paths}."
+                )
+            }
             Self::Filesystem { path, source } => {
                 write!(
                     formatter,
@@ -50,6 +60,7 @@ impl std::error::Error for WorkspaceStoreError {
             Self::Sidecar(error) => Some(error),
             Self::Workspace(error) => Some(error),
             Self::WorkspaceRepair(error) => Some(error),
+            Self::CarryJournal | Self::CarriedConflict(_) => None,
             Self::Filesystem { source, .. } => Some(source),
         }
     }
@@ -72,6 +83,8 @@ enum MutationError {
     Sidecar(SidecarError),
     Workspace(WorkspaceOpError),
     WorkspaceRepair(WorkspaceRepairError),
+    CarryJournal,
+    CarriedConflict(String),
     Filesystem { path: PathBuf, source: io::Error },
 }
 
@@ -99,6 +112,14 @@ impl fmt::Display for MutationError {
             Self::Sidecar(error) => error.fmt(formatter),
             Self::Workspace(error) => error.fmt(formatter),
             Self::WorkspaceRepair(error) => error.fmt(formatter),
+            Self::CarryJournal => formatter
+                .write_str("a previous pull was interrupted with carried work not yet recorded."),
+            Self::CarriedConflict(paths) => {
+                write!(
+                    formatter,
+                    "cannot submit; unresolved carried conflict in {paths}."
+                )
+            }
             Self::Filesystem { path, source } => {
                 write!(
                     formatter,
@@ -106,6 +127,19 @@ impl fmt::Display for MutationError {
                     path.display()
                 )
             }
+        }
+    }
+}
+
+fn map_mutation_error(error: MutationError) -> WorkspaceStoreError {
+    match error {
+        MutationError::Sidecar(error) => WorkspaceStoreError::Sidecar(error),
+        MutationError::Workspace(error) => WorkspaceStoreError::Workspace(error),
+        MutationError::WorkspaceRepair(error) => WorkspaceStoreError::WorkspaceRepair(error),
+        MutationError::CarryJournal => WorkspaceStoreError::CarryJournal,
+        MutationError::CarriedConflict(paths) => WorkspaceStoreError::CarriedConflict(paths),
+        MutationError::Filesystem { path, source } => {
+            WorkspaceStoreError::Filesystem { path, source }
         }
     }
 }
@@ -127,6 +161,12 @@ fn map_guarded<T>(
         Err(GuardedError::Operation(MutationError::WorkspaceRepair(error))) => {
             Err(WorkspaceStoreError::WorkspaceRepair(error))
         }
+        Err(GuardedError::Operation(MutationError::CarryJournal)) => {
+            Err(WorkspaceStoreError::CarryJournal)
+        }
+        Err(GuardedError::Operation(MutationError::CarriedConflict(paths))) => {
+            Err(WorkspaceStoreError::CarriedConflict(paths))
+        }
         Err(GuardedError::Operation(MutationError::Filesystem { path, source })) => {
             Err(WorkspaceStoreError::Filesystem { path, source })
         }
@@ -137,6 +177,39 @@ fn map_guarded<T>(
 pub struct WorkspaceStore {
     paths: WorkspacePaths,
     worktree: PathBuf,
+}
+
+pub struct SubmitWorkspace<'a> {
+    store: &'a WorkspaceStore,
+}
+
+impl<'a> SubmitWorkspace<'a> {
+    pub fn assert_submit_allowed(
+        &self,
+        submitted_depot_paths: &[String],
+    ) -> Result<(), WorkspaceStoreError> {
+        self.store
+            .assert_submit_allowed_unlocked(submitted_depot_paths)
+            .map_err(map_mutation_error)
+    }
+
+    pub fn write_pending_under_lock(
+        &self,
+        state: &PendingState,
+    ) -> Result<(), WorkspaceStoreError> {
+        sidecar::write_pending(&self.store.pending_path(), state)
+            .map_err(WorkspaceStoreError::Sidecar)
+    }
+
+    pub fn record_submitted_head_under_lock(
+        &self,
+        head: &str,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.store
+            .record_submitted_head_unlocked(head, timestamp)
+            .map_err(map_mutation_error)
+    }
 }
 
 impl WorkspaceStore {
@@ -153,6 +226,80 @@ impl WorkspaceStore {
 
     pub fn lock_path(&self) -> PathBuf {
         self.paths.worktree_dir(&self.worktree)
+    }
+
+    pub fn assert_submit_allowed(
+        &self,
+        submitted_depot_paths: &[String],
+    ) -> Result<(), WorkspaceStoreError> {
+        let lock_path = self.lock_path();
+        map_guarded(locks::run_guarded(
+            lock_path,
+            locks::LockOptions::submit(),
+            || self.assert_submit_allowed_unlocked(submitted_depot_paths),
+        ))
+    }
+
+    fn assert_submit_allowed_unlocked(
+        &self,
+        submitted_depot_paths: &[String],
+    ) -> Result<(), MutationError> {
+        let carry_journal_path = self.paths.carry_journal_path(&self.worktree);
+        if crate::conflicts::read_carry_journal(&carry_journal_path)
+            .map_err(MutationError::Sidecar)?
+            .is_some()
+        {
+            return Err(MutationError::CarryJournal);
+        }
+
+        let conflicts_path = self.paths.conflicts_path(&self.worktree);
+        let carried = crate::conflicts::read_carried_conflicts(&conflicts_path)
+            .map_err(MutationError::Sidecar)?;
+        let blocked = submitted_depot_paths
+            .iter()
+            .map(|depot_path| crate::conflicts::depot_to_repo_relative(depot_path))
+            .filter(|repo_relative| {
+                carried
+                    .iter()
+                    .any(|conflict| conflict.path == *repo_relative)
+            })
+            .collect::<Vec<_>>();
+        if blocked.is_empty() {
+            Ok(())
+        } else {
+            Err(MutationError::CarriedConflict(blocked.join(", ")))
+        }
+    }
+
+    pub fn with_submit_lock<T, E, F>(
+        &self,
+        timestamp: &str,
+        operation: F,
+    ) -> Result<Result<T, E>, WorkspaceStoreError>
+    where
+        F: FnOnce(&mut PendingState, &SubmitWorkspace<'_>) -> Result<T, E>,
+    {
+        let pending_path = self.pending_path();
+        let carry_journal_path = self.paths.carry_journal_path(&self.worktree);
+        let lock_path = self.lock_path();
+        let fallback = default_pending_state(timestamp);
+        map_guarded(locks::run_guarded(
+            lock_path,
+            locks::LockOptions::submit(),
+            || {
+                if crate::conflicts::read_carry_journal(&carry_journal_path)
+                    .map_err(MutationError::Sidecar)?
+                    .is_some()
+                {
+                    return Err(MutationError::CarryJournal);
+                }
+
+                let (mut state, _) = sidecar::read_pending(&pending_path, fallback)
+                    .map_err(MutationError::Sidecar)?;
+                let submit = SubmitWorkspace { store: self };
+                Ok(operation(&mut state, &submit))
+            },
+        ))
     }
 
     pub fn read(&self, timestamp: impl Into<String>) -> Result<PendingState, WorkspaceStoreError> {
@@ -334,28 +481,34 @@ impl WorkspaceStore {
         head: &str,
         timestamp: &str,
     ) -> Result<(), WorkspaceStoreError> {
-        let state_path = self.paths.state_path(&self.worktree);
         let lock_path = self.lock_path();
         map_guarded(locks::run_guarded(
             lock_path,
-            locks::LockOptions::default(),
-            || {
-                let mut state = sidecar::read_state(
-                    &state_path,
-                    WorkspaceState {
-                        version: STATE_VERSION,
-                        last_known_head: None,
-                        last_reconcile_at: None,
-                        stale_checkout: None,
-                    },
-                )
-                .value;
-                state.last_known_head = Some(head.to_owned());
-                state.last_reconcile_at = Some(timestamp.to_owned());
-                sidecar::write_state(&state_path, &state).map_err(MutationError::Sidecar)?;
-                Ok(())
-            },
+            locks::LockOptions::submit(),
+            || self.record_submitted_head_unlocked(head, timestamp),
         ))
+    }
+
+    fn record_submitted_head_unlocked(
+        &self,
+        head: &str,
+        timestamp: &str,
+    ) -> Result<(), MutationError> {
+        let state_path = self.paths.state_path(&self.worktree);
+        let mut state = sidecar::read_state(
+            &state_path,
+            WorkspaceState {
+                version: STATE_VERSION,
+                last_known_head: None,
+                last_reconcile_at: None,
+                stale_checkout: None,
+            },
+        )
+        .value;
+        state.last_known_head = Some(head.to_owned());
+        state.last_reconcile_at = Some(timestamp.to_owned());
+        sidecar::write_state(&state_path, &state).map_err(MutationError::Sidecar)?;
+        Ok(())
     }
 
     pub fn open_file(

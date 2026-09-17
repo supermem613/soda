@@ -563,250 +563,282 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
 
     let context = workspace_context(repo_root)?;
     let timestamp = timestamp_now()?;
-    let state = context
+    let mut submitted_commit = None;
+    let submit_result = context
         .store
-        .read(timestamp.clone())
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let targets = crate::workspace_ops::select_submit_targets(&state, changelist)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let message = match description {
-        Some(value)
-            if !value.trim().is_empty() && !value.eq_ignore_ascii_case(DEFAULT_CHANGELIST) =>
-        {
-            value.to_owned()
-        }
-        Some(_) if changelist == DEFAULT_CHANGELIST => {
-            return Err(CliCommandError::Failed(
-                "submitting the default changelist requires a real description".to_owned(),
-            ));
-        }
-        Some(value) => value.to_owned(),
-        None if changelist == DEFAULT_CHANGELIST => {
-            return Err(CliCommandError::Failed(
-                "submitting the default changelist requires a real description".to_owned(),
-            ));
-        }
-        None => state
-            .changelists
-            .get(changelist)
-            .map(|value| value.description.clone())
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| format!("Submitted from soda CL {changelist}")),
-    };
-    let staged = crate::workspace_ops::staged_opened_files_from_repository(
-        &state,
-        &context.repository,
-        Some(changelist),
-    )
-    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    if let Some(opened) = staged.first() {
-        return Err(CliCommandError::Failed(format!(
-            "{} - has staged changes in the git index.",
-            opened.file.depot_path
-        )));
-    }
-
-    let head = context
-        .repository
-        .head_commit()
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let Some(reference) = context.repository.info().head_name.as_deref() else {
-        return Err(CliCommandError::Failed(
-            "cannot submit on detached HEAD".to_owned(),
-        ));
-    };
-    let name = context
-        .repository
-        .local_config_value("user.name")
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?
-        .ok_or_else(|| {
-            CliCommandError::Failed("repository user.name is not configured".to_owned())
-        })?;
-    let email = context
-        .repository
-        .local_config_value("user.email")
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?
-        .ok_or_else(|| {
-            CliCommandError::Failed("repository user.email is not configured".to_owned())
-        })?;
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| CliCommandError::Failed("system clock is before Unix epoch".to_owned()))?
-        .as_secs() as i64;
-    let signature = GitSignature {
-        name,
-        email,
-        timestamp_seconds: seconds,
-        offset_minutes: 0,
-    };
-    let mut changes = Vec::new();
-    let mut deleted_paths = Vec::new();
-    for target in &targets {
-        let path = PathBuf::from(&target.file.workspace_path);
-        if target.file.action == "delete" {
-            deleted_paths.push(path.clone());
-            changes.push(crate::git_engine::GitCommitFile::Delete { path });
-            continue;
-        }
-        let contents = if target.file.action == "edit" {
-            let assignments = state
-                .chunk_ownership
-                .as_ref()
-                .and_then(|ownership| ownership.get(&target.file.depot_path))
-                .cloned()
-                .unwrap_or_default();
-            if assignments.is_empty() {
-                context
-                    .repository
-                    .read_worktree_bytes(&path)
-                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                    .ok_or_else(|| {
-                        CliCommandError::Failed(format!(
-                            "opened file is missing: {}",
-                            target.file.workspace_path
-                        ))
-                    })?
-            } else {
-                let head_form = context
-                    .repository
-                    .read_head_worktree_form(&path)
-                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                    .ok_or_else(|| {
-                        CliCommandError::Failed(format!(
-                            "opened file has no HEAD version for chunk submit: {}",
-                            target.file.workspace_path
-                        ))
-                    })?;
-                let worktree = context
-                    .repository
-                    .read_worktree_bytes(&path)
-                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                    .ok_or_else(|| {
-                        CliCommandError::Failed(format!(
-                            "opened file is missing: {}",
-                            target.file.workspace_path
-                        ))
-                    })?;
-                crate::chunks::materialize_with_ownership(
-                    &head_form,
-                    &worktree,
-                    &assignments,
-                    changelist,
-                    DEFAULT_CHANGELIST,
-                )
-            }
-        } else {
-            context
-                .repository
-                .read_worktree_bytes(&path)
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                .ok_or_else(|| {
-                    CliCommandError::Failed(format!(
-                        "opened file is missing: {}",
-                        target.file.workspace_path
-                    ))
-                })?
-        };
-        let mode = match context
-            .repository
-            .read_worktree_file_mode(&path)
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?
-        {
-            crate::git_engine::GitFileMode::Regular => 0o100644,
-            crate::git_engine::GitFileMode::Executable => 0o100755,
-            _ => {
+        .with_submit_lock(&timestamp, |state, submit| {
+            let targets = crate::workspace_ops::select_submit_targets(state, changelist)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let message = match description {
+                Some(value)
+                    if !value.trim().is_empty()
+                        && !value.eq_ignore_ascii_case(DEFAULT_CHANGELIST) =>
+                {
+                    value.to_owned()
+                }
+                Some(_) if changelist == DEFAULT_CHANGELIST => {
+                    return Err(CliCommandError::Failed(
+                        "submitting the default changelist requires a real description".to_owned(),
+                    ));
+                }
+                Some(value) => value.to_owned(),
+                None if changelist == DEFAULT_CHANGELIST => {
+                    return Err(CliCommandError::Failed(
+                        "submitting the default changelist requires a real description".to_owned(),
+                    ));
+                }
+                None => state
+                    .changelists
+                    .get(changelist)
+                    .map(|value| value.description.clone())
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| format!("Submitted from soda CL {changelist}")),
+            };
+            let staged = crate::workspace_ops::staged_opened_files_from_repository(
+                state,
+                &context.repository,
+                Some(changelist),
+            )
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            if let Some(opened) = staged.first() {
                 return Err(CliCommandError::Failed(format!(
-                    "submit does not support non-regular file: {}",
-                    target.file.workspace_path
+                    "{} - has staged changes in the git index.",
+                    opened.file.depot_path
                 )));
             }
-        };
-        changes.push(crate::git_engine::GitCommitFile::Upsert {
-            path,
-            contents,
-            mode,
-        });
-    }
-    let commit = context
-        .repository
-        .commit_files(&changes, &message, &signature, &signature)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    context
-        .repository
-        .update_reference_cas(reference, commit, Some(head))
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    for path in deleted_paths {
-        let worktree_path = repo_root.join(&path);
-        if worktree_path.exists() {
-            fs::remove_file(&worktree_path).map_err(|error| {
+            let submitted_depot_paths = targets
+                .iter()
+                .map(|target| target.file.depot_path.clone())
+                .collect::<Vec<_>>();
+            submit
+                .assert_submit_allowed(&submitted_depot_paths)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+
+            let head = context
+                .repository
+                .head_commit()
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let Some(reference) = context.repository.info().head_name.as_deref() else {
+                return Err(CliCommandError::Failed(
+                    "cannot submit on detached HEAD".to_owned(),
+                ));
+            };
+            let name = context
+                .repository
+                .local_config_value("user.name")
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .ok_or_else(|| {
+                    CliCommandError::Failed("repository user.name is not configured".to_owned())
+                })?;
+            let email = context
+                .repository
+                .local_config_value("user.email")
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .ok_or_else(|| {
+                    CliCommandError::Failed("repository user.email is not configured".to_owned())
+                })?;
+            let seconds = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| {
+                    CliCommandError::Failed("system clock is before Unix epoch".to_owned())
+                })?
+                .as_secs() as i64;
+            let signature = GitSignature {
+                name,
+                email,
+                timestamp_seconds: seconds,
+                offset_minutes: 0,
+            };
+            let mut changes = Vec::new();
+            let mut deleted_paths = Vec::new();
+            for target in &targets {
+                let path = PathBuf::from(&target.file.workspace_path);
+                if target.file.action == "delete" {
+                    deleted_paths.push(path.clone());
+                    changes.push(crate::git_engine::GitCommitFile::Delete { path });
+                    continue;
+                }
+                let contents = if target.file.action == "edit" {
+                    let assignments = state
+                        .chunk_ownership
+                        .as_ref()
+                        .and_then(|ownership| ownership.get(&target.file.depot_path))
+                        .cloned()
+                        .unwrap_or_default();
+                    if assignments.is_empty() {
+                        context
+                            .repository
+                            .read_worktree_bytes(&path)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                            .ok_or_else(|| {
+                                CliCommandError::Failed(format!(
+                                    "opened file is missing: {}",
+                                    target.file.workspace_path
+                                ))
+                            })?
+                    } else {
+                        let head_form = context
+                            .repository
+                            .read_head_worktree_form(&path)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                            .ok_or_else(|| {
+                                CliCommandError::Failed(format!(
+                                    "opened file has no HEAD version for chunk submit: {}",
+                                    target.file.workspace_path
+                                ))
+                            })?;
+                        let worktree = context
+                            .repository
+                            .read_worktree_bytes(&path)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                            .ok_or_else(|| {
+                                CliCommandError::Failed(format!(
+                                    "opened file is missing: {}",
+                                    target.file.workspace_path
+                                ))
+                            })?;
+                        crate::chunks::materialize_with_ownership(
+                            &head_form,
+                            &worktree,
+                            &assignments,
+                            changelist,
+                            DEFAULT_CHANGELIST,
+                        )
+                    }
+                } else {
+                    context
+                        .repository
+                        .read_worktree_bytes(&path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                        .ok_or_else(|| {
+                            CliCommandError::Failed(format!(
+                                "opened file is missing: {}",
+                                target.file.workspace_path
+                            ))
+                        })?
+                };
+                let mode = match context
+                    .repository
+                    .read_worktree_file_mode(&path)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                {
+                    crate::git_engine::GitFileMode::Regular => 0o100644,
+                    crate::git_engine::GitFileMode::Executable => 0o100755,
+                    _ => {
+                        return Err(CliCommandError::Failed(format!(
+                            "submit does not support non-regular file: {}",
+                            target.file.workspace_path
+                        )));
+                    }
+                };
+                changes.push(crate::git_engine::GitCommitFile::Upsert {
+                    path,
+                    contents,
+                    mode,
+                });
+            }
+            let commit = context
+                .repository
+                .commit_files(&changes, &message, &signature, &signature)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            context
+                .repository
+                .update_reference_cas(reference, commit, Some(head))
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            submitted_commit = Some(commit.to_string());
+            for path in deleted_paths {
+                let worktree_path = repo_root.join(&path);
+                if worktree_path.exists() {
+                    fs::remove_file(&worktree_path).map_err(|error| {
+                        CliCommandError::Failed(format!(
+                            "submitted {commit}, but deleting {} failed: {error}",
+                            worktree_path.display()
+                        ))
+                    })?;
+                }
+            }
+            let paths = targets
+                .iter()
+                .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
+                .collect::<Vec<_>>();
+            let consumed_sibling_paths = targets
+                .iter()
+                .map(|target| {
+                    let path = PathBuf::from(&target.file.workspace_path);
+                    let head_bytes = context
+                        .repository
+                        .read_head_worktree_form(&path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    let worktree_bytes = context
+                        .repository
+                        .read_worktree_bytes(&path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    let consumed = match (&head_bytes, &worktree_bytes) {
+                        (None, None) => true,
+                        (Some(head_bytes), Some(worktree_bytes)) => head_bytes == worktree_bytes,
+                        _ => false,
+                    };
+                    if consumed {
+                        Ok(Some(state_relative_path(
+                            repo_root,
+                            &target.file.workspace_path,
+                        )))
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .collect::<Result<Vec<_>, CliCommandError>>()?
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            crate::workspace_ops::remove_submitted_files_with_consumed_siblings(
+                state,
+                changelist,
+                &paths,
+                &consumed_sibling_paths,
+                &timestamp,
+            )
+            .map_err(|error| {
                 CliCommandError::Failed(format!(
-                    "submitted {commit}, but deleting {} failed: {error}",
-                    worktree_path.display()
+                    "submitted {commit}, but pending cleanup failed: {error}"
                 ))
             })?;
-        }
-    }
-    let paths = targets
-        .iter()
-        .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
-        .collect::<Vec<_>>();
-    let consumed_sibling_paths = targets
-        .iter()
-        .map(|target| {
-            let path = PathBuf::from(&target.file.workspace_path);
-            let head_bytes = context
-                .repository
-                .read_head_worktree_form(&path)
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            let worktree_bytes = context
-                .repository
-                .read_worktree_bytes(&path)
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            let consumed = match (&head_bytes, &worktree_bytes) {
-                (None, None) => true,
-                (Some(head_bytes), Some(worktree_bytes)) => head_bytes == worktree_bytes,
-                _ => false,
-            };
-            if consumed {
-                Ok(Some(state_relative_path(
-                    repo_root,
-                    &target.file.workspace_path,
-                )))
-            } else {
-                Ok(None)
-            }
-        })
-        .collect::<Result<Vec<_>, CliCommandError>>()?
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    context
-        .store
-        .submit_added_files_with_consumed_siblings(
-            changelist,
-            &paths,
-            &consumed_sibling_paths,
-            &timestamp,
-        )
-        .map_err(|error| {
-            CliCommandError::Failed(format!(
-                "submitted {commit}, but pending cleanup failed: {error}"
-            ))
-        })?;
-    context
-        .store
-        .record_submitted_head(&commit.to_string(), &timestamp)
-        .map_err(|error| {
-            CliCommandError::Failed(format!(
-                "submitted {commit}, but workspace state update failed: {error}"
-            ))
-        })?;
+            submit.write_pending_under_lock(state).map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "submitted {commit}, but pending cleanup failed: {error}"
+                ))
+            })?;
+            submit
+                .record_submitted_head_under_lock(&commit.to_string(), &timestamp)
+                .map_err(|error| {
+                    CliCommandError::Failed(format!(
+                        "submitted {commit}, but workspace state update failed: {error}"
+                    ))
+                })?;
 
-    Ok(json!([{
-        "submittedChange": commit.to_string(),
-        "commit": commit.to_string(),
-        "files": paths,
-    }]))
+            Ok(json!([{
+                "submittedChange": commit.to_string(),
+                "commit": commit.to_string(),
+                "files": paths,
+            }]))
+        })
+        .map_err(|error| map_submit_lock_error(submitted_commit.as_deref(), error))?;
+    submit_result
+}
+
+fn map_submit_lock_error(
+    submitted_commit: Option<&str>,
+    error: WorkspaceStoreError,
+) -> CliCommandError {
+    match (submitted_commit, error) {
+        (Some(commit), WorkspaceStoreError::LockRelease(error)) => CliCommandError::Failed(
+            format!("submitted {commit}, but releasing the submit lock failed: {error}"),
+        ),
+        (Some(commit), WorkspaceStoreError::LockCompromised(error)) => CliCommandError::Failed(
+            format!("submitted {commit}, but releasing the submit lock failed: {error}"),
+        ),
+        (_, error) => CliCommandError::Failed(error.to_string()),
+    }
 }
 
 fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
@@ -1225,19 +1257,22 @@ fn escape_json(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify, render, render_at, Classification, CliOutput, GitRepository,
-        COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SUCCESS_EXIT_CODE,
-        VERSION,
+        classify, map_submit_lock_error, render, render_at, Classification, CliOutput,
+        GitRepository, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
+        SUCCESS_EXIT_CODE, VERSION,
     };
+    use crate::locks::{LockError, LockReleaseError};
     use crate::sidecar::{
         self, ChunkAssignment, OpenedFile, PendingChangelist, WorkspaceState, STATE_VERSION,
     };
     use crate::test_support::Required;
     use crate::workspace::DEFAULT_CHANGELIST;
+    use crate::workspace_store::WorkspaceStoreError;
     use git2::{IndexEntry, IndexTime, Repository, Signature, Time};
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
     use std::fs;
+    use std::io::{self, ErrorKind};
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1319,6 +1354,40 @@ mod tests {
         assert_eq!(value["command"], command);
         assert!(value["error"].as_str().is_some());
         value
+    }
+
+    #[test]
+    fn submit_lock_failure_preserves_commit_id() {
+        let release = map_submit_lock_error(
+            Some("deadbeef"),
+            WorkspaceStoreError::LockRelease(LockReleaseError::Io {
+                operation: "remove lease directory",
+                path: PathBuf::from("submit-lock"),
+                source: io::Error::new(ErrorKind::PermissionDenied, "denied"),
+            }),
+        );
+        assert!(matches!(
+            release,
+            super::CliCommandError::Failed(message)
+                if message
+                    == "submitted deadbeef, but releasing the submit lock failed: \
+                       could not remove lease directory submit-lock: denied"
+        ));
+
+        let compromised = map_submit_lock_error(
+            Some("deadbeef"),
+            WorkspaceStoreError::LockCompromised(LockError::Compromised {
+                lock_dir: PathBuf::from("submit-lock"),
+                reason: "heartbeat refresh failed".to_owned(),
+            }),
+        );
+        assert!(matches!(
+            compromised,
+            super::CliCommandError::Failed(message)
+                if message
+                    == "submitted deadbeef, but releasing the submit lock failed: \
+                       lock compromised at submit-lock: heartbeat refresh failed"
+        ));
     }
 
     #[test]
@@ -2323,6 +2392,424 @@ mod tests {
             .value
             .last_known_head,
             Some(commit_id.to_string())
+        );
+    }
+
+    #[test]
+    fn submit_refuses_opened_path_with_durable_carried_conflict() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open carried conflict submit repository");
+        let mut config = git.config().required("open carried conflict submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure carried conflict submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure carried conflict submit author email");
+
+        let conf_path = root.join("conf.txt");
+        fs::write(&conf_path, b"base\n").required("write carried conflict base");
+        let mut index = git.index().required("read carried conflict index");
+        index
+            .add_path(Path::new("conf.txt"))
+            .required("stage carried conflict base");
+        let tree_id = index
+            .write_tree()
+            .required("write carried conflict base tree");
+        index
+            .write()
+            .required("persist carried conflict base index");
+        let tree = git
+            .find_tree(tree_id)
+            .required("find carried conflict base tree");
+        let parent = git
+            .head()
+            .required("read carried conflict parent")
+            .peel_to_commit()
+            .required("peel carried conflict parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create carried conflict signature");
+        git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "add carried conflict file",
+            &tree,
+            &[&parent],
+        )
+        .required("commit carried conflict base");
+        let before = git
+            .head()
+            .required("read carried conflict submit HEAD")
+            .target()
+            .required("carried conflict submit HEAD has an object id");
+
+        let marker = b"<<<<<<< carried\nmarker bytes\n=======\nbase\n>>>>>>> incoming\n";
+        fs::write(&conf_path, marker).required("write carried conflict markers");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open carried conflict submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "conf.txt".to_owned(),
+                    depot_path: "//depot/conf.txt".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open carried conflict file");
+        fs::write(
+            context.store.lock_path().join("conflicts.json"),
+            serde_json::to_vec(&json!({
+                "version": 3,
+                "conflicts": [{
+                    "path": "conf.txt",
+                    "cls": [],
+                    "base": null,
+                    "ours": null,
+                    "theirs": null,
+                    "createdAt": "seed",
+                }],
+            }))
+            .required("serialize carried conflict store"),
+        )
+        .required("write carried conflict store");
+        let pending_before =
+            fs::read(context.store.pending_path()).required("read pending before refusal");
+
+        let output = render_at(root, ["submit", "-d", "Submit conflict file"]);
+        let error = assert_failed(&output, "submit");
+        assert_eq!(
+            error["error"],
+            "soda: cannot submit; unresolved carried conflict in conf.txt."
+        );
+        assert_eq!(
+            git.head()
+                .required("read carried conflict refusal HEAD")
+                .target()
+                .required("carried conflict refusal HEAD has an object id"),
+            before
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending after refusal"),
+            pending_before
+        );
+        assert_eq!(
+            fs::read(&conf_path).required("read carried conflict worktree"),
+            marker
+        );
+        let head_blob = git
+            .find_commit(before)
+            .required("find carried conflict HEAD")
+            .tree()
+            .required("read carried conflict HEAD tree")
+            .get_path(Path::new("conf.txt"))
+            .required("find carried conflict HEAD file")
+            .to_object(&git)
+            .required("read carried conflict HEAD blob")
+            .peel_to_blob()
+            .required("read carried conflict HEAD contents");
+        assert_eq!(head_blob.content(), b"base\n");
+    }
+
+    #[test]
+    fn submit_reports_all_overlapping_durable_carried_conflicts() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open multiple carried conflict repository");
+        let mut index = git.index().required("read multiple carried conflict index");
+        fs::write(root.join("conf.txt"), b"conf base\n")
+            .required("write first carried conflict base");
+        fs::write(root.join("other.txt"), b"other base\n")
+            .required("write second carried conflict base");
+        index
+            .add_path(Path::new("conf.txt"))
+            .required("stage first carried conflict base");
+        index
+            .add_path(Path::new("other.txt"))
+            .required("stage second carried conflict base");
+        let tree_id = index
+            .write_tree()
+            .required("write multiple carried conflict tree");
+        index
+            .write()
+            .required("persist multiple carried conflict index");
+        let tree = git
+            .find_tree(tree_id)
+            .required("find multiple carried conflict tree");
+        let parent = git
+            .head()
+            .required("read multiple carried conflict parent")
+            .peel_to_commit()
+            .required("peel multiple carried conflict parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create multiple carried conflict signature");
+        git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "add multiple carried conflict files",
+            &tree,
+            &[&parent],
+        )
+        .required("commit multiple carried conflict files");
+        let before = git
+            .head()
+            .required("read multiple carried conflict HEAD")
+            .target()
+            .required("multiple carried conflict HEAD has an object id");
+
+        fs::write(
+            root.join("conf.txt"),
+            b"<<<<<<< carried\nconf marker\n=======\nconf base\n>>>>>>> incoming\n",
+        )
+        .required("write first carried conflict markers");
+        fs::write(
+            root.join("other.txt"),
+            b"<<<<<<< carried\nother marker\n=======\nother base\n>>>>>>> incoming\n",
+        )
+        .required("write second carried conflict markers");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open multiple carried conflict workspace");
+        for (workspace_path, depot_path) in [
+            ("conf.txt", "//depot/conf.txt"),
+            ("other.txt", "//depot/other.txt"),
+        ] {
+            context
+                .store
+                .open_file(
+                    DEFAULT_CHANGELIST,
+                    OpenedFile {
+                        workspace_path: workspace_path.to_owned(),
+                        depot_path: depot_path.to_owned(),
+                        action: "edit".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev: "1".to_owned(),
+                        opened_at: "seed".to_owned(),
+                        auto: None,
+                    },
+                    "seed",
+                )
+                .required("open multiple carried conflict file");
+        }
+        fs::write(
+            context.store.lock_path().join("conflicts.json"),
+            serde_json::to_vec(&json!({
+                "version": 3,
+                "conflicts": [
+                    {
+                        "path": "conf.txt",
+                        "cls": [],
+                        "base": null,
+                        "ours": null,
+                        "theirs": null,
+                        "createdAt": "seed",
+                    },
+                    {
+                        "path": "other.txt",
+                        "cls": [],
+                        "base": null,
+                        "ours": null,
+                        "theirs": null,
+                        "createdAt": "seed",
+                    },
+                ],
+            }))
+            .required("serialize multiple carried conflict store"),
+        )
+        .required("write multiple carried conflict store");
+        let pending_before =
+            fs::read(context.store.pending_path()).required("read multiple conflict pending");
+
+        let output = render_at(root, ["submit", "-d", "Submit multiple conflict files"]);
+        let error = assert_failed(&output, "submit");
+        assert_eq!(
+            error["error"],
+            "soda: cannot submit; unresolved carried conflict in conf.txt, other.txt."
+        );
+        assert_eq!(
+            git.head()
+                .required("read multiple carried conflict refusal HEAD")
+                .target()
+                .required("multiple carried conflict refusal HEAD has an object id"),
+            before
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read multiple conflict pending after"),
+            pending_before
+        );
+    }
+
+    #[test]
+    fn submit_allows_opened_path_with_unrelated_durable_carried_conflict() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open unrelated conflict submit repository");
+        let mut config = git
+            .config()
+            .required("open unrelated conflict submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure unrelated conflict submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure unrelated conflict submit author email");
+        let before = git
+            .head()
+            .required("read unrelated conflict submit HEAD")
+            .target()
+            .required("unrelated conflict submit HEAD has an object id");
+
+        fs::write(root.join("src/main.rs"), b"a\nunrelated-safe\nc\n")
+            .required("write unrelated conflict edit");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open unrelated conflict submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open unrelated conflict file");
+        fs::write(
+            context.store.lock_path().join("conflicts.json"),
+            serde_json::to_vec(&json!({
+                "version": 3,
+                "conflicts": [{
+                    "path": "other.txt",
+                    "cls": [],
+                    "base": null,
+                    "ours": null,
+                    "theirs": null,
+                    "createdAt": "seed",
+                }],
+            }))
+            .required("serialize unrelated conflict store"),
+        )
+        .required("write unrelated conflict store");
+
+        let output = render_at(root, ["submit", "-d", "Submit unrelated conflict file"]);
+        let result = assert_success(&output, "submit");
+        let commit_id = git2::Oid::from_str(
+            result["data"][0]["commit"]
+                .as_str()
+                .required("unrelated conflict submit output contains commit id"),
+        )
+        .required("parse unrelated conflict submit commit id");
+        assert_ne!(commit_id, before);
+        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read unrelated conflict worktree"),
+            b"a\nunrelated-safe\nc\n"
+        );
+    }
+
+    #[test]
+    fn submit_refuses_present_carry_journal_before_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open carry journal submit repository");
+        let mut config = git.config().required("open carry journal submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure carry journal submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure carry journal submit author email");
+        let before = git
+            .head()
+            .required("read carry journal submit HEAD")
+            .target()
+            .required("carry journal submit HEAD has an object id");
+
+        fs::write(root.join("src/main.rs"), b"a\ncarry-journal\nc\n")
+            .required("write carry journal edit");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open carry journal submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open carry journal file");
+        fs::write(
+            context.store.lock_path().join("carry-journal.json"),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "files": [],
+            }))
+            .required("serialize carry journal"),
+        )
+        .required("write carry journal");
+        let pending_before =
+            fs::read(context.store.pending_path()).required("read carry journal pending before");
+
+        let output = render_at(root, ["submit", "-d", "Submit carry journal file"]);
+        let error = assert_failed(&output, "submit");
+        assert_eq!(
+            error["error"],
+            "soda: a previous pull was interrupted with carried work not yet recorded."
+        );
+        assert_eq!(
+            git.head()
+                .required("read carry journal refusal HEAD")
+                .target()
+                .required("carry journal refusal HEAD has an object id"),
+            before
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read carry journal pending after"),
+            pending_before
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read carry journal worktree"),
+            b"a\ncarry-journal\nc\n"
+        );
+    }
+
+    #[test]
+    fn submit_refuses_carry_journal_before_empty_changelist_selection() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open empty carry journal submit workspace");
+        fs::write(
+            context.store.lock_path().join("carry-journal.json"),
+            b"{\"version\":1,\"files\":[]}",
+        )
+        .required("write empty carry journal");
+
+        let output = render_at(root, ["submit", "-d", "Carry journal precedence"]);
+        let error = assert_failed(&output, "submit");
+        assert_eq!(
+            error["error"],
+            "soda: a previous pull was interrupted with carried work not yet recorded."
         );
     }
 

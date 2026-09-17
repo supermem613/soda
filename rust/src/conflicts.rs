@@ -3,9 +3,82 @@ use std::fmt;
 use std::path::Path;
 
 use git2::Oid;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::git_engine::GitRepository;
+use crate::sidecar::{self, SidecarError};
+
+pub const CARRIED_CONFLICTS_VERSION: u32 = 3;
+pub const CARRY_JOURNAL_VERSION: u32 = 1;
+
+#[derive(Debug, Deserialize)]
+pub struct CarriedConflictStore {
+    pub version: u32,
+    pub conflicts: Vec<CarriedConflict>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CarriedConflict {
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CarryJournal {
+    pub version: u32,
+    pub files: Vec<CarryJournalFile>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CarryJournalFile {
+    #[serde(rename = "repoRel")]
+    pub repo_rel: String,
+    pub cls: Vec<String>,
+    pub action: String,
+    pub base: Option<String>,
+    pub ours: Option<String>,
+}
+
+pub fn read_carried_conflicts(path: &Path) -> Result<Vec<CarriedConflict>, SidecarError> {
+    let fallback = CarriedConflictStore {
+        version: CARRIED_CONFLICTS_VERSION,
+        conflicts: Vec::new(),
+    };
+    let (store, _) = sidecar::read_json_strict(path, fallback)?;
+    if store.version != CARRIED_CONFLICTS_VERSION {
+        return Err(SidecarError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            expected: CARRIED_CONFLICTS_VERSION,
+            found: store.version,
+        });
+    }
+    Ok(store.conflicts)
+}
+
+pub fn read_carry_journal(path: &Path) -> Result<Option<CarryJournal>, SidecarError> {
+    let fallback = CarryJournal {
+        version: CARRY_JOURNAL_VERSION,
+        files: Vec::new(),
+    };
+    let (journal, existed) = sidecar::read_json_strict(path, fallback)?;
+    if !existed {
+        return Ok(None);
+    }
+    if journal.version != CARRY_JOURNAL_VERSION {
+        return Err(SidecarError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            expected: CARRY_JOURNAL_VERSION,
+            found: journal.version,
+        });
+    }
+    Ok(Some(journal))
+}
+
+pub fn depot_to_repo_relative(path: &str) -> String {
+    path.strip_prefix("//depot/")
+        .unwrap_or(path)
+        .replace('\\', "/")
+}
 
 #[derive(Debug)]
 pub enum ConflictsError {
@@ -97,4 +170,125 @@ fn encode_base64(bytes: &[u8]) -> String {
     }
 
     encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        read_carried_conflicts, read_carry_journal, CARRIED_CONFLICTS_VERSION,
+        CARRY_JOURNAL_VERSION,
+    };
+    use crate::sidecar::SidecarError;
+    use crate::test_support::Required;
+    use serde_json::json;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn carried_conflict_reader_defaults_and_fails_loudly() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .required("test clock is before Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("soda-carried-conflicts-{unique}"));
+        fs::create_dir_all(&root).required("create carried conflict reader directory");
+        let path = root.join("conflicts.json");
+
+        assert!(read_carried_conflicts(&path)
+            .required("read absent carried conflict store")
+            .is_empty());
+
+        fs::write(&path, b"{").required("write corrupt carried conflict store");
+        assert!(matches!(
+            read_carried_conflicts(&path),
+            Err(SidecarError::Parse { .. })
+        ));
+
+        fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "version": CARRIED_CONFLICTS_VERSION + 1,
+                "conflicts": [],
+            }))
+            .required("serialize unsupported carried conflict store"),
+        )
+        .required("write unsupported carried conflict store");
+        assert!(matches!(
+            read_carried_conflicts(&path),
+            Err(SidecarError::UnsupportedVersion {
+                expected,
+                found,
+                ..
+            }) if expected == CARRIED_CONFLICTS_VERSION
+                && found == CARRIED_CONFLICTS_VERSION + 1
+        ));
+
+        fs::remove_dir_all(&root).required("remove carried conflict reader directory");
+    }
+
+    #[test]
+    fn carry_journal_reader_is_strict_and_distinguishes_absent() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .required("test clock is before Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("soda-carry-journal-{unique}"));
+        fs::create_dir_all(&root).required("create carry journal reader directory");
+        let path = root.join("carry-journal.json");
+
+        assert!(read_carry_journal(&path)
+            .required("read absent carry journal")
+            .is_none());
+
+        fs::write(&path, b"{").required("write corrupt carry journal");
+        assert!(matches!(
+            read_carry_journal(&path),
+            Err(SidecarError::Parse { .. })
+        ));
+
+        fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "version": CARRY_JOURNAL_VERSION + 1,
+                "files": [],
+            }))
+            .required("serialize unsupported carry journal"),
+        )
+        .required("write unsupported carry journal");
+        assert!(matches!(
+            read_carry_journal(&path),
+            Err(SidecarError::UnsupportedVersion {
+                expected,
+                found,
+                ..
+            }) if expected == CARRY_JOURNAL_VERSION
+                && found == CARRY_JOURNAL_VERSION + 1
+        ));
+
+        fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "version": CARRY_JOURNAL_VERSION,
+                "files": [{
+                    "repoRel": "src/main.rs",
+                    "cls": ["default"],
+                    "action": "edit",
+                    "base": null,
+                    "ours": null,
+                }],
+            }))
+            .required("serialize valid carry journal"),
+        )
+        .required("write valid carry journal");
+        assert_eq!(
+            read_carry_journal(&path)
+                .required("read valid carry journal")
+                .required("valid carry journal is present")
+                .files
+                .len(),
+            1
+        );
+
+        fs::remove_dir_all(&root).required("remove carry journal reader directory");
+    }
 }
