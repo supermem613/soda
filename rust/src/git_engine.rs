@@ -1304,6 +1304,15 @@ impl GitRepository {
         self.commit_start(head).map(|_| head)
     }
 
+    pub fn commit_parents(&self, commit: Oid) -> Result<Vec<Oid>, GitRepositoryError> {
+        let commit = self.commit_start(commit)?;
+        Ok(commit.parent_ids().collect())
+    }
+
+    pub fn commit_tree_id(&self, commit: Oid) -> Result<Oid, GitRepositoryError> {
+        Ok(self.commit_start(commit)?.tree_id())
+    }
+
     pub fn read_head_file_mode<P: AsRef<Path>>(
         &self,
         path: P,

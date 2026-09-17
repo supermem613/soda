@@ -18,6 +18,7 @@ pub mod sidecar;
 pub mod snapshot;
 pub mod status;
 pub mod undo;
+pub mod unsubmit;
 pub mod workspace;
 pub mod workspace_init;
 pub mod workspace_ops;
@@ -106,6 +107,7 @@ Commands:
                                          Revert opened added files
   submit [-c <changelist>] [-d <description>]
                                          Submit opened add/edit files
+  unsubmit                               Move the unpublished branch tip back and reopen its changes
   assign -c <changelist> <path>         Move an opened file to a changelist
   annotate <path>                       Read native HEAD line attribution
   chunk -c <changelist> <file>:<start>-<end>
@@ -265,6 +267,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "reword"
             | "revert"
             | "submit"
+            | "unsubmit"
             | "assign"
             | "annotate"
             | "chunk"
@@ -293,6 +296,10 @@ fn run_workspace_command(
         "reword" => run_reword(args, repo_root),
         "revert" => run_revert(args, repo_root),
         "submit" => run_submit(args, repo_root),
+        "unsubmit" => crate::unsubmit::run(args, repo_root).map_err(|error| match error {
+            crate::unsubmit::UnsubmitError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::unsubmit::UnsubmitError::Failed(message) => CliCommandError::Failed(message),
+        }),
         "assign" => run_assign(args, repo_root),
         "annotate" => crate::annotate::run(args, repo_root).map_err(|error| match error {
             crate::annotate::AnnotateError::Invalid(message) => CliCommandError::Invalid(message),
@@ -1268,7 +1275,7 @@ mod tests {
     use crate::test_support::Required;
     use crate::workspace::DEFAULT_CHANGELIST;
     use crate::workspace_store::WorkspaceStoreError;
-    use git2::{IndexEntry, IndexTime, Repository, Signature, Time};
+    use git2::{IndexEntry, IndexTime, Oid, Repository, Signature, Time};
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
     use std::fs;
@@ -1356,6 +1363,42 @@ mod tests {
         value
     }
 
+    fn commit_child(repository: &Repository, root: &Path, path: &str, contents: &[u8]) -> Oid {
+        fs::write(root.join(path), contents).required("write child commit file");
+        let parent = repository
+            .head()
+            .required("read child commit HEAD")
+            .target()
+            .required("child commit parent has a target");
+        let mut index = repository.index().required("read child commit index");
+        index
+            .add_path(Path::new(path))
+            .required("stage child commit file");
+        let tree_id = index.write_tree().required("write child commit tree");
+        index.write().required("persist child commit index");
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find child commit tree");
+        let signature = Signature::new(
+            "Child Author",
+            "child@example.invalid",
+            &Time::new(1_700_020_000, 0),
+        )
+        .required("create child commit signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "child commit",
+                &tree,
+                &[&repository
+                    .find_commit(parent)
+                    .required("read child commit parent")],
+            )
+            .required("create child commit")
+    }
+
     #[test]
     fn submit_lock_failure_preserves_commit_id() {
         let release = map_submit_lock_error(
@@ -1393,6 +1436,10 @@ mod tests {
     #[test]
     fn help_exceptions_render_text_and_succeed() {
         let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened added files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                       Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = expected.replace(
+                  "Submit opened add/edit files\n  assign -c",
+                  "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
+              );
 
         assert_eq!(
             render(["-h"]),
@@ -1577,6 +1624,344 @@ mod tests {
             fs::read(&streams_path).required("read unchanged stream state"),
             streams.as_bytes()
         );
+    }
+
+    #[test]
+    fn unsubmit_single_tip_reopens_changed_paths_and_moves_head() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open unsubmit repository");
+        let parent = git
+            .head()
+            .required("read unsubmit parent")
+            .target()
+            .required("unsubmit parent has a target");
+
+        fs::write(root.join("src/main.rs"), b"a\nB\nc\n").required("write unsubmit change");
+        let mut index = git.index().required("read unsubmit index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage unsubmit change");
+        let tree_id = index.write_tree().required("write unsubmit tree");
+        index.write().required("persist unsubmit index");
+        let tree = git.find_tree(tree_id).required("find unsubmit tree");
+        let signature = Signature::new(
+            "Unsubmit Author",
+            "unsubmit@example.invalid",
+            &Time::new(1_700_010_000, 0),
+        )
+        .required("create unsubmit signature");
+        let old_tip = git
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "unsubmit target",
+                &tree,
+                &[&git
+                    .find_commit(parent)
+                    .required("read unsubmit parent commit")],
+            )
+            .required("create unsubmit target");
+
+        let output = assert_success(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert_eq!(output["data"]["oldTip"], old_tip.to_string());
+        assert_eq!(output["data"]["newTip"], parent.to_string());
+        assert_eq!(output["data"]["parent"], parent.to_string());
+        assert_eq!(
+            output["data"]["reopened"],
+            json!({
+                "add": 0,
+                "edit": 1,
+                "delete": 0,
+                "total": 1,
+            })
+        );
+        let head = Repository::open(root)
+            .required("reopen unsubmit repository")
+            .head()
+            .required("read unsubmit result head")
+            .target()
+            .required("unsubmit result head has a target");
+        assert_eq!(head, parent);
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read unsubmit worktree"),
+            b"a\nB\nc\n"
+        );
+        let workspace = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen completed unsubmit workspace");
+        assert!(!workspace
+            .store
+            .lock_path()
+            .join("unsubmit-transaction.json")
+            .exists());
+        let recovery_ref = output["data"]["recoveryRef"]
+            .as_str()
+            .required("unsubmit recovery ref");
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen repository for unsubmit recovery")
+                .find_reference(recovery_ref)
+                .required("read unsubmit recovery ref")
+                .target(),
+            Some(old_tip)
+        );
+        let pending = workspace
+            .store
+            .read("verify")
+            .required("read completed unsubmit pending state");
+        let changelist = output["data"]["changelist"]
+            .as_str()
+            .required("unsubmit changelist");
+        assert_eq!(pending.changelists[changelist].files.len(), 1);
+        assert_eq!(pending.changelists[changelist].files[0].action, "edit");
+        assert_eq!(
+            sidecar::read_state(
+                &workspace.store.lock_path().join("state.json"),
+                WorkspaceState {
+                    version: STATE_VERSION,
+                    last_known_head: None,
+                    last_reconcile_at: None,
+                    stale_checkout: None,
+                },
+            )
+            .value
+            .last_known_head,
+            Some(parent.to_string())
+        );
+    }
+
+    #[test]
+    fn unsubmit_range_mode_is_an_explicit_bounded_scope_refusal() {
+        let repository = TestRepository::new();
+        let output = render_at(repository.path.clone(), ["unsubmit", "-a"]);
+        assert_invalid(&output, "unsubmit");
+        assert!(json_output(&output)["error"]
+            .as_str()
+            .required("range refusal error")
+            .contains("range mode"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_existing_opened_files_before_git_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed").required("open workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open pending file");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("opened-file error")
+            .contains("opened file"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_dirty_worktree() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open dirty unsubmit repository");
+        commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        fs::write(root.join("src/main.rs"), b"dirty\n").required("write dirty worktree");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("dirty-worktree error")
+            .contains("changes block unsubmit"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_detached_head() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open detached unsubmit repository");
+        let old_tip = commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        git.set_head_detached(old_tip)
+            .required("detach unsubmit repository");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("detached-head error")
+            .contains("detached HEAD"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_root_commit() {
+        let repository = TestRepository::new();
+        let output = assert_failed(
+            &render_at(repository.path.clone(), ["unsubmit"]),
+            "unsubmit",
+        );
+        assert!(output["error"]
+            .as_str()
+            .required("root-commit error")
+            .contains("root commit"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_merge_commit() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open merge unsubmit repository");
+        let first_parent = git
+            .head()
+            .required("read merge unsubmit root")
+            .target()
+            .required("merge unsubmit root has a target");
+        let signature = Signature::new(
+            "Merge Author",
+            "merge@example.invalid",
+            &Time::new(1_700_030_000, 0),
+        )
+        .required("create merge unsubmit signature");
+        let root_tree = git
+            .find_commit(first_parent)
+            .required("find merge unsubmit root commit")
+            .tree()
+            .required("read merge unsubmit root tree");
+        let side_tip = git
+            .commit(
+                Some("refs/heads/unsubmit-side"),
+                &signature,
+                &signature,
+                "unsubmit side",
+                &root_tree,
+                &[&git
+                    .find_commit(first_parent)
+                    .required("read merge unsubmit side parent")],
+            )
+            .required("create merge unsubmit side commit");
+        drop(root_tree);
+        let first_tip = commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        let first_tree = git
+            .find_commit(first_tip)
+            .required("find merge unsubmit first parent")
+            .tree()
+            .required("read merge unsubmit first parent tree");
+        git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "unsubmit merge",
+            &first_tree,
+            &[
+                &git.find_commit(first_tip)
+                    .required("read merge unsubmit first parent commit"),
+                &git.find_commit(side_tip)
+                    .required("read merge unsubmit second parent commit"),
+            ],
+        )
+        .required("create merge unsubmit commit");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("merge-commit error")
+            .contains("merge commit"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_published_tip() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open published unsubmit repository");
+        let old_tip = commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        git.reference(
+            "refs/remotes/origin/main",
+            old_tip,
+            false,
+            "publish unsubmit tip",
+        )
+        .required("create published unsubmit remote ref");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("published-tip error")
+            .contains("published or reachable"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_existing_transaction() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open transaction workspace");
+        let transaction_path = context.store.lock_path().join("unsubmit-transaction.json");
+        fs::write(
+            &transaction_path,
+            br#"{
+                "version": 1,
+                "operationId": "existing-operation",
+                "targetRef": "refs/heads/master",
+                "stream": null,
+                "oldTip": "0000000000000000000000000000000000000000",
+                "parent": "0000000000000000000000000000000000000000",
+                "expected": [],
+                "changelist": "unsubmit-existing",
+                "recoveryRef": "refs/sd/recovery/unsubmit/existing-operation",
+                "phase": "prepared",
+                "createdAt": "seed",
+                "updatedAt": "seed"
+            }"#,
+        )
+        .required("write existing unsubmit transaction");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("existing-transaction error")
+            .contains("incomplete unsubmit transaction"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_active_merge_transaction() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open merge transaction workspace");
+        let merge_path = context.store.lock_path().join("merge-transaction.json");
+        fs::write(&merge_path, b"{}").required("write active merge transaction");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("active-merge error")
+            .contains("merge transaction is in progress"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_unsupported_transaction_version() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open version workspace");
+        let transaction_path = context.store.lock_path().join("unsubmit-transaction.json");
+        fs::write(&transaction_path, br#"{"version":2}"#)
+            .required("write unsupported unsubmit transaction");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("unsupported-version error")
+            .contains("unsupported unsubmit transaction version"));
     }
 
     #[test]
