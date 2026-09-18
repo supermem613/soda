@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::chunks::ChunkView;
-use crate::git_engine::GitRepository;
+use crate::git_engine::{GitFileMode, GitRepository};
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
 use crate::sidecar::{self, OpenedFile, PendingState, SidecarError, WorkspaceState, STATE_VERSION};
 use crate::workspace::default_pending_state;
@@ -407,6 +407,28 @@ impl WorkspaceStore {
         all: bool,
         timestamp: &str,
     ) -> Result<Vec<workspace_ops::RevertTarget>, WorkspaceStoreError> {
+        self.revert_opened_files_with_pending_writer(
+            repo_root,
+            paths,
+            changelist,
+            all,
+            timestamp,
+            sidecar::write_pending,
+        )
+    }
+
+    pub(crate) fn revert_opened_files_with_pending_writer<F>(
+        &self,
+        repo_root: &Path,
+        paths: &[String],
+        changelist: Option<&str>,
+        all: bool,
+        timestamp: &str,
+        write_pending: F,
+    ) -> Result<Vec<workspace_ops::RevertTarget>, WorkspaceStoreError>
+    where
+        F: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
+    {
         let pending_path = self.pending_path();
         let lock_path = self.lock_path();
         let fallback = default_pending_state(timestamp);
@@ -419,7 +441,10 @@ impl WorkspaceStore {
                     .map_err(MutationError::Sidecar)?;
                 let targets = workspace_ops::select_revert_targets(&state, paths, changelist, all)
                     .map_err(MutationError::Workspace)?;
-                let repository = if targets.iter().any(|target| target.file.action == "edit") {
+                let repository = if targets
+                    .iter()
+                    .any(|target| target.file.action == "edit" || target.file.action == "delete")
+                {
                     Some(
                         GitRepository::discover(&repo_root)
                             .map_err(|error| MutationError::Git(error.to_string()))?,
@@ -431,14 +456,83 @@ impl WorkspaceStore {
                     .iter()
                     .map(|target| {
                         let path = repo_root.join(&target.file.workspace_path);
-                        let before =
-                            fs::read(&path).map_err(|source| MutationError::Filesystem {
-                                path: path.clone(),
-                                source,
+                        if target.file.action == "delete" {
+                            let repository = repository.as_ref().ok_or_else(|| {
+                                MutationError::Git(
+                                    "could not restore tracked delete without a repository."
+                                        .to_owned(),
+                                )
                             })?;
+                            let recorded_mode = repository
+                                .read_head_file_mode(&target.file.workspace_path)
+                                .map_err(|error| {
+                                    MutationError::Git(format!(
+                                        "could not restore {} file mode: {error}",
+                                        target.file.workspace_path
+                                    ))
+                                })?;
+                            if recorded_mode != GitFileMode::Regular {
+                                return Err(MutationError::Git(format!(
+                                    "could not restore {}: recorded Git file mode \
+                                     {recorded_mode:?} is unsupported; revert supports only \
+                                     regular files.",
+                                    target.file.workspace_path
+                                )));
+                            }
+                            let worktree_mode = repository
+                                .read_worktree_file_mode(&target.file.workspace_path)
+                                .map_err(|error| {
+                                    MutationError::Git(format!(
+                                        "could not inspect {} before revert: {error}",
+                                        target.file.workspace_path
+                                    ))
+                                })?;
+                            if matches!(
+                                worktree_mode,
+                                GitFileMode::Executable
+                                    | GitFileMode::Symlink
+                                    | GitFileMode::Directory
+                            ) {
+                                return Err(MutationError::Git(format!(
+                                    "could not restore {}: current workspace file type \
+                                     {worktree_mode:?} is unsupported.",
+                                    target.file.workspace_path
+                                )));
+                            }
+                        }
+                        let before = match fs::read(&path) {
+                            Ok(bytes) => Some(bytes),
+                            Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+                            Err(source) => {
+                                return Err(MutationError::Filesystem {
+                                    path: path.clone(),
+                                    source,
+                                });
+                            }
+                        };
                         let replacement = match target.file.action.as_str() {
-                            "add" => None,
-                            "edit" => {
+                            "add" => {
+                                if before.is_none() {
+                                    return Err(MutationError::Filesystem {
+                                        path: path.clone(),
+                                        source: io::Error::new(
+                                            io::ErrorKind::NotFound,
+                                            "workspace file does not exist",
+                                        ),
+                                    });
+                                }
+                                None
+                            }
+                            "edit" | "delete" => {
+                                if target.file.action == "edit" && before.is_none() {
+                                    return Err(MutationError::Filesystem {
+                                        path: path.clone(),
+                                        source: io::Error::new(
+                                            io::ErrorKind::NotFound,
+                                            "workspace file does not exist",
+                                        ),
+                                    });
+                                }
                                 let revision =
                                     target.file.have_rev.parse::<git2::Oid>().map_err(|_| {
                                         MutationError::Git(format!(
@@ -492,7 +586,7 @@ impl WorkspaceStore {
                     Self::restore_files(&original_files)?;
                     return Err(MutationError::Workspace(error));
                 }
-                if let Err(error) = sidecar::write_pending(&pending_path, &state) {
+                if let Err(error) = write_pending(&pending_path, &state) {
                     Self::restore_files(&original_files)?;
                     return Err(MutationError::Sidecar(error));
                 }
@@ -576,12 +670,26 @@ impl WorkspaceStore {
         })
     }
 
-    fn restore_files(files: &[(PathBuf, Vec<u8>)]) -> Result<(), MutationError> {
+    fn restore_files(files: &[(PathBuf, Option<Vec<u8>>)]) -> Result<(), MutationError> {
         for (path, bytes) in files {
-            fs::write(path, bytes).map_err(|source| MutationError::Filesystem {
-                path: path.clone(),
-                source,
-            })?;
+            match bytes {
+                Some(bytes) => {
+                    fs::write(path, bytes).map_err(|source| MutationError::Filesystem {
+                        path: path.clone(),
+                        source,
+                    })?;
+                }
+                None => match fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                    Err(source) => {
+                        return Err(MutationError::Filesystem {
+                            path: path.clone(),
+                            source,
+                        });
+                    }
+                },
+            }
         }
         Ok(())
     }

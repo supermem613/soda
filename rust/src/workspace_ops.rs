@@ -254,7 +254,10 @@ pub fn select_revert_targets(
     }
 
     for target in &targets {
-        if target.file.action != "add" && target.file.action != "edit" {
+        if target.file.action != "add"
+            && target.file.action != "edit"
+            && target.file.action != "delete"
+        {
             return Err(WorkspaceOpError::UnsupportedRevertAction {
                 path: target.file.workspace_path.clone(),
                 action: target.file.action.clone(),
