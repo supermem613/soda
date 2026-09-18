@@ -4821,6 +4821,157 @@ mod tests {
     }
 
     #[test]
+    fn revert_submitted_rejects_mode_changes_before_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        repository.commit_main_file_mode(0o100755, b"mode target\n");
+        let git = Repository::open(root).required("open submitted mode repository");
+        let target = git
+            .head()
+            .required("read submitted mode HEAD")
+            .target()
+            .required("submitted mode HEAD has a target");
+        fs::write(root.join("src/main.rs"), b"mode target\n")
+            .required("write submitted mode worktree");
+        let before_context =
+            crate::workspace_init::cli_workspace(root, "before").required("open submitted mode");
+        let read_optional = |path: &Path, label: &str| match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => panic!("{label}: {error:?}"),
+        };
+        let pending_before = read_optional(
+            &before_context.store.pending_path(),
+            "read submitted mode pending",
+        );
+        let counter_before = read_optional(
+            &before_context.store.counter_path(),
+            "read submitted mode counter",
+        );
+
+        let result = assert_failed(
+            &render_at(root, ["revert", target.to_string().as_str()]),
+            "revert",
+        );
+        assert!(result["error"]
+            .as_str()
+            .required("submitted mode error")
+            .contains("unsupported file mode"));
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read submitted mode worktree"),
+            b"mode target\n"
+        );
+        let context =
+            crate::workspace_init::cli_workspace(root, "verify").required("reopen submitted mode");
+        assert_eq!(
+            read_optional(
+                &context.store.pending_path(),
+                "read submitted mode pending after"
+            ),
+            pending_before,
+        );
+        assert_eq!(
+            read_optional(
+                &context.store.counter_path(),
+                "read submitted mode counter after"
+            ),
+            counter_before,
+        );
+        let state = context
+            .store
+            .read("verify")
+            .required("read submitted mode pending state");
+        assert!(state.changelists["default"].files.is_empty());
+        assert_eq!(state.changelists.len(), 1);
+    }
+
+    #[test]
+    fn revert_submitted_rejects_mixed_typechange_before_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submitted typechange repository");
+        fs::write(root.join("src/other.txt"), b"base\n").required("write typechange sibling");
+        let mut index = git.index().required("read typechange setup index");
+        index
+            .add_path(Path::new("src/other.txt"))
+            .required("stage typechange sibling");
+        index.write().required("persist typechange setup index");
+        repository.commit_current_index("typechange setup");
+
+        fs::remove_file(root.join("src/main.rs")).required("remove typechange file");
+        fs::create_dir(root.join("src/main.rs")).required("create typechange directory");
+        fs::write(root.join("src/main.rs/child.txt"), b"child\n")
+            .required("write typechange child");
+        fs::write(root.join("src/other.txt"), b"changed sibling\n")
+            .required("write typechange sibling worktree");
+        let mut index = git.index().required("read mixed typechange index");
+        index
+            .remove_path(Path::new("src/main.rs"))
+            .required("remove mixed typechange main entry");
+        index
+            .add_path(Path::new("src/main.rs/child.txt"))
+            .required("stage mixed typechange child");
+        index
+            .add_path(Path::new("src/other.txt"))
+            .required("stage mixed typechange sibling");
+        index.write().required("persist mixed typechange index");
+        let target = repository.commit_current_index("mixed typechange");
+        fs::remove_dir_all(root.join("src/main.rs")).required("remove target typechange directory");
+        let before_context = crate::workspace_init::cli_workspace(root, "before")
+            .required("open mixed typechange workspace");
+        let read_optional = |path: &Path, label: &str| match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => panic!("{label}: {error:?}"),
+        };
+        let pending_before = read_optional(
+            &before_context.store.pending_path(),
+            "read mixed typechange pending",
+        );
+        let counter_before = read_optional(
+            &before_context.store.counter_path(),
+            "read mixed typechange counter",
+        );
+
+        let result = assert_failed(
+            &render_at(root, ["revert", target.to_string().as_str()]),
+            "revert",
+        );
+
+        assert!(result["error"]
+            .as_str()
+            .required("mixed typechange error")
+            .contains("unsupported file mode"));
+        assert!(!root.join("src/main.rs").exists());
+        assert_eq!(
+            fs::read(root.join("src/other.txt")).required("read mixed typechange sibling"),
+            b"changed sibling\n"
+        );
+        let context = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen mixed typechange workspace");
+        assert_eq!(
+            read_optional(
+                &context.store.pending_path(),
+                "read mixed typechange pending after"
+            ),
+            pending_before,
+        );
+        assert_eq!(
+            read_optional(
+                &context.store.counter_path(),
+                "read mixed typechange counter after"
+            ),
+            counter_before,
+        );
+        let state = context
+            .store
+            .read("verify")
+            .required("read mixed typechange pending state");
+        assert!(state.changelists["default"].files.is_empty());
+        assert_eq!(state.changelists.len(), 1);
+    }
+
+    #[test]
     fn revert_submitted_rejects_invalid_target_shapes_before_mutation() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();

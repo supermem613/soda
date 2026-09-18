@@ -818,11 +818,24 @@ impl WorkspaceStore {
                             entry.old_oid,
                             entry.new_oid,
                         ),
-                        _ => continue,
+                        git2::Delta::Typechange => (
+                            entry.new_path.or(entry.old_path),
+                            "edit",
+                            entry.old_oid,
+                            entry.new_oid,
+                        ),
+                        status => {
+                            return Err(MutationError::Git(format!(
+                                "unsupported submitted revert diff status {status:?}."
+                            )));
+                        }
                     };
-                    let Some(path) = path else {
-                        continue;
-                    };
+                    let path = path.ok_or_else(|| {
+                        MutationError::Git(format!(
+                            "submitted revert diff status {:?} is missing its path.",
+                            entry.status
+                        ))
+                    })?;
                     let normalized_path = normalize_workspace_path(&path);
                     if let Some(existing) = opened.iter().find(|opened| {
                         normalize_workspace_path(&opened.file.workspace_path) == normalized_path
@@ -838,6 +851,28 @@ impl WorkspaceStore {
                     }) {
                         return Err(MutationError::Git(format!(
                             "//depot/{path} - has staged changes in the git index."
+                        )));
+                    }
+                    let parent_mode = repository
+                        .read_file_mode_at(parent, &path)
+                        .map_err(|error| MutationError::Git(error.to_string()))?;
+                    let target_mode = repository
+                        .read_file_mode_at(target, &path)
+                        .map_err(|error| MutationError::Git(error.to_string()))?;
+                    if [parent_mode, target_mode]
+                        .into_iter()
+                        .any(|mode| !matches!(mode, GitFileMode::Regular | GitFileMode::Missing))
+                    {
+                        return Err(MutationError::Git(format!(
+                            "//depot/{path} - unsupported file mode or type for submitted revert."
+                        )));
+                    }
+                    let worktree_mode = repository
+                        .read_worktree_file_mode(&path)
+                        .map_err(|error| MutationError::Git(error.to_string()))?;
+                    if !matches!(worktree_mode, GitFileMode::Regular | GitFileMode::Missing) {
+                        return Err(MutationError::Git(format!(
+                            "//depot/{path} - unsupported file mode or type in working tree."
                         )));
                     }
                     let current_blob = repository

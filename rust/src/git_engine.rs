@@ -1345,10 +1345,18 @@ impl GitRepository {
         &self,
         path: P,
     ) -> Result<GitFileMode, GitRepositoryError> {
+        let head = self.head_commit()?;
+        self.read_file_mode_at(head, path)
+    }
+
+    pub fn read_file_mode_at<P: AsRef<Path>>(
+        &self,
+        commit: Oid,
+        path: P,
+    ) -> Result<GitFileMode, GitRepositoryError> {
         let path = path.as_ref();
         validate_repository_relative_path(path)?;
-        let head = self.head_commit()?;
-        let Some(entry) = self.tree_path(head, path)? else {
+        let Some(entry) = self.tree_path(commit, path)? else {
             return Ok(GitFileMode::Missing);
         };
         git_tree_file_mode(entry.mode)
