@@ -7,7 +7,7 @@ use crate::chunks::{drop_assignments, ChunkView};
 use crate::git_engine::{GitFileMode, GitRepository};
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
 use crate::sidecar::{self, OpenedFile, PendingState, SidecarError, WorkspaceState, STATE_VERSION};
-use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
+use crate::workspace::{default_pending_state, normalize_workspace_path, DEFAULT_CHANGELIST};
 use crate::workspace_ops::{self, ChunkAssignmentRequest, WorkspaceOpError};
 use crate::workspace_paths::WorkspacePaths;
 use crate::workspace_repair::{MissingWorkspaceOpenedRepairResult, WorkspaceRepairError};
@@ -189,6 +189,32 @@ pub struct WorkspaceStore {
     worktree: PathBuf,
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct SubmittedRevertResult {
+    pub changelist: String,
+    pub target: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug)]
+struct SubmittedInverse {
+    path: String,
+    absolute_path: PathBuf,
+    action: String,
+    current_blob: Option<git2::Oid>,
+    replacement: Option<Vec<u8>>,
+    before: Option<Vec<u8>>,
+}
+
+struct SubmittedRevertRequest<'a> {
+    repo_root: &'a Path,
+    repository: &'a GitRepository,
+    clone_prefix: &'a str,
+    target: git2::Oid,
+    force: bool,
+    timestamp: &'a str,
+}
+
 pub struct SubmitWorkspace<'a> {
     store: &'a WorkspaceStore,
 }
@@ -232,6 +258,10 @@ impl WorkspaceStore {
 
     pub fn pending_path(&self) -> PathBuf {
         self.paths.pending_path(&self.worktree)
+    }
+
+    pub fn counter_path(&self) -> PathBuf {
+        self.paths.counter_path()
     }
 
     pub fn lock_path(&self) -> PathBuf {
@@ -679,6 +709,314 @@ impl WorkspaceStore {
         ))
     }
 
+    pub fn revert_submitted_change(
+        &self,
+        repo_root: &Path,
+        repository: &GitRepository,
+        clone_prefix: &str,
+        target: git2::Oid,
+        force: bool,
+        timestamp: &str,
+    ) -> Result<SubmittedRevertResult, WorkspaceStoreError> {
+        self.revert_submitted_change_with_pending_writer(
+            SubmittedRevertRequest {
+                repo_root,
+                repository,
+                clone_prefix,
+                target,
+                force,
+                timestamp,
+            },
+            sidecar::write_pending,
+        )
+    }
+
+    fn revert_submitted_change_with_pending_writer<F>(
+        &self,
+        request: SubmittedRevertRequest<'_>,
+        write_pending: F,
+    ) -> Result<SubmittedRevertResult, WorkspaceStoreError>
+    where
+        F: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
+    {
+        let pending_path = self.pending_path();
+        let counter_path = self.counter_path();
+        let lock_path = self.lock_path();
+        let fallback = default_pending_state(request.timestamp);
+        let repo_root = request.repo_root.to_path_buf();
+        let repository = request.repository;
+        let clone_prefix = request.clone_prefix.to_owned();
+        let target = request.target;
+        let force = request.force;
+        let timestamp = request.timestamp.to_owned();
+        map_guarded(locks::run_guarded(
+            lock_path,
+            locks::LockOptions::default(),
+            || {
+                let pending_before = match fs::read(&pending_path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+                    Err(source) => {
+                        return Err(MutationError::Filesystem {
+                            path: pending_path.clone(),
+                            source,
+                        });
+                    }
+                };
+                let counter_before = match fs::read(&counter_path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+                    Err(source) => {
+                        return Err(MutationError::Filesystem {
+                            path: counter_path.clone(),
+                            source,
+                        });
+                    }
+                };
+                let (mut state, _) = sidecar::read_pending(&pending_path, fallback)
+                    .map_err(MutationError::Sidecar)?;
+                let parents = repository
+                    .commit_parents(target)
+                    .map_err(|error| MutationError::Git(error.to_string()))?;
+                let parent = match parents.as_slice() {
+                    [] => {
+                        return Err(MutationError::Git(format!(
+                            "cannot revert initial commit {target} (no parent)."
+                        )));
+                    }
+                    [parent] => *parent,
+                    parents => {
+                        return Err(MutationError::Git(format!(
+                            "cannot revert merge commit {target} (has {} parents).",
+                            parents.len()
+                        )));
+                    }
+                };
+                let head = repository
+                    .head_commit()
+                    .map_err(|error| MutationError::Git(error.to_string()))?;
+                let diff = repository
+                    .diff_commits(parent, target)
+                    .map_err(|error| MutationError::Git(error.to_string()))?;
+                let worktree_status = repository
+                    .worktree_status()
+                    .map_err(|error| MutationError::Git(error.to_string()))?;
+                let opened =
+                    workspace_ops::opened_files(&state, None).map_err(MutationError::Workspace)?;
+                let mut inverses = Vec::new();
+                for entry in diff {
+                    let (path, action, parent_blob, target_blob) = match entry.status {
+                        git2::Delta::Added => {
+                            (entry.new_path, "delete", entry.old_oid, entry.new_oid)
+                        }
+                        git2::Delta::Deleted => {
+                            (entry.old_path, "add", entry.old_oid, entry.new_oid)
+                        }
+                        git2::Delta::Modified => (
+                            entry.new_path.or(entry.old_path),
+                            "edit",
+                            entry.old_oid,
+                            entry.new_oid,
+                        ),
+                        _ => continue,
+                    };
+                    let Some(path) = path else {
+                        continue;
+                    };
+                    let normalized_path = normalize_workspace_path(&path);
+                    if let Some(existing) = opened.iter().find(|opened| {
+                        normalize_workspace_path(&opened.file.workspace_path) == normalized_path
+                    }) {
+                        return Err(MutationError::Git(format!(
+                            "//depot/{path} - already opened for {} in change {}.",
+                            existing.file.action, existing.changelist
+                        )));
+                    }
+                    if worktree_status.iter().any(|entry| {
+                        normalize_workspace_path(&entry.path) == normalized_path
+                            && (!entry.staged.is_empty() || entry.conflicted)
+                    }) {
+                        return Err(MutationError::Git(format!(
+                            "//depot/{path} - has staged changes in the git index."
+                        )));
+                    }
+                    let current_blob = repository
+                        .lookup_blob_at(head, &path)
+                        .map_err(|error| MutationError::Git(error.to_string()))?;
+                    if !force && current_blob != target_blob {
+                        return Err(MutationError::Git(format!(
+                            "//depot/{path} - has been modified since change {target}."
+                        )));
+                    }
+                    let absolute_path = repo_root.join(&path);
+                    if action == "add" && fs::metadata(&absolute_path).is_ok() {
+                        return Err(MutationError::Git(format!(
+                            "//depot/{path} - path already exists in working tree; \
+                             would overwrite untracked file."
+                        )));
+                    }
+                    let replacement = match action {
+                        "delete" => None,
+                        "add" | "edit" => {
+                            let _parent_blob = parent_blob.ok_or_else(|| {
+                                MutationError::Git(format!("parent blob missing for {path}."))
+                            })?;
+                            Some(
+                                repository
+                                    .read_blob_worktree_form(_parent_blob, &path)
+                                    .map_err(|error| MutationError::Git(error.to_string()))?,
+                            )
+                        }
+                        _ => unreachable!(),
+                    };
+                    let before = match fs::read(&absolute_path) {
+                        Ok(bytes) => Some(bytes),
+                        Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+                        Err(source) => {
+                            return Err(MutationError::Filesystem {
+                                path: absolute_path.clone(),
+                                source,
+                            });
+                        }
+                    };
+                    inverses.push(SubmittedInverse {
+                        path,
+                        absolute_path,
+                        action: action.to_owned(),
+                        current_blob,
+                        replacement,
+                        before,
+                    });
+                }
+                if inverses.is_empty() {
+                    return Err(MutationError::Git(format!(
+                        "change {target} has no files to revert."
+                    )));
+                }
+
+                let mut sequence = counter_before
+                    .as_deref()
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .and_then(|value| value.trim().parse::<u64>().ok())
+                    .filter(|value| *value >= 1)
+                    .unwrap_or(1);
+                let changelist = loop {
+                    let candidate = format!("{clone_prefix}.{sequence}");
+                    if !state.changelists.contains_key(&candidate) {
+                        break candidate;
+                    }
+                    sequence = sequence.checked_add(1).ok_or_else(|| {
+                        MutationError::Git("changelist counter exhausted.".to_owned())
+                    })?;
+                };
+                let next_sequence = sequence.checked_add(1).ok_or_else(|| {
+                    MutationError::Git("changelist counter exhausted.".to_owned())
+                })?;
+                let next_counter = format!("{next_sequence}\n");
+                if let Err(source) = fs::write(&counter_path, next_counter.as_bytes()) {
+                    Self::restore_files(&[(counter_path.clone(), counter_before.clone())])?;
+                    return Err(MutationError::Filesystem {
+                        path: counter_path.clone(),
+                        source,
+                    });
+                }
+
+                let description = format!("Revert of change {target}.");
+                if let Err(error) = workspace_ops::create_changelist(
+                    &mut state,
+                    &changelist,
+                    &description,
+                    &timestamp,
+                ) {
+                    Self::restore_files(&[(counter_path.clone(), counter_before.clone())])?;
+                    return Err(MutationError::Workspace(error));
+                }
+                let Some(changelist_state) = state.changelists.get_mut(&changelist) else {
+                    Self::restore_files(&[(counter_path.clone(), counter_before.clone())])?;
+                    return Err(MutationError::Workspace(
+                        WorkspaceOpError::MissingChangelist(changelist.clone()),
+                    ));
+                };
+                for inverse in &inverses {
+                    changelist_state.files.push(OpenedFile {
+                        workspace_path: inverse.path.clone(),
+                        depot_path: format!("//depot/{}", inverse.path),
+                        action: inverse.action.clone(),
+                        file_type: "text".to_owned(),
+                        have_rev: inverse
+                            .current_blob
+                            .map_or_else(|| "0".to_owned(), |oid| oid.to_string()),
+                        opened_at: timestamp.clone(),
+                        auto: None,
+                    });
+                }
+                changelist_state.updated_at = timestamp.clone();
+
+                let original_files = inverses
+                    .iter()
+                    .map(|inverse| (inverse.absolute_path.clone(), inverse.before.clone()))
+                    .collect::<Vec<_>>();
+                let mut created_directories = Vec::new();
+                for inverse in &inverses {
+                    let result = match &inverse.replacement {
+                        Some(bytes) => {
+                            let missing_directories =
+                                Self::missing_parent_directories(&inverse.absolute_path);
+                            if let Some(parent) = inverse.absolute_path.parent() {
+                                if let Err(source) = fs::create_dir_all(parent) {
+                                    created_directories.extend(missing_directories);
+                                    Self::restore_files_and_directories(
+                                        &original_files,
+                                        &created_directories,
+                                    )?;
+                                    Self::restore_files(&[(
+                                        counter_path.clone(),
+                                        counter_before.clone(),
+                                    )])?;
+                                    return Err(MutationError::Filesystem {
+                                        path: inverse.absolute_path.clone(),
+                                        source,
+                                    });
+                                }
+                            }
+                            for directory in missing_directories {
+                                if !created_directories.contains(&directory) {
+                                    created_directories.push(directory);
+                                }
+                            }
+                            fs::write(&inverse.absolute_path, bytes)
+                        }
+                        None => match fs::remove_file(&inverse.absolute_path) {
+                            Ok(()) => Ok(()),
+                            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+                            Err(source) => Err(source),
+                        },
+                    };
+                    if let Err(source) = result {
+                        Self::restore_files_and_directories(&original_files, &created_directories)?;
+                        Self::restore_files(&[(counter_path.clone(), counter_before.clone())])?;
+                        return Err(MutationError::Filesystem {
+                            path: inverse.absolute_path.clone(),
+                            source,
+                        });
+                    }
+                }
+                if let Err(error) = write_pending(&pending_path, &state) {
+                    Self::restore_files_and_directories(&original_files, &created_directories)?;
+                    Self::restore_files(&[(counter_path.clone(), counter_before.clone())])?;
+                    Self::restore_files(&[(pending_path.clone(), pending_before.clone())])?;
+                    return Err(MutationError::Sidecar(error));
+                }
+
+                Ok(SubmittedRevertResult {
+                    changelist,
+                    target: target.to_string(),
+                    paths: inverses.into_iter().map(|inverse| inverse.path).collect(),
+                })
+            },
+        ))
+    }
+
     pub fn submit_added_files(
         &self,
         changelist: &str,
@@ -773,6 +1111,41 @@ impl WorkspaceStore {
                         });
                     }
                 },
+            }
+        }
+        Ok(())
+    }
+
+    fn missing_parent_directories(path: &Path) -> Vec<PathBuf> {
+        let mut missing = Vec::new();
+        let mut current = path.parent();
+        while let Some(directory) = current {
+            if directory.exists() {
+                break;
+            }
+            missing.push(directory.to_path_buf());
+            current = directory.parent();
+        }
+        missing
+    }
+
+    fn restore_files_and_directories(
+        files: &[(PathBuf, Option<Vec<u8>>)],
+        directories: &[PathBuf],
+    ) -> Result<(), MutationError> {
+        Self::restore_files(files)?;
+        let mut ordered_directories = directories.to_vec();
+        ordered_directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+        for directory in ordered_directories {
+            match fs::remove_dir(&directory) {
+                Ok(()) => {}
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(MutationError::Filesystem {
+                        path: directory,
+                        source,
+                    });
+                }
             }
         }
         Ok(())
@@ -1025,6 +1398,30 @@ mod tests {
             fs::read(store.pending_path()).required("read unchanged malformed pending"),
             before
         );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn rollback_removes_nested_created_directories_after_files() {
+        let (_store, root) = test_store("rollback-directories");
+        let outer = root.join("dir");
+        let inner = outer.join("nested");
+        let outer_file = outer.join("sibling.txt");
+        let inner_file = inner.join("file.txt");
+        fs::create_dir_all(&inner).required("create rollback directories");
+        fs::write(&outer_file, b"sibling").required("write rollback sibling");
+        fs::write(&inner_file, b"nested").required("write rollback nested");
+
+        WorkspaceStore::restore_files_and_directories(
+            &[(outer_file.clone(), None), (inner_file.clone(), None)],
+            &[outer.clone(), inner.clone()],
+        )
+        .required("restore rollback directories");
+
+        assert!(!outer_file.exists());
+        assert!(!inner_file.exists());
+        assert!(!outer.exists());
+        assert!(!inner.exists());
         remove_test_workspace(root);
     }
 

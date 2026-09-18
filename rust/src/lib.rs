@@ -46,8 +46,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chunks::ChunkView;
 use crate::sidecar::PendingState;
-use crate::workspace::{normalize_workspace_path, DEFAULT_CHANGELIST};
-use crate::workspace_init::{cli_workspace, WorkspaceContext};
+use crate::workspace::{find_opened_file, normalize_workspace_path, DEFAULT_CHANGELIST};
+use crate::workspace_init::{cli_workspace, read_repo_meta, WorkspaceContext};
 use crate::workspace_ops::{ChunkAssignmentRequest, WorkspaceOpError};
 use crate::workspace_store::WorkspaceStoreError;
 
@@ -104,8 +104,8 @@ Commands:
   change <name>                         Create a named changelist
   reword -c <changelist> -d <description>
                                          Update a pending changelist description
-  revert [-a] [-c <changelist>] <path>...
-                                         Revert opened add/edit/delete files
+  revert [-f] [-a] [-c <changelist>] <path-or-change>...
+                                         Revert opened files or a submitted change
   submit [-c <changelist>] [-d <description>]
                                          Submit opened add/edit files
   unsubmit                               Move the unpublished branch tip back and reopen its changes
@@ -486,6 +486,7 @@ fn run_reword(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
 
 fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
     let mut all = false;
+    let mut force = false;
     let mut changelist = None;
     let mut paths = Vec::new();
     let mut index = 0;
@@ -496,15 +497,16 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 index += 1;
                 let Some(name) = args.get(index) else {
                     return Err(CliCommandError::Invalid(
-                        "usage: revert [-a] [-c <changelist>] <path>...".to_owned(),
+                        "usage: revert [-f] [-a] [-c <changelist>] <path-or-change>...".to_owned(),
                     ));
                 };
                 changelist = Some(name.as_str());
             }
+            "-f" => force = true,
 
             argument if argument.starts_with('-') => {
                 return Err(CliCommandError::Invalid(
-                    "usage: revert [-a] [-c <changelist>] <path>...".to_owned(),
+                    "usage: revert [-f] [-a] [-c <changelist>] <path-or-change>...".to_owned(),
                 ));
             }
             path => paths.push(repo_relative_argument(repo_root, path)?),
@@ -521,9 +523,70 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             "revert requires -a or at least one file path".to_owned(),
         ));
     }
+    if force && (all || changelist.is_some() || paths.len() != 1) {
+        return Err(CliCommandError::Invalid(
+            "-f is only valid when reverting one submitted change".to_owned(),
+        ));
+    }
 
     let context = workspace_context(repo_root)?;
     let timestamp = timestamp_now()?;
+    if !all && changelist.is_none() && paths.len() == 1 {
+        let candidate = &paths[0];
+        let state = context
+            .store
+            .read(timestamp.clone())
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        let opened = find_opened_file(&state, candidate).is_some();
+        if state.changelists.contains_key(candidate) {
+            return Err(CliCommandError::Failed(format!(
+                "cannot revert pending changelist '{candidate}' as a submitted change"
+            )));
+        }
+        match context.repository.resolve_commitish(candidate) {
+            Ok(commit) => {
+                if opened {
+                    return Err(CliCommandError::Invalid(format!(
+                        "target '{candidate}' is ambiguous: it is both an opened file and a submitted change"
+                    )));
+                }
+                let metadata = read_repo_meta(&context.repo_root)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                    .ok_or_else(|| {
+                        CliCommandError::Failed(
+                            "repository metadata is missing; initialize the workspace first"
+                                .to_owned(),
+                        )
+                    })?;
+                let result = context
+                    .store
+                    .revert_submitted_change(
+                        &context.repo_root,
+                        &context.repository,
+                        &metadata.clone_prefix,
+                        commit,
+                        force,
+                        &timestamp,
+                    )
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                return Ok(json!([{
+                    "action": "reverted",
+                    "cl": result.changelist,
+                    "revertOf": result.target,
+                    "paths": result.paths,
+                }]));
+            }
+            Err(error) if looks_like_revision(candidate) => {
+                return Err(CliCommandError::Failed(error.to_string()));
+            }
+            Err(_) if force => {
+                return Err(CliCommandError::Invalid(
+                    "-f is only valid when reverting one submitted change".to_owned(),
+                ));
+            }
+            Err(_) => {}
+        }
+    }
     let targets = context
         .store
         .revert_opened_files(&context.repo_root, &paths, changelist, all, &timestamp)
@@ -540,6 +603,24 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         })
         .collect::<Vec<_>>();
     Ok(json!(records))
+}
+
+fn looks_like_revision(candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    trimmed.eq_ignore_ascii_case("HEAD")
+        || trimmed.eq_ignore_ascii_case("FETCH_HEAD")
+        || trimmed.eq_ignore_ascii_case("ORIG_HEAD")
+        || trimmed.eq_ignore_ascii_case("MERGE_HEAD")
+        || trimmed.starts_with("refs/")
+        || trimmed.contains('^')
+        || trimmed.contains('~')
+        || trimmed.contains(':')
+        || trimmed.contains('@')
+        || (trimmed.len() >= 4
+            && trimmed.len() <= 64
+            && trimmed
+                .chars()
+                .all(|character| character.is_ascii_hexdigit()))
 }
 
 fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
@@ -1280,7 +1361,7 @@ mod tests {
         self, ChunkAssignment, OpenedFile, PendingChangelist, WorkspaceState, STATE_VERSION,
     };
     use crate::test_support::{Required, RequiredErr};
-    use crate::workspace::DEFAULT_CHANGELIST;
+    use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
     use crate::workspace_store::WorkspaceStoreError;
     use git2::{IndexEntry, IndexTime, Oid, Repository, Signature, Time};
     use serde_json::{json, Value};
@@ -1376,6 +1457,36 @@ mod tests {
                 )
                 .required("create mode test commit");
             blob.to_string()
+        }
+
+        fn commit_current_index(&self, message: &str) -> Oid {
+            let repository = Repository::open(&self.path).required("open commit test repository");
+            let parent_id = repository
+                .head()
+                .required("read commit test HEAD")
+                .target()
+                .required("commit test HEAD has a target");
+            let mut index = repository.index().required("read commit test index");
+            let tree_id = index.write_tree().required("write commit test tree");
+            index.write().required("persist commit test index");
+            let tree = repository
+                .find_tree(tree_id)
+                .required("find commit test tree");
+            let parent = repository
+                .find_commit(parent_id)
+                .required("find commit test parent");
+            let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+                .required("create commit test signature");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    message,
+                    &tree,
+                    &[&parent],
+                )
+                .required("create commit test commit")
         }
     }
 
@@ -1659,6 +1770,10 @@ mod tests {
         let expected = expected.replace(
             "Submit opened add/edit files\n  assign -c",
             "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
+        );
+        let expected = expected.replace(
+            "revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files",
+            "revert [-f] [-a] [-c <changelist>] <path-or-change>...\n                                         Revert opened files or a submitted change",
         );
 
         assert_eq!(
@@ -4545,6 +4660,71 @@ mod tests {
             }])
         );
         assert!(!added_path.exists());
+    }
+
+    #[test]
+    fn revert_submitted_edit_opens_inverse_edit_in_a_new_changelist() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submitted edit repository");
+        fs::write(root.join("src/main.rs"), b"submitted change\n")
+            .required("write submitted edit file");
+        let mut index = git.index().required("read submitted edit index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage submitted edit");
+        let tree_id = index.write_tree().required("write submitted edit tree");
+        index.write().required("persist submitted edit index");
+        let tree = git.find_tree(tree_id).required("find submitted edit tree");
+        let parent_id = git
+            .head()
+            .required("read submitted edit parent")
+            .target()
+            .required("submitted edit parent has an object id");
+        let parent = git
+            .find_commit(parent_id)
+            .required("find submitted edit parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create submitted edit signature");
+        let commit = git
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "submitted edit",
+                &tree,
+                &[&parent],
+            )
+            .required("create submitted edit commit");
+
+        let result = assert_success(
+            &render_at(root, ["revert", commit.to_string().as_str()]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["revertOf"], commit.to_string());
+        assert_eq!(result["data"][0]["paths"][0], "src/main.rs");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read reverted submitted edit"),
+            b"a\nb\nc\n"
+        );
+        let context =
+            crate::workspace_init::cli_workspace(root, "verify").required("reopen submitted edit");
+        let state = context
+            .store
+            .read("verify")
+            .required("read submitted edit pending state");
+        let changelist = result["data"][0]["cl"]
+            .as_str()
+            .required("submitted edit result changelist");
+        let opened = &state.changelists[changelist].files;
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].action, "edit");
+        assert_eq!(
+            opened[0].have_rev,
+            git.blob(b"submitted change\n")
+                .required("read submitted blob")
+                .to_string()
+        );
 
         let persisted = crate::workspace_init::cli_workspace(root, "verify")
             .required("reopen reverted workspace")
@@ -4553,6 +4733,342 @@ mod tests {
             .required("read reverted pending state");
         assert!(persisted.changelists["default"].files.is_empty());
         assert!(!persisted.changelists.contains_key("feature"));
+    }
+
+    #[test]
+    fn revert_submitted_add_opens_inverse_delete() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submitted add repository");
+        fs::write(root.join("src/new.txt"), b"new file\n").required("write submitted add file");
+        let mut index = git.index().required("read submitted add index");
+        index
+            .add_path(Path::new("src/new.txt"))
+            .required("stage submitted add");
+        index.write().required("persist submitted add index");
+        let commit = repository.commit_current_index("submitted add");
+        let target = git
+            .find_commit(commit)
+            .required("read submitted add commit");
+        let parent = target.parent(0).required("read submitted add parent");
+        assert_ne!(target.tree_id(), parent.tree_id());
+
+        let result = assert_success(
+            &render_at(root, ["revert", commit.to_string().as_str()]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["revertOf"], commit.to_string());
+        assert_eq!(result["data"][0]["paths"][0], "src/new.txt");
+        assert!(!root.join("src/new.txt").exists());
+        let context =
+            crate::workspace_init::cli_workspace(root, "verify").required("reopen submitted add");
+        let state = context
+            .store
+            .read("verify")
+            .required("read submitted add pending state");
+        let changelist = result["data"][0]["cl"]
+            .as_str()
+            .required("submitted add result changelist");
+        let opened = &state.changelists[changelist].files;
+        assert_eq!(opened[0].action, "delete");
+        assert_eq!(
+            opened[0].have_rev,
+            git.blob(b"new file\n")
+                .required("read submitted add blob")
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn revert_submitted_delete_opens_inverse_add_with_parent_bytes() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submitted delete repository");
+        fs::remove_file(root.join("src/main.rs")).required("remove submitted delete file");
+        let mut index = git.index().required("read submitted delete index");
+        index
+            .remove_path(Path::new("src/main.rs"))
+            .required("stage submitted delete");
+        index.write().required("persist submitted delete index");
+        let commit = repository.commit_current_index("submitted delete");
+        let target = git
+            .find_commit(commit)
+            .required("read submitted delete commit");
+        let parent = target.parent(0).required("read submitted delete parent");
+        assert_ne!(target.tree_id(), parent.tree_id());
+
+        let result = assert_success(
+            &render_at(root, ["revert", commit.to_string().as_str()]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["paths"][0], "src/main.rs");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read reverted submitted delete"),
+            b"a\nb\nc\n"
+        );
+        let context = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen submitted delete");
+        let state = context
+            .store
+            .read("verify")
+            .required("read submitted delete pending state");
+        let changelist = result["data"][0]["cl"]
+            .as_str()
+            .required("submitted delete result changelist");
+        let opened = &state.changelists[changelist].files;
+        assert_eq!(opened[0].action, "add");
+        assert_eq!(opened[0].have_rev, "0");
+    }
+
+    #[test]
+    fn revert_submitted_rejects_invalid_target_shapes_before_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submitted target repository");
+        let initial = git
+            .head()
+            .required("read initial submitted target")
+            .target()
+            .required("initial submitted target has an object id");
+        let initial_output = assert_failed(
+            &render_at(root, ["revert", initial.to_string().as_str()]),
+            "revert",
+        );
+        assert!(initial_output["error"]
+            .as_str()
+            .required("initial commit error")
+            .contains("initial commit"));
+
+        let empty = repository.commit_current_index("empty submitted change");
+        let empty_output = assert_failed(
+            &render_at(root, ["revert", empty.to_string().as_str()]),
+            "revert",
+        );
+        assert!(empty_output["error"]
+            .as_str()
+            .required("empty commit error")
+            .contains("no files to revert"));
+
+        let tree = git
+            .find_commit(empty)
+            .required("find empty submitted commit")
+            .tree_id();
+        let non_commit_output = assert_failed(
+            &render_at(root, ["revert", tree.to_string().as_str()]),
+            "revert",
+        );
+        assert!(non_commit_output["error"]
+            .as_str()
+            .required("non-commit error")
+            .contains("not a commit"));
+
+        let unknown = "0123456789abcdef0123456789abcdef01234567";
+        assert_failed(&render_at(root, ["revert", unknown]), "revert");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        git.reference(
+            "refs/heads/feature",
+            initial,
+            true,
+            "create pending-name reference",
+        )
+        .required("create pending-name reference");
+        let pending_output = assert_failed(&render_at(root, ["revert", "feature"]), "revert");
+        assert!(pending_output["error"]
+            .as_str()
+            .required("pending change error")
+            .contains("pending changelist"));
+        let force_path_output = render_at(root, ["revert", "-f", "src/main.rs"]);
+        assert_invalid(&force_path_output, "revert");
+        assert!(json_output(&force_path_output)["error"]
+            .as_str()
+            .required("force path error")
+            .contains("-f is only valid"));
+    }
+
+    #[test]
+    fn revert_submitted_delete_restores_missing_parent_directories() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open nested submitted delete repository");
+        let nested_path = root.join("src/nested/deeper.txt");
+        fs::create_dir_all(
+            nested_path
+                .parent()
+                .required("nested submitted delete parent"),
+        )
+        .required("create nested submitted delete directory");
+        fs::write(&nested_path, b"nested file\n").required("write nested submitted delete file");
+        let mut index = git
+            .index()
+            .required("read nested submitted delete add index");
+        index
+            .add_path(Path::new("src/nested/deeper.txt"))
+            .required("stage nested submitted delete add");
+        index
+            .write()
+            .required("persist nested submitted delete add index");
+        repository.commit_current_index("submitted nested add");
+
+        fs::remove_file(&nested_path).required("remove nested submitted delete file");
+        fs::remove_dir_all(
+            nested_path
+                .parent()
+                .required("nested submitted delete parent after remove"),
+        )
+        .required("remove nested submitted delete directory");
+        let mut index = git.index().required("read nested submitted delete index");
+        index
+            .remove_path(Path::new("src/nested/deeper.txt"))
+            .required("stage nested submitted delete");
+        index
+            .write()
+            .required("persist nested submitted delete index");
+        let commit = repository.commit_current_index("submitted nested delete");
+
+        assert_success(
+            &render_at(root, ["revert", commit.to_string().as_str()]),
+            "revert",
+        );
+        assert_eq!(
+            fs::read(&nested_path).required("read restored nested submitted delete"),
+            b"nested file\n"
+        );
+    }
+
+    #[test]
+    fn revert_submitted_force_overwrites_later_head_change() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open force submitted repository");
+        fs::write(root.join("src/main.rs"), b"target\n").required("write target submitted file");
+        let mut index = git.index().required("read target submitted index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage target submitted file");
+        index.write().required("persist target submitted index");
+        let target = repository.commit_current_index("target submitted change");
+
+        fs::write(root.join("src/main.rs"), b"later\n").required("write later submitted file");
+        let mut index = git.index().required("read later submitted index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage later submitted file");
+        index.write().required("persist later submitted index");
+        repository.commit_current_index("later submitted change");
+
+        let refused = assert_failed(
+            &render_at(root, ["revert", target.to_string().as_str()]),
+            "revert",
+        );
+        assert!(refused["error"]
+            .as_str()
+            .required("later head refusal")
+            .contains("modified since change"));
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read later file after refusal"),
+            b"later\n"
+        );
+
+        let result = assert_success(
+            &render_at(root, ["revert", "-f", target.to_string().as_str()]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["revertOf"], target.to_string());
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read forced reverted file"),
+            b"a\nb\nc\n"
+        );
+    }
+
+    #[test]
+    fn revert_submitted_rejects_opened_staged_and_untracked_barriers() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open barrier submitted repository");
+        fs::write(root.join("src/main.rs"), b"target\n").required("write barrier target file");
+        let mut index = git.index().required("read barrier target index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage barrier target file");
+        index.write().required("persist barrier target index");
+        let target = repository.commit_current_index("barrier target change");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open barrier submitted workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: target.to_string(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open barrier submitted file");
+        let opened = assert_failed(
+            &render_at(root, ["revert", target.to_string().as_str()]),
+            "revert",
+        );
+        assert!(opened["error"]
+            .as_str()
+            .required("opened barrier error")
+            .contains("already opened"));
+
+        let reopened = crate::workspace_init::cli_workspace(root, "reopen")
+            .required("reopen barrier submitted workspace");
+        sidecar::write_pending(
+            &reopened.store.pending_path(),
+            &default_pending_state("clear"),
+        )
+        .required("clear opened barrier");
+        fs::write(root.join("src/main.rs"), b"staged\n").required("write staged barrier file");
+        let mut index = git.index().required("read staged barrier index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage staged barrier file");
+        index.write().required("persist staged barrier index");
+        let staged = assert_failed(
+            &render_at(root, ["revert", target.to_string().as_str()]),
+            "revert",
+        );
+        assert!(staged["error"]
+            .as_str()
+            .required("staged barrier error")
+            .contains("staged changes"));
+
+        let delete_repository = TestRepository::new();
+        let delete_root = delete_repository.path.as_path();
+        let delete_git =
+            Repository::open(delete_root).required("open untracked collision repository");
+        fs::remove_file(delete_root.join("src/main.rs"))
+            .required("remove untracked collision target");
+        let mut delete_index = delete_git
+            .index()
+            .required("read untracked collision index");
+        delete_index
+            .remove_path(Path::new("src/main.rs"))
+            .required("stage untracked collision target");
+        delete_index
+            .write()
+            .required("persist untracked collision index");
+        let delete_target = delete_repository.commit_current_index("untracked collision target");
+        fs::write(delete_root.join("src/main.rs"), b"untracked\n")
+            .required("write untracked collision file");
+        let collision = assert_failed(
+            &render_at(delete_root, ["revert", delete_target.to_string().as_str()]),
+            "revert",
+        );
+        assert!(collision["error"]
+            .as_str()
+            .required("untracked collision error")
+            .contains("untracked"));
     }
 
     #[test]

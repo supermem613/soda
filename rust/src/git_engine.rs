@@ -1304,6 +1304,34 @@ impl GitRepository {
         self.commit_start(head).map(|_| head)
     }
 
+    pub fn resolve_commitish(&self, name: &str) -> Result<Oid, GitRepositoryError> {
+        if name.trim().is_empty() {
+            return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
+                code: "EmptyCommitish".to_owned(),
+                message: "commit-ish must not be empty".to_owned(),
+            }));
+        }
+        let object = self
+            ._repository
+            .revparse_single(name)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        match object.kind() {
+            Some(git2::ObjectType::Commit) => Ok(object.id()),
+            Some(git2::ObjectType::Tag) => object
+                .peel(git2::ObjectType::Commit)
+                .map(|commit| commit.id())
+                .map_err(|error| GitRepositoryError::Reference(error_details(error))),
+            Some(kind) => Err(GitRepositoryError::InvalidInput(GitErrorDetails {
+                code: "InvalidCommitish".to_owned(),
+                message: format!("commit-ish resolves to {kind:?}, not a commit"),
+            })),
+            None => Err(GitRepositoryError::InvalidInput(GitErrorDetails {
+                code: "UnknownCommitish".to_owned(),
+                message: format!("commit-ish object kind is unavailable: {name}"),
+            })),
+        }
+    }
+
     pub fn commit_parents(&self, commit: Oid) -> Result<Vec<Oid>, GitRepositoryError> {
         let commit = self.commit_start(commit)?;
         Ok(commit.parent_ids().collect())
