@@ -47,10 +47,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chunks::ChunkView;
 use crate::sidecar::PendingState;
+use crate::snapshot::{capture_snapshot, SnapshotCaptureInput};
+use crate::undo::{
+    record_successful_mutation_with_lock, snapshot_path, SnapshotLabel, UndoOperation,
+    UndoSnapshotRef, UndoStatus,
+};
 use crate::workspace::{find_opened_file, normalize_workspace_path, DEFAULT_CHANGELIST};
 use crate::workspace_init::{cli_workspace, read_repo_meta, WorkspaceContext};
 use crate::workspace_ops::{ChunkAssignmentRequest, WorkspaceOpError};
 use crate::workspace_store::WorkspaceStoreError;
+use uuid::Uuid;
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -594,10 +600,53 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             Err(_) => {}
         }
     }
+    let event_id = Uuid::new_v4().to_string();
+    let before_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let before = capture_revert_snapshot(
+        &context,
+        &event_id,
+        SnapshotLabel::Before,
+        &timestamp,
+        &before_state,
+    )?;
     let targets = context
         .store
         .revert_opened_files(&context.repo_root, &paths, changelist, all, &timestamp)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let after_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let after = capture_revert_snapshot(
+        &context,
+        &event_id,
+        SnapshotLabel::After,
+        &timestamp,
+        &after_state,
+    )?;
+    record_successful_mutation_with_lock(
+        context.store.undo_history_path(),
+        context.store.undo_lock_path(),
+        context.store.undo_snapshot_root(),
+        UndoOperation {
+            event_id,
+            command: "revert".to_owned(),
+            argv: args.to_vec(),
+            worktree: context.worktree.clone(),
+            status: UndoStatus::Ok,
+            recorded_at: timestamp.clone(),
+            before,
+            after,
+            worktree_extra: None,
+            stash: None,
+        },
+        &timestamp,
+        50,
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let records = targets
         .into_iter()
         .map(|target| {
@@ -610,6 +659,40 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         })
         .collect::<Vec<_>>();
     Ok(json!(records))
+}
+
+fn capture_revert_snapshot(
+    context: &WorkspaceContext,
+    event_id: &str,
+    label: SnapshotLabel,
+    recorded_at: &str,
+    pending: &PendingState,
+) -> Result<UndoSnapshotRef, CliCommandError> {
+    let snapshot_dir = snapshot_path(context.store.workspace_root(), event_id, label)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let workspace_root = context.store.workspace_root();
+    let repository_info = context.repository.info();
+    let sidequests_json = Vec::new();
+    let manifest = capture_snapshot(
+        &snapshot_dir,
+        &SnapshotCaptureInput {
+            workspace_root: &workspace_root,
+            repo_root: &context.repo_root,
+            worktree: &context.worktree,
+            head: repository_info.head.as_deref(),
+            ref_name: repository_info.head_name.as_deref(),
+            created_at: recorded_at,
+            pending,
+            sidequests_json: &sidequests_json,
+            state_info: None,
+        },
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(UndoSnapshotRef {
+        file: snapshot_dir.to_string_lossy().into_owned(),
+        rel: "snapshot".to_owned(),
+        state_hash: manifest.state_hash,
+    })
 }
 
 fn looks_like_revision(candidate: &str) -> bool {
@@ -1368,6 +1451,10 @@ mod tests {
         self, ChunkAssignment, OpenedFile, PendingChangelist, WorkspaceState, STATE_VERSION,
     };
     use crate::test_support::{Required, RequiredErr};
+    use crate::undo::{
+        read_history, write_history, UndoHistory, UndoOperation, UndoSnapshotRef, UndoStatus,
+        UNDO_VERSION,
+    };
     use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
     use crate::workspace_store::WorkspaceStoreError;
     use git2::{IndexEntry, IndexTime, Oid, Repository, Signature, Time};
@@ -4953,6 +5040,105 @@ mod tests {
                 "was": "add",
             }])
         );
+        assert!(!added_path.exists());
+    }
+
+    #[test]
+    fn revert_opened_files_records_undo_history_and_clears_redo() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let added_path = root.join("src/added.txt");
+        fs::write(&added_path, b"new file\n").required("write undo revert file");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open undo revert workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/added.txt".to_owned(),
+                    depot_path: "//depot/src/added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open undo revert file");
+
+        let retained_stash = context.store.undo_snapshot_root().join("redo-stash");
+        fs::create_dir_all(&retained_stash).required("create retained redo stash");
+        write_history(
+            context.store.undo_history_path(),
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: Vec::new(),
+                redo: vec![UndoOperation {
+                    event_id: "redo-event".to_owned(),
+                    command: "edit".to_owned(),
+                    argv: vec!["src/added.txt".to_owned()],
+                    worktree: context.worktree.clone(),
+                    status: UndoStatus::Ok,
+                    recorded_at: "before-revert".to_owned(),
+                    before: UndoSnapshotRef {
+                        file: context
+                            .store
+                            .undo_snapshot_root()
+                            .join("redo-before")
+                            .to_string_lossy()
+                            .into_owned(),
+                        rel: "snapshot".to_owned(),
+                        state_hash: "redo-before".to_owned(),
+                    },
+                    after: UndoSnapshotRef {
+                        file: context
+                            .store
+                            .undo_snapshot_root()
+                            .join("redo-after")
+                            .to_string_lossy()
+                            .into_owned(),
+                        rel: "snapshot".to_owned(),
+                        state_hash: "redo-after".to_owned(),
+                    },
+                    worktree_extra: None,
+                    stash: Some(UndoSnapshotRef {
+                        file: retained_stash.to_string_lossy().into_owned(),
+                        rel: "snapshot".to_owned(),
+                        state_hash: "redo-stash".to_owned(),
+                    }),
+                }],
+                stashes: None,
+            },
+        )
+        .required("write redo history fixture");
+
+        let result = assert_success(&render_at(root, ["revert", "src/added.txt"]), "revert");
+        assert_eq!(
+            result["data"],
+            json!([{
+                "path": "src/added.txt",
+                "action": "reverted",
+                "cl": DEFAULT_CHANGELIST,
+                "was": "add",
+            }])
+        );
+        let history =
+            read_history(context.store.undo_history_path()).required("read revert undo history");
+        assert_eq!(history.redo, Vec::new());
+        assert_eq!(history.undo.len(), 1);
+        assert_eq!(history.undo[0].command, "revert");
+        assert_eq!(
+            history
+                .stashes
+                .as_ref()
+                .required("read retained redo stash")[0]
+                .event_id,
+            "redo-event"
+        );
+        assert!(retained_stash.exists());
         assert!(!added_path.exists());
     }
 

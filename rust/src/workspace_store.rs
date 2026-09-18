@@ -264,6 +264,22 @@ impl WorkspaceStore {
         self.paths.counter_path()
     }
 
+    pub fn workspace_root(&self) -> PathBuf {
+        self.paths.root().to_path_buf()
+    }
+
+    pub fn undo_history_path(&self) -> PathBuf {
+        self.paths.journal_undo_history_path()
+    }
+
+    pub fn undo_snapshot_root(&self) -> PathBuf {
+        self.paths.journal_undo_snapshots_root()
+    }
+
+    pub fn undo_lock_path(&self) -> PathBuf {
+        self.paths.journal_undo_dir()
+    }
+
     pub fn lock_path(&self) -> PathBuf {
         self.paths.worktree_dir(&self.worktree)
     }
