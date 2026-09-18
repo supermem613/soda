@@ -122,7 +122,8 @@ Commands:
   filelog <path>                        Read native file revision history
   files                                 Read tracked HEAD file paths
   history                              Read native submitted commit history
-  labels                                Read native git tag names
+  label <name>                          Create, annotate, or delete a label
+  labels [pattern]                      Read native git tag names matching pattern
   opened [-c <changelist>]              Read opened files
   print <path>                          Read native HEAD file text
   reopen -c <changelist> <path>         Move an opened file to a changelist
@@ -281,6 +282,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "filelog"
             | "files"
             | "history"
+            | "label"
             | "labels"
             | "opened"
             | "print"
@@ -333,6 +335,10 @@ fn run_workspace_command(
         "history" => crate::history::run(args, repo_root).map_err(|error| match error {
             crate::history::HistoryError::Invalid(message) => CliCommandError::Invalid(message),
             crate::history::HistoryError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "label" => crate::labels::run_label(args, repo_root).map_err(|error| match error {
+            crate::labels::LabelsError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::labels::LabelsError::Failed(message) => CliCommandError::Failed(message),
         }),
         "files" => crate::files::run(args, repo_root).map_err(|error| match error {
             crate::files::FilesError::Invalid(message) => CliCommandError::Invalid(message),
@@ -1766,7 +1772,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  labels                                Read native git tag names\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
         let expected = expected.replace(
             "Submit opened add/edit files\n  assign -c",
             "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
@@ -3152,7 +3158,84 @@ mod tests {
             serde_json::json!([{ "label": "a-release" }, { "label": "z-release" }])
         );
         assert!(!root.join(".sd").exists());
-        assert_invalid(&render_at(root, ["labels", "release-*"]), "labels");
+        let filtered = assert_success(&render_at(root, ["labels", "*-release"]), "labels");
+        assert_eq!(
+            filtered["data"],
+            serde_json::json!([{ "label": "a-release" }, { "label": "z-release" }])
+        );
+    }
+
+    #[test]
+    fn label_command_creates_lightweight_and_annotated_tags() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = GitRepository::discover(root).required("discover label test repository");
+        git.set_local_config_value("user.name", "Label Author")
+            .required("configure label author name");
+        git.set_local_config_value("user.email", "label@example.invalid")
+            .required("configure label author email");
+
+        let lightweight =
+            assert_success(&render_at(root, ["label", "release-lightweight"]), "label");
+        assert_eq!(
+            lightweight["data"],
+            serde_json::json!([{
+                "label": "release-lightweight",
+                "action": "created",
+            }])
+        );
+        assert_eq!(
+            git.resolve_reference("refs/tags/release-lightweight")
+                .required("resolve lightweight label")
+                .target,
+            Some(git.head_commit().required("read label test HEAD"))
+        );
+
+        let annotated = assert_success(
+            &render_at(root, ["label", "-d", "GA release", "release-annotated"]),
+            "label",
+        );
+        assert_eq!(
+            annotated["data"],
+            serde_json::json!([{
+                "label": "release-annotated",
+                "action": "created-annotated",
+            }])
+        );
+        let annotated_target = git
+            .resolve_reference("refs/tags/release-annotated")
+            .required("resolve annotated label")
+            .target
+            .required("read annotated label target");
+        let annotated_repository =
+            Repository::open(root).required("open annotated label repository");
+        let tag = annotated_repository
+            .find_tag(annotated_target)
+            .required("read annotated label object");
+        assert_eq!(tag.message(), Ok(Some("GA release")));
+    }
+
+    #[test]
+    fn label_command_rejects_invalid_usage_duplicate_and_missing_tag_operations() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+
+        assert_invalid(&render_at(root, ["label"]), "label");
+        assert_invalid(&render_at(root, ["label", "-d"]), "label");
+        assert_invalid(&render_at(root, ["label", "delete"]), "label");
+
+        assert_success(&render_at(root, ["label", "stable"]), "label");
+        let duplicate = assert_failed(&render_at(root, ["label", "stable"]), "label");
+        assert!(duplicate["error"]
+            .as_str()
+            .required("duplicate label error")
+            .contains("already exists"));
+
+        let missing = assert_failed(&render_at(root, ["label", "delete", "missing"]), "label");
+        assert!(missing["error"]
+            .as_str()
+            .required("missing label error")
+            .contains("not found"));
     }
 
     #[test]
