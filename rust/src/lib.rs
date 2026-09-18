@@ -15,6 +15,7 @@ pub mod path_policy;
 pub mod print;
 pub mod resolve;
 pub mod restore;
+pub mod shelf_manifest;
 pub mod sidecar;
 pub mod snapshot;
 pub mod status;
