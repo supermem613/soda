@@ -268,6 +268,10 @@ impl WorkspaceStore {
         self.paths.root().to_path_buf()
     }
 
+    pub fn journal_dir(&self) -> PathBuf {
+        self.paths.journal_dir()
+    }
+
     pub fn undo_history_path(&self) -> PathBuf {
         self.paths.journal_undo_history_path()
     }

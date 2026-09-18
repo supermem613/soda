@@ -46,6 +46,7 @@ use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chunks::ChunkView;
+use crate::journal::{JournalRecord, JournalStatus};
 use crate::sidecar::PendingState;
 use crate::snapshot::{capture_snapshot, SnapshotCaptureInput};
 use crate::undo::{
@@ -289,6 +290,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "filelog"
             | "files"
             | "history"
+            | "journal"
             | "label"
             | "labels"
             | "opened"
@@ -343,6 +345,7 @@ fn run_workspace_command(
             crate::history::HistoryError::Invalid(message) => CliCommandError::Invalid(message),
             crate::history::HistoryError::Failed(message) => CliCommandError::Failed(message),
         }),
+        "journal" => run_journal(args, repo_root),
         "label" => crate::labels::run_label(args, repo_root).map_err(|error| match error {
             crate::labels::LabelsError::Invalid(message) => CliCommandError::Invalid(message),
             crate::labels::LabelsError::Failed(message) => CliCommandError::Failed(message),
@@ -1026,6 +1029,411 @@ fn map_submit_lock_error(
     }
 }
 
+const DEFAULT_JOURNAL_LIMIT: usize = 50;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum JournalQuery {
+    List,
+    Detail,
+    Undoable,
+    Redoable,
+}
+
+#[derive(Debug)]
+struct JournalOptions {
+    query: JournalQuery,
+    event_id: Option<String>,
+    limit: usize,
+    since: Option<String>,
+    command: Option<String>,
+    status: Option<JournalStatus>,
+}
+
+#[derive(Debug, Default)]
+struct JournalOperation {
+    event_id: String,
+    command: Option<String>,
+    argv: Option<Vec<String>>,
+    worktree: Option<String>,
+    started_at: Option<String>,
+    ended_at: Option<String>,
+    status: Option<JournalStatus>,
+    exit_code: Option<i32>,
+    duration_ms: Option<u64>,
+    error_message: Option<String>,
+    error: Option<crate::journal::ErrorMetadata>,
+    output_preview: Option<String>,
+    recovery: Option<crate::journal::RecoveryMetadata>,
+    lifecycle_hooks: Option<crate::journal::LifecycleHooks>,
+    undo: Option<crate::journal::UndoMetadata>,
+}
+
+fn run_journal(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let options = parse_journal_options(args)?;
+    let context = workspace_context(repo_root)?;
+    let history = crate::undo::read_history(context.store.undo_history_path())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let read = crate::journal::read_records(context.store.journal_dir(), isize::MAX);
+    if let Some(error) = read.io_error {
+        return Err(CliCommandError::Failed(format!(
+            "could not read journal: {error}"
+        )));
+    }
+
+    let undo_ids = history
+        .undo
+        .iter()
+        .map(|operation| operation.event_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let redo_ids = history
+        .redo
+        .iter()
+        .map(|operation| operation.event_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let operations = journal_operations(read.records);
+    if options.query == JournalQuery::Detail {
+        let event_id = match options.event_id.as_deref() {
+            Some(event_id) => event_id,
+            None => {
+                return Err(CliCommandError::Invalid(
+                    "journal detail event is required".to_owned(),
+                ));
+            }
+        };
+        let operation = operations
+            .into_iter()
+            .find(|operation| operation.event_id.as_str() == event_id)
+            .map(|operation| {
+                let metadata_undoable = operation
+                    .undo
+                    .as_ref()
+                    .and_then(|undo| undo.eligible)
+                    .unwrap_or(false);
+                let undoable = undo_ids.contains(operation.event_id.as_str()) || metadata_undoable;
+                let redoable = redo_ids.contains(operation.event_id.as_str());
+                render_journal_operation(operation, undoable, redoable)
+            });
+        return Ok(json!({
+            "eventId": event_id,
+            "operation": operation,
+        }));
+    }
+    if options.limit == 0 {
+        return Ok(json!({
+            "count": 0,
+            "operations": [],
+        }));
+    }
+    let mut result = Vec::new();
+    for operation in operations {
+        let metadata_undoable = operation
+            .undo
+            .as_ref()
+            .and_then(|undo| undo.eligible)
+            .unwrap_or(false);
+        let undoable = undo_ids.contains(operation.event_id.as_str()) || metadata_undoable;
+        let redoable = redo_ids.contains(operation.event_id.as_str());
+        if options.query == JournalQuery::Undoable && !undoable {
+            continue;
+        }
+        if options.query == JournalQuery::Redoable && !redoable {
+            continue;
+        }
+        let recorded_at = operation
+            .ended_at
+            .as_deref()
+            .or(operation.started_at.as_deref());
+        if options
+            .since
+            .as_deref()
+            .is_some_and(|since| recorded_at.is_none_or(|recorded| recorded < since))
+        {
+            continue;
+        }
+        if options
+            .command
+            .as_deref()
+            .is_some_and(|command| operation.command.as_deref() != Some(command))
+        {
+            continue;
+        }
+        if options
+            .status
+            .as_ref()
+            .is_some_and(|status| operation.status.as_ref() != Some(status))
+        {
+            continue;
+        }
+        result.push(render_journal_operation(operation, undoable, redoable));
+        if result.len() >= options.limit {
+            break;
+        }
+    }
+    Ok(json!({
+        "count": result.len(),
+        "operations": result,
+    }))
+}
+
+fn parse_journal_options(args: &[String]) -> Result<JournalOptions, CliCommandError> {
+    let mut query = JournalQuery::List;
+    let mut event_id = None;
+    let mut limit = DEFAULT_JOURNAL_LIMIT;
+    let mut since = None;
+    let mut command = None;
+    let mut status = None;
+    let usage = "usage: journal [event-id|undoable|redoable] [-m <limit>] [-s <timestamp>] [-c <command>] [-t ok|error]";
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-m" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                limit = value.parse::<usize>().map_err(|_| {
+                    CliCommandError::Invalid(format!("invalid journal limit '{value}'"))
+                })?;
+            }
+            "-s" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                if !is_iso_timestamp(value) {
+                    return Err(CliCommandError::Invalid(format!(
+                        "invalid ISO timestamp '{value}'"
+                    )));
+                }
+                since = Some(value.clone());
+            }
+            "-c" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                if value.is_empty() {
+                    return Err(CliCommandError::Invalid(
+                        "journal command filter must not be empty".to_owned(),
+                    ));
+                }
+                command = Some(value.clone());
+            }
+            "-t" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                status = Some(match value.as_str() {
+                    "ok" => JournalStatus::Ok,
+                    "error" => JournalStatus::Error,
+                    _ => {
+                        return Err(CliCommandError::Invalid(
+                            "journal status filter must be ok or error".to_owned(),
+                        ));
+                    }
+                });
+            }
+            "undoable" | "--undoable" => {
+                if query != JournalQuery::List {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                }
+                query = JournalQuery::Undoable;
+            }
+            "redoable" | "--redoable" => {
+                if query != JournalQuery::List {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                }
+                query = JournalQuery::Redoable;
+            }
+            value if value.starts_with('-') => {
+                return Err(CliCommandError::Invalid(usage.to_owned()));
+            }
+            value => {
+                if query != JournalQuery::List || event_id.is_some() {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                }
+                query = JournalQuery::Detail;
+                event_id = Some(value.to_owned());
+            }
+        }
+        index += 1;
+    }
+
+    Ok(JournalOptions {
+        query,
+        event_id,
+        limit,
+        since,
+        command,
+        status,
+    })
+}
+
+fn is_iso_timestamp(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() < 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    if bytes.len() == 10 {
+        return true;
+    }
+    if bytes.len() < 20
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || !bytes[11..13].iter().all(u8::is_ascii_digit)
+        || !bytes[14..16].iter().all(u8::is_ascii_digit)
+        || !bytes[17..19].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let timezone_start = if bytes[19] == b'.' {
+        let mut index = 20;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == 20 {
+            return false;
+        }
+        index
+    } else {
+        19
+    };
+    let timezone = &bytes[timezone_start..];
+    if timezone == b"Z" || timezone == b"z" {
+        return true;
+    }
+    timezone.len() == 6
+        && matches!(timezone[0], b'+' | b'-')
+        && timezone[3] == b':'
+        && timezone[1..3].iter().all(u8::is_ascii_digit)
+        && timezone[4..6].iter().all(u8::is_ascii_digit)
+}
+
+fn journal_operations(records: Vec<JournalRecord>) -> Vec<JournalOperation> {
+    let mut positions = BTreeMap::new();
+    let mut operations = Vec::new();
+    for record in records {
+        let event_id = match &record {
+            JournalRecord::Begin { event_id, .. } | JournalRecord::End { event_id, .. } => event_id,
+            JournalRecord::Sentinel { .. } => continue,
+        };
+        let index = match positions.get(event_id) {
+            Some(index) => *index,
+            None => {
+                let index = operations.len();
+                positions.insert(event_id.clone(), index);
+                operations.push(JournalOperation {
+                    event_id: event_id.clone(),
+                    ..JournalOperation::default()
+                });
+                index
+            }
+        };
+        let operation = &mut operations[index];
+        match record {
+            JournalRecord::Begin {
+                ts,
+                command,
+                argv,
+                worktree,
+                recovery,
+                undo,
+                ..
+            } => {
+                operation.started_at = Some(ts);
+                operation.command = Some(command);
+                operation.argv = Some(argv);
+                operation.worktree = worktree;
+                if recovery.is_some() {
+                    operation.recovery = recovery;
+                }
+                if undo.is_some() {
+                    operation.undo = undo;
+                }
+            }
+            JournalRecord::End {
+                ts,
+                status,
+                exit_code,
+                duration_ms,
+                error_message,
+                error,
+                output_preview,
+                recovery,
+                lifecycle_hooks,
+                undo,
+                ..
+            } => {
+                operation.ended_at = Some(ts);
+                operation.status = Some(status);
+                operation.exit_code = exit_code;
+                operation.duration_ms = Some(duration_ms);
+                operation.error_message = error_message;
+                operation.error = error;
+                operation.output_preview = output_preview;
+                if recovery.is_some() {
+                    operation.recovery = recovery;
+                }
+                if lifecycle_hooks.is_some() {
+                    operation.lifecycle_hooks = lifecycle_hooks;
+                }
+                if undo.is_some() {
+                    operation.undo = undo;
+                }
+            }
+            JournalRecord::Sentinel { .. } => {}
+        }
+    }
+    operations
+}
+
+fn render_journal_operation(operation: JournalOperation, undoable: bool, redoable: bool) -> Value {
+    let output = operation
+        .output_preview
+        .as_deref()
+        .map(|preview| {
+            serde_json::from_str::<Value>(preview)
+                .unwrap_or_else(|_| Value::String(preview.to_owned()))
+        })
+        .unwrap_or(Value::Null);
+    json!({
+        "eventId": operation.event_id,
+        "command": operation.command,
+        "argv": operation.argv,
+        "worktree": operation.worktree,
+        "status": operation.status.as_ref().map(journal_status_name),
+        "recordedAt": operation.ended_at.as_deref().or(operation.started_at.as_deref()),
+        "startedAt": operation.started_at,
+        "endedAt": operation.ended_at,
+        "exitCode": operation.exit_code,
+        "durationMs": operation.duration_ms,
+        "errorMessage": operation.error_message,
+        "error": operation.error,
+        "output": output,
+        "recovery": operation.recovery,
+        "lifecycleHooks": operation.lifecycle_hooks,
+        "undoable": undoable,
+        "undoReason": operation.undo.and_then(|undo| undo.reason),
+        "redoable": redoable,
+    })
+}
+
+fn journal_status_name(status: &JournalStatus) -> &'static str {
+    match status {
+        JournalStatus::Ok => "ok",
+        JournalStatus::Error => "error",
+    }
+}
+
 fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
     let [flag, target, argument] = args else {
         return Err(CliCommandError::Invalid(
@@ -1445,6 +1853,10 @@ mod tests {
         classify, map_submit_lock_error, render, render_at, Classification, CliOutput,
         GitRepository, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
         SUCCESS_EXIT_CODE, VERSION,
+    };
+    use crate::journal::{
+        append_record, ErrorMetadata, JournalRecord, JournalStatus, LifecycleHooks,
+        RecoveryMetadata, UndoMetadata,
     };
     use crate::locks::{LockError, LockReleaseError};
     use crate::sidecar::{
@@ -6436,6 +6848,274 @@ mod tests {
         assert!(help
             .stdout
             .contains("chunk -c <changelist> <file>:<start>-<end>"));
+    }
+
+    #[test]
+    fn journal_command_lists_details_and_undo_redo_filters() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open journal command workspace");
+        let journal_dir = context.store.journal_dir();
+        let worktree = context.worktree.clone();
+
+        let ok_event = "journal-event-ok";
+        let error_event = "journal-event-error";
+        let append = |record| {
+            let outcome = append_record(&journal_dir, &record, Default::default());
+            assert!(outcome.persisted, "journal record was not persisted");
+        };
+        append(JournalRecord::Begin {
+            v: 1,
+            event_id: ok_event.to_owned(),
+            ts: "2026-01-02T03:04:05.000Z".to_owned(),
+            command: "revert".to_owned(),
+            argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
+            cwd: root.to_string_lossy().into_owned(),
+            worktree: Some(worktree.clone()),
+            pid: 101,
+            sd_version: Some("0.1.0".to_owned()),
+            recovery: Some(RecoveryMetadata {
+                attempted: Some(false),
+                reason: None,
+                extra: BTreeMap::new(),
+            }),
+            undo: Some(UndoMetadata {
+                snapshot_id: Some("snapshot-ok".to_owned()),
+                available: None,
+                eligible: Some(true),
+                reason: None,
+                extra: BTreeMap::new(),
+            }),
+        });
+        append(JournalRecord::End {
+            v: 1,
+            event_id: ok_event.to_owned(),
+            ts: "2026-01-02T03:04:06.000Z".to_owned(),
+            status: JournalStatus::Ok,
+            exit_code: Some(0),
+            duration_ms: 1000,
+            error_message: None,
+            error: None,
+            output_preview: Some(
+                r#"{"detail":{"path":"src/main.rs","action":"reverted"}}"#.to_owned(),
+            ),
+            recovery: None,
+            lifecycle_hooks: Some(LifecycleHooks {
+                pre: Some("ok".to_owned()),
+                post: Some("ok".to_owned()),
+                extra: BTreeMap::new(),
+            }),
+            undo: None,
+        });
+        append(JournalRecord::Begin {
+            v: 1,
+            event_id: error_event.to_owned(),
+            ts: "2026-01-02T04:04:05.000Z".to_owned(),
+            command: "submit".to_owned(),
+            argv: vec!["submit".to_owned()],
+            cwd: root.to_string_lossy().into_owned(),
+            worktree: Some(worktree),
+            pid: 102,
+            sd_version: None,
+            recovery: None,
+            undo: Some(UndoMetadata {
+                snapshot_id: None,
+                available: None,
+                eligible: Some(false),
+                reason: Some("submit failed".to_owned()),
+                extra: BTreeMap::new(),
+            }),
+        });
+        append(JournalRecord::End {
+            v: 1,
+            event_id: error_event.to_owned(),
+            ts: "2026-01-02T04:04:06.000Z".to_owned(),
+            status: JournalStatus::Error,
+            exit_code: Some(1),
+            duration_ms: 1000,
+            error_message: Some("submit failed".to_owned()),
+            error: Some(ErrorMetadata {
+                name: Some("SubmitError".to_owned()),
+                message: Some("submit failed".to_owned()),
+                stack: None,
+                code: Some("SUBMIT_FAILED".to_owned()),
+                extra: BTreeMap::new(),
+            }),
+            output_preview: None,
+            recovery: None,
+            lifecycle_hooks: None,
+            undo: None,
+        });
+
+        let history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![UndoOperation {
+                event_id: ok_event.to_owned(),
+                command: "revert".to_owned(),
+                argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
+                worktree: "main".to_owned(),
+                status: UndoStatus::Ok,
+                recorded_at: "2026-01-02T03:04:06.000Z".to_owned(),
+                before: UndoSnapshotRef {
+                    file: "before".to_owned(),
+                    rel: "before".to_owned(),
+                    state_hash: "before".to_owned(),
+                },
+                after: UndoSnapshotRef {
+                    file: "after".to_owned(),
+                    rel: "after".to_owned(),
+                    state_hash: "after".to_owned(),
+                },
+                worktree_extra: None,
+                stash: None,
+            }],
+            redo: vec![UndoOperation {
+                event_id: error_event.to_owned(),
+                command: "submit".to_owned(),
+                argv: vec!["submit".to_owned()],
+                worktree: "main".to_owned(),
+                status: UndoStatus::Error,
+                recorded_at: "2026-01-02T04:04:06.000Z".to_owned(),
+                before: UndoSnapshotRef {
+                    file: "before-redo".to_owned(),
+                    rel: "before-redo".to_owned(),
+                    state_hash: "before-redo".to_owned(),
+                },
+                after: UndoSnapshotRef {
+                    file: "after-redo".to_owned(),
+                    rel: "after-redo".to_owned(),
+                    state_hash: "after-redo".to_owned(),
+                },
+                worktree_extra: None,
+                stash: None,
+            }],
+            stashes: None,
+        };
+        write_history(context.store.undo_history_path(), &history)
+            .required("write journal command history");
+
+        let list = assert_success(&render_at(root, ["journal", "-m", "2"]), "journal");
+        assert_eq!(list["data"]["count"], 2);
+        assert_eq!(
+            list["data"]["operations"]
+                .as_array()
+                .required("journal list operations")
+                .len(),
+            2
+        );
+        assert_eq!(list["data"]["operations"][0]["eventId"], error_event);
+        assert_eq!(list["data"]["operations"][0]["status"], "error");
+        assert_eq!(list["data"]["operations"][0]["redoable"], true);
+        assert_eq!(list["data"]["operations"][0]["undoReason"], "submit failed");
+        assert_eq!(list["data"]["operations"][1]["eventId"], ok_event);
+        assert_eq!(
+            list["data"]["operations"][1]["output"]["detail"]["action"],
+            "reverted"
+        );
+        assert_eq!(list["data"]["operations"][1]["undoable"], true);
+        assert_eq!(list["data"]["operations"][1]["lifecycleHooks"]["pre"], "ok");
+
+        let detail = assert_success(&render_at(root, ["journal", ok_event]), "journal");
+        assert_eq!(detail["data"]["eventId"], ok_event);
+        assert_eq!(
+            detail["data"]["operation"]["startedAt"],
+            "2026-01-02T03:04:05.000Z"
+        );
+        assert_eq!(
+            detail["data"]["operation"]["endedAt"],
+            "2026-01-02T03:04:06.000Z"
+        );
+        assert_eq!(detail["data"]["operation"]["exitCode"], 0);
+        assert_eq!(detail["data"]["operation"]["durationMs"], 1000);
+
+        let missing = assert_success(
+            &render_at(root, ["journal", "journal-event-missing"]),
+            "journal",
+        );
+        assert_eq!(missing["data"]["eventId"], "journal-event-missing");
+        assert!(missing["data"]["operation"].is_null());
+
+        let detail_ignores_filters = assert_success(
+            &render_at(
+                root,
+                [
+                    "journal",
+                    ok_event,
+                    "-m",
+                    "0",
+                    "-s",
+                    "2026-12-31T00:00:00.000Z",
+                    "-c",
+                    "submit",
+                    "-t",
+                    "error",
+                ],
+            ),
+            "journal",
+        );
+        assert_eq!(detail_ignores_filters["data"]["eventId"], ok_event);
+        assert_eq!(
+            detail_ignores_filters["data"]["operation"]["eventId"],
+            ok_event
+        );
+
+        let undoable = assert_success(&render_at(root, ["journal", "undoable"]), "journal");
+        assert_eq!(undoable["data"]["count"], 1);
+        assert_eq!(
+            undoable["data"]["operations"]
+                .as_array()
+                .required("journal undoable operations")
+                .len(),
+            1
+        );
+        assert_eq!(undoable["data"]["operations"][0]["eventId"], ok_event);
+
+        let redoable = assert_success(&render_at(root, ["journal", "redoable"]), "journal");
+        assert_eq!(redoable["data"]["count"], 1);
+        assert_eq!(
+            redoable["data"]["operations"]
+                .as_array()
+                .required("journal redoable operations")
+                .len(),
+            1
+        );
+        assert_eq!(redoable["data"]["operations"][0]["eventId"], error_event);
+
+        let filtered = assert_success(
+            &render_at(
+                root,
+                [
+                    "journal",
+                    "-s",
+                    "2026-01-02T03:30:00.000Z",
+                    "-c",
+                    "submit",
+                    "-t",
+                    "error",
+                ],
+            ),
+            "journal",
+        );
+        assert_eq!(filtered["data"]["count"], 1);
+        assert_eq!(
+            filtered["data"]["operations"]
+                .as_array()
+                .required("journal filter operations")
+                .len(),
+            1
+        );
+        assert_eq!(filtered["data"]["operations"][0]["eventId"], error_event);
+
+        let zero_limit = assert_success(&render_at(root, ["journal", "-m", "0"]), "journal");
+        assert_eq!(zero_limit["data"]["count"], 0);
+        assert_eq!(
+            zero_limit["data"]["operations"]
+                .as_array()
+                .required("journal zero-limit operations")
+                .len(),
+            0
+        );
     }
 
     fn extract_timing_ms(output: &str) -> &str {
