@@ -2965,6 +2965,126 @@ mod tests {
     }
 
     #[test]
+    fn revert_scoped_chunked_edit_preserves_sibling_changelist_chunks() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        assert_success(&render_at(root, ["change", "other"]), "change");
+
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        let head = GitRepository::discover(root)
+            .required("discover chunked revert repository")
+            .head_commit()
+            .required("read chunked revert HEAD")
+            .to_string();
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: head.clone(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open chunked revert file");
+        let mut state = context
+            .store
+            .read("read chunked revert state")
+            .required("read chunked revert pending state");
+        state.changelists.insert(
+            "other".to_owned(),
+            PendingChangelist {
+                description: "Sibling work".to_owned(),
+                files: vec![OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: head,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                }],
+                created_at: "seed".to_owned(),
+                updated_at: "seed".to_owned(),
+                blocks: None,
+            },
+        );
+        state.chunk_ownership = Some(
+            [(
+                "//depot/src/main.rs".to_owned(),
+                vec![
+                    ChunkAssignment {
+                        head_start: 0,
+                        head_lines: 1,
+                        cl: "feature".to_owned(),
+                        sig: None,
+                    },
+                    ChunkAssignment {
+                        head_start: 2,
+                        head_lines: 1,
+                        cl: "other".to_owned(),
+                        sig: None,
+                    },
+                ],
+            )]
+            .into_iter()
+            .collect(),
+        );
+        sidecar::write_pending(&context.store.pending_path(), &state)
+            .required("write chunked revert fixture");
+        fs::write(root.join("src/main.rs"), b"A\nb\nC\n").required("write chunked edit");
+        let prepared = crate::workspace_init::cli_workspace(root, "prepared")
+            .required("reopen prepared chunked revert workspace")
+            .store
+            .read("read prepared chunked revert state")
+            .required("read prepared chunked revert state");
+        assert_eq!(
+            prepared
+                .chunk_ownership
+                .as_ref()
+                .required("prepared chunk ownership")["//depot/src/main.rs"]
+                .len(),
+            2
+        );
+
+        let reverted = assert_success(
+            &render_at(root, ["revert", "-c", "feature", "src/main.rs"]),
+            "revert",
+        );
+        assert_eq!(reverted["data"][0]["path"], "src/main.rs");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read chunked reverted file"),
+            b"a\nb\nC\n"
+        );
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen chunked revert workspace")
+            .store
+            .read("read chunked revert result")
+            .required("read chunked revert result");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(persisted.changelists["other"]
+            .files
+            .iter()
+            .any(|file| { file.workspace_path == "src/main.rs" }));
+        assert_eq!(
+            persisted
+                .chunk_ownership
+                .as_ref()
+                .required("read sibling chunk ownership")["//depot/src/main.rs"][0]
+                .cl,
+            "other"
+        );
+    }
+
+    #[test]
     fn change_delete_removes_named_changelist_and_chunk_ownership() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();

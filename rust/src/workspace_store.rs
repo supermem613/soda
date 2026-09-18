@@ -3,11 +3,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::chunks::ChunkView;
+use crate::chunks::{drop_assignments, ChunkView};
 use crate::git_engine::{GitFileMode, GitRepository};
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
 use crate::sidecar::{self, OpenedFile, PendingState, SidecarError, WorkspaceState, STATE_VERSION};
-use crate::workspace::default_pending_state;
+use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
 use crate::workspace_ops::{self, ChunkAssignmentRequest, WorkspaceOpError};
 use crate::workspace_paths::WorkspacePaths;
 use crate::workspace_repair::{MissingWorkspaceOpenedRepairResult, WorkspaceRepairError};
@@ -452,117 +452,197 @@ impl WorkspaceStore {
                 } else {
                     None
                 };
-                let backups = targets
-                    .iter()
-                    .map(|target| {
-                        let path = repo_root.join(&target.file.workspace_path);
-                        if target.file.action == "delete" {
-                            let repository = repository.as_ref().ok_or_else(|| {
-                                MutationError::Git(
-                                    "could not restore tracked delete without a repository."
-                                        .to_owned(),
-                                )
+                let mut original_files = std::collections::BTreeMap::new();
+                for target in &targets {
+                    let path = repo_root.join(&target.file.workspace_path);
+                    if target.file.action == "delete" {
+                        let repository = repository.as_ref().ok_or_else(|| {
+                            MutationError::Git(
+                                "could not restore tracked delete without a repository.".to_owned(),
+                            )
+                        })?;
+                        let recorded_mode = repository
+                            .read_head_file_mode(&target.file.workspace_path)
+                            .map_err(|error| {
+                                MutationError::Git(format!(
+                                    "could not restore {} file mode: {error}",
+                                    target.file.workspace_path
+                                ))
                             })?;
-                            let recorded_mode = repository
-                                .read_head_file_mode(&target.file.workspace_path)
-                                .map_err(|error| {
-                                    MutationError::Git(format!(
-                                        "could not restore {} file mode: {error}",
-                                        target.file.workspace_path
-                                    ))
-                                })?;
-                            if recorded_mode != GitFileMode::Regular {
-                                return Err(MutationError::Git(format!(
-                                    "could not restore {}: recorded Git file mode \
-                                     {recorded_mode:?} is unsupported; revert supports only \
-                                     regular files.",
-                                    target.file.workspace_path
-                                )));
-                            }
-                            let worktree_mode = repository
-                                .read_worktree_file_mode(&target.file.workspace_path)
-                                .map_err(|error| {
-                                    MutationError::Git(format!(
-                                        "could not inspect {} before revert: {error}",
-                                        target.file.workspace_path
-                                    ))
-                                })?;
-                            if matches!(
-                                worktree_mode,
-                                GitFileMode::Executable
-                                    | GitFileMode::Symlink
-                                    | GitFileMode::Directory
-                            ) {
-                                return Err(MutationError::Git(format!(
-                                    "could not restore {}: current workspace file type \
-                                     {worktree_mode:?} is unsupported.",
-                                    target.file.workspace_path
-                                )));
-                            }
+                        if recorded_mode != GitFileMode::Regular {
+                            return Err(MutationError::Git(format!(
+                                "could not restore {}: recorded Git file mode \
+                                 {recorded_mode:?} is unsupported; revert supports only \
+                                 regular files.",
+                                target.file.workspace_path
+                            )));
                         }
-                        let before = match fs::read(&path) {
-                            Ok(bytes) => Some(bytes),
-                            Err(source) if source.kind() == io::ErrorKind::NotFound => None,
-                            Err(source) => {
-                                return Err(MutationError::Filesystem {
-                                    path: path.clone(),
-                                    source,
-                                });
-                            }
-                        };
-                        let replacement = match target.file.action.as_str() {
-                            "add" => {
-                                if before.is_none() {
-                                    return Err(MutationError::Filesystem {
-                                        path: path.clone(),
-                                        source: io::Error::new(
-                                            io::ErrorKind::NotFound,
-                                            "workspace file does not exist",
-                                        ),
-                                    });
-                                }
-                                None
-                            }
-                            "edit" | "delete" => {
-                                if target.file.action == "edit" && before.is_none() {
-                                    return Err(MutationError::Filesystem {
-                                        path: path.clone(),
-                                        source: io::Error::new(
-                                            io::ErrorKind::NotFound,
-                                            "workspace file does not exist",
-                                        ),
-                                    });
-                                }
-                                let revision =
-                                    target.file.have_rev.parse::<git2::Oid>().map_err(|_| {
-                                        MutationError::Git(format!(
-                                            "could not restore {}: invalid recorded revision '{}'.",
-                                            target.file.workspace_path, target.file.have_rev
-                                        ))
-                                    })?;
-                                let repository = repository.as_ref().ok_or_else(|| {
-                                    MutationError::Git(
-                                        "could not restore tracked edit without a repository."
-                                            .to_owned(),
-                                    )
-                                })?;
-                                Some(repository.read_blob(revision).map_err(|error| {
-                                    MutationError::Git(format!(
-                                        "could not restore {} from recorded revision {}: {error}",
-                                        target.file.workspace_path, target.file.have_rev
-                                    ))
-                                })?)
-                            }
-                            action => {
-                                return Err(MutationError::Git(format!(
-                                    "cannot revert unsupported action '{action}' for {}.",
+                        let worktree_mode = repository
+                            .read_worktree_file_mode(&target.file.workspace_path)
+                            .map_err(|error| {
+                                MutationError::Git(format!(
+                                    "could not inspect {} before revert: {error}",
                                     target.file.workspace_path
-                                )));
-                            }
+                                ))
+                            })?;
+                        if matches!(
+                            worktree_mode,
+                            GitFileMode::Executable | GitFileMode::Symlink | GitFileMode::Directory
+                        ) {
+                            return Err(MutationError::Git(format!(
+                                "could not restore {}: current workspace file type \
+                                 {worktree_mode:?} is unsupported.",
+                                target.file.workspace_path
+                            )));
+                        }
+                    }
+                    let before = match fs::read(&path) {
+                        Ok(bytes) => Some(bytes),
+                        Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+                        Err(source) => {
+                            return Err(MutationError::Filesystem {
+                                path: path.clone(),
+                                source,
+                            });
+                        }
+                    };
+                    if target.file.action == "add" && before.is_none() {
+                        return Err(MutationError::Filesystem {
+                            path: path.clone(),
+                            source: io::Error::new(
+                                io::ErrorKind::NotFound,
+                                "workspace file does not exist",
+                            ),
+                        });
+                    }
+                    if target.file.action == "edit" && before.is_none() {
+                        return Err(MutationError::Filesystem {
+                            path: path.clone(),
+                            source: io::Error::new(
+                                io::ErrorKind::NotFound,
+                                "workspace file does not exist",
+                            ),
+                        });
+                    }
+                    original_files.entry(path).or_insert(before);
+                }
+
+                let mut planned_state = state.clone();
+                let mut planned_files = original_files.clone();
+                for target in &targets {
+                    let path = repo_root.join(&target.file.workspace_path);
+                    let current = planned_files.get(&path).cloned().flatten();
+                    let replacement = if target.file.action == "add" {
+                        None
+                    } else if target.file.action == "edit"
+                        && target.file.file_type == "text"
+                        && planned_state
+                            .chunk_ownership
+                            .as_ref()
+                            .and_then(|ownership| ownership.get(&target.file.depot_path))
+                            .is_some_and(|assignments| !assignments.is_empty())
+                    {
+                        let repository = repository.as_ref().ok_or_else(|| {
+                            MutationError::Git(
+                                "could not restore chunked edit without a repository.".to_owned(),
+                            )
+                        })?;
+                        let head = repository
+                            .read_head_worktree_form(&target.file.workspace_path)
+                            .map_err(|error| {
+                                MutationError::Git(format!(
+                                    "could not read HEAD for chunked revert of {}: {error}",
+                                    target.file.workspace_path
+                                ))
+                            })?
+                            .ok_or_else(|| {
+                                MutationError::Git(format!(
+                                    "could not restore {}: HEAD has no file content.",
+                                    target.file.workspace_path
+                                ))
+                            })?;
+                        let current = current.ok_or_else(|| MutationError::Filesystem {
+                            path: path.clone(),
+                            source: io::Error::new(
+                                io::ErrorKind::NotFound,
+                                "workspace file does not exist",
+                            ),
+                        })?;
+                        let assignments = planned_state
+                            .chunk_ownership
+                            .as_ref()
+                            .and_then(|ownership| ownership.get(&target.file.depot_path))
+                            .cloned()
+                            .unwrap_or_default();
+                        let visible = workspace_ops::file_visible_for_changelist(
+                            &planned_state,
+                            &target.changelist,
+                            &target.file,
+                            Some(&head),
+                            Some(&current),
+                        );
+                        let fallback = if visible {
+                            DEFAULT_CHANGELIST
+                        } else {
+                            target.changelist.as_str()
                         };
-                        Ok((path, before, replacement))
+                        let replacement = crate::chunks::materialize_excluding_ownership(
+                            &head,
+                            &current,
+                            &assignments,
+                            &target.changelist,
+                            fallback,
+                        );
+                        let assignments_empty =
+                            if let Some(ownership) = planned_state.chunk_ownership.as_mut() {
+                                drop_assignments(
+                                    ownership,
+                                    &target.file.depot_path,
+                                    &target.changelist,
+                                );
+                                ownership.is_empty()
+                            } else {
+                                false
+                            };
+                        if assignments_empty {
+                            planned_state.chunk_ownership = None;
+                        }
+                        Some(replacement)
+                    } else if target.file.action == "edit" || target.file.action == "delete" {
+                        let revision = target.file.have_rev.parse::<git2::Oid>().map_err(|_| {
+                            MutationError::Git(format!(
+                                "could not restore {}: invalid recorded revision '{}'.",
+                                target.file.workspace_path, target.file.have_rev
+                            ))
+                        })?;
+                        let repository = repository.as_ref().ok_or_else(|| {
+                            MutationError::Git(
+                                "could not restore tracked edit without a repository.".to_owned(),
+                            )
+                        })?;
+                        Some(repository.read_blob(revision).map_err(|error| {
+                            MutationError::Git(format!(
+                                "could not restore {} from recorded revision {}: {error}",
+                                target.file.workspace_path, target.file.have_rev
+                            ))
+                        })?)
+                    } else {
+                        return Err(MutationError::Git(format!(
+                            "cannot revert unsupported action '{}' for {}.",
+                            target.file.action, target.file.workspace_path
+                        )));
+                    };
+                    planned_files.insert(path, replacement);
+                }
+
+                let backups = original_files
+                    .into_iter()
+                    .map(|(path, before)| {
+                        let replacement =
+                            planned_files.get(&path).cloned().unwrap_or(before.clone());
+                        (path, before, replacement)
                     })
-                    .collect::<Result<Vec<_>, MutationError>>()?;
+                    .collect::<Vec<_>>();
                 let original_files = backups
                     .iter()
                     .map(|(path, before, _)| (path.clone(), before.clone()))
