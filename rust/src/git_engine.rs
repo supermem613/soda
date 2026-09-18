@@ -663,6 +663,58 @@ impl GitRepository {
         self.local_config_value("remote.origin.url")
     }
 
+    pub fn upstream_reference(&self) -> Result<Option<String>, GitRepositoryError> {
+        let Some(head_name) = self.info.head_name.as_deref() else {
+            return Ok(None);
+        };
+        let Some(branch_name) = head_name.strip_prefix("refs/heads/") else {
+            return Ok(None);
+        };
+        let branch = match self
+            ._repository
+            .find_branch(branch_name, git2::BranchType::Local)
+        {
+            Ok(branch) => branch,
+            Err(error) if error.code() == ErrorCode::NotFound => return Ok(None),
+            Err(error) => return Err(GitRepositoryError::Reference(error_details(error))),
+        };
+        let remote = self.local_config_value(&format!("branch.{branch_name}.remote"))?;
+        let configured_name = match branch.upstream() {
+            Ok(upstream) => upstream
+                .name()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+                .map(|name| {
+                    name.map(|name| {
+                        if name.starts_with("refs/") {
+                            name.to_owned()
+                        } else if remote.as_deref() == Some(".") {
+                            format!("refs/heads/{name}")
+                        } else if let Some(remote) = remote.as_deref() {
+                            let branch_name =
+                                name.strip_prefix(&format!("{remote}/")).unwrap_or(name);
+                            format!("refs/remotes/{remote}/{branch_name}")
+                        } else {
+                            format!("refs/remotes/{name}")
+                        }
+                    })
+                })?,
+            Err(error) if error.code() == ErrorCode::NotFound => None,
+            Err(error) => return Err(GitRepositoryError::Reference(error_details(error))),
+        };
+        if configured_name.is_some() {
+            return Ok(configured_name);
+        }
+        let merge = self.local_config_value(&format!("branch.{branch_name}.merge"))?;
+        match (remote.as_deref(), merge.as_deref()) {
+            (Some("."), Some(merge)) if merge.starts_with("refs/") => Ok(Some(merge.to_owned())),
+            (Some(remote), Some(merge)) if merge.starts_with("refs/heads/") => Ok(Some(format!(
+                "refs/remotes/{remote}/{}",
+                merge.trim_start_matches("refs/heads/")
+            ))),
+            _ => Ok(None),
+        }
+    }
+
     pub fn checkout_form_policy<P: AsRef<Path>>(
         &self,
         path: P,
@@ -983,6 +1035,31 @@ impl GitRepository {
             oid.map(|_| count + 1)
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))
         })
+    }
+
+    pub fn commit_range(&self, from: Oid, to: Oid) -> Result<Vec<Oid>, GitRepositoryError> {
+        self.commit_start(from)?;
+        self.commit_start(to)?;
+        if from == to {
+            return Ok(Vec::new());
+        }
+
+        let mut revwalk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .hide(from)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .push(to)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .map(|oid| oid.map_err(|error| GitRepositoryError::Reference(error_details(error))))
+            .collect()
     }
 
     pub fn list_remotes(&self) -> Result<Vec<GitRemote>, GitRepositoryError> {
@@ -5062,6 +5139,39 @@ mod tests {
             .list_remotes()
             .required("list empty remotes")
             .is_empty());
+    }
+
+    #[test]
+    fn upstream_reference_returns_full_local_ref_for_dot_remote() {
+        let (test_repository, repository) = committed_test_repository("upstream-local-ref");
+        let head_name = repository
+            .head()
+            .required("read local upstream HEAD")
+            .name()
+            .required("local upstream HEAD has a name")
+            .to_owned();
+        let branch_name = head_name
+            .strip_prefix("refs/heads/")
+            .required("read local upstream branch name");
+        let mut config = repository.config().required("read local upstream config");
+        config
+            .set_str(&format!("branch.{branch_name}.remote"), ".")
+            .required("configure local upstream remote");
+        config
+            .set_str(
+                &format!("branch.{branch_name}.merge"),
+                &format!("refs/heads/{branch_name}"),
+            )
+            .required("configure local upstream merge");
+
+        let discovered =
+            GitRepository::discover(test_repository.path()).required("discover local upstream");
+        assert_eq!(
+            discovered
+                .upstream_reference()
+                .required("read local upstream reference"),
+            Some(format!("refs/heads/{branch_name}"))
+        );
     }
 
     #[test]

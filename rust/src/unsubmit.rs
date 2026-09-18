@@ -16,6 +16,7 @@ use crate::workspace_init::cli_workspace;
 use crate::workspace_paths::WorkspacePaths;
 
 const TRANSACTION_VERSION: u32 = 1;
+const RANGE_TRANSACTION_VERSION: u32 = 2;
 const RECOVERY_REF_PREFIX: &str = "refs/sd/recovery/unsubmit/";
 
 #[derive(Debug)]
@@ -58,10 +59,21 @@ enum TransactionPhase {
     Complete,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum UnsubmitMode {
+    #[default]
+    Single,
+    Range,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct UnsubmitTransaction {
     version: u32,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<UnsubmitMode>,
     #[serde(rename = "operationId")]
     operation_id: String,
     #[serde(rename = "targetRef")]
@@ -69,9 +81,20 @@ struct UnsubmitTransaction {
     stream: Option<String>,
     #[serde(rename = "oldTip")]
     old_tip: String,
-    parent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
     expected: Vec<ExpectedPath>,
-    changelist: String,
+    #[serde(default)]
+    changelist: Option<String>,
+    #[serde(
+        rename = "removedCommits",
+        alias = "removed_commits",
+        default,
+        skip_serializing_if = "is_zero"
+    )]
+    removed_commits: usize,
     #[serde(rename = "recoveryRef")]
     recovery_ref: String,
     phase: TransactionPhase,
@@ -88,15 +111,30 @@ struct UnsubmitContext {
     worktree: String,
 }
 
+#[derive(Debug)]
+struct RangePlan {
+    base: Oid,
+    old_tip: Oid,
+    removed_commits: usize,
+    expected: Vec<ExpectedPath>,
+}
+
 pub fn run(args: &[String], repo_root: &Path) -> Result<Value, UnsubmitError> {
-    if args == ["-a"] {
-        return Err(UnsubmitError::Invalid(
-            "unsubmit range mode is not implemented in this native slice".to_owned(),
-        ));
-    }
-    if !args.is_empty() {
+    let range = args.iter().filter(|arg| arg.as_str() == "-a").count();
+    let dry_run = args.iter().filter(|arg| arg.as_str() == "-n").count();
+    if args.iter().any(|arg| arg != "-a" && arg != "-n")
+        || range > 1
+        || dry_run > 1
+        || (dry_run == 1 && range == 0)
+    {
         return Err(UnsubmitError::Invalid("usage: unsubmit".to_owned()));
     }
+    let mode = if range == 1 {
+        UnsubmitMode::Range
+    } else {
+        UnsubmitMode::Single
+    };
+    let dry_run = dry_run == 1;
 
     let timestamp = current_timestamp()?;
     let workspace_context = cli_workspace(repo_root, timestamp.clone())
@@ -111,7 +149,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, UnsubmitError> {
     let lock_path = context.workspace.unsubmit_guard_dir();
 
     locks::run_guarded(lock_path, locks::LockOptions::default(), || {
-        run_locked(&repository, &context, &timestamp)
+        run_locked(&repository, &context, &timestamp, mode, dry_run)
     })
     .map_err(|error: GuardedError<UnsubmitError>| UnsubmitError::Failed(error.to_string()))
 }
@@ -120,6 +158,8 @@ fn run_locked(
     repository: &GitRepository,
     context: &UnsubmitContext,
     timestamp: &str,
+    mode: UnsubmitMode,
+    dry_run: bool,
 ) -> Result<Value, UnsubmitError> {
     let merge_path = context.workspace.merge_transaction_path(&context.worktree);
     if fs::metadata(&merge_path).is_ok() {
@@ -132,6 +172,11 @@ fn run_locked(
         .workspace
         .unsubmit_transaction_path(&context.worktree);
     if let Some(transaction) = read_transaction(&transaction_path)? {
+        if dry_run {
+            return Err(UnsubmitError::Failed(
+                "cannot preview while an unsubmit transaction exists".to_owned(),
+            ));
+        }
         return resume_transaction(repository, context, &transaction_path, transaction);
     }
 
@@ -198,6 +243,39 @@ fn run_locked(
         )));
     }
 
+    if mode == UnsubmitMode::Range {
+        let plan = prepare_range_plan(repository, old_tip)?;
+        let operation_id = Uuid::new_v4().to_string();
+        if dry_run {
+            return Ok(range_result(&plan, &operation_id, true, None, None));
+        }
+
+        let changelist = (!plan.expected.is_empty()).then(|| format!("unsubmit-{operation_id}"));
+        let recovery_ref = format!("{RECOVERY_REF_PREFIX}{operation_id}");
+        repository
+            .update_reference(&recovery_ref, old_tip)
+            .map_err(git_error)?;
+        let transaction = UnsubmitTransaction {
+            version: RANGE_TRANSACTION_VERSION,
+            mode: Some(mode),
+            operation_id,
+            target_ref,
+            stream: None,
+            old_tip: old_tip.to_string(),
+            parent: None,
+            base: Some(plan.base.to_string()),
+            expected: plan.expected,
+            changelist,
+            removed_commits: plan.removed_commits,
+            recovery_ref,
+            phase: TransactionPhase::Prepared,
+            created_at: timestamp.to_owned(),
+            updated_at: timestamp.to_owned(),
+        };
+        write_transaction(&transaction_path, &transaction)?;
+        return resume_transaction(repository, context, &transaction_path, transaction);
+    }
+
     let published = repository
         .remote_branches_containing(old_tip)
         .map_err(git_error)?;
@@ -232,13 +310,16 @@ fn run_locked(
 
     let transaction = UnsubmitTransaction {
         version: TRANSACTION_VERSION,
+        mode: None,
         operation_id,
         target_ref,
         stream: None,
         old_tip: old_tip.to_string(),
-        parent: parent.to_string(),
+        parent: Some(parent.to_string()),
+        base: None,
         expected,
-        changelist,
+        changelist: Some(changelist),
+        removed_commits: 0,
         recovery_ref,
         phase: TransactionPhase::Prepared,
         created_at: timestamp.to_owned(),
@@ -248,6 +329,106 @@ fn run_locked(
     resume_transaction(repository, context, &transaction_path, transaction)
 }
 
+fn prepare_range_plan(
+    repository: &GitRepository,
+    old_tip: Oid,
+) -> Result<RangePlan, UnsubmitError> {
+    let upstream = repository
+        .upstream_reference()
+        .map_err(git_error)?
+        .ok_or_else(|| {
+            UnsubmitError::Failed(
+                "cannot unsubmit range because the active branch has no authoritative upstream"
+                    .to_owned(),
+            )
+        })?;
+    if let Some(remote_branch) = upstream.strip_prefix("refs/remotes/") {
+        let (remote_name, branch_name) = remote_branch.split_once('/').ok_or_else(|| {
+            UnsubmitError::Failed(format!(
+                "cannot refresh authoritative upstream {upstream}: malformed remote reference"
+            ))
+        })?;
+        let refspec = format!("+refs/heads/{branch_name}:refs/remotes/{remote_name}/{branch_name}");
+        repository
+            .fetch_remote(remote_name, &[refspec.as_str()])
+            .map_err(|error| {
+                UnsubmitError::Failed(format!(
+                    "cannot refresh authoritative upstream {upstream}: {}",
+                    git_error(error)
+                ))
+            })?;
+    }
+    let authoritative = repository
+        .resolve_reference(&upstream)
+        .map_err(git_error)?
+        .target
+        .ok_or_else(|| {
+            UnsubmitError::Failed(format!(
+                "cannot unsubmit range because upstream {upstream} has no commit target"
+            ))
+        })?;
+    if authoritative == old_tip {
+        return Err(UnsubmitError::Failed(format!(
+            "cannot unsubmit range because HEAD {old_tip} already equals the authoritative upstream {authoritative}"
+        )));
+    }
+    let base = repository
+        .merge_base(old_tip, authoritative)
+        .map_err(git_error)?;
+    if base == old_tip {
+        return Err(UnsubmitError::Failed(format!(
+            "cannot unsubmit range because HEAD {old_tip} has no unpublished commits after merge base {base}"
+        )));
+    }
+
+    let commits = repository.commit_range(base, old_tip).map_err(git_error)?;
+    if commits.is_empty() {
+        return Err(UnsubmitError::Failed(
+            "cannot unsubmit range because no commits are outside the merge base".to_owned(),
+        ));
+    }
+    for commit in &commits {
+        if let Some(remote) = repository
+            .remote_branches_containing(*commit)
+            .map_err(git_error)?
+            .first()
+        {
+            return Err(UnsubmitError::Failed(format!(
+                "cannot unsubmit {old_tip}; commit {commit} is published or reachable from {remote}"
+            )));
+        }
+    }
+
+    Ok(RangePlan {
+        base,
+        old_tip,
+        removed_commits: commits.len(),
+        expected: derive_expected_paths(repository, base, old_tip)?,
+    })
+}
+
+fn range_result(
+    plan: &RangePlan,
+    operation_id: &str,
+    dry_run: bool,
+    changelist: Option<String>,
+    recovery_ref: Option<String>,
+) -> Value {
+    let reopened = reopened_counts(&plan.expected);
+    json!({
+        "operationId": operation_id,
+        "mode": "range",
+        "dryRun": dry_run,
+        "base": plan.base.to_string(),
+        "oldTip": plan.old_tip.to_string(),
+        "newTip": (!dry_run).then(|| plan.base.to_string()),
+        "removedCommits": plan.removed_commits,
+        "changelist": changelist,
+        "recoveryRef": recovery_ref,
+        "reopened": reopened,
+    })
+}
+
 fn resume_transaction(
     repository: &GitRepository,
     context: &UnsubmitContext,
@@ -255,7 +436,8 @@ fn resume_transaction(
     mut transaction: UnsubmitTransaction,
 ) -> Result<Value, UnsubmitError> {
     let old_tip = parse_transaction_oid(&transaction.old_tip, "old tip")?;
-    let parent = parse_transaction_oid(&transaction.parent, "parent")?;
+    let parent = parse_transaction_oid(transaction_base_ref(&transaction)?, "base")?;
+    let parent_text = parent.to_string();
     validate_transaction(repository, &transaction, old_tip, parent)?;
     assert_worktree_matches_old_tip(repository, &transaction, old_tip)?;
     if !phase_at_least(transaction.phase, TransactionPhase::IndexRestored) {
@@ -344,20 +526,20 @@ fn resume_transaction(
         if state
             .last_known_head
             .as_deref()
-            .is_some_and(|head| head != transaction.old_tip && head != transaction.parent)
+            .is_some_and(|head| head != transaction.old_tip && head != parent_text)
         {
             return Err(UnsubmitError::Failed(
                 "workspace state does not match the unsubmit transaction".to_owned(),
             ));
         }
-        state.last_known_head = Some(transaction.parent.clone());
+        state.last_known_head = Some(parent_text.clone());
         state.last_reconcile_at = Some(current_timestamp()?);
         sidecar::write_state(&state_path, &state)
             .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
         transaction.phase = TransactionPhase::StateUpdated;
         transaction.updated_at = current_timestamp()?;
         write_transaction(transaction_path, &transaction)?;
-    } else if state.last_known_head.as_deref() != Some(transaction.parent.as_str()) {
+    } else if state.last_known_head.as_deref() != Some(parent_text.as_str()) {
         return Err(UnsubmitError::Failed(
             "workspace state does not match the completed unsubmit transaction".to_owned(),
         ));
@@ -375,27 +557,47 @@ fn resume_transaction(
         ))
     })?;
 
+    let reopened = reopened_counts(&transaction.expected);
+    if transaction_mode(&transaction) == UnsubmitMode::Range {
+        Ok(json!({
+            "operationId": transaction.operation_id,
+            "mode": "range",
+            "dryRun": false,
+            "base": parent_text.clone(),
+            "oldTip": transaction.old_tip,
+            "newTip": parent_text.clone(),
+            "removedCommits": transaction.removed_commits,
+            "changelist": transaction.changelist,
+            "recoveryRef": transaction.recovery_ref,
+            "reopened": reopened,
+        }))
+    } else {
+        Ok(json!({
+            "operationId": transaction.operation_id,
+            "oldTip": transaction.old_tip,
+            "newTip": parent_text.clone(),
+            "parent": parent_text,
+            "changelist": transaction.changelist,
+            "recoveryRef": transaction.recovery_ref,
+            "reopened": reopened,
+        }))
+    }
+}
+
+fn reopened_counts(expected: &[ExpectedPath]) -> Value {
     let mut reopened = json!({
         "add": 0,
         "edit": 0,
         "delete": 0,
-        "total": transaction.expected.len(),
+        "total": expected.len(),
     });
-    for entry in &transaction.expected {
+    for entry in expected {
         let key = entry.action.as_str();
         if let Some(value) = reopened.get(key).and_then(Value::as_u64) {
             reopened[key] = json!(value + 1);
         }
     }
-    Ok(json!({
-        "operationId": transaction.operation_id,
-        "oldTip": transaction.old_tip,
-        "newTip": transaction.parent,
-        "parent": transaction.parent,
-        "changelist": transaction.changelist,
-        "recoveryRef": transaction.recovery_ref,
-        "reopened": reopened,
-    }))
+    reopened
 }
 
 fn validate_transaction(
@@ -404,6 +606,7 @@ fn validate_transaction(
     old_tip: Oid,
     parent: Oid,
 ) -> Result<(), UnsubmitError> {
+    validate_transaction_shape(transaction)?;
     if transaction.stream.is_some() {
         return Err(UnsubmitError::Failed(
             "named-stream unsubmit recovery is not implemented in this native slice".to_owned(),
@@ -453,15 +656,54 @@ fn validate_transaction(
             transaction.recovery_ref, old_tip
         )));
     }
-    let parents = repository.commit_parents(old_tip).map_err(git_error)?;
-    if parents != [parent] {
-        return Err(UnsubmitError::Failed(format!(
-            "unsubmit transaction parent does not match the single parent of {}",
-            old_tip
-        )));
+    match transaction_mode(transaction) {
+        UnsubmitMode::Single => {
+            let parents = repository.commit_parents(old_tip).map_err(git_error)?;
+            if parents != [parent] {
+                return Err(UnsubmitError::Failed(format!(
+                    "unsubmit transaction parent does not match the single parent of {}",
+                    old_tip
+                )));
+            }
+        }
+        UnsubmitMode::Range => {
+            if transaction.version != RANGE_TRANSACTION_VERSION
+                || transaction.removed_commits == 0
+                || parent == old_tip
+            {
+                return Err(UnsubmitError::Failed(
+                    "invalid range unsubmit transaction metadata".to_owned(),
+                ));
+            }
+            let commits = repository
+                .commit_range(parent, old_tip)
+                .map_err(git_error)?;
+            if commits.len() != transaction.removed_commits {
+                return Err(UnsubmitError::Failed(
+                    "unsubmit transaction commit range does not match repository history"
+                        .to_owned(),
+                ));
+            }
+            for commit in commits {
+                if let Some(remote) = repository
+                    .remote_branches_containing(commit)
+                    .map_err(git_error)?
+                    .first()
+                {
+                    return Err(UnsubmitError::Failed(format!(
+                        "cannot resume unsubmit {old_tip}; commit {commit} is published or reachable from {remote}"
+                    )));
+                }
+            }
+        }
     }
+    let expected_changelist = match transaction_mode(transaction) {
+        UnsubmitMode::Single => Some(format!("unsubmit-{}", transaction.operation_id)),
+        UnsubmitMode::Range => (!transaction.expected.is_empty())
+            .then(|| format!("unsubmit-{}", transaction.operation_id)),
+    };
     if transaction.recovery_ref != format!("{RECOVERY_REF_PREFIX}{}", transaction.operation_id)
-        || transaction.changelist != format!("unsubmit-{}", transaction.operation_id)
+        || transaction.changelist != expected_changelist
     {
         return Err(UnsubmitError::Failed(
             "unsubmit transaction metadata does not match its operation id".to_owned(),
@@ -586,6 +828,19 @@ fn record_pending(
     if pending_matches(pending, transaction) {
         return Ok(());
     }
+    let Some(changelist) = transaction.changelist.as_deref() else {
+        if transaction.expected.is_empty()
+            && pending
+                .changelists
+                .values()
+                .all(|changelist| changelist.files.is_empty())
+        {
+            return Ok(());
+        }
+        return Err(UnsubmitError::Failed(
+            "pending state does not match an empty unsubmit transaction".to_owned(),
+        ));
+    };
     if pending
         .changelists
         .values()
@@ -598,7 +853,7 @@ fn record_pending(
     }
     let timestamp = current_timestamp()?;
     pending.changelists.insert(
-        transaction.changelist.clone(),
+        changelist.to_owned(),
         PendingChangelist {
             description: format!("Unsubmit of {}.", transaction.old_tip),
             files: transaction
@@ -631,7 +886,14 @@ fn pending_matches(
     pending: &crate::sidecar::PendingState,
     transaction: &UnsubmitTransaction,
 ) -> bool {
-    if !pending.changelists.contains_key(&transaction.changelist) {
+    let Some(changelist) = transaction.changelist.as_deref() else {
+        return transaction.expected.is_empty()
+            && pending
+                .changelists
+                .values()
+                .all(|changelist| changelist.files.is_empty());
+    };
+    if !pending.changelists.contains_key(changelist) {
         return false;
     }
     let mut actual = pending
@@ -650,7 +912,7 @@ fn pending_matches(
         .iter()
         .map(|entry| {
             (
-                transaction.changelist.clone(),
+                changelist.to_owned(),
                 format!("//depot/{}", entry.path),
                 entry.action.clone(),
             )
@@ -663,6 +925,68 @@ fn pending_matches(
 fn parse_transaction_oid(value: &str, label: &str) -> Result<Oid, UnsubmitError> {
     Oid::from_str(value)
         .map_err(|error| UnsubmitError::Failed(format!("invalid transaction {label}: {error}")))
+}
+
+fn transaction_mode(transaction: &UnsubmitTransaction) -> UnsubmitMode {
+    transaction.mode.unwrap_or_default()
+}
+
+fn transaction_base_ref(transaction: &UnsubmitTransaction) -> Result<&str, UnsubmitError> {
+    match transaction.version {
+        TRANSACTION_VERSION => transaction.parent.as_deref().ok_or_else(|| {
+            UnsubmitError::Failed("unsubmit transaction is missing parent".to_owned())
+        }),
+        RANGE_TRANSACTION_VERSION => transaction.base.as_deref().ok_or_else(|| {
+            UnsubmitError::Failed("unsubmit transaction is missing base".to_owned())
+        }),
+        version => Err(UnsubmitError::Failed(format!(
+            "unsupported unsubmit transaction version {version}"
+        ))),
+    }
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+fn validate_transaction_shape(transaction: &UnsubmitTransaction) -> Result<(), UnsubmitError> {
+    let valid = match transaction.version {
+        TRANSACTION_VERSION => {
+            transaction.parent.is_some()
+                && transaction.base.is_none()
+                && matches!(transaction.removed_commits, 0 | 1)
+                && transaction
+                    .mode
+                    .is_none_or(|mode| mode == UnsubmitMode::Single)
+        }
+        RANGE_TRANSACTION_VERSION => {
+            transaction.mode == Some(UnsubmitMode::Range)
+                && ((transaction.base.is_some() && transaction.parent.is_none())
+                    || (transaction.base.is_none() && transaction.parent.is_some()))
+                && transaction.removed_commits > 0
+        }
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(UnsubmitError::Failed(
+            "invalid unsubmit transaction version and field combination".to_owned(),
+        ))
+    }
+}
+
+fn normalize_transaction(transaction: &mut UnsubmitTransaction) {
+    match transaction.version {
+        TRANSACTION_VERSION => {
+            transaction.mode = None;
+            transaction.removed_commits = 0;
+        }
+        RANGE_TRANSACTION_VERSION if transaction.base.is_none() && transaction.parent.is_some() => {
+            transaction.base = transaction.parent.take();
+        }
+        _ => {}
+    }
 }
 
 fn phase_at_least(current: TransactionPhase, required: TransactionPhase) -> bool {
@@ -786,18 +1110,31 @@ fn read_transaction(path: &Path) -> Result<Option<UnsubmitTransaction>, Unsubmit
                 path.display()
             ))
         })?;
-    if version != u64::from(TRANSACTION_VERSION) {
+    let mode = value.get("mode").and_then(Value::as_str);
+    let supported = matches!(
+        (version, mode),
+        (1, None | Some("single")) | (2, Some("range"))
+    );
+    if !supported {
         return Err(UnsubmitError::Failed(format!(
             "unsupported unsubmit transaction version {version} at {}",
             path.display()
         )));
     }
-    serde_json::from_value(value).map(Some).map_err(|error| {
+    let mut transaction = serde_json::from_value(value).map_err(|error| {
         UnsubmitError::Failed(format!(
             "could not validate unsubmit transaction {}: {error}",
             path.display()
         ))
-    })
+    })?;
+    normalize_transaction(&mut transaction);
+    validate_transaction_shape(&transaction).map_err(|error| {
+        UnsubmitError::Failed(format!(
+            "could not validate unsubmit transaction {}: {error}",
+            path.display()
+        ))
+    })?;
+    Ok(Some(transaction))
 }
 
 fn write_transaction(path: &Path, transaction: &UnsubmitTransaction) -> Result<(), UnsubmitError> {
@@ -825,4 +1162,144 @@ fn git_error(error: GitRepositoryError) -> UnsubmitError {
 
 fn is_workspace_artifact(path: &str) -> bool {
     path == ".sd" || path.starts_with(".sd/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Required;
+    use serde_json::json;
+
+    #[test]
+    fn range_transaction_serializes_with_the_shared_recovery_schema() {
+        let transaction = UnsubmitTransaction {
+            version: RANGE_TRANSACTION_VERSION,
+            mode: Some(UnsubmitMode::Range),
+            operation_id: "operation".to_owned(),
+            target_ref: "refs/heads/main".to_owned(),
+            stream: None,
+            old_tip: "old".to_owned(),
+            parent: None,
+            base: Some("base".to_owned()),
+            expected: Vec::new(),
+            changelist: None,
+            removed_commits: 2,
+            recovery_ref: "refs/sd/recovery/unsubmit/operation".to_owned(),
+            phase: TransactionPhase::Prepared,
+            created_at: "created".to_owned(),
+            updated_at: "updated".to_owned(),
+        };
+        let value = serde_json::to_value(transaction).required("serialize range transaction");
+
+        assert_eq!(
+            value,
+            json!({
+                "version": 2,
+                "mode": "range",
+                "operationId": "operation",
+                "targetRef": "refs/heads/main",
+                "stream": null,
+                "oldTip": "old",
+                "base": "base",
+                "expected": [],
+                "changelist": null,
+                "removedCommits": 2,
+                "recoveryRef": "refs/sd/recovery/unsubmit/operation",
+                "phase": "prepared",
+                "createdAt": "created",
+                "updatedAt": "updated",
+            })
+        );
+    }
+
+    #[test]
+    fn single_transaction_serializes_with_the_shared_v1_schema() {
+        let transaction = UnsubmitTransaction {
+            version: TRANSACTION_VERSION,
+            mode: None,
+            operation_id: "operation".to_owned(),
+            target_ref: "refs/heads/main".to_owned(),
+            stream: None,
+            old_tip: "old".to_owned(),
+            parent: Some("parent".to_owned()),
+            base: None,
+            expected: Vec::new(),
+            changelist: Some("unsubmit-operation".to_owned()),
+            removed_commits: 0,
+            recovery_ref: "refs/sd/recovery/unsubmit/operation".to_owned(),
+            phase: TransactionPhase::Prepared,
+            created_at: "created".to_owned(),
+            updated_at: "updated".to_owned(),
+        };
+        let value = serde_json::to_value(transaction).required("serialize single transaction");
+
+        assert_eq!(
+            value,
+            json!({
+                "version": 1,
+                "operationId": "operation",
+                "targetRef": "refs/heads/main",
+                "stream": null,
+                "oldTip": "old",
+                "parent": "parent",
+                "expected": [],
+                "changelist": "unsubmit-operation",
+                "recoveryRef": "refs/sd/recovery/unsubmit/operation",
+                "phase": "prepared",
+                "createdAt": "created",
+                "updatedAt": "updated",
+            })
+        );
+    }
+
+    #[test]
+    fn transaction_reader_accepts_the_shared_v1_and_v2_shapes() {
+        let v1 = json!({
+            "version": 1,
+            "operationId": "single-operation",
+            "targetRef": "refs/heads/main",
+            "stream": null,
+            "oldTip": "old",
+            "parent": "parent",
+            "expected": [],
+            "changelist": "unsubmit-single-operation",
+            "recoveryRef": "refs/sd/recovery/unsubmit/single-operation",
+            "phase": "prepared",
+            "createdAt": "created",
+            "updatedAt": "updated",
+        });
+        let v2 = json!({
+            "version": 2,
+            "operationId": "range-operation",
+            "mode": "range",
+            "base": "base",
+            "removedCommits": 2,
+            "expected": [],
+            "changelist": null,
+            "recoveryRef": "refs/sd/recovery/unsubmit/range-operation",
+            "targetRef": "refs/heads/main",
+            "stream": null,
+            "oldTip": "old",
+            "phase": "prepared",
+            "createdAt": "created",
+            "updatedAt": "updated",
+        });
+
+        let v1: UnsubmitTransaction =
+            serde_json::from_value(v1).required("parse shared version-1 transaction");
+        let v2: UnsubmitTransaction =
+            serde_json::from_value(v2).required("parse shared version-2 transaction");
+        validate_transaction_shape(&v1).required("validate shared version-1 transaction");
+        validate_transaction_shape(&v2).required("validate shared version-2 transaction");
+        assert_eq!(transaction_mode(&v1), UnsubmitMode::Single);
+        assert_eq!(
+            transaction_base_ref(&v1).required("read version-1 base"),
+            "parent"
+        );
+        assert_eq!(transaction_mode(&v2), UnsubmitMode::Range);
+        assert_eq!(
+            transaction_base_ref(&v2).required("read version-2 base"),
+            "base"
+        );
+    }
 }

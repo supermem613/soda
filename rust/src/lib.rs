@@ -2305,14 +2305,224 @@ mod tests {
     }
 
     #[test]
-    fn unsubmit_range_mode_is_an_explicit_bounded_scope_refusal() {
+    fn unsubmit_range_reopens_unpublished_commits_to_the_upstream_merge_base() {
         let repository = TestRepository::new();
-        let output = render_at(repository.path.clone(), ["unsubmit", "-a"]);
-        assert_invalid(&output, "unsubmit");
-        assert!(json_output(&output)["error"]
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open range unsubmit repository");
+        let initial = git
+            .head()
+            .required("read range unsubmit initial HEAD")
+            .target()
+            .required("range unsubmit initial HEAD has a target");
+        let head_ref = git
+            .head()
+            .required("read range unsubmit branch")
+            .name()
+            .required("range unsubmit branch has a name")
+            .to_owned();
+        let branch_name = head_ref
+            .strip_prefix("refs/heads/")
+            .required("range unsubmit local branch name");
+        let remote_path = root.with_file_name(format!(
+            "{}-remote",
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .required("range unsubmit repository name")
+        ));
+        Repository::clone(
+            root.to_str().required("range unsubmit source path"),
+            &remote_path,
+        )
+        .required("clone range unsubmit upstream");
+        let mut config = git.config().required("read range unsubmit config");
+        config
+            .set_str(
+                "remote.origin.url",
+                remote_path.to_str().required("range unsubmit remote path"),
+            )
+            .required("configure range unsubmit remote URL");
+        config
+            .set_str("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+            .required("configure range unsubmit fetch refspec");
+        config
+            .set_str(&format!("branch.{branch_name}.remote"), "origin")
+            .required("configure range unsubmit remote");
+        config
+            .set_str(
+                &format!("branch.{branch_name}.merge"),
+                &format!("refs/heads/{branch_name}"),
+            )
+            .required("configure range unsubmit merge branch");
+
+        let upstream_ref = format!("refs/remotes/origin/{branch_name}");
+        let discovered = GitRepository::discover(root).required("discover range unsubmit remote");
+        let initial_refspec =
+            format!("+refs/heads/{branch_name}:refs/remotes/origin/{branch_name}");
+        assert_eq!(
+            discovered
+                .fetch_remote("origin", &[initial_refspec.as_str()])
+                .required("fetch initial range unsubmit upstream"),
+            Some(initial)
+        );
+        drop(discovered);
+
+        let first = commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        let second = commit_child(&git, root, "src/main.rs", b"a\nB\nC\n");
+        assert_ne!(first, second);
+
+        let remote_git = Repository::open(&remote_path).required("open range unsubmit upstream");
+        let remote_tip = commit_child(&remote_git, &remote_path, "src/upstream.txt", b"upstream\n");
+        assert_ne!(remote_tip, initial);
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen stale range unsubmit repository")
+                .find_reference(&upstream_ref)
+                .required("read stale range unsubmit upstream")
+                .target(),
+            Some(initial)
+        );
+
+        let before_git =
+            Repository::open(root).required("reopen range unsubmit preview repository");
+        let before_head = before_git
+            .head()
+            .required("read range unsubmit preview branch")
+            .target()
+            .required("range unsubmit preview branch has a target");
+        let before_index = before_git
+            .index()
+            .required("read range unsubmit preview index")
+            .write_tree()
+            .required("write range unsubmit preview index tree");
+        let before_worktree =
+            fs::read(root.join("src/main.rs")).required("read range unsubmit preview worktree");
+        let before_context =
+            crate::workspace_init::cli_workspace(root, "verify").required("open range workspace");
+        let read_optional = |path: &Path, label: &str| match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => panic!("{label}: {error:?}"),
+        };
+        let pending_path = before_context.store.pending_path();
+        let state_path = before_context.store.lock_path().join("state.json");
+        let transaction_path = before_context
+            .store
+            .lock_path()
+            .join("unsubmit-transaction.json");
+        let pending_before = read_optional(&pending_path, "read range preview pending");
+        let state_before = read_optional(&state_path, "read range preview state");
+        let transaction_before = read_optional(&transaction_path, "read range preview transaction");
+
+        let preview = assert_success(&render_at(root, ["unsubmit", "-a", "-n"]), "unsubmit");
+        assert_eq!(preview["data"]["mode"], "range");
+        assert_eq!(preview["data"]["dryRun"], true);
+        assert_eq!(preview["data"]["oldTip"], second.to_string());
+        assert_eq!(preview["data"]["base"], initial.to_string());
+        assert_eq!(preview["data"]["newTip"], Value::Null);
+        let preview_git = Repository::open(root).required("reopen range preview repository");
+        assert_eq!(
+            preview_git
+                .head()
+                .required("read range preview HEAD")
+                .target(),
+            Some(before_head)
+        );
+        assert_eq!(
+            preview_git
+                .find_reference(&head_ref)
+                .required("read range preview branch ref")
+                .target(),
+            Some(before_head)
+        );
+        assert_eq!(
+            preview_git
+                .index()
+                .required("read range preview index after")
+                .write_tree()
+                .required("write range preview index tree after"),
+            before_index
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read range preview worktree after"),
+            before_worktree
+        );
+        assert_eq!(
+            preview_git
+                .find_reference(&upstream_ref)
+                .required("read refreshed range unsubmit upstream")
+                .target(),
+            Some(remote_tip)
+        );
+        let after_context =
+            crate::workspace_init::cli_workspace(root, "verify").required("reopen range workspace");
+        assert_eq!(
+            read_optional(
+                &after_context.store.pending_path(),
+                "read range preview pending after"
+            ),
+            pending_before
+        );
+        assert_eq!(
+            read_optional(
+                &after_context.store.lock_path().join("state.json"),
+                "read range preview state after"
+            ),
+            state_before
+        );
+        assert_eq!(
+            read_optional(
+                &after_context
+                    .store
+                    .lock_path()
+                    .join("unsubmit-transaction.json"),
+                "read range preview transaction after"
+            ),
+            transaction_before
+        );
+
+        let output = assert_success(&render_at(root, ["unsubmit", "-a"]), "unsubmit");
+        assert_eq!(output["data"]["mode"], "range");
+        assert_eq!(output["data"]["oldTip"], second.to_string());
+        assert_eq!(output["data"]["newTip"], initial.to_string());
+        assert_eq!(output["data"]["removedCommits"], 2);
+        assert_eq!(output["data"]["reopened"]["edit"], 1);
+        assert_eq!(output["data"]["reopened"]["total"], 1);
+
+        let reopened = Repository::open(root).required("reopen range unsubmit repository");
+        assert_eq!(
+            reopened
+                .head()
+                .required("read range unsubmit result HEAD")
+                .target(),
+            Some(initial)
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read range unsubmit worktree"),
+            b"a\nB\nC\n"
+        );
+        let context =
+            crate::workspace_init::cli_workspace(root, "verify").required("open range workspace");
+        let pending = sidecar::read_pending(
+            &context.store.lock_path().join("pending.json"),
+            default_pending_state("verify".to_owned()),
+        )
+        .required("read range unsubmit pending")
+        .0;
+        let changelist = output["data"]["changelist"]
             .as_str()
-            .required("range refusal error")
-            .contains("range mode"));
+            .required("range unsubmit changelist");
+        assert_eq!(
+            pending.changelists[changelist].files[0].workspace_path,
+            root.join("src/main.rs")
+                .to_string_lossy()
+                .replace('\\', "/")
+        );
+        assert!(!context
+            .store
+            .lock_path()
+            .join("unsubmit-transaction.json")
+            .exists());
+        fs::remove_dir_all(remote_path).required("remove range unsubmit upstream");
     }
 
     #[test]
