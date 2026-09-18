@@ -620,12 +620,16 @@ impl WorkspaceStore {
                                 "could not restore tracked edit without a repository.".to_owned(),
                             )
                         })?;
-                        Some(repository.read_blob(revision).map_err(|error| {
-                            MutationError::Git(format!(
-                                "could not restore {} from recorded revision {}: {error}",
-                                target.file.workspace_path, target.file.have_rev
-                            ))
-                        })?)
+                        Some(
+                            repository
+                                .read_blob_worktree_form(revision, &target.file.workspace_path)
+                                .map_err(|error| {
+                                    MutationError::Git(format!(
+                                        "could not restore {} from recorded revision {}: {error}",
+                                        target.file.workspace_path, target.file.have_rev
+                                    ))
+                                })?,
+                        )
                     } else {
                         return Err(MutationError::Git(format!(
                             "cannot revert unsupported action '{}' for {}.",

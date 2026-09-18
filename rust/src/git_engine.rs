@@ -1868,6 +1868,16 @@ impl GitRepository {
             .transpose()
     }
 
+    pub fn read_blob_worktree_form<P: AsRef<Path>>(
+        &self,
+        oid: Oid,
+        path: P,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let bytes = self.read_blob(oid)?;
+        let policy = self.checkout_form_policy(path)?;
+        convert_checkout_form(&bytes, &policy).map_err(GitRepositoryError::CheckoutForm)
+    }
+
     pub fn read_head_worktree_form<P: AsRef<Path>>(
         &self,
         path: P,

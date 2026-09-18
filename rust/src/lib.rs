@@ -4826,6 +4826,107 @@ mod tests {
     }
 
     #[test]
+    fn revert_tracked_edit_restores_checkout_form_bytes() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open checkout-form revert repository");
+        let mut config = git.config().required("open checkout-form revert config");
+        config
+            .set_str("core.autocrlf", "true")
+            .required("configure checkout-form revert autocrlf");
+        let head = git
+            .head()
+            .required("read checkout-form revert HEAD")
+            .target()
+            .required("checkout-form revert HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find checkout-form revert HEAD")
+            .tree()
+            .required("read checkout-form revert tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read checkout-form revert path")
+            .id()
+            .to_string();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open checkout-form revert workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open checkout-form revert file");
+        fs::write(root.join("src/main.rs"), b"a\r\nB\r\nc\r\n")
+            .required("write checkout-form edit");
+
+        assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read checkout-form restore"),
+            b"a\r\nb\r\nc\r\n"
+        );
+    }
+
+    #[test]
+    fn revert_tracked_delete_restores_checkout_form_bytes() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open checkout-form delete repository");
+        let mut config = git.config().required("open checkout-form delete config");
+        config
+            .set_str("core.autocrlf", "true")
+            .required("configure checkout-form delete autocrlf");
+        let head = git
+            .head()
+            .required("read checkout-form delete HEAD")
+            .target()
+            .required("checkout-form delete HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find checkout-form delete HEAD")
+            .tree()
+            .required("read checkout-form delete tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read checkout-form delete path")
+            .id()
+            .to_string();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open checkout-form delete workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "delete".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open checkout-form delete file");
+        fs::remove_file(root.join("src/main.rs")).required("remove checkout-form delete");
+
+        assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read checkout-form delete restore"),
+            b"a\r\nb\r\nc\r\n"
+        );
+    }
+
+    #[test]
     fn revert_tracked_delete_restores_recorded_baseline_and_clears_pending() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
