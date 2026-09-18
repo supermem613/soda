@@ -87,6 +87,14 @@ impl WorkspacePaths {
         self.root.join("shelves")
     }
 
+    pub fn shelf_manifest_path(&self) -> PathBuf {
+        self.shelves_root().join("index.json")
+    }
+
+    pub fn shelf_archive_path(&self, shelf_id: impl AsRef<Path>) -> PathBuf {
+        self.shelves_root().join(shelf_id).with_extension("dpk")
+    }
+
     pub fn review_sessions_root(&self) -> PathBuf {
         self.root.join("review").join("sessions")
     }
@@ -204,6 +212,18 @@ mod tests {
         assert_eq!(
             workspace.journal_undo_snapshots_root(),
             undo.join("snapshots")
+        );
+    }
+
+    #[test]
+    fn shelf_paths_are_exact_without_filesystem_access() {
+        let workspace = paths();
+        let shelves = Path::new(r"C:\nonexistent\soda\.sd\shelves");
+
+        assert_eq!(workspace.shelf_manifest_path(), shelves.join("index.json"));
+        assert_eq!(
+            workspace.shelf_archive_path("shelf-1"),
+            shelves.join("shelf-1.dpk")
         );
     }
 
