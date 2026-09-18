@@ -1234,7 +1234,9 @@ mod tests {
     use crate::sidecar::{self, ChunkAssignment, PENDING_VERSION};
     use crate::test_support::Required;
     use crate::workspace::DEFAULT_CHANGELIST;
+    use git2::{Repository, Signature};
     use std::fs;
+    use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1266,6 +1268,34 @@ mod tests {
 
     fn remove_test_workspace(root: PathBuf) {
         fs::remove_dir_all(root).required("remove test workspace");
+    }
+
+    fn commit_index(repository: &Repository, message: &str) -> git2::Oid {
+        let mut index = repository.index().required("read test index");
+        let tree_id = index.write_tree().required("write test tree");
+        index.write().required("write test index");
+        let tree = repository.find_tree(tree_id).required("find test tree");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create test signature");
+        let commit = match repository.head() {
+            Ok(head) => {
+                let parent = head.peel_to_commit().required("find test parent commit");
+                repository
+                    .commit(
+                        Some("HEAD"),
+                        &signature,
+                        &signature,
+                        message,
+                        &tree,
+                        &[&parent],
+                    )
+                    .required("create test commit")
+            }
+            Err(_) => repository
+                .commit(Some("HEAD"), &signature, &signature, message, &tree, &[])
+                .required("create initial test commit"),
+        };
+        commit
     }
 
     #[test]
@@ -1422,6 +1452,87 @@ mod tests {
         assert!(!inner_file.exists());
         assert!(!outer.exists());
         assert!(!inner.exists());
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn submitted_revert_rolls_back_all_state_when_pending_write_fails() {
+        let (store, root) = test_store("submitted-rollback");
+        let repo_root = root.join("repo");
+        fs::create_dir_all(&repo_root).required("create submitted test repository");
+        let repository = Repository::init(&repo_root).required("initialize submitted repository");
+
+        commit_index(&repository, "initial");
+        let worktree = repository
+            .workdir()
+            .required("submitted repository has a worktree");
+        let sibling = Path::new("dir/sibling.txt");
+        let nested = Path::new("dir/nested/file.txt");
+        fs::create_dir_all(worktree.join("dir/nested")).required("create submitted files");
+        fs::write(worktree.join(sibling), b"sibling\n").required("write submitted sibling");
+        fs::write(worktree.join(nested), b"nested\n").required("write submitted nested");
+        {
+            let mut index = repository.index().required("read submitted add index");
+            index.add_path(sibling).required("stage submitted sibling");
+            index.add_path(nested).required("stage submitted nested");
+            index.write().required("write submitted add index");
+        }
+        commit_index(&repository, "add files");
+        fs::remove_file(worktree.join(sibling)).required("remove submitted sibling");
+        fs::remove_file(worktree.join(nested)).required("remove submitted nested");
+        fs::remove_dir(worktree.join("dir/nested")).required("remove submitted nested directory");
+        fs::remove_dir(worktree.join("dir")).required("remove submitted directory");
+        {
+            let mut index = repository.index().required("read submitted delete index");
+            index
+                .remove_path(sibling)
+                .required("stage submitted sibling delete");
+            index
+                .remove_path(nested)
+                .required("stage submitted nested delete");
+            index.write().required("write submitted delete index");
+        }
+        let target = commit_index(&repository, "delete files");
+        let discovered =
+            GitRepository::discover(&repo_root).required("discover submitted repository");
+        let pending_before = store.pending_path();
+        let counter_before = store.counter_path();
+        sidecar::write_pending(&pending_before, &default_pending_state("before rollback"))
+            .required("write submitted pending state");
+        fs::write(&counter_before, b"41\n").required("write submitted counter");
+        let pending_bytes_before = fs::read(&pending_before).required("read submitted pending");
+        let counter_bytes_before = fs::read(&counter_before).required("read submitted counter");
+        let result = store.revert_submitted_change_with_pending_writer(
+            SubmittedRevertRequest {
+                repo_root: &repo_root,
+                repository: &discovered,
+                clone_prefix: "main",
+                target,
+                force: false,
+                timestamp: "rollback",
+            },
+            |path, _state| {
+                fs::write(path, b"{corrupted pending state}")
+                    .required("corrupt pending state before failure");
+                Err(SidecarError::Write {
+                    path: path.to_path_buf(),
+                    source: Box::new(io::Error::other("injected pending write failure")),
+                })
+            },
+        );
+
+        assert!(matches!(result, Err(WorkspaceStoreError::Sidecar(_))));
+        assert!(!worktree.join(sibling).exists());
+        assert!(!worktree.join(nested).exists());
+        assert!(!worktree.join("dir").exists());
+        assert_eq!(
+            fs::read(&pending_before).required("read rolled back pending"),
+            pending_bytes_before
+        );
+        assert_eq!(
+            fs::read(&counter_before).required("read rolled back counter"),
+            counter_bytes_before
+        );
         remove_test_workspace(root);
     }
 
