@@ -603,12 +603,10 @@ impl GitRepository {
                 let detached = repository
                     .head_detached()
                     .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-                let name = reference
-                    .name()
-                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                let name = reference_name(&reference)?;
                 (
                     reference.target().map(|oid| oid.to_string()),
-                    (!detached).then_some(name).map(str::to_owned),
+                    (!detached).then_some(name),
                     detached,
                 )
             }
@@ -4412,10 +4410,10 @@ fn map_repository_state(state: LibgitRepositoryState) -> RepositoryState {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChangeKind, GitAuthenticationError, GitConfigEntry, GitCredential, GitCredentialProvider,
-        GitFileMode, GitIndexEntry, GitRemote, GitRepository, GitRepositoryError, GitSignature,
-        GitTreeEntry, GitWorktreeInfo, ObjectFormat, RepositoryInfo, RepositoryState, TagSignature,
-        WorktreeEntry,
+        reference_name, ChangeKind, GitAuthenticationError, GitConfigEntry, GitCredential,
+        GitCredentialProvider, GitFileMode, GitIndexEntry, GitRemote, GitRepository,
+        GitRepositoryError, GitSignature, GitTreeEntry, GitWorktreeInfo, ObjectFormat,
+        RepositoryInfo, RepositoryState, TagSignature, WorktreeEntry,
     };
     use crate::checkout_form::{CheckoutFormError, CheckoutFormPolicy};
     use crate::test_support::{Required, RequiredErr};
@@ -12505,10 +12503,7 @@ mod tests {
         let (test_repository, repository) = committed_test_repository("head-state-branch");
         let expected_name = {
             let reference = repository.head().required("read branch HEAD");
-            reference
-                .name()
-                .required("committed branch HEAD has a name")
-                .to_owned()
+            reference_name(&reference).required("committed branch HEAD has a name")
         };
         let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
