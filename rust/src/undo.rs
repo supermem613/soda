@@ -1125,6 +1125,32 @@ pub fn recover_redo_retaining_stashes(
     Ok(journal.cleanup_roots)
 }
 
+pub fn recover_redo_retaining_stashes_with_lock(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    snapshot_root: impl AsRef<Path>,
+) -> Result<(), RedoRetentionTransactionError> {
+    let mut lock = LockGuard::acquire(lock_dir).map_err(RedoRetentionTransactionError::Acquire)?;
+    let operation_result = (|| {
+        let history_path = history_path.as_ref();
+        let cleanup_roots = recover_redo_retention_if_present(history_path)?;
+        cleanup_snapshot_roots(snapshot_root, &cleanup_roots)?;
+        Ok(())
+    })();
+    let release_result = lock.release();
+    match (operation_result, release_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(operation), Ok(())) => Err(RedoRetentionTransactionError::Operation(Box::new(
+            operation,
+        ))),
+        (Ok(()), Err(release)) => Err(RedoRetentionTransactionError::Release(release)),
+        (Err(operation), Err(release)) => Err(RedoRetentionTransactionError::OperationAndRelease {
+            operation: Box::new(operation),
+            release,
+        }),
+    }
+}
+
 #[derive(Debug)]
 pub enum RedoRetentionTransactionError {
     Acquire(LockError),

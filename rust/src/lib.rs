@@ -51,9 +51,11 @@ use crate::restore::{restore_history_transaction, SnapshotRestoreInput};
 use crate::sidecar::PendingState;
 use crate::snapshot::{capture_snapshot, SnapshotCaptureInput};
 use crate::undo::{
-    begin_history_restore_with_drift, prepare_history_restore, read_history,
-    read_snapshot_manifest, record_successful_mutation_with_lock, snapshot_path, validate_event_id,
-    HistoryDirection, SnapshotLabel, UndoOperation, UndoSnapshotRef, UndoStatus,
+    begin_history_restore_with_drift, history_restore_journal_path, prepare_history_restore,
+    read_history, read_snapshot_manifest, record_successful_mutation_with_lock,
+    recover_history_restore, recover_redo_retaining_stashes_with_lock, redo_retention_journal_path,
+    snapshot_path, validate_event_id, HistoryDirection, SnapshotLabel, UndoOperation,
+    UndoSnapshotRef, UndoStatus,
 };
 use crate::workspace::{find_opened_file, normalize_workspace_path, DEFAULT_CHANGELIST};
 use crate::workspace_init::{cli_workspace, read_repo_meta, WorkspaceContext};
@@ -384,7 +386,27 @@ fn run_workspace_command(
 
 fn workspace_context(repo_root: &Path) -> Result<WorkspaceContext, CliCommandError> {
     let timestamp = timestamp_now()?;
-    cli_workspace(repo_root, timestamp).map_err(|error| CliCommandError::Failed(error.to_string()))
+    let context = cli_workspace(repo_root, timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let history_path = context.store.undo_history_path();
+    let journal_path = history_restore_journal_path(&history_path);
+    if journal_path.exists() {
+        recover_history_restore(&history_path, context.store.undo_lock_path()).map_err(
+            |error| CliCommandError::Failed(format!("undo history recovery failed: {error}")),
+        )?;
+    }
+    let redo_journal_path = redo_retention_journal_path(&history_path);
+    if redo_journal_path.exists() {
+        recover_redo_retaining_stashes_with_lock(
+            &history_path,
+            context.store.undo_lock_path(),
+            context.store.undo_snapshot_root(),
+        )
+        .map_err(|error| {
+            CliCommandError::Failed(format!("redo retention recovery failed: {error}"))
+        })?;
+    }
+    Ok(context)
 }
 
 fn timestamp_now() -> Result<String, CliCommandError> {
@@ -2112,8 +2134,8 @@ fn escape_json(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify, map_submit_lock_error, render, render_at, Classification, CliOutput,
-        GitRepository, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
+        classify, map_submit_lock_error, render, render_at, workspace_context, Classification,
+        CliOutput, GitRepository, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
         SUCCESS_EXIT_CODE, VERSION,
     };
     use crate::journal::{
@@ -2126,8 +2148,11 @@ mod tests {
     };
     use crate::test_support::{Required, RequiredErr};
     use crate::undo::{
-        read_history, read_snapshot_manifest, write_history, UndoHistory, UndoOperation,
-        UndoSnapshotRef, UndoStatus, UNDO_VERSION,
+        read_history, read_snapshot_manifest, write_history, write_history_restore_journal,
+        write_redo_retention_journal, HistoryDirection, HistoryRestoreJournal,
+        HistoryRestoreJournalPhase, RedoRetentionJournal, RedoRetentionJournalPhase, UndoHistory,
+        UndoOperation, UndoSnapshotRef, UndoStatus, HISTORY_RESTORE_JOURNAL_VERSION,
+        REDO_RETENTION_JOURNAL_VERSION, UNDO_VERSION,
     };
     use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
     use crate::workspace_store::WorkspaceStoreError;
@@ -5957,6 +5982,136 @@ mod tests {
                 .event_id,
             event_id
         );
+    }
+
+    #[test]
+    fn workspace_context_recovers_payload_applied_history_restore_on_startup() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open startup recovery workspace");
+        let history_path = context.store.undo_history_path();
+        let journal_path = crate::undo::history_restore_journal_path(&history_path);
+        let history_before = UndoHistory::default();
+        let operation = UndoOperation {
+            event_id: "event-startup-recovery".to_owned(),
+            command: "revert".to_owned(),
+            argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
+            worktree: "main".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-20T00:00:00.000Z".to_owned(),
+            before: UndoSnapshotRef {
+                file: "before".to_owned(),
+                rel: "before".to_owned(),
+                state_hash: "before".to_owned(),
+            },
+            after: UndoSnapshotRef {
+                file: "after".to_owned(),
+                rel: "after".to_owned(),
+                state_hash: "after".to_owned(),
+            },
+            worktree_extra: None,
+            stash: None,
+        };
+        let history_after = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![operation],
+            stashes: None,
+        };
+        write_history(&history_path, &history_before).required("write startup recovery history");
+        write_history_restore_journal(
+            &journal_path,
+            &HistoryRestoreJournal {
+                version: HISTORY_RESTORE_JOURNAL_VERSION,
+                direction: HistoryDirection::Undo,
+                event_id: "event-startup-recovery".to_owned(),
+                history_path: history_path.to_string_lossy().into_owned(),
+                snapshot_dir: root
+                    .join(".sd/journal/undo/snapshots/event-startup-recovery-before")
+                    .to_string_lossy()
+                    .into_owned(),
+                phase: HistoryRestoreJournalPhase::PayloadApplied,
+                history_before: history_before.clone(),
+                history_after: history_after.clone(),
+            },
+        )
+        .required("write startup recovery journal");
+
+        workspace_context(root).required("recover startup history");
+
+        assert_eq!(
+            read_history(&history_path).required("read recovered startup history"),
+            history_after
+        );
+        assert!(!journal_path.exists());
+    }
+
+    #[test]
+    fn workspace_context_recovers_redo_retention_on_startup() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open redo retention recovery workspace");
+        let history_path = context.store.undo_history_path();
+        let journal_path = crate::undo::redo_retention_journal_path(&history_path);
+        let operation = UndoOperation {
+            event_id: "event-redo-recovery".to_owned(),
+            command: "revert".to_owned(),
+            argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
+            worktree: "main".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-20T00:00:00.000Z".to_owned(),
+            before: UndoSnapshotRef {
+                file: "before".to_owned(),
+                rel: "before".to_owned(),
+                state_hash: "before".to_owned(),
+            },
+            after: UndoSnapshotRef {
+                file: "after".to_owned(),
+                rel: "after".to_owned(),
+                state_hash: "after".to_owned(),
+            },
+            worktree_extra: None,
+            stash: None,
+        };
+        let history_before = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![operation],
+            stashes: None,
+        };
+        let history_after = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            stashes: None,
+        };
+        let cleanup_root = context.store.undo_snapshot_root().join("stale-redo");
+        fs::create_dir_all(&cleanup_root).required("create stale redo snapshot");
+        fs::write(cleanup_root.join("payload"), b"stale").required("write stale redo snapshot");
+        write_history(&history_path, &history_before).required("write redo recovery history");
+        write_redo_retention_journal(
+            &journal_path,
+            &RedoRetentionJournal {
+                version: REDO_RETENTION_JOURNAL_VERSION,
+                history_path: history_path.to_string_lossy().into_owned(),
+                phase: RedoRetentionJournalPhase::HistoryApplied,
+                history_before,
+                history_after: history_after.clone(),
+                cleanup_roots: vec![cleanup_root.clone()],
+            },
+        )
+        .required("write redo retention journal");
+
+        workspace_context(root).required("recover redo retention on startup");
+
+        assert_eq!(
+            read_history(&history_path).required("read recovered redo history"),
+            history_after
+        );
+        assert!(!journal_path.exists());
+        assert!(!cleanup_root.exists());
     }
 
     #[test]
