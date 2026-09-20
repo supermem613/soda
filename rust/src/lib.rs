@@ -1113,6 +1113,7 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
 
     let context = workspace_context(repo_root)?;
     let timestamp = timestamp_now()?;
+    let event_id = Uuid::new_v4().to_string();
     let mut submitted_commit = None;
     let submit_result = context
         .store
@@ -1163,6 +1164,10 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             submit
                 .assert_submit_allowed(&submitted_depot_paths)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let paths = targets
+                .iter()
+                .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
+                .collect::<Vec<_>>();
 
             let head = context
                 .repository
@@ -1287,6 +1292,20 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                     mode,
                 });
             }
+            let before_snapshot_path = snapshot_path(
+                context.store.workspace_root(),
+                &event_id,
+                SnapshotLabel::Before,
+            )
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let before = capture_history_snapshot(
+                &context,
+                state,
+                &before_snapshot_path,
+                &timestamp,
+                Some(paths.as_slice()),
+            )
+            .map_err(CliCommandError::Failed)?;
             let commit = context
                 .repository
                 .commit_files(&changes, &message, &signature, &signature)
@@ -1307,10 +1326,6 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                     })?;
                 }
             }
-            let paths = targets
-                .iter()
-                .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
-                .collect::<Vec<_>>();
             let consumed_sibling_paths = targets
                 .iter()
                 .map(|target| {
@@ -1365,6 +1380,58 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                         "submitted {commit}, but workspace state update failed: {error}"
                     ))
                 })?;
+            let after_snapshot_path = snapshot_path(
+                context.store.workspace_root(),
+                &event_id,
+                SnapshotLabel::After,
+            )
+            .map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "submitted {commit}, but undo snapshot path creation failed: {error}"
+                ))
+            })?;
+            let after = capture_history_snapshot(
+                &context,
+                state,
+                &after_snapshot_path,
+                &timestamp,
+                Some(paths.as_slice()),
+            )
+            .map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "submitted {commit}, but capturing the undo after snapshot failed: {error}"
+                ))
+            })?;
+            let retention =
+                read_undo_retention(context.store.workspace_root()).map_err(|error| {
+                    CliCommandError::Failed(format!(
+                        "submitted {commit}, but reading undo retention failed: {error}"
+                    ))
+                })?;
+            record_successful_mutation_with_retention(
+                context.store.undo_history_path(),
+                context.store.undo_lock_path(),
+                context.store.undo_snapshot_root(),
+                UndoOperation {
+                    event_id: event_id.clone(),
+                    command: "submit".to_owned(),
+                    argv: args.to_vec(),
+                    worktree: context.worktree.clone(),
+                    status: UndoStatus::Ok,
+                    recorded_at: timestamp.clone(),
+                    before,
+                    after,
+                    worktree_extra: None,
+                    stash: None,
+                },
+                &timestamp,
+                retention,
+            )
+            .map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "submitted {commit}, but recording undo history failed: {error}"
+                ))
+            })?;
 
             Ok(json!([{
                 "submittedChange": commit.to_string(),
@@ -4641,6 +4708,77 @@ mod tests {
         assert!(persisted.changelists["default"].files.is_empty());
         assert!(!persisted.changelists.contains_key("feature"));
         assert!(added_path.exists());
+    }
+
+    #[test]
+    fn submit_records_undo_history() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submit undo repository");
+        let mut config = git.config().required("open submit undo config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure submit undo author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure submit undo author email");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let added_path = root.join("src/added.txt");
+        fs::write(&added_path, b"submitted content\n").required("write submit undo file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open submit undo workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/added.txt".to_owned(),
+                    depot_path: "//depot/src/added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open submit undo file");
+
+        assert_success(
+            &render_at(
+                root,
+                ["submit", "-c", "feature", "-d", "Add submitted file"],
+            ),
+            "submit",
+        );
+        let history_path = context.store.undo_history_path();
+        let history = read_history(&history_path).required("read submit undo history");
+        assert_eq!(history.undo.len(), 1);
+        let operation = history.undo.last().required("submit undo history entry");
+        assert_eq!(operation.command, "submit");
+        assert_ne!(operation.before.file, operation.after.file);
+        assert_ne!(operation.before.state_hash, operation.after.state_hash);
+
+        let event_id = operation.event_id.clone();
+        assert_success(&render_at(root, ["undo", event_id.as_str()]), "undo");
+        assert_eq!(
+            fs::read(&added_path).required("read restored submitted file"),
+            b"submitted content\n"
+        );
+        let restored = context
+            .store
+            .read("verify submit undo pending")
+            .required("read restored submit pending state");
+        let opened = restored
+            .changelists
+            .get("feature")
+            .required("restored submit changelist")
+            .files
+            .first()
+            .required("restored submit opened file");
+        assert_eq!(opened.workspace_path, "src/added.txt");
+        assert_eq!(opened.action, "add");
     }
 
     #[test]
