@@ -37,6 +37,47 @@ impl Default for UndoRetention {
     }
 }
 
+pub fn read_undo_retention(workspace_root: impl AsRef<Path>) -> Result<UndoRetention, UndoError> {
+    let config_path = workspace_root.as_ref().join("config.json");
+    let (config, exists) = sidecar::read_json_strict(&config_path, Value::Null)?;
+    if !exists {
+        return Ok(UndoRetention::default());
+    }
+    let undo = config
+        .get("journal")
+        .and_then(Value::as_object)
+        .and_then(|journal| journal.get("undo"))
+        .and_then(Value::as_object);
+    let defaults = UndoRetention::default();
+    Ok(UndoRetention {
+        max_entries: positive_usize(
+            undo.and_then(|values| values.get("maxEntries")),
+            defaults.max_entries,
+        ),
+        max_bytes: positive_u64(
+            undo.and_then(|values| values.get("maxBytes")),
+            defaults.max_bytes,
+        ),
+        min_entries: positive_usize(
+            undo.and_then(|values| values.get("minEntries")),
+            defaults.min_entries,
+        ),
+    })
+}
+
+fn positive_usize(value: Option<&Value>, fallback: usize) -> usize {
+    usize::try_from(positive_u64(value, fallback as u64)).unwrap_or(fallback)
+}
+
+fn positive_u64(value: Option<&Value>, fallback: u64) -> u64 {
+    let parsed = match value {
+        Some(Value::Number(value)) => value.as_u64(),
+        Some(Value::String(value)) => value.parse::<u64>().ok(),
+        _ => None,
+    };
+    parsed.filter(|value| *value > 0).unwrap_or(fallback)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotHashEntry {
     pub name: String,
@@ -2760,6 +2801,26 @@ mod tests {
             serde_json::from_str::<UndoHistory>(&json).required("parse history"),
             history
         );
+    }
+
+    #[test]
+    fn undo_retention_reads_positive_workspace_config_values() {
+        let root = test_root("undo-retention-config");
+        fs::write(
+            root.join("config.json"),
+            br#"{"journal":{"undo":{"maxEntries":"2","maxBytes":"10","minEntries":"1"}}}"#,
+        )
+        .required("write retention config");
+
+        assert_eq!(
+            read_undo_retention(&root).required("read retention config"),
+            UndoRetention {
+                max_entries: 2,
+                max_bytes: 10,
+                min_entries: 1,
+            }
+        );
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
