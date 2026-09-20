@@ -10,12 +10,13 @@ use crate::undo::{
     hash_snapshot_entries, validate_archive_path, write_snapshot_manifest, SnapshotHashEntry,
     SnapshotManifest, UndoError, UndoSnapshotRef,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 const WORKSPACE_PREFIX: &str = "workspace/";
 const WORKTREE_PREFIX: &str = "worktree/";
 const WORKTREE_DELETED_PREFIX: &str = "worktree-deleted/";
 const SIDEQUESTS_FILE: &str = "sidequests.json";
+const SIDEQUESTS_VERSION: u64 = 2;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotEntry {
@@ -27,6 +28,7 @@ pub struct SnapshotEntry {
 pub enum SnapshotCaptureError {
     Io { path: PathBuf, source: io::Error },
     NonUtf8Path { path: PathBuf },
+    Sidequests { path: PathBuf, reason: String },
     Git(GitRepositoryError),
     Undo(UndoError),
 }
@@ -48,6 +50,13 @@ impl fmt::Display for SnapshotCaptureError {
                     path.display()
                 )
             }
+            Self::Sidequests { path, reason } => {
+                write!(
+                    formatter,
+                    "could not read sidequest registry {}: {reason}",
+                    path.display()
+                )
+            }
             Self::Git(error) => error.fmt(formatter),
             Self::Undo(error) => error.fmt(formatter),
         }
@@ -60,7 +69,7 @@ impl std::error::Error for SnapshotCaptureError {
             Self::Io { source, .. } => Some(source),
             Self::Git(error) => Some(error),
             Self::Undo(error) => Some(error),
-            Self::NonUtf8Path { .. } => None,
+            Self::NonUtf8Path { .. } | Self::Sidequests { .. } => None,
         }
     }
 }
@@ -81,6 +90,113 @@ pub struct SnapshotCaptureInput<'a> {
     pub pending: &'a PendingState,
     pub sidequests_json: &'a [u8],
     pub state_info: Option<&'a str>,
+}
+
+pub fn read_scoped_sidequests(
+    sidequests_path: impl AsRef<Path>,
+    repo_root: impl AsRef<Path>,
+) -> Result<Vec<u8>, SnapshotCaptureError> {
+    let sidequests_path = sidequests_path.as_ref();
+    let bytes = match fs::read(sidequests_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return serialize_scoped_sidequests(&Map::new(), sidequests_path);
+        }
+        Err(source) => return Err(io_error(sidequests_path, source)),
+    };
+    let registry = parse_sidequests_registry(sidequests_path, &bytes)?;
+    let repo_root = repo_root.as_ref();
+    let mut scoped = Map::new();
+    for (name, entry) in registry {
+        let entry_object = entry
+            .as_object()
+            .ok_or_else(|| SnapshotCaptureError::Sidequests {
+                path: sidequests_path.to_path_buf(),
+                reason: format!("entry {name:?} must be a JSON object"),
+            })?;
+        let entry_repo_root = entry_object
+            .get("repoRoot")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| SnapshotCaptureError::Sidequests {
+                path: sidequests_path.to_path_buf(),
+                reason: format!("entry {name:?} is missing a non-empty repoRoot"),
+            })?;
+        if same_path(Path::new(entry_repo_root), repo_root) {
+            scoped.insert(name, entry);
+        }
+    }
+    serialize_scoped_sidequests(&scoped, sidequests_path)
+}
+
+fn parse_sidequests_registry(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Map<String, Value>, SnapshotCaptureError> {
+    let parsed: Value =
+        serde_json::from_slice(bytes).map_err(|error| SnapshotCaptureError::Sidequests {
+            path: path.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+    let object = parsed
+        .as_object()
+        .ok_or_else(|| SnapshotCaptureError::Sidequests {
+            path: path.to_path_buf(),
+            reason: "registry must be a JSON object".to_owned(),
+        })?;
+    let version = object
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| SnapshotCaptureError::Sidequests {
+            path: path.to_path_buf(),
+            reason: "registry version must be an integer".to_owned(),
+        })?;
+    if version != SIDEQUESTS_VERSION {
+        return Err(SnapshotCaptureError::Sidequests {
+            path: path.to_path_buf(),
+            reason: format!(
+                "registry version {version} is unsupported; expected {SIDEQUESTS_VERSION}"
+            ),
+        });
+    }
+    let Some(sidequests) = object.get("sidequests") else {
+        return Ok(Map::new());
+    };
+    let sidequests = sidequests
+        .as_object()
+        .ok_or_else(|| SnapshotCaptureError::Sidequests {
+            path: path.to_path_buf(),
+            reason: "registry sidequests must be a JSON object".to_owned(),
+        })?;
+    Ok(sidequests.clone())
+}
+
+fn serialize_scoped_sidequests(
+    sidequests: &Map<String, Value>,
+    path: &Path,
+) -> Result<Vec<u8>, SnapshotCaptureError> {
+    let value = serde_json::json!({
+        "version": SIDEQUESTS_VERSION,
+        "sidequests": sidequests,
+    });
+    let mut bytes =
+        serde_json::to_vec_pretty(&value).map_err(|error| SnapshotCaptureError::Sidequests {
+            path: path.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    let left = fs::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
+    let right = fs::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
 }
 
 pub fn collect_workspace_entries(
@@ -475,7 +591,7 @@ fn io_error(path: &Path, source: io::Error) -> SnapshotCaptureError {
 mod tests {
     use super::{
         capture_snapshot, collect_pending_worktree_entries, collect_workspace_entries,
-        SnapshotCaptureInput,
+        read_scoped_sidequests, SnapshotCaptureInput,
     };
     use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
     use crate::test_support::Required;
@@ -790,6 +906,71 @@ mod tests {
             vec!["deleted.rs".to_owned()]
         );
         assert!(!manifest.state_hash.is_empty());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn sidequest_snapshot_capture_scopes_global_registry() {
+        let root = test_root("sidequest-snapshot-capture");
+        let workspace = root.join("workspace");
+        let repo = root.join("repo");
+        let other_repo = root.join("other-repo");
+        let profile = root.join("profile");
+        let snapshot = root.join("snapshot");
+        fs::create_dir_all(&workspace).required("create workspace");
+        fs::create_dir_all(&repo).required("create repo");
+        fs::create_dir_all(&other_repo).required("create other repo");
+        fs::create_dir_all(&profile).required("create profile");
+        let registry = serde_json::json!({
+            "version": 2,
+            "sidequests": {
+                "current": {
+                    "repoRoot": repo.to_string_lossy(),
+                    "path": "current"
+                },
+                "other": {
+                    "repoRoot": other_repo.to_string_lossy(),
+                    "path": "other"
+                }
+            }
+        });
+        fs::write(
+            profile.join("sidequests.json"),
+            serde_json::to_vec(&registry).required("serialize registry"),
+        )
+        .required("write registry");
+        let sidequests = read_scoped_sidequests(profile.join("sidequests.json"), &repo)
+            .required("read scoped sidequests");
+        let pending = PendingState {
+            version: 2,
+            changelists: BTreeMap::new(),
+            chunk_ownership: None,
+        };
+
+        let manifest = capture_snapshot(
+            &snapshot,
+            &SnapshotCaptureInput {
+                workspace_root: &workspace,
+                repo_root: &repo,
+                worktree: "default",
+                head: None,
+                ref_name: None,
+                created_at: "2026-09-20T00:00:00Z",
+                pending: &pending,
+                sidequests_json: &sidequests,
+                state_info: None,
+            },
+        )
+        .required("capture sidequest snapshot");
+        let captured: serde_json::Value = serde_json::from_slice(
+            &fs::read(snapshot.join("sidequests.json")).required("read captured sidequests"),
+        )
+        .required("parse captured sidequests");
+
+        assert_eq!(captured["version"], 2);
+        assert!(captured["sidequests"]["current"].is_object());
+        assert!(captured["sidequests"]["other"].is_null());
+        assert_eq!(manifest.sidequests.len(), 1);
         fs::remove_dir_all(root).required("cleanup");
     }
 }

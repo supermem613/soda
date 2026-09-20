@@ -4,10 +4,12 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
 use crate::git_engine::{GitErrorDetails, GitRepository, GitRepositoryError};
+use crate::sidecar::{self, SidecarError};
 use crate::undo::{
     history_restore_journal_path, recover_history_restore,
     recover_redo_retaining_stashes_with_lock, redo_retention_journal_path,
@@ -188,12 +190,53 @@ impl fmt::Display for StaleWorkspaceError {
 impl std::error::Error for StaleWorkspaceError {}
 
 #[derive(Debug)]
+pub enum WorkspaceConfigError {
+    Sidecar(SidecarError),
+    MissingProfileDir { path: PathBuf },
+    InvalidProfileDir { path: PathBuf, reason: &'static str },
+}
+
+impl fmt::Display for WorkspaceConfigError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sidecar(error) => error.fmt(formatter),
+            Self::MissingProfileDir { path } => write!(
+                formatter,
+                "workspace configuration {} is missing profileDir",
+                path.display()
+            ),
+            Self::InvalidProfileDir { path, reason } => write!(
+                formatter,
+                "workspace configuration {} has an invalid profileDir: {reason}",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WorkspaceConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sidecar(error) => Some(error),
+            Self::MissingProfileDir { .. } | Self::InvalidProfileDir { .. } => None,
+        }
+    }
+}
+
+impl From<SidecarError> for WorkspaceConfigError {
+    fn from(error: SidecarError) -> Self {
+        Self::Sidecar(error)
+    }
+}
+
+#[derive(Debug)]
 pub enum WorkspaceInitError {
     Discovery(GitRepositoryError),
     Filesystem(FilesystemError),
     Metadata(MetadataError),
     Identity(IdentityError),
     StaleWorkspace(StaleWorkspaceError),
+    Configuration(WorkspaceConfigError),
     Undo(String),
 }
 
@@ -205,6 +248,7 @@ impl fmt::Display for WorkspaceInitError {
             Self::Metadata(error) => error.fmt(formatter),
             Self::Identity(error) => error.fmt(formatter),
             Self::StaleWorkspace(error) => error.fmt(formatter),
+            Self::Configuration(error) => error.fmt(formatter),
             Self::Undo(error) => formatter.write_str(error),
         }
     }
@@ -218,6 +262,7 @@ impl std::error::Error for WorkspaceInitError {
             Self::Metadata(error) => Some(error),
             Self::Identity(error) => Some(error),
             Self::StaleWorkspace(error) => Some(error),
+            Self::Configuration(error) => Some(error),
             Self::Undo(_) => None,
         }
     }
@@ -348,6 +393,7 @@ pub struct WorkspaceContext {
     pub repo_root: PathBuf,
     pub store: WorkspaceStore,
     pub worktree: String,
+    pub profile_dir: Result<Option<PathBuf>, WorkspaceConfigError>,
 }
 
 pub fn cli_workspace(
@@ -365,12 +411,14 @@ pub fn cli_workspace(
     let paths = paths_for_repository(&repository)?;
     let worktree = worktree_name(&repository)?;
     let store = WorkspaceStore::new(paths, &worktree);
+    let profile_dir = read_optional_profile_dir(store.workspace_root());
     recover_workspace_transactions(&store)?;
     Ok(WorkspaceContext {
         repository,
         repo_root,
         store,
         worktree,
+        profile_dir,
     })
 }
 
@@ -445,6 +493,51 @@ pub fn read_repo_meta(repo_root: impl AsRef<Path>) -> Result<Option<RepoMeta>, W
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
     let paths = paths_for_repository(&repository)?;
     read_meta_at(&paths)
+}
+
+pub fn read_profile_dir(workspace_root: impl AsRef<Path>) -> Result<PathBuf, WorkspaceConfigError> {
+    let config_path = workspace_root.as_ref().join("config.json");
+    read_optional_profile_dir(workspace_root)?
+        .ok_or(WorkspaceConfigError::MissingProfileDir { path: config_path })
+}
+
+pub fn read_optional_profile_dir(
+    workspace_root: impl AsRef<Path>,
+) -> Result<Option<PathBuf>, WorkspaceConfigError> {
+    let config_path = workspace_root.as_ref().join("config.json");
+    let (config, exists) = sidecar::read_json_strict(&config_path, Value::Null)?;
+    if !exists {
+        return Ok(None);
+    }
+    let Some(config) = config.as_object() else {
+        return Err(WorkspaceConfigError::InvalidProfileDir {
+            path: config_path,
+            reason: "configuration must be a JSON object",
+        });
+    };
+    let Some(value) = config.get("profileDir") else {
+        return Ok(None);
+    };
+    let Some(value) = value.as_str() else {
+        return Err(WorkspaceConfigError::InvalidProfileDir {
+            path: config_path,
+            reason: "value must be a string",
+        });
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(WorkspaceConfigError::InvalidProfileDir {
+            path: config_path,
+            reason: "value must be a non-empty path",
+        });
+    }
+    if value.contains('\0') {
+        return Err(WorkspaceConfigError::InvalidProfileDir {
+            path: config_path,
+            reason: "value must be a valid path",
+        });
+    }
+    Ok(Some(PathBuf::from(value)))
 }
 
 fn paths_for_repository(repository: &GitRepository) -> Result<WorkspacePaths, WorkspaceInitError> {
@@ -739,8 +832,8 @@ fn clone_prefix(first_commit: Option<git2::Oid>, repo_root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        initialize, read_repo_identity, read_repo_meta, try_repo_identity, RepoMeta,
-        WorkspaceInitError,
+        initialize, read_profile_dir, read_repo_identity, read_repo_meta, try_repo_identity,
+        RepoMeta, WorkspaceConfigError, WorkspaceInitError,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{Repository, Signature};
@@ -892,5 +985,26 @@ mod tests {
         assert!(serde_json::to_string(&read)
             .required("serialize metadata")
             .contains("\"firstCommitSha\""));
+    }
+
+    #[test]
+    fn sidequest_snapshot_requires_explicit_profile_dir() {
+        let repository = TestRepository::new("sidequest-snapshot-profile");
+        let workspace = repository.workspace();
+        initialize(repository.path(), "2026-01-02T03:04:05.000Z").required("initialize workspace");
+
+        let missing = read_profile_dir(&workspace).required_err("missing profileDir must fail");
+        assert!(matches!(
+            missing,
+            WorkspaceConfigError::MissingProfileDir { .. }
+        ));
+
+        fs::write(workspace.join("config.json"), br#"{"profileDir":"  "}"#)
+            .required("write invalid profileDir");
+        let invalid = read_profile_dir(&workspace).required_err("invalid profileDir must fail");
+        assert!(matches!(
+            invalid,
+            WorkspaceConfigError::InvalidProfileDir { .. }
+        ));
     }
 }

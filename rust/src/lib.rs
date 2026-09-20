@@ -49,7 +49,9 @@ use crate::chunks::ChunkView;
 use crate::journal::{JournalRecord, JournalStatus};
 use crate::restore::{restore_history_transaction_with_options, SnapshotRestoreInput};
 use crate::sidecar::PendingState;
-use crate::snapshot::{capture_snapshot, capture_snapshot_scoped, SnapshotCaptureInput};
+use crate::snapshot::{
+    capture_snapshot, capture_snapshot_scoped, read_scoped_sidequests, SnapshotCaptureInput,
+};
 use crate::undo::{
     begin_history_restore_with_drift, history_restore_journal_path, prepare_history_restore,
     read_history, read_snapshot_manifest, read_undo_retention,
@@ -777,7 +779,18 @@ fn capture_history_snapshot(
     worktree_paths: Option<&[String]>,
 ) -> Result<UndoSnapshotRef, String> {
     let repository_info = context.repository.info();
-    let sidequests_json = Vec::new();
+    let sidequests_json = match context
+        .profile_dir
+        .as_ref()
+        .map_err(|error| error.to_string())?
+    {
+        Some(profile_dir) => {
+            let sidequests_path = profile_dir.join("sidequests.json");
+            read_scoped_sidequests(&sidequests_path, &context.repo_root)
+                .map_err(|error| error.to_string())?
+        }
+        None => Vec::new(),
+    };
     let input = SnapshotCaptureInput {
         workspace_root: &context.store.workspace_root(),
         repo_root: &context.repo_root,
@@ -999,12 +1012,19 @@ fn run_history_move(
     );
     let snapshot_dir = transaction.plan().snapshot_dir.clone();
     let workspace_root = context.store.workspace_root();
+    let sidequests_path = context
+        .profile_dir
+        .as_ref()
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let sidequests_path = sidequests_path
+        .as_ref()
+        .map(|profile_dir| profile_dir.join("sidequests.json"));
     let input = SnapshotRestoreInput {
         snapshot_dir: &snapshot_dir,
         workspace_root: &workspace_root,
         repo_root: &context.repo_root,
         pending: &pending_for_restore,
-        sidequests_path: None,
+        sidequests_path: sidequests_path.as_deref(),
     };
 
     let (_, operation) =
@@ -1031,7 +1051,18 @@ fn capture_revert_snapshot(
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let workspace_root = context.store.workspace_root();
     let repository_info = context.repository.info();
-    let sidequests_json = Vec::new();
+    let sidequests_json = match context
+        .profile_dir
+        .as_ref()
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+    {
+        Some(profile_dir) => {
+            let sidequests_path = profile_dir.join("sidequests.json");
+            read_scoped_sidequests(&sidequests_path, &context.repo_root)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        }
+        None => Vec::new(),
+    };
     let manifest = capture_snapshot_scoped(
         &snapshot_dir,
         &SnapshotCaptureInput {

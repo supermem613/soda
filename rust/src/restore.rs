@@ -5,11 +5,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
-use crate::sidecar::PendingState;
+use crate::locks::{LockError, LockGuard, LockReleaseError};
+use crate::sidecar::{self, PendingState, SidecarError};
 use crate::snapshot::{
-    capture_snapshot, collect_workspace_entries, SnapshotCaptureError, SnapshotCaptureInput,
+    capture_snapshot, collect_workspace_entries, read_scoped_sidequests, SnapshotCaptureError,
+    SnapshotCaptureInput,
 };
 use crate::undo::{
     read_snapshot_manifest, snapshot_path, validate_archive_path, HistoryRestoreTransaction,
@@ -53,6 +56,10 @@ pub enum SnapshotRestoreError {
     InvalidGitState { reason: &'static str },
     Git(GitRepositoryError),
     StreamState { path: PathBuf, reason: String },
+    Sidequests { path: PathBuf, reason: String },
+    SidequestsLock(LockError),
+    SidequestsLockRelease(LockReleaseError),
+    SidequestsWrite(SidecarError),
     Manifest(crate::undo::UndoError),
     Snapshot(SnapshotCaptureError),
 }
@@ -81,6 +88,16 @@ impl fmt::Display for SnapshotRestoreError {
                     path.display()
                 )
             }
+            Self::Sidequests { path, reason } => {
+                write!(
+                    formatter,
+                    "could not restore sidequest registry {}: {reason}",
+                    path.display()
+                )
+            }
+            Self::SidequestsLock(error) => error.fmt(formatter),
+            Self::SidequestsLockRelease(error) => error.fmt(formatter),
+            Self::SidequestsWrite(error) => error.fmt(formatter),
             Self::Manifest(error) => error.fmt(formatter),
             Self::Snapshot(error) => error.fmt(formatter),
         }
@@ -94,9 +111,13 @@ impl std::error::Error for SnapshotRestoreError {
             Self::Manifest(error) => Some(error),
             Self::Snapshot(error) => Some(error),
             Self::Git(error) => Some(error),
+            Self::SidequestsLock(error) => Some(error),
+            Self::SidequestsLockRelease(error) => Some(error),
+            Self::SidequestsWrite(error) => Some(error),
             Self::InvalidReference { .. }
             | Self::InvalidGitState { .. }
-            | Self::StreamState { .. } => None,
+            | Self::StreamState { .. }
+            | Self::Sidequests { .. } => None,
         }
     }
 }
@@ -241,7 +262,12 @@ pub fn restore_snapshot_payload_with_options(
             .find(|reference| reference.rel == "sidequests.json")
         {
             Some(reference) => {
-                copy_payload_file(input.snapshot_dir, reference, destination)?;
+                restore_scoped_sidequests(
+                    input.snapshot_dir,
+                    reference,
+                    destination,
+                    input.repo_root,
+                )?;
                 true
             }
             None => false,
@@ -305,11 +331,8 @@ fn capture_current_drift_snapshot(
     .map_err(SnapshotRestoreError::Manifest)
     .map_err(HistoryRestoreExecutionError::Snapshot)?;
     let sidequests_json = match input.sidequests_path {
-        Some(path) => fs::read(path)
-            .map_err(|source| SnapshotRestoreError::Io {
-                path: path.to_path_buf(),
-                source,
-            })
+        Some(path) => read_scoped_sidequests(path, input.repo_root)
+            .map_err(SnapshotRestoreError::from)
             .map_err(HistoryRestoreExecutionError::Snapshot)?,
         None => Vec::new(),
     };
@@ -369,14 +392,146 @@ fn copy_payload_ref(
     copy_bytes(&source, &destination)
 }
 
-fn copy_payload_file(
+fn restore_scoped_sidequests(
     snapshot_dir: &Path,
     reference: &crate::undo::UndoSnapshotRef,
     destination: &Path,
+    repo_root: &Path,
 ) -> Result<(), SnapshotRestoreError> {
     validate_archive_path(&reference.rel)?;
     let source = join_archive_path(snapshot_dir, &reference.rel);
-    copy_bytes(&source, destination)
+    let bytes = fs::read(&source).map_err(|error| io_error(&source, error))?;
+    let snapshot_registry = parse_sidequests_registry(&source, &bytes)?;
+    let lock_dir = destination.parent().unwrap_or_else(|| Path::new("."));
+    let mut lock = LockGuard::acquire(lock_dir).map_err(SnapshotRestoreError::SidequestsLock)?;
+    let operation = (|| {
+        let mut registry = match fs::read(destination) {
+            Ok(bytes) => parse_sidequests_registry(destination, &bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut registry = Map::new();
+                registry.insert("version".to_owned(), Value::from(2_u64));
+                registry.insert("sidequests".to_owned(), Value::Object(Map::new()));
+                registry
+            }
+            Err(source) => return Err(io_error(destination, source)),
+        };
+        let mut live_sidequests = registry
+            .remove("sidequests")
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default();
+        live_sidequests.retain(|_, entry| !entry_repo_matches(entry, repo_root));
+        let snapshot_sidequests = snapshot_registry
+            .get("sidequests")
+            .and_then(Value::as_object)
+            .ok_or_else(|| SnapshotRestoreError::Sidequests {
+                path: source.clone(),
+                reason: "registry sidequests must be a JSON object".to_owned(),
+            })?;
+        for (name, entry) in snapshot_sidequests {
+            let mut entry = entry.clone();
+            if let Some(entry_object) = entry.as_object_mut() {
+                entry_object.insert(
+                    "repoRoot".to_owned(),
+                    Value::String(repo_root.to_string_lossy().into_owned()),
+                );
+            }
+            live_sidequests.insert(name.clone(), entry);
+        }
+        registry.insert("version".to_owned(), Value::from(2_u64));
+        registry.insert("sidequests".to_owned(), Value::Object(live_sidequests));
+        sidecar::write_json_atomic(destination, &Value::Object(registry))
+            .map_err(SnapshotRestoreError::SidequestsWrite)
+    })();
+    let release = lock.release();
+    match (operation, release) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(operation), Ok(())) => Err(operation),
+        (Ok(()), Err(release)) => Err(SnapshotRestoreError::SidequestsLockRelease(release)),
+        (Err(operation), Err(release)) => Err(SnapshotRestoreError::Sidequests {
+            path: destination.to_path_buf(),
+            reason: format!("{operation}; lock release failed: {release}"),
+        }),
+    }
+}
+
+fn parse_sidequests_registry(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Map<String, Value>, SnapshotRestoreError> {
+    let parsed: Value =
+        serde_json::from_slice(bytes).map_err(|error| SnapshotRestoreError::Sidequests {
+            path: path.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+    let object = parsed
+        .as_object()
+        .ok_or_else(|| SnapshotRestoreError::Sidequests {
+            path: path.to_path_buf(),
+            reason: "registry must be a JSON object".to_owned(),
+        })?;
+    let version = object
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| SnapshotRestoreError::Sidequests {
+            path: path.to_path_buf(),
+            reason: "registry version must be an integer".to_owned(),
+        })?;
+    if version != 2 {
+        return Err(SnapshotRestoreError::Sidequests {
+            path: path.to_path_buf(),
+            reason: format!("registry version {version} is unsupported; expected 2"),
+        });
+    }
+    let mut registry = object.clone();
+    let sidequests = match registry.remove("sidequests") {
+        Some(value) => {
+            value
+                .as_object()
+                .cloned()
+                .ok_or_else(|| SnapshotRestoreError::Sidequests {
+                    path: path.to_path_buf(),
+                    reason: "registry sidequests must be a JSON object".to_owned(),
+                })?
+        }
+        None => Map::new(),
+    };
+    for (name, entry) in &sidequests {
+        if !entry_has_repo_root(entry) {
+            return Err(SnapshotRestoreError::Sidequests {
+                path: path.to_path_buf(),
+                reason: format!("entry {name:?} is missing a non-empty repoRoot"),
+            });
+        }
+    }
+    registry.insert("version".to_owned(), Value::from(2_u64));
+    registry.insert("sidequests".to_owned(), Value::Object(sidequests));
+    Ok(registry)
+}
+
+fn entry_has_repo_root(entry: &Value) -> bool {
+    entry
+        .as_object()
+        .and_then(|object| object.get("repoRoot"))
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+fn entry_repo_matches(entry: &Value, repo_root: &Path) -> bool {
+    let Some(entry_repo_root) = entry
+        .as_object()
+        .and_then(|object| object.get("repoRoot"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    let left = fs::canonicalize(entry_repo_root).unwrap_or_else(|_| PathBuf::from(entry_repo_root));
+    let right = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
 }
 
 fn read_stream_refs(path: &Path) -> Result<BTreeMap<String, String>, SnapshotRestoreError> {
@@ -1187,8 +1342,20 @@ mod tests {
             b"restored main",
         )
         .required("write snapshot main");
-        fs::write(snapshot.join("sidequests.json"), b"restored sidequests")
-            .required("write snapshot sidequests");
+        let snapshot_registry = serde_json::json!({
+            "version": 2,
+            "sidequests": {
+                "restored": {
+                    "repoRoot": repo.to_string_lossy(),
+                    "path": "restored"
+                }
+            }
+        });
+        fs::write(
+            snapshot.join("sidequests.json"),
+            serde_json::to_vec(&snapshot_registry).required("serialize snapshot sidequests"),
+        )
+        .required("write snapshot sidequests");
         fs::write(workspace.join("streams.json"), br#"{"streams":{}}"#)
             .required("write stale streams");
         fs::write(workspace.join("old.json"), b"old").required("write old workspace");
@@ -1238,10 +1405,91 @@ mod tests {
             b"restored main"
         );
         assert!(!deleted.exists());
+        let restored_registry: serde_json::Value =
+            serde_json::from_slice(&fs::read(&sidequests).required("read sidequests"))
+                .required("parse restored sidequests");
         assert_eq!(
-            fs::read(&sidequests).required("read sidequests"),
-            b"restored sidequests"
+            restored_registry["sidequests"]["restored"]["repoRoot"],
+            repo.to_string_lossy().as_ref()
         );
+    }
+
+    #[test]
+    fn sidequest_snapshot_restore_merges_scoped_global_registry() {
+        let root = test_root("sidequest-snapshot-restore");
+        let snapshot = root.join("snapshot");
+        let workspace = root.join("workspace");
+        let repo = root.join("repo");
+        let other_repo = root.join("other-repo");
+        let profile = root.join("profile");
+        let sidequests = profile.join("sidequests.json");
+        fs::create_dir_all(&snapshot).required("create snapshot");
+        fs::create_dir_all(&workspace).required("create workspace");
+        fs::create_dir_all(&repo).required("create repo");
+        fs::create_dir_all(&other_repo).required("create other repo");
+        fs::create_dir_all(&profile).required("create profile");
+        let snapshot_registry = serde_json::json!({
+            "version": 2,
+            "sidequests": {
+                "restored": {
+                    "repoRoot": repo.to_string_lossy(),
+                    "path": "restored"
+                }
+            }
+        });
+        let live_registry = serde_json::json!({
+            "version": 2,
+            "sidequests": {
+                "stale": {
+                    "repoRoot": repo.to_string_lossy(),
+                    "path": "stale"
+                },
+                "other": {
+                    "repoRoot": other_repo.to_string_lossy(),
+                    "path": "other"
+                }
+            }
+        });
+        fs::write(
+            snapshot.join("sidequests.json"),
+            serde_json::to_vec(&snapshot_registry).required("serialize snapshot registry"),
+        )
+        .required("write snapshot registry");
+        fs::write(
+            &sidequests,
+            serde_json::to_vec(&live_registry).required("serialize live registry"),
+        )
+        .required("write live registry");
+        let mut snapshot_manifest = manifest(&snapshot);
+        snapshot_manifest.workspace_files.clear();
+        snapshot_manifest.worktree_files.clear();
+        write_snapshot_manifest(&snapshot, &snapshot_manifest).required("write manifest");
+
+        let report = restore_snapshot_payload(&SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &workspace,
+            repo_root: &repo,
+            pending: &PendingState {
+                version: 2,
+                changelists: BTreeMap::new(),
+                chunk_ownership: None,
+            },
+            sidequests_path: Some(&sidequests),
+        })
+        .required("restore sidequest snapshot");
+        let restored: serde_json::Value =
+            serde_json::from_slice(&fs::read(&sidequests).required("read restored registry"))
+                .required("parse restored registry");
+
+        assert!(report.sidequests_restored);
+        assert!(restored["sidequests"]["stale"].is_null());
+        assert!(restored["sidequests"]["restored"].is_object());
+        assert!(restored["sidequests"]["other"].is_object());
+        assert_eq!(
+            restored["sidequests"]["restored"]["repoRoot"],
+            repo.to_string_lossy().as_ref()
+        );
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
