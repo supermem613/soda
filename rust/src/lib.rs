@@ -18,6 +18,7 @@ pub mod resolve;
 pub mod restore;
 pub mod shelf;
 pub mod shelf_manifest;
+pub mod shelf_restore;
 pub mod sidecar;
 pub mod snapshot;
 pub mod status;
@@ -155,6 +156,8 @@ Commands:
   shelf save [cl]                       Save a pending changelist as a shelf
   shelf list                            List saved shelves
   shelf show [id]                       Show a saved shelf
+  shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f]
+                                         Restore a saved shelf
   shelf delete <id>                     Delete a saved shelf
   status                                 Read repository and workspace status
 ";
@@ -2373,16 +2376,20 @@ fn run_reopen(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
 fn run_shelf(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
     let Some((subcommand, subcommand_args)) = args.split_first() else {
         return Err(CliCommandError::Invalid(
-            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf delete <id>".to_owned(),
+            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f] | shelf delete <id>".to_owned(),
         ));
     };
     match subcommand.as_str() {
         "save" => run_shelf_save(subcommand_args, repo_root),
         "list" if subcommand_args.is_empty() => run_shelf_list(repo_root),
         "show" => run_shelf_show(subcommand_args, repo_root),
+        "restore" => crate::shelf_restore::run(subcommand_args, repo_root).map_err(|error| match error {
+            crate::shelf_restore::ShelfRestoreError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::shelf_restore::ShelfRestoreError::Failed(message) => CliCommandError::Failed(message),
+        }),
         "delete" => run_shelf_delete(subcommand_args, repo_root),
         _ => Err(CliCommandError::Invalid(
-            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf delete <id>".to_owned(),
+            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f] | shelf delete <id>".to_owned(),
         )),
     }
 }
@@ -3357,7 +3364,7 @@ mod tests {
         );
         let expected = expected.replace(
             "  status                                 Read repository and workspace status\n",
-            "  shelf save [cl]                       Save a pending changelist as a shelf\n  shelf list                            List saved shelves\n  shelf show [id]                       Show a saved shelf\n  shelf delete <id>                     Delete a saved shelf\n  status                                 Read repository and workspace status\n",
+            "  shelf save [cl]                       Save a pending changelist as a shelf\n  shelf list                            List saved shelves\n  shelf show [id]                       Show a saved shelf\n  shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f]\n                                         Restore a saved shelf\n  shelf delete <id>                     Delete a saved shelf\n  status                                 Read repository and workspace status\n",
         );
 
         assert_eq!(
@@ -3406,7 +3413,7 @@ mod tests {
                     depot_path: "//depot/src/main.rs".to_owned(),
                     action: "edit".to_owned(),
                     file_type: "text".to_owned(),
-                    have_rev: head_blob,
+                    have_rev: head_blob.clone(),
                     opened_at: "seed".to_owned(),
                     auto: None,
                 },
@@ -3462,13 +3469,163 @@ mod tests {
         assert_eq!(shown["data"][0]["action"], "edit");
         assert_eq!(shown["data"][0]["type"], "text");
 
-        let deleted = assert_success(
-            &render_at(root, ["shelf", "delete", shelf_id.as_str()]),
+        let dry_run = assert_success(
+            &render_at(
+                root,
+                ["shelf", "restore", shelf_id.as_str(), "-n", "-d", "preview"],
+            ),
             "shelf",
         );
-        assert_eq!(deleted["data"][0]["id"], shelf_id);
+        assert_eq!(dry_run["data"][0]["action"], "planned");
+        assert_eq!(dry_run["data"][0]["dryRun"], true);
+        assert_eq!(dry_run["data"][0]["targetCl"], "default");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read dry-run shelf file"),
+            b"a\nb\nc\n"
+        );
+        let invalid_explain = render_at(
+            root,
+            ["shelf", "restore", shelf_id.as_str(), "-d", "preview"],
+        );
+        assert_invalid(&invalid_explain, "shelf");
+        assert_eq!(
+            json_output(&invalid_explain)["error"],
+            "soda: -d <text> requires -n."
+        );
+
+        let kept = assert_success(
+            &render_at(
+                root,
+                [
+                    "shelf",
+                    "restore",
+                    shelf_id.as_str(),
+                    "-k",
+                    "-c",
+                    "restored",
+                ],
+            ),
+            "shelf",
+        );
+        assert_eq!(kept["data"][0]["action"], "restored");
+        assert_eq!(kept["data"][0]["targetCl"], "restored");
+        assert_eq!(kept["data"][0]["kept"], true);
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read kept shelf file"),
+            b"a\nshelved\nc\n"
+        );
+        let kept_pending = crate::workspace_init::cli_workspace(root, "verify-kept")
+            .required("reopen kept shelf workspace")
+            .store
+            .read("verify-kept")
+            .required("read kept shelf pending state");
+        assert_eq!(
+            kept_pending
+                .changelists
+                .get("restored")
+                .required("read restored target changelist")
+                .files
+                .len(),
+            1
+        );
+        assert_eq!(
+            kept_pending
+                .changelists
+                .get("restored")
+                .required("read restored target changelist")
+                .files[0]
+                .have_rev,
+            head_blob
+        );
+
+        let popped = assert_success(&render_at(root, ["shelf", "restore"]), "shelf");
+        assert_eq!(popped["data"][0]["inferred"], true);
+        assert_eq!(popped["data"][0]["targetCl"], "default");
+        assert_eq!(popped["data"][0]["kept"], false);
+        let listed_after_restore = assert_success(&render_at(root, ["shelf", "list"]), "shelf");
+        assert_eq!(
+            listed_after_restore["data"]
+                .as_array()
+                .required("read empty shelf list after restore")
+                .len(),
+            0
+        );
+
+        let repository = TestRepository::new();
+        let force_root = repository.path.as_path();
+        assert_success(&render_at(force_root, ["change", "feature"]), "change");
+        let force_context = crate::workspace_init::cli_workspace(force_root, "seed-force")
+            .required("open force shelf workspace");
+        let force_git = Repository::open(force_root).required("open force shelf repository");
+        let force_head_blob = force_git
+            .head()
+            .required("read force shelf HEAD")
+            .peel_to_commit()
+            .required("read force shelf commit")
+            .tree()
+            .required("read force shelf tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read force shelf file")
+            .id()
+            .to_string();
+        force_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: force_head_blob,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open force shelf file");
+        fs::write(force_root.join("src/main.rs"), b"a\nforced-shelf\nc\n")
+            .required("change force shelf file");
+        let force_saved = assert_success(
+            &render_at(force_root, ["shelf", "save", "feature"]),
+            "shelf",
+        );
+        let force_id = force_saved["data"][0]["id"]
+            .as_str()
+            .required("read force shelf id")
+            .to_owned();
+        fs::write(force_root.join("src/main.rs"), b"local-wip\n")
+            .required("write force local work");
+        let refused = render_at(force_root, ["shelf", "restore", force_id.as_str()]);
+        assert_failed(&refused, "shelf");
+        assert_eq!(
+            fs::read(force_root.join("src/main.rs")).required("read refused force file"),
+            b"local-wip\n"
+        );
+        let forced = assert_success(
+            &render_at(
+                force_root,
+                ["shelf", "restore", force_id.as_str(), "-f", "-k"],
+            ),
+            "shelf",
+        );
+        assert_eq!(
+            forced["data"][0]["files"][0]["reason"],
+            "forced whole-file application"
+        );
+        assert_eq!(
+            fs::read(force_root.join("src/main.rs")).required("read forced shelf file"),
+            b"a\nforced-shelf\nc\n"
+        );
+
+        let deleted = assert_success(
+            &render_at(force_root, ["shelf", "delete", force_id.as_str()]),
+            "shelf",
+        );
+        assert_eq!(deleted["data"][0]["id"], force_id);
         assert_eq!(deleted["data"][0]["deleted"], true);
-        let listed_after_delete = assert_success(&render_at(root, ["shelf", "list"]), "shelf");
+        let listed_after_delete =
+            assert_success(&render_at(force_root, ["shelf", "list"]), "shelf");
         assert_eq!(
             listed_after_delete["data"]
                 .as_array()

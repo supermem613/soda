@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use std::fmt::Write as FmtWrite;
-
 const WRITTEN_VERSION: u8 = 6;
 const MAX_SEQUENCE: u32 = 99;
 const FACET_THRESHOLD: usize = 64;
@@ -242,27 +240,22 @@ pub fn encode_archive(manifest: &DpkManifest) -> Result<Vec<u8>, DpkError> {
     records.sort_by_key(|record| record.seqno);
 
     let mut manifest_text = String::new();
-    writeln!(&mut manifest_text, "VerSDPak:{}", WRITTEN_VERSION)
-        .expect("writing a String cannot fail");
-    writeln!(&mut manifest_text, "Port:{}", manifest.port).expect("writing a String cannot fail");
-    writeln!(&mut manifest_text, "User:{}", manifest.user).expect("writing a String cannot fail");
-    writeln!(&mut manifest_text, "Client:{}", manifest.client)
-        .expect("writing a String cannot fail");
-    writeln!(&mut manifest_text, "Datime:{}", manifest.datime)
-        .expect("writing a String cannot fail");
+    manifest_text.push_str(&format!("VerSDPak:{}\n", WRITTEN_VERSION));
+    manifest_text.push_str(&format!("Port:{}\n", manifest.port));
+    manifest_text.push_str(&format!("User:{}\n", manifest.user));
+    manifest_text.push_str(&format!("Client:{}\n", manifest.client));
+    manifest_text.push_str(&format!("Datime:{}\n", manifest.datime));
     for description in &manifest.descriptions {
-        writeln!(&mut manifest_text, "Description:{description}")
-            .expect("writing a String cannot fail");
+        manifest_text.push_str(&format!("Description:{description}\n"));
     }
     for (key, value) in &manifest.provenance {
         validate_provenance_key(key)?;
         validate_header_value(value, &format!("X-Soda-{key}"))?;
-        writeln!(&mut manifest_text, "X-Soda-{key}:{value}").expect("writing a String cannot fail");
+        manifest_text.push_str(&format!("X-Soda-{key}:{value}\n"));
     }
     for record in &records {
-        writeln!(
-            &mut manifest_text,
-            "{:02}:{}:{}:{}:{}:{}:{}",
+        manifest_text.push_str(&format!(
+            "{:02}:{}:{}:{}:{}:{}:{}\n",
             record.seqno,
             record.action.as_str(),
             record.file_type.as_str(),
@@ -270,8 +263,7 @@ pub fn encode_archive(manifest: &DpkManifest) -> Result<Vec<u8>, DpkError> {
             record.depot_path,
             record.base_rev,
             record.mapped_path
-        )
-        .expect("writing a String cannot fail");
+        ));
     }
 
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));

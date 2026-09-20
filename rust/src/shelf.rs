@@ -314,7 +314,7 @@ pub fn mint_shelf_id(mut exists: impl FnMut(&str) -> bool) -> String {
             bit_index += 5;
         }
         let mut candidate = String::from("s-");
-        candidate.push_str(std::str::from_utf8(&groups).expect("Crockford alphabet is ASCII"));
+        candidate.push_str(&String::from_utf8_lossy(&groups));
         if !exists(&candidate) {
             return candidate;
         }
