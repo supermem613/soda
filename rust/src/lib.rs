@@ -1509,7 +1509,7 @@ struct JournalOptions {
     query: JournalQuery,
     event_id: Option<String>,
     limit: usize,
-    since: Option<String>,
+    since: Option<IsoTimestamp>,
     command: Option<String>,
     status: Option<JournalStatus>,
 }
@@ -1608,12 +1608,15 @@ fn run_journal(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErr
             .ended_at
             .as_deref()
             .or(operation.started_at.as_deref());
-        if options
-            .since
-            .as_deref()
-            .is_some_and(|since| recorded_at.is_none_or(|recorded| recorded < since))
-        {
-            continue;
+        if let Some(since) = options.since {
+            let recorded_at = recorded_at
+                .map(|recorded| {
+                    parse_iso_timestamp(recorded).ok_or_else(|| invalid_iso_timestamp(recorded))
+                })
+                .transpose()?;
+            if recorded_at.is_none_or(|recorded| recorded < since) {
+                continue;
+            }
         }
         if options
             .command
@@ -1666,12 +1669,8 @@ fn parse_journal_options(args: &[String]) -> Result<JournalOptions, CliCommandEr
                 let Some(value) = args.get(index) else {
                     return Err(CliCommandError::Invalid(usage.to_owned()));
                 };
-                if !is_iso_timestamp(value) {
-                    return Err(CliCommandError::Invalid(format!(
-                        "invalid ISO timestamp '{value}'"
-                    )));
-                }
-                since = Some(value.clone());
+                since =
+                    Some(parse_iso_timestamp(value).ok_or_else(|| invalid_iso_timestamp(value))?);
             }
             "-c" => {
                 index += 1;
@@ -1736,51 +1735,136 @@ fn parse_journal_options(args: &[String]) -> Result<JournalOptions, CliCommandEr
     })
 }
 
-fn is_iso_timestamp(value: &str) -> bool {
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct IsoTimestamp(i64);
+
+fn invalid_iso_timestamp(value: &str) -> CliCommandError {
+    CliCommandError::Invalid(format!("invalid ISO timestamp '{value}'"))
+}
+
+fn parse_ascii_digits(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    bytes.iter().try_fold(0_i64, |value, digit| {
+        value.checked_mul(10)?.checked_add(i64::from(*digit - b'0'))
+    })
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = if adjusted_year >= 0 {
+        adjusted_year / 400
+    } else {
+        (adjusted_year - 399) / 400
+    };
+    let year_of_era = adjusted_year - era * 400;
+    let month_of_year = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_of_year + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn parse_iso_timestamp(value: &str) -> Option<IsoTimestamp> {
     let bytes = value.as_bytes();
-    if bytes.len() < 10
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || !bytes[..4].iter().all(u8::is_ascii_digit)
-        || !bytes[5..7].iter().all(u8::is_ascii_digit)
-        || !bytes[8..10].iter().all(u8::is_ascii_digit)
-    {
-        return false;
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = parse_ascii_digits(&bytes[..4])?;
+    let month = parse_ascii_digits(&bytes[5..7])?;
+    let day = parse_ascii_digits(&bytes[8..10])?;
+    if !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) {
+        return None;
     }
     if bytes.len() == 10 {
-        return true;
+        return Some(IsoTimestamp(days_from_civil(year, month, day) * 86_400_000));
     }
     if bytes.len() < 20
         || !matches!(bytes[10], b'T' | b't' | b' ')
         || bytes[13] != b':'
         || bytes[16] != b':'
-        || !bytes[11..13].iter().all(u8::is_ascii_digit)
-        || !bytes[14..16].iter().all(u8::is_ascii_digit)
-        || !bytes[17..19].iter().all(u8::is_ascii_digit)
     {
-        return false;
+        return None;
     }
+    let (mut hour, minute, second) = (
+        parse_ascii_digits(&bytes[11..13])?,
+        parse_ascii_digits(&bytes[14..16])?,
+        parse_ascii_digits(&bytes[17..19])?,
+    );
+    let mut fraction_millis = 0_i64;
     let timezone_start = if bytes[19] == b'.' {
         let mut index = 20;
         while index < bytes.len() && bytes[index].is_ascii_digit() {
             index += 1;
         }
         if index == 20 {
-            return false;
+            return None;
+        }
+        let fraction = &bytes[20..index];
+        let digits = fraction.len().min(3);
+        fraction_millis = parse_ascii_digits(&fraction[..digits])?;
+        for _ in digits..3 {
+            fraction_millis *= 10;
         }
         index
     } else {
         19
     };
     let timezone = &bytes[timezone_start..];
-    if timezone == b"Z" || timezone == b"z" {
-        return true;
+    let offset_minutes = if timezone == b"Z" || timezone == b"z" {
+        0
+    } else {
+        if timezone.len() != 6 || !matches!(timezone[0], b'+' | b'-') || timezone[3] != b':' {
+            return None;
+        }
+        let offset_hours = parse_ascii_digits(&timezone[1..3])?;
+        let offset_minutes_part = parse_ascii_digits(&timezone[4..6])?;
+        if offset_hours > 23 || offset_minutes_part > 59 {
+            return None;
+        }
+        let offset_minutes = offset_hours * 60 + offset_minutes_part;
+        if timezone[0] == b'-' {
+            -offset_minutes
+        } else {
+            offset_minutes
+        }
+    };
+
+    if minute > 59 || second > 59 || fraction_millis > 999 {
+        return None;
     }
-    timezone.len() == 6
-        && matches!(timezone[0], b'+' | b'-')
-        && timezone[3] == b':'
-        && timezone[1..3].iter().all(u8::is_ascii_digit)
-        && timezone[4..6].iter().all(u8::is_ascii_digit)
+    let mut day = days_from_civil(year, month, day);
+    if hour == 24 {
+        if minute != 0 || second != 0 || fraction_millis != 0 {
+            return None;
+        }
+        day = day.checked_add(1)?;
+        hour = 0;
+    } else if hour > 23 {
+        return None;
+    }
+    let local_millis = day
+        .checked_mul(86_400_000)?
+        .checked_add(hour * 3_600_000)?
+        .checked_add(minute * 60_000)?
+        .checked_add(second * 1_000)?
+        .checked_add(fraction_millis)?;
+    Some(IsoTimestamp(
+        local_millis.checked_sub(offset_minutes * 60_000)?,
+    ))
 }
 
 fn journal_operations(records: Vec<JournalRecord>) -> Vec<JournalOperation> {
@@ -8206,6 +8290,12 @@ mod tests {
             1
         );
         assert_eq!(filtered["data"]["operations"][0]["eventId"], error_event);
+
+        let timezone_filtered = assert_success(
+            &render_at(root, ["journal", "-s", "2026-01-02T00:00:00.000-05:00"]),
+            "journal",
+        );
+        assert_eq!(timezone_filtered["data"]["count"], 0);
 
         let zero_limit = assert_success(&render_at(root, ["journal", "-m", "0"]), "journal");
         assert_eq!(zero_limit["data"]["count"], 0);
