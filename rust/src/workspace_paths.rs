@@ -10,8 +10,20 @@ impl WorkspacePaths {
         Self { root: root.into() }
     }
 
+    pub fn from_repo_root(repo_root: impl AsRef<Path>) -> Self {
+        Self::new(repo_root.as_ref().join(".sd"))
+    }
+
+    pub fn from_common_git_dir(common_git_dir: impl AsRef<Path>) -> Option<Self> {
+        common_git_dir.as_ref().parent().map(Self::from_repo_root)
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.root.join("config.json")
     }
 
     pub fn meta_path(&self) -> PathBuf {

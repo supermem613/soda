@@ -11,6 +11,7 @@ pub mod git_engine;
 pub mod history;
 pub mod journal;
 pub mod labels;
+pub mod lifecycle;
 pub mod locks;
 pub mod path_policy;
 pub mod print;
@@ -159,6 +160,11 @@ Commands:
   shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f]
                                          Restore a saved shelf
   shelf delete <id>                     Delete a saved shelf
+  init [path]                           Initialize or adopt a repository workspace
+  connect [repository-or-url]           Connect a repository to Soda
+  clone <repository-or-url> [destination]
+                                         Clone a repository and initialize Soda
+  uninit                                Remove this repository's .sd workspace
   status                                 Read repository and workspace status
 ";
 const VERSION_TEXT: &str = "sd v0.1.0\n";
@@ -317,6 +323,10 @@ fn is_workspace_command(command: &str) -> bool {
             | "files"
             | "history"
             | "journal"
+            | "init"
+            | "connect"
+            | "clone"
+            | "uninit"
             | "label"
             | "labels"
             | "opened"
@@ -375,6 +385,15 @@ fn run_workspace_command(
             crate::history::HistoryError::Failed(message) => CliCommandError::Failed(message),
         }),
         "journal" => run_journal(args, repo_root),
+        "init" | "connect" | "clone" | "uninit" => crate::lifecycle::run(command, args, repo_root)
+            .map_err(|error| match error {
+                crate::lifecycle::LifecycleError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::lifecycle::LifecycleError::Failed(message) => {
+                    CliCommandError::Failed(message)
+                }
+            }),
         "label" => crate::labels::run_label(args, repo_root).map_err(|error| match error {
             crate::labels::LabelsError::Invalid(message) => CliCommandError::Invalid(message),
             crate::labels::LabelsError::Failed(message) => CliCommandError::Failed(message),

@@ -646,6 +646,40 @@ impl GitRepository {
         &self.info
     }
 
+    pub fn clone_repository<P: AsRef<Path>>(
+        url: &str,
+        destination: P,
+    ) -> Result<Self, GitRepositoryError> {
+        if url.trim().is_empty() {
+            return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
+                code: "EmptyCloneSource".to_owned(),
+                message: "clone source must not be empty".to_owned(),
+            }));
+        }
+        Repository::clone(url, destination.as_ref())
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        Self::discover(destination)
+    }
+
+    pub fn connect_origin(&self, url: &str) -> Result<(), GitRepositoryError> {
+        if url.trim().is_empty() {
+            return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
+                code: "EmptyOriginUrl".to_owned(),
+                message: "origin URL must not be empty".to_owned(),
+            }));
+        }
+        if self._repository.find_remote("origin").is_ok() {
+            self._repository
+                .remote_set_url("origin", url)
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        } else {
+            self._repository
+                .remote("origin", url)
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        }
+        Ok(())
+    }
+
     pub fn local_config_value(&self, key: &str) -> Result<Option<String>, GitRepositoryError> {
         let config_path = self._repository.commondir().join("config");
         let config = git2::Config::open(&config_path)
