@@ -24,6 +24,7 @@ pub mod sidecar;
 pub mod snapshot;
 pub mod status;
 pub mod stream;
+pub mod stream_ops;
 pub mod undo;
 pub mod unsubmit;
 pub mod workspace;
@@ -173,6 +174,10 @@ Commands:
   stream delete <name>                   Delete a named stream
   stream bind <remote>/<branch>          Bind the current stream to a remote branch
   stream unbind                           Clear or restore the current stream binding
+  stream compact [-n] [-d <text>] [-b <rev>] [-t <bytes>]
+                                         Collapse unpushed history onto a verified base
+  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision
+  clean [-n] [-x]                         Archive and remove untracked files
 ";
 const VERSION_TEXT: &str = "sd v0.1.0\n";
 const USAGE_HINT: &str = "Run 'sd --help' for usage.";
@@ -342,6 +347,8 @@ fn is_workspace_command(command: &str) -> bool {
             | "shelf"
             | "status"
             | "stream"
+            | "rewind"
+            | "clean"
     )
 }
 
@@ -425,10 +432,22 @@ fn run_workspace_command(
             crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
             crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
         }),
-        "stream" => crate::stream::run(args, repo_root).map_err(|error| match error {
-            crate::stream::StreamError::Invalid(message) => CliCommandError::Invalid(message),
-            crate::stream::StreamError::Failed(message) => CliCommandError::Failed(message),
+        "stream" => crate::stream_ops::run_stream(args, repo_root).map_err(|error| match error {
+            crate::stream_ops::StreamOpsError::Invalid(message) => {
+                CliCommandError::Invalid(message)
+            }
+            crate::stream_ops::StreamOpsError::Failed(message) => CliCommandError::Failed(message),
         }),
+        "rewind" | "clean" => {
+            crate::stream_ops::run(command, args, repo_root).map_err(|error| match error {
+                crate::stream_ops::StreamOpsError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::stream_ops::StreamOpsError::Failed(message) => {
+                    CliCommandError::Failed(message)
+                }
+            })
+        }
         _ => Err(CliCommandError::Invalid(format!(
             "unsupported command '{command}'"
         ))),

@@ -680,6 +680,74 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn checkout_path_at<P: AsRef<Path>>(
+        &self,
+        target: Oid,
+        path: P,
+    ) -> Result<(), GitRepositoryError> {
+        let path = path.as_ref();
+        validate_repository_relative_path(path)?;
+        let commit = self.commit_start(target)?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let exists = tree.get_path(path).is_ok();
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force().update_index(true).path(path);
+        self._repository
+            .checkout_tree(commit.as_object(), Some(&mut checkout))
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        if !exists {
+            let worktree_path = self
+                ._repository
+                .workdir()
+                .ok_or_else(|| {
+                    GitRepositoryError::InvalidInput(GitErrorDetails {
+                        code: "MissingWorktree".to_owned(),
+                        message: "repository has no worktree".to_owned(),
+                    })
+                })?
+                .join(path);
+            match std::fs::symlink_metadata(&worktree_path) {
+                Ok(metadata)
+                    if metadata.file_type().is_file() || metadata.file_type().is_symlink() =>
+                {
+                    std::fs::remove_file(&worktree_path).map_err(|error| {
+                        GitRepositoryError::Head(GitErrorDetails {
+                            code: format!("Io({:?})", error.kind()),
+                            message: format!(
+                                "could not remove rewound path {}: {error}",
+                                worktree_path.display()
+                            ),
+                        })
+                    })?;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(GitRepositoryError::Head(GitErrorDetails {
+                        code: format!("Io({:?})", error.kind()),
+                        message: format!(
+                            "could not inspect rewound path {}: {error}",
+                            worktree_path.display()
+                        ),
+                    }));
+                }
+            }
+            let mut index = self
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            index
+                .remove_path(path)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            index
+                .write()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        Ok(())
+    }
+
     pub fn local_config_value(&self, key: &str) -> Result<Option<String>, GitRepositoryError> {
         let config_path = self._repository.commondir().join("config");
         let config = git2::Config::open(&config_path)
@@ -1675,6 +1743,34 @@ impl GitRepository {
         walk_result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         entries.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(entries)
+    }
+
+    pub fn untracked_paths(
+        &self,
+        include_ignored: bool,
+    ) -> Result<Vec<String>, GitRepositoryError> {
+        let mut options = StatusOptions::new();
+        options
+            .include_untracked(true)
+            .include_ignored(include_ignored)
+            .recurse_untracked_dirs(true);
+        let statuses = self
+            ._repository
+            .statuses(Some(&mut options))
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        let mut paths = BTreeSet::new();
+        for status_entry in statuses.iter() {
+            let status = status_entry.status();
+            let is_untracked = status.contains(LibgitStatus::WT_NEW)
+                || (include_ignored && status.contains(LibgitStatus::IGNORED));
+            if !is_untracked {
+                continue;
+            }
+            let path = std::str::from_utf8(status_entry.path_bytes())
+                .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+            paths.insert(path.to_owned());
+        }
+        Ok(paths.into_iter().collect())
     }
 
     pub fn tree_path<P: AsRef<Path>>(
