@@ -8,6 +8,10 @@ use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
 use crate::git_engine::{GitErrorDetails, GitRepository, GitRepositoryError};
+use crate::undo::{
+    history_restore_journal_path, recover_history_restore,
+    recover_redo_retaining_stashes_with_lock, redo_retention_journal_path,
+};
 use crate::workspace_paths::WorkspacePaths;
 use crate::workspace_store::WorkspaceStore;
 
@@ -190,6 +194,7 @@ pub enum WorkspaceInitError {
     Metadata(MetadataError),
     Identity(IdentityError),
     StaleWorkspace(StaleWorkspaceError),
+    Undo(String),
 }
 
 impl fmt::Display for WorkspaceInitError {
@@ -200,6 +205,7 @@ impl fmt::Display for WorkspaceInitError {
             Self::Metadata(error) => error.fmt(formatter),
             Self::Identity(error) => error.fmt(formatter),
             Self::StaleWorkspace(error) => error.fmt(formatter),
+            Self::Undo(error) => formatter.write_str(error),
         }
     }
 }
@@ -212,6 +218,7 @@ impl std::error::Error for WorkspaceInitError {
             Self::Metadata(error) => Some(error),
             Self::Identity(error) => Some(error),
             Self::StaleWorkspace(error) => Some(error),
+            Self::Undo(_) => None,
         }
     }
 }
@@ -358,12 +365,33 @@ pub fn cli_workspace(
     let paths = paths_for_repository(&repository)?;
     let worktree = worktree_name(&repository)?;
     let store = WorkspaceStore::new(paths, &worktree);
+    recover_workspace_transactions(&store)?;
     Ok(WorkspaceContext {
         repository,
         repo_root,
         store,
         worktree,
     })
+}
+
+fn recover_workspace_transactions(store: &WorkspaceStore) -> Result<(), WorkspaceInitError> {
+    let history_path = store.undo_history_path();
+    if history_restore_journal_path(&history_path).exists() {
+        recover_history_restore(&history_path, store.undo_lock_path()).map_err(|error| {
+            WorkspaceInitError::Undo(format!("undo history recovery failed: {error}"))
+        })?;
+    }
+    if redo_retention_journal_path(&history_path).exists() {
+        recover_redo_retaining_stashes_with_lock(
+            &history_path,
+            store.undo_lock_path(),
+            store.undo_snapshot_root(),
+        )
+        .map_err(|error| {
+            WorkspaceInitError::Undo(format!("redo retention recovery failed: {error}"))
+        })?;
+    }
+    Ok(())
 }
 
 pub fn read_repo_identity(

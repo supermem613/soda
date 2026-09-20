@@ -6212,7 +6212,7 @@ mod tests {
         )
         .required("write startup recovery journal");
 
-        workspace_context(root).required("recover startup history");
+        crate::workspace_init::cli_workspace(root, "recover").required("recover startup history");
 
         assert_eq!(
             read_history(&history_path).required("read recovered startup history"),
