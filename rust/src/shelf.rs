@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::dpk::{decode_archive, encode_archive, DpkAction, DpkError, DpkManifest, DpkRecord};
 use crate::workspace_paths::WorkspacePaths;
+use uuid::Uuid;
 
 pub use crate::dpk::{DpkAction as ShelfAction, DpkFileType as ShelfFileType};
 
@@ -106,6 +107,10 @@ pub enum ShelfError {
         temp_path: PathBuf,
         source: io::Error,
     },
+    Remove {
+        path: PathBuf,
+        source: io::Error,
+    },
     Verification {
         path: PathBuf,
         reason: String,
@@ -144,6 +149,13 @@ impl fmt::Display for ShelfError {
                 path.display(),
                 temp_path.display()
             ),
+            Self::Remove { path, source } => {
+                write!(
+                    formatter,
+                    "could not remove shelf archive {}: {source}",
+                    path.display()
+                )
+            }
             Self::Verification { path, reason } => {
                 write!(
                     formatter,
@@ -168,6 +180,7 @@ impl std::error::Error for ShelfError {
             Self::Read { source, .. } => Some(source),
             Self::Write { source, .. } => Some(source.as_ref()),
             Self::Rename { source, .. } => Some(source),
+            Self::Remove { source, .. } => Some(source),
             Self::InvalidShelfId(_) | Self::Verification { .. } | Self::UnsupportedFacet { .. } => {
                 None
             }
@@ -265,6 +278,49 @@ pub fn read_shelf_archive_path(path: &Path) -> Result<ShelfArchive, ShelfError> 
     decode_shelf_archive(&bytes)
 }
 
+pub fn is_valid_shelf_id(shelf_id: &str) -> bool {
+    let bytes = shelf_id.as_bytes();
+    bytes.len() == 12
+        && bytes[0] == b's'
+        && bytes[1] == b'-'
+        && bytes[2..].iter().all(|byte| {
+            matches!(
+                byte,
+                b'0'..=b'9'
+                    | b'a'..=b'h'
+                    | b'j'..=b'k'
+                    | b'm'..=b'n'
+                    | b'p'..=b't'
+                    | b'v'..=b'z'
+            )
+        })
+}
+
+pub fn mint_shelf_id(mut exists: impl FnMut(&str) -> bool) -> String {
+    const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+
+    loop {
+        let bytes = Uuid::new_v4().into_bytes();
+        let mut groups = [0u8; 10];
+        let mut bit_index = 0;
+        for group in &mut groups {
+            let byte_index = bit_index / 8;
+            let bit_offset = bit_index % 8;
+            let mut value = bytes[byte_index] >> bit_offset;
+            if bit_offset > 0 {
+                value |= bytes[byte_index + 1] << (8 - bit_offset);
+            }
+            *group = ALPHABET[(value & 0x1f) as usize];
+            bit_index += 5;
+        }
+        let mut candidate = String::from("s-");
+        candidate.push_str(std::str::from_utf8(&groups).expect("Crockford alphabet is ASCII"));
+        if !exists(&candidate) {
+            return candidate;
+        }
+    }
+}
+
 pub fn write_shelf_archive(
     paths: &WorkspacePaths,
     shelf_id: &str,
@@ -281,6 +337,11 @@ pub fn write_shelf_archive(
         });
     }
     Ok(())
+}
+
+pub fn remove_shelf_archive(paths: &WorkspacePaths, shelf_id: &str) -> Result<(), ShelfError> {
+    let path = shelf_path(paths, shelf_id)?;
+    fs::remove_file(&path).map_err(|source| ShelfError::Remove { path, source })
 }
 
 fn shelf_path(paths: &WorkspacePaths, shelf_id: &str) -> Result<PathBuf, ShelfError> {

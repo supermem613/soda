@@ -48,8 +48,11 @@ use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chunks::ChunkView;
+use crate::dpk::DpkAction;
 use crate::journal::{JournalRecord, JournalStatus};
 use crate::restore::{restore_history_transaction_with_options, SnapshotRestoreInput};
+use crate::shelf::{ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, ShelfMetadata};
+use crate::shelf_manifest::ShelfManifestEntry;
 use crate::sidecar::PendingState;
 use crate::snapshot::{
     capture_snapshot, capture_snapshot_scoped, read_scoped_sidequests, SnapshotCaptureInput,
@@ -61,9 +64,13 @@ use crate::undo::{
     recover_redo_retaining_stashes_with_lock, redo_retention_journal_path, snapshot_path,
     validate_event_id, HistoryDirection, SnapshotLabel, UndoOperation, UndoSnapshotRef, UndoStatus,
 };
-use crate::workspace::{find_opened_file, normalize_workspace_path, DEFAULT_CHANGELIST};
+use crate::workspace::{
+    classify_workspace_file, find_opened_file, normalize_workspace_path, validate_changelist_name,
+    WorkspaceFileType, DEFAULT_CHANGELIST,
+};
 use crate::workspace_init::{cli_workspace, read_repo_meta, WorkspaceContext};
 use crate::workspace_ops::{ChunkAssignmentRequest, WorkspaceOpError};
+use crate::workspace_paths::WorkspacePaths;
 use crate::workspace_store::WorkspaceStoreError;
 use uuid::Uuid;
 
@@ -145,6 +152,10 @@ Commands:
   opened [-c <changelist>]              Read opened files
   print <path>                          Read native HEAD file text
   reopen -c <changelist> <path>         Move an opened file to a changelist
+  shelf save [cl]                       Save a pending changelist as a shelf
+  shelf list                            List saved shelves
+  shelf show [id]                       Show a saved shelf
+  shelf delete <id>                     Delete a saved shelf
   status                                 Read repository and workspace status
 ";
 const VERSION_TEXT: &str = "sd v0.1.0\n";
@@ -308,6 +319,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "opened"
             | "print"
             | "reopen"
+            | "shelf"
             | "status"
     )
 }
@@ -378,6 +390,7 @@ fn run_workspace_command(
             crate::print::PrintError::Failed(message) => CliCommandError::Failed(message),
         }),
         "reopen" => run_reopen(args, repo_root),
+        "shelf" => run_shelf(args, repo_root),
         "status" => crate::status::run(args, repo_root).map_err(|error| match error {
             crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
             crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
@@ -2357,6 +2370,509 @@ fn run_reopen(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     }]))
 }
 
+fn run_shelf(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let Some((subcommand, subcommand_args)) = args.split_first() else {
+        return Err(CliCommandError::Invalid(
+            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf delete <id>".to_owned(),
+        ));
+    };
+    match subcommand.as_str() {
+        "save" => run_shelf_save(subcommand_args, repo_root),
+        "list" if subcommand_args.is_empty() => run_shelf_list(repo_root),
+        "show" => run_shelf_show(subcommand_args, repo_root),
+        "delete" => run_shelf_delete(subcommand_args, repo_root),
+        _ => Err(CliCommandError::Invalid(
+            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf delete <id>".to_owned(),
+        )),
+    }
+}
+
+fn resolve_shelf_changelist(
+    state: &PendingState,
+    explicit: Option<&str>,
+) -> Result<(String, bool), CliCommandError> {
+    if let Some(raw) = explicit {
+        let name = raw.trim();
+        validate_changelist_name(name)
+            .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+        let Some(changelist) = state.changelists.get(name) else {
+            return Err(CliCommandError::Invalid(format!(
+                "changelist '{name}' does not exist"
+            )));
+        };
+        if changelist.files.is_empty() {
+            return Err(CliCommandError::Invalid(format!(
+                "changelist '{name}' has no opened files"
+            )));
+        }
+        return Ok((name.to_owned(), false));
+    }
+
+    let candidates = state
+        .changelists
+        .iter()
+        .filter(|(_, changelist)| !changelist.files.is_empty())
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    if state
+        .changelists
+        .get(DEFAULT_CHANGELIST)
+        .is_some_and(|changelist| !changelist.files.is_empty())
+    {
+        return Ok((DEFAULT_CHANGELIST.to_owned(), true));
+    }
+    match candidates.as_slice() {
+        [] => Err(CliCommandError::Invalid(
+            "no non-empty pending changelist to use".to_owned(),
+        )),
+        [name] => Ok((name.clone(), true)),
+        _ => Err(CliCommandError::Invalid(format!(
+            "ambiguous pending changelist; candidates: {}",
+            candidates.join(", ")
+        ))),
+    }
+}
+
+fn shelf_file_type(
+    file: &crate::sidecar::OpenedFile,
+    absolute_path: &Path,
+) -> Result<ShelfFileType, String> {
+    if file.action == "delete" {
+        return match file.file_type.as_str() {
+            "text" => Ok(ShelfFileType::Text),
+            "binary" => Ok(ShelfFileType::Binary),
+            other => Err(format!(
+                "{} - unsupported shelf file type {other}",
+                file.depot_path
+            )),
+        };
+    }
+    match classify_workspace_file(absolute_path).map_err(|error| {
+        format!(
+            "{} - could not classify working file {}: {error}",
+            file.depot_path,
+            absolute_path.display()
+        )
+    })? {
+        WorkspaceFileType::Text => Ok(ShelfFileType::Text),
+        WorkspaceFileType::Binary => Ok(ShelfFileType::Binary),
+        WorkspaceFileType::Symlink => Err(format!(
+            "{} - symlink files are not supported by shelf archives",
+            file.depot_path
+        )),
+    }
+}
+
+fn build_shelf_archive(
+    context: &WorkspaceContext,
+    state: &PendingState,
+    source_cl: &str,
+) -> Result<ShelfArchive, String> {
+    let changelist = state
+        .changelists
+        .get(source_cl)
+        .ok_or_else(|| format!("changelist '{source_cl}' does not exist"))?;
+    let mut files = changelist.files.iter().collect::<Vec<_>>();
+    files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
+
+    let user = context
+        .repository
+        .local_config_value("user.name")
+        .map_err(|error| error.to_string())?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "soda".to_owned());
+    let client = context
+        .repository
+        .local_config_value("pack.client")
+        .map_err(|error| error.to_string())?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "SODA-CLIENT".to_owned());
+    let datime = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "system clock is before Unix epoch".to_owned())?
+            .as_secs(),
+    )
+    .map_err(|_| "shelf timestamp exceeds supported range".to_owned())?;
+    let mut metadata = ShelfMetadata::new(
+        "soda:0",
+        user,
+        client,
+        datime,
+        vec![changelist.description.clone()],
+    );
+    if let Some(block) = changelist
+        .blocks
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .find(|block| block.op == "submit")
+    {
+        metadata
+            .provenance
+            .insert("BlockedOperations".to_owned(), "submit".to_owned());
+        if let Some(reason) = &block.reason {
+            metadata
+                .provenance
+                .insert("BlockSubmitReason".to_owned(), reason.clone());
+        }
+    }
+
+    let mut records = Vec::with_capacity(files.len());
+    for file in files {
+        let relative =
+            repo_relative_argument(&context.repo_root, &file.workspace_path).map_err(|error| {
+                match error {
+                    CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
+                }
+            })?;
+        let absolute_path = context.repo_root.join(&relative);
+        let file_type = shelf_file_type(file, &absolute_path)?;
+        let (changed, original) = match file.action.as_str() {
+            "add" => {
+                let changed = context
+                    .repository
+                    .read_worktree_bytes(Path::new(&relative))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!(
+                            "{} - working file is missing; cannot save shelf",
+                            file.depot_path
+                        )
+                    })?;
+                (Some(changed), None)
+            }
+            "edit" => {
+                let original = context
+                    .repository
+                    .read_blob_at_head(Path::new(&relative))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!(
+                            "{} - cannot read HEAD blob for shelf original",
+                            file.depot_path
+                        )
+                    })?;
+                let changed = context
+                    .repository
+                    .read_worktree_bytes(Path::new(&relative))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!(
+                            "{} - working file is missing; cannot save shelf",
+                            file.depot_path
+                        )
+                    })?;
+                (Some(changed), Some(original))
+            }
+            "delete" => {
+                let original = context
+                    .repository
+                    .read_blob_at_head(Path::new(&relative))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!(
+                            "{} - cannot read HEAD blob for shelf original",
+                            file.depot_path
+                        )
+                    })?;
+                (None, Some(original))
+            }
+            action => {
+                return Err(format!(
+                    "{} - shelf save does not support action '{action}'",
+                    file.depot_path
+                ));
+            }
+        };
+        let action = match file.action.as_str() {
+            "add" => ShelfAction::Add,
+            "edit" => ShelfAction::Edit,
+            "delete" => ShelfAction::Delete,
+            _ => unreachable!("unsupported shelf action was rejected above"),
+        };
+        records.push(ShelfFileRecord::new(
+            action,
+            file_type,
+            file.depot_path.clone(),
+            changed,
+            original,
+        ));
+    }
+
+    Ok(ShelfArchive::new(metadata, records))
+}
+
+fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let explicit = match args {
+        [] => None,
+        [changelist] => Some(changelist.as_str()),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: shelf save [cl]".to_owned(),
+            ));
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    let initial_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let (source_cl, inferred) = resolve_shelf_changelist(&initial_state, explicit)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let publication = crate::locks::run_guarded(
+        context.store.lock_path(),
+        crate::locks::LockOptions::default(),
+        || -> Result<(String, ShelfArchive), String> {
+            let state = context
+                .store
+                .read(timestamp.clone())
+                .map_err(|error| error.to_string())?;
+            let archive = build_shelf_archive(&context, &state, &source_cl)?;
+            if archive.files.is_empty() {
+                return Err(format!("changelist '{source_cl}' has no opened files"));
+            }
+            let manifest =
+                shelf_manifest::read_manifest(&paths).map_err(|error| error.to_string())?;
+            let shelf_id = shelf::mint_shelf_id(|candidate| {
+                manifest.shelves.contains_key(candidate)
+                    || paths.shelf_archive_path(candidate).exists()
+            });
+            shelf::write_shelf_archive(&paths, &shelf_id, &archive)
+                .map_err(|error| error.to_string())?;
+            shelf_manifest::upsert_manifest_entry(
+                &paths,
+                ShelfManifestEntry {
+                    id: shelf_id.clone(),
+                    source_cl: source_cl.clone(),
+                    name: source_cl.clone(),
+                    timestamp: timestamp.clone(),
+                },
+            )
+            .map_err(|error| error.to_string())?;
+            Ok((shelf_id, archive))
+        },
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let (shelf_id, archive) = publication;
+
+    let targets = context
+        .store
+        .revert_opened_files(&context.repo_root, &[], Some(&source_cl), true, &timestamp)
+        .map_err(|error| {
+            CliCommandError::Failed(format!(
+                "shelf {shelf_id} was published but cleanup failed: {error}"
+            ))
+        })?;
+    if targets.len() != archive.files.len() {
+        return Err(CliCommandError::Failed(format!(
+            "shelf {shelf_id} was published but cleanup reverted {} of {} opened files",
+            targets.len(),
+            archive.files.len()
+        )));
+    }
+    verify_shelf_cleanup(&context, &source_cl, &archive).map_err(|error| {
+        CliCommandError::Failed(format!(
+            "shelf {shelf_id} was saved but cleanup verification failed: {error}"
+        ))
+    })?;
+    Ok(json!([{
+        "action": "shelved",
+        "id": shelf_id,
+        "sourceCl": source_cl,
+        "fileCount": archive.files.len(),
+        "inferred": inferred,
+    }]))
+}
+
+fn verify_shelf_cleanup(
+    context: &WorkspaceContext,
+    source_cl: &str,
+    archive: &ShelfArchive,
+) -> Result<(), String> {
+    let state = context
+        .store
+        .read("shelf-cleanup-verification")
+        .map_err(|error| error.to_string())?;
+    if state
+        .changelists
+        .get(source_cl)
+        .is_some_and(|changelist| !changelist.files.is_empty())
+    {
+        return Err(format!(
+            "source changelist '{source_cl}' still has opened files"
+        ));
+    }
+    for file in &archive.files {
+        let relative = crate::conflicts::depot_to_repo_relative(&file.depot_path);
+        let path = Path::new(&relative);
+        match file.action {
+            DpkAction::Add => {
+                if !matches!(
+                    context
+                        .repository
+                        .read_worktree_file_mode(path)
+                        .map_err(|error| error.to_string())?,
+                    crate::git_engine::GitFileMode::Missing
+                ) {
+                    return Err(format!(
+                        "added file {} remains in the worktree",
+                        file.depot_path
+                    ));
+                }
+            }
+            DpkAction::Edit | DpkAction::Delete => {
+                let actual = context
+                    .repository
+                    .read_worktree_bytes(path)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!("tracked file {} is missing after cleanup", file.depot_path)
+                    })?;
+                let expected = context
+                    .repository
+                    .read_head_worktree_form(path)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| format!("HEAD has no tracked bytes for {}", file.depot_path))?;
+                if actual != expected {
+                    return Err(format!(
+                        "tracked file {} does not match restored HEAD bytes",
+                        file.depot_path
+                    ));
+                }
+                let expected_mode = context
+                    .repository
+                    .read_head_file_mode(path)
+                    .map_err(|error| error.to_string())?;
+                let actual_mode = context
+                    .repository
+                    .read_worktree_file_mode(path)
+                    .map_err(|error| error.to_string())?;
+                if actual_mode != expected_mode {
+                    return Err(format!(
+                        "tracked file {} does not match restored HEAD mode",
+                        file.depot_path
+                    ));
+                }
+            }
+            _ => unreachable!("shelf archives reject unsupported actions"),
+        }
+    }
+    Ok(())
+}
+
+fn resolve_shelf_id(
+    explicit: Option<&str>,
+    manifest: &shelf_manifest::ShelfManifest,
+) -> Result<(String, bool), CliCommandError> {
+    if let Some(raw) = explicit {
+        let id = raw.trim();
+        if !shelf::is_valid_shelf_id(id) {
+            return Err(CliCommandError::Invalid(format!("invalid shelf id {id}")));
+        }
+        return Ok((id.to_owned(), false));
+    }
+    let ids = manifest.shelves.keys().cloned().collect::<Vec<_>>();
+    match ids.as_slice() {
+        [id] => Ok((id.clone(), true)),
+        [] => Err(CliCommandError::Invalid("no shelf to show".to_owned())),
+        _ => Err(CliCommandError::Invalid(format!(
+            "ambiguous shelf; candidates: {}",
+            ids.join(", ")
+        ))),
+    }
+}
+
+fn run_shelf_list(repo_root: &Path) -> Result<Value, CliCommandError> {
+    let context = workspace_context(repo_root)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let manifest = shelf_manifest::read_manifest(&paths)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut records = Vec::with_capacity(manifest.shelves.len());
+    for entry in manifest.shelves.values() {
+        let archive = shelf::read_shelf_archive(&paths, &entry.id)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        records.push(json!({
+            "id": entry.id,
+            "sourceCl": entry.source_cl,
+            "fileCount": archive.files.len(),
+            "description": archive.metadata.descriptions.join("\n"),
+        }));
+    }
+    Ok(Value::Array(records))
+}
+
+fn run_shelf_show(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let explicit = match args {
+        [] => None,
+        [id] => Some(id.as_str()),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: shelf show [id]".to_owned(),
+            ))
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let manifest = shelf_manifest::read_manifest(&paths)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let (shelf_id, inferred) = resolve_shelf_id(explicit, &manifest)?;
+    let Some(entry) = manifest.shelves.get(&shelf_id) else {
+        return Err(CliCommandError::Failed(format!("no shelf {shelf_id}")));
+    };
+    let archive = shelf::read_shelf_archive(&paths, &shelf_id)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut files = archive.files;
+    files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
+    Ok(Value::Array(
+        files
+            .into_iter()
+            .map(|file| {
+                json!({
+                    "id": shelf_id,
+                    "sourceCl": entry.source_cl,
+                    "path": crate::conflicts::depot_to_repo_relative(&file.depot_path),
+                    "action": file.action.as_str(),
+                    "type": file.file_type.as_str(),
+                    "inferred": inferred,
+                })
+            })
+            .collect(),
+    ))
+}
+
+fn run_shelf_delete(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let [id] = args else {
+        return Err(CliCommandError::Invalid(
+            "usage: shelf delete <id>".to_owned(),
+        ));
+    };
+    if !shelf::is_valid_shelf_id(id) {
+        return Err(CliCommandError::Invalid(format!("invalid shelf id {id}")));
+    }
+    let context = workspace_context(repo_root)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let manifest = shelf_manifest::read_manifest(&paths)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let source_cl = manifest
+        .shelves
+        .get(id)
+        .map(|entry| entry.source_cl.clone())
+        .unwrap_or_default();
+    shelf::read_shelf_archive(&paths, id)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    shelf::remove_shelf_archive(&paths, id)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    shelf_manifest::remove_manifest_entry(&paths, id)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(json!([{
+        "id": id,
+        "sourceCl": source_cl,
+        "deleted": true,
+    }]))
+}
+
 fn success_envelope(command: &str, data: &Value, timing_ms: u128) -> String {
     format!(
         "{{\"ok\":true,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"data\":{}}}\n",
@@ -2839,6 +3355,10 @@ mod tests {
             "Revert opened files or a submitted change\n  submit",
             "Revert opened files or a submitted change\n  undo <eventId> [-n]                     Undo a specific operation by event ID\n  redo <eventId> [-n]                     Redo a specific operation by event ID\n  submit",
         );
+        let expected = expected.replace(
+            "  status                                 Read repository and workspace status\n",
+            "  shelf save [cl]                       Save a pending changelist as a shelf\n  shelf list                            List saved shelves\n  shelf show [id]                       Show a saved shelf\n  shelf delete <id>                     Delete a saved shelf\n  status                                 Read repository and workspace status\n",
+        );
 
         assert_eq!(
             render(["-h"]),
@@ -2853,6 +3373,108 @@ mod tests {
                 stdout: expected.to_owned(),
                 exit_code: SUCCESS_EXIT_CODE,
             }
+        );
+    }
+
+    #[test]
+    fn shelf_save_list_show_delete_command_lifecycle() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open shelf test workspace");
+        let git = Repository::open(root).required("open shelf test repository");
+        let head = git
+            .head()
+            .required("read shelf test HEAD")
+            .peel_to_commit()
+            .required("read shelf test commit")
+            .tree()
+            .required("read shelf test tree");
+        let head_blob = head
+            .get_path(Path::new("src/main.rs"))
+            .required("read shelf test file")
+            .id()
+            .to_string();
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: head_blob,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open shelf test file");
+        fs::write(root.join("src/main.rs"), b"a\nshelved\nc\n").required("change shelf test file");
+
+        let saved = assert_success(&render_at(root, ["shelf", "save", "feature"]), "shelf");
+        let saved_record = &saved["data"][0];
+        assert_eq!(saved_record["action"], "shelved");
+        assert_eq!(saved_record["sourceCl"], "feature");
+        assert_eq!(saved_record["fileCount"], 1);
+        let shelf_id = saved_record["id"]
+            .as_str()
+            .required("read saved shelf id")
+            .to_owned();
+
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read restored shelf file"),
+            b"a\nb\nc\n"
+        );
+        let pending = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen shelf test workspace")
+            .store
+            .read("verify")
+            .required("read shelf test pending state");
+        assert!(pending
+            .changelists
+            .get("feature")
+            .is_none_or(|changelist| changelist.files.is_empty()));
+
+        let listed = assert_success(&render_at(root, ["shelf", "list"]), "shelf");
+        assert_eq!(
+            listed["data"].as_array().required("read shelf list").len(),
+            1
+        );
+        assert_eq!(listed["data"][0]["id"], shelf_id);
+        assert_eq!(listed["data"][0]["sourceCl"], "feature");
+        assert_eq!(listed["data"][0]["fileCount"], 1);
+
+        let shown = assert_success(
+            &render_at(root, ["shelf", "show", shelf_id.as_str()]),
+            "shelf",
+        );
+        assert_eq!(
+            shown["data"].as_array().required("read shelf show").len(),
+            1
+        );
+        assert_eq!(shown["data"][0]["id"], shelf_id);
+        assert_eq!(shown["data"][0]["sourceCl"], "feature");
+        assert_eq!(shown["data"][0]["path"], "src/main.rs");
+        assert_eq!(shown["data"][0]["action"], "edit");
+        assert_eq!(shown["data"][0]["type"], "text");
+
+        let deleted = assert_success(
+            &render_at(root, ["shelf", "delete", shelf_id.as_str()]),
+            "shelf",
+        );
+        assert_eq!(deleted["data"][0]["id"], shelf_id);
+        assert_eq!(deleted["data"][0]["deleted"], true);
+        let listed_after_delete = assert_success(&render_at(root, ["shelf", "list"]), "shelf");
+        assert_eq!(
+            listed_after_delete["data"]
+                .as_array()
+                .required("read empty shelf list")
+                .len(),
+            0
         );
     }
 
