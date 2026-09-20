@@ -23,6 +23,7 @@ pub mod shelf_restore;
 pub mod sidecar;
 pub mod snapshot;
 pub mod status;
+pub mod stream;
 pub mod undo;
 pub mod unsubmit;
 pub mod workspace;
@@ -166,6 +167,12 @@ Commands:
                                          Clone a repository and initialize Soda
   uninit                                Remove this repository's .sd workspace
   status                                 Read repository and workspace status
+  stream [list]                          List named streams
+  stream create <name>                   Create and enter a detached named stream
+  stream switch <name>                   Switch between the default and named streams
+  stream delete <name>                   Delete a named stream
+  stream bind <remote>/<branch>          Bind the current stream to a remote branch
+  stream unbind                           Clear or restore the current stream binding
 ";
 const VERSION_TEXT: &str = "sd v0.1.0\n";
 const USAGE_HINT: &str = "Run 'sd --help' for usage.";
@@ -334,6 +341,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "reopen"
             | "shelf"
             | "status"
+            | "stream"
     )
 }
 
@@ -416,6 +424,10 @@ fn run_workspace_command(
         "status" => crate::status::run(args, repo_root).map_err(|error| match error {
             crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
             crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "stream" => crate::stream::run(args, repo_root).map_err(|error| match error {
+            crate::stream::StreamError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::stream::StreamError::Failed(message) => CliCommandError::Failed(message),
         }),
         _ => Err(CliCommandError::Invalid(format!(
             "unsupported command '{command}'"

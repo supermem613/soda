@@ -1,0 +1,1031 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use git2::Oid;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::git_engine::{GitReference, GitRepository};
+use crate::sidecar;
+use crate::workspace::validate_changelist_name;
+use crate::workspace_init::{cli_workspace, WorkspaceContext};
+use crate::workspace_paths::WorkspacePaths;
+
+pub const DEFAULT_STREAM: &str = "default";
+const STREAMS_SCHEMA_VERSION: u32 = 4;
+const STREAM_REF_PREFIX: &str = "refs/sd/streams/";
+
+#[derive(Debug)]
+pub enum StreamError {
+    Invalid(String),
+    Failed(String),
+}
+
+impl fmt::Display for StreamError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) | Self::Failed(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for StreamError {}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct StreamsState {
+    #[serde(rename = "schemaVersion")]
+    schema_version: u32,
+    streams: BTreeMap<String, StreamEntry>,
+    current: BTreeMap<String, String>,
+    #[serde(rename = "defaultBranch", skip_serializing_if = "Option::is_none")]
+    default_branch: Option<String>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct StreamEntry {
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "createdAt")]
+    created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote: Option<String>,
+    #[serde(rename = "remoteBranch", skip_serializing_if = "Option::is_none")]
+    remote_branch: Option<String>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+impl StreamsState {
+    fn fresh(worktree: &str, branch: Option<String>, timestamp: &str) -> Self {
+        let mut streams = BTreeMap::new();
+        streams.insert(
+            DEFAULT_STREAM.to_owned(),
+            StreamEntry {
+                name: DEFAULT_STREAM.to_owned(),
+                created_at: timestamp.to_owned(),
+                tip: None,
+                remote: None,
+                remote_branch: None,
+                extra: BTreeMap::new(),
+            },
+        );
+        let mut current = BTreeMap::new();
+        current.insert(worktree.to_owned(), DEFAULT_STREAM.to_owned());
+        Self {
+            schema_version: STREAMS_SCHEMA_VERSION,
+            streams,
+            current,
+            default_branch: branch,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+struct LoadedState {
+    state: StreamsState,
+    path: PathBuf,
+    changed: bool,
+}
+
+#[derive(Clone, Debug)]
+enum HeadLocation {
+    Branch(String),
+    Detached(Oid),
+}
+
+enum Request<'a> {
+    List,
+    Create(&'a str),
+    Switch(&'a str),
+    Delete(&'a str),
+    Bind(&'a str),
+    Unbind,
+}
+
+pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StreamError> {
+    let request = parse_request(args)?;
+    let timestamp = timestamp_now()?;
+    let context = cli_workspace(requested_root, timestamp.clone())
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let mut loaded = load_state(&paths, &context, &timestamp)?;
+
+    match request {
+        Request::List => list_streams(&mut loaded, &context, &timestamp),
+        Request::Create(name) => create_stream(&mut loaded, &context, name, &timestamp),
+        Request::Switch(name) => switch_stream(&mut loaded, &context, name, &timestamp, "switched"),
+        Request::Delete(name) => delete_stream(&mut loaded, &context, name, &timestamp),
+        Request::Bind(target) => bind_stream(&mut loaded, &context, target, &timestamp),
+        Request::Unbind => unbind_stream(&mut loaded, &context, &timestamp),
+    }
+}
+
+fn parse_request(args: &[String]) -> Result<Request<'_>, StreamError> {
+    match args {
+        [] => Ok(Request::List),
+        [verb] if verb == "list" => Ok(Request::List),
+        [verb, name] if verb == "create" => {
+            validate_name(name)?;
+            Ok(Request::Create(name))
+        }
+        [verb, name] if verb == "switch" => {
+            validate_name(name)?;
+            Ok(Request::Switch(name))
+        }
+        [verb, name] if verb == "delete" => {
+            validate_name(name)?;
+            Ok(Request::Delete(name))
+        }
+        [verb, target] if verb == "bind" => {
+            parse_bind_target(target)?;
+            Ok(Request::Bind(target))
+        }
+        [verb] if verb == "unbind" => Ok(Request::Unbind),
+        [verb] if verb == "create" || verb == "switch" || verb == "delete" => {
+            Err(StreamError::Invalid(format!("usage: stream {verb} <name>")))
+        }
+        [verb] if verb == "bind" => Err(StreamError::Invalid(
+            "usage: stream bind <remote>/<branch>".to_owned(),
+        )),
+        [verb] if verb == "list" || verb == "unbind" => {
+            Err(StreamError::Invalid("usage: stream".to_owned()))
+        }
+        [verb, ..] => Err(StreamError::Invalid(format!(
+            "unknown 'stream' subcommand '{verb}'"
+        ))),
+    }
+}
+
+fn validate_name(name: &str) -> Result<(), StreamError> {
+    validate_changelist_name(name)
+        .map_err(|error| StreamError::Invalid(format!("invalid stream name '{name}': {error}")))
+}
+
+fn parse_bind_target(target: &str) -> Result<(&str, &str), StreamError> {
+    let Some((remote, branch)) = target.split_once('/') else {
+        return Err(StreamError::Invalid(
+            "bind target must be <remote>/<branch>".to_owned(),
+        ));
+    };
+    if remote.is_empty() || branch.is_empty() {
+        return Err(StreamError::Invalid(
+            "bind target must be <remote>/<branch>".to_owned(),
+        ));
+    }
+    Ok((remote, branch))
+}
+
+fn timestamp_now() -> Result<String, StreamError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().to_string())
+        .map_err(|_| StreamError::Failed("system clock is before Unix epoch".to_owned()))
+}
+
+fn load_state(
+    paths: &WorkspacePaths,
+    context: &WorkspaceContext,
+    timestamp: &str,
+) -> Result<LoadedState, StreamError> {
+    let path = paths.streams_path();
+    let (mut state, mut changed) = match fs::read_to_string(&path) {
+        Ok(contents) => {
+            let state: StreamsState = serde_json::from_str(&contents).map_err(|error| {
+                StreamError::Failed(format!(
+                    "could not parse stream state {}: {error}",
+                    path.display()
+                ))
+            })?;
+            if state.schema_version != STREAMS_SCHEMA_VERSION {
+                return Err(StreamError::Failed(format!(
+                    "unsupported stream state schema version {} at {}",
+                    state.schema_version,
+                    path.display()
+                )));
+            }
+            (state, false)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let branch = current_branch(context.repository.info());
+            (
+                StreamsState::fresh(&context.worktree, branch, timestamp),
+                true,
+            )
+        }
+        Err(error) => {
+            return Err(StreamError::Failed(format!(
+                "could not read stream state {}: {error}",
+                path.display()
+            )));
+        }
+    };
+
+    if !state.streams.contains_key(DEFAULT_STREAM) {
+        state.streams.insert(
+            DEFAULT_STREAM.to_owned(),
+            StreamEntry {
+                name: DEFAULT_STREAM.to_owned(),
+                created_at: timestamp.to_owned(),
+                tip: None,
+                remote: None,
+                remote_branch: None,
+                extra: BTreeMap::new(),
+            },
+        );
+        changed = true;
+    }
+    for (name, entry) in &mut state.streams {
+        if entry.name.is_empty() {
+            entry.name = name.clone();
+            changed = true;
+        }
+    }
+    if !state.current.contains_key(&context.worktree) {
+        state
+            .current
+            .insert(context.worktree.clone(), DEFAULT_STREAM.to_owned());
+        changed = true;
+    }
+    let current = current_stream(&state, &context.worktree)?;
+    if current != DEFAULT_STREAM && !state.streams.contains_key(current) {
+        return Err(StreamError::Failed(format!(
+            "stream state points to missing current stream {current}"
+        )));
+    }
+    if state.default_branch.is_none() {
+        if let Some(branch) = current_branch(context.repository.info()) {
+            state.default_branch = Some(branch);
+            changed = true;
+        }
+    }
+    Ok(LoadedState {
+        state,
+        path,
+        changed,
+    })
+}
+
+fn current_stream<'a>(state: &'a StreamsState, worktree: &str) -> Result<&'a str, StreamError> {
+    state
+        .current
+        .get(worktree)
+        .map(String::as_str)
+        .ok_or_else(|| {
+            StreamError::Failed(format!("stream state has no current worktree {worktree}"))
+        })
+}
+
+fn current_branch(info: &crate::git_engine::RepositoryInfo) -> Option<String> {
+    info.head_name
+        .as_deref()
+        .and_then(|name| name.strip_prefix("refs/heads/"))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+fn current_head(repository: &GitRepository) -> Result<Oid, StreamError> {
+    repository
+        .head_commit()
+        .map_err(|error| StreamError::Failed(error.to_string()))
+}
+
+fn current_head_location(repository: &GitRepository) -> Result<HeadLocation, StreamError> {
+    if let Some(branch) = current_branch(repository.info()) {
+        return Ok(HeadLocation::Branch(branch));
+    }
+    let head = repository
+        .info()
+        .head
+        .as_deref()
+        .ok_or_else(|| StreamError::Failed("repository HEAD is unborn".to_owned()))?;
+    let oid = Oid::from_str(head)
+        .map_err(|error| StreamError::Failed(format!("invalid repository HEAD {head}: {error}")))?;
+    Ok(HeadLocation::Detached(oid))
+}
+
+fn restore_head(repository: &GitRepository, location: &HeadLocation) -> Result<(), StreamError> {
+    match location {
+        HeadLocation::Branch(branch) => repository
+            .checkout_branch(branch)
+            .map_err(|error| StreamError::Failed(error.to_string())),
+        HeadLocation::Detached(oid) => repository
+            .checkout_detached(*oid)
+            .map_err(|error| StreamError::Failed(error.to_string())),
+    }
+}
+
+fn write_state(loaded: &LoadedState) -> Result<(), StreamError> {
+    sidecar::write_json_atomic(&loaded.path, &loaded.state)
+        .map_err(|error| StreamError::Failed(error.to_string()))
+}
+
+fn rollback_head(
+    repository: &GitRepository,
+    original: &HeadLocation,
+    operation_error: StreamError,
+) -> StreamError {
+    match restore_head(repository, original) {
+        Ok(()) => operation_error,
+        Err(rollback_error) => StreamError::Failed(format!(
+            "{operation_error}; rollback failed: {rollback_error}"
+        )),
+    }
+}
+
+fn named_ref(name: &str) -> String {
+    format!("{STREAM_REF_PREFIX}{name}")
+}
+
+fn named_reference(repository: &GitRepository, name: &str) -> Result<GitReference, StreamError> {
+    repository
+        .resolve_reference(&named_ref(name))
+        .map_err(|error| StreamError::Failed(error.to_string()))
+}
+
+fn reference_target(reference: &GitReference, name: &str) -> Result<Oid, StreamError> {
+    reference.target.ok_or_else(|| {
+        StreamError::Failed(format!(
+            "stream reference {name} does not point directly to a commit"
+        ))
+    })
+}
+
+fn default_branch(state: &StreamsState, repository: &GitRepository) -> Result<String, StreamError> {
+    state
+        .default_branch
+        .clone()
+        .or_else(|| current_branch(repository.info()))
+        .ok_or_else(|| "no base branch recorded to return to".to_owned())
+        .map_err(StreamError::Failed)
+}
+
+fn branch_target(repository: &GitRepository, branch: &str) -> Result<Oid, StreamError> {
+    let reference = repository
+        .resolve_reference(&format!("refs/heads/{branch}"))
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    reference_target(&reference, branch)
+}
+
+fn opened_count(context: &WorkspaceContext, timestamp: &str) -> Result<usize, StreamError> {
+    context
+        .store
+        .read(timestamp.to_owned())
+        .map(|state| {
+            state
+                .changelists
+                .values()
+                .map(|changelist| changelist.files.len())
+                .sum()
+        })
+        .map_err(|error| StreamError::Failed(error.to_string()))
+}
+
+fn refuse_opened_switch(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    current: Oid,
+    target: Oid,
+    name: &str,
+) -> Result<(), StreamError> {
+    if current == target {
+        return Ok(());
+    }
+    let opened = opened_count(context, timestamp)?;
+    if opened > 0 {
+        return Err(StreamError::Failed(format!(
+            "{opened} opened file(s) would be left behind switching to {name}"
+        )));
+    }
+    Ok(())
+}
+
+fn list_streams(
+    loaded: &mut LoadedState,
+    context: &WorkspaceContext,
+    _timestamp: &str,
+) -> Result<Value, StreamError> {
+    if loaded.changed {
+        write_state(loaded)?;
+    }
+    let current = current_stream(&loaded.state, &context.worktree)?;
+    let mut names: Vec<&String> = loaded.state.streams.keys().collect();
+    names.sort_by(|left, right| {
+        if left.as_str() == current {
+            std::cmp::Ordering::Less
+        } else if right.as_str() == current {
+            std::cmp::Ordering::Greater
+        } else {
+            left.cmp(right)
+        }
+    });
+    let records = names
+        .into_iter()
+        .map(|name| {
+            let entry = &loaded.state.streams[name];
+            let mut record = json!({
+                "name": name,
+                "current": name == current,
+            });
+            if let Some(remote_branch) = &entry.remote_branch {
+                record["remote"] = json!(entry.remote.as_deref().unwrap_or("origin"));
+                record["remoteBranch"] = json!(remote_branch);
+            }
+            record
+        })
+        .collect::<Vec<_>>();
+    Ok(Value::Array(records))
+}
+
+fn create_stream(
+    loaded: &mut LoadedState,
+    context: &WorkspaceContext,
+    name: &str,
+    timestamp: &str,
+) -> Result<Value, StreamError> {
+    if name == DEFAULT_STREAM || loaded.state.streams.contains_key(name) {
+        return Err(StreamError::Failed(format!("stream {name} already exists")));
+    }
+    let original = current_head_location(&context.repository)?;
+    let head = current_head(&context.repository)?;
+    let reference = context
+        .repository
+        .update_reference_cas(&named_ref(name), head, None)
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    let checkout_result = context
+        .repository
+        .checkout_detached(head)
+        .map_err(|error| StreamError::Failed(error.to_string()));
+    if let Err(error) = checkout_result {
+        let cleanup = context
+            .repository
+            .delete_reference(&named_ref(name), Some(head));
+        let rollback = restore_head(&context.repository, &original);
+        return Err(compose_cleanup_error(error, cleanup, rollback));
+    }
+
+    if loaded.state.default_branch.is_none() {
+        loaded.state.default_branch = current_branch(context.repository.info());
+    }
+    loaded.state.streams.insert(
+        name.to_owned(),
+        StreamEntry {
+            name: name.to_owned(),
+            created_at: timestamp.to_owned(),
+            tip: Some(reference_target(&reference, name)?.to_string()),
+            remote: None,
+            remote_branch: None,
+            extra: BTreeMap::new(),
+        },
+    );
+    loaded
+        .state
+        .current
+        .insert(context.worktree.clone(), name.to_owned());
+    if let Err(error) = write_state(loaded) {
+        let cleanup = context
+            .repository
+            .delete_reference(&named_ref(name), Some(head));
+        let rollback = restore_head(&context.repository, &original);
+        return Err(compose_cleanup_error(error, cleanup, rollback));
+    }
+    loaded.changed = false;
+    Ok(json!([{
+        "name": name,
+        "current": true,
+        "action": "created",
+    }]))
+}
+
+fn switch_stream(
+    loaded: &mut LoadedState,
+    context: &WorkspaceContext,
+    name: &str,
+    timestamp: &str,
+    action: &str,
+) -> Result<Value, StreamError> {
+    let target = if name == DEFAULT_STREAM {
+        let branch = default_branch(&loaded.state, &context.repository)?;
+        branch_target(&context.repository, &branch)?
+    } else {
+        let entry = loaded
+            .state
+            .streams
+            .get(name)
+            .ok_or_else(|| StreamError::Failed(format!("no such stream {name}")))?;
+        let reference = named_reference(&context.repository, name)?;
+        let target = reference_target(&reference, name)?;
+        if let Some(tip) = &entry.tip {
+            let metadata_tip = Oid::from_str(tip).map_err(|error| {
+                StreamError::Failed(format!("stream {name} has an invalid tip: {error}"))
+            })?;
+            if metadata_tip != target {
+                return Err(StreamError::Failed(format!(
+                    "stream {name} metadata tip does not match its Git reference"
+                )));
+            }
+        }
+        target
+    };
+    let current_head = current_head(&context.repository)?;
+    refuse_opened_switch(context, timestamp, current_head, target, name)?;
+    let original = current_head_location(&context.repository)?;
+
+    let checkout_result = if name == DEFAULT_STREAM {
+        let branch = default_branch(&loaded.state, &context.repository)?;
+        context.repository.checkout_branch(&branch)
+    } else {
+        context.repository.checkout_detached(target)
+    };
+    if let Err(error) = checkout_result {
+        return Err(StreamError::Failed(error.to_string()));
+    }
+
+    let old_state = loaded.state.clone();
+    if name == DEFAULT_STREAM {
+        loaded.state.default_branch = Some(default_branch(&old_state, &context.repository)?);
+    }
+    loaded
+        .state
+        .current
+        .insert(context.worktree.clone(), name.to_owned());
+    if let Err(error) = write_state(loaded) {
+        loaded.state = old_state;
+        return Err(rollback_head(&context.repository, &original, error));
+    }
+    loaded.changed = false;
+    Ok(json!([{
+        "name": name,
+        "current": true,
+        "action": action,
+    }]))
+}
+
+fn delete_stream(
+    loaded: &mut LoadedState,
+    context: &WorkspaceContext,
+    name: &str,
+    timestamp: &str,
+) -> Result<Value, StreamError> {
+    if name == DEFAULT_STREAM {
+        return Err(StreamError::Failed(
+            "the default stream cannot be deleted".to_owned(),
+        ));
+    }
+    let entry = loaded
+        .state
+        .streams
+        .get(name)
+        .ok_or_else(|| StreamError::Failed(format!("no such stream {name}")))?;
+    let reference = named_reference(&context.repository, name)?;
+    let target = reference_target(&reference, name)?;
+    if let Some(tip) = &entry.tip {
+        let metadata_tip = Oid::from_str(tip).map_err(|error| {
+            StreamError::Failed(format!("stream {name} has an invalid tip: {error}"))
+        })?;
+        if metadata_tip != target {
+            return Err(StreamError::Failed(format!(
+                "stream {name} metadata tip does not match its Git reference"
+            )));
+        }
+    }
+
+    let current = current_stream(&loaded.state, &context.worktree)?;
+    if current == name {
+        let default_target = {
+            let branch = default_branch(&loaded.state, &context.repository)?;
+            branch_target(&context.repository, &branch)?
+        };
+        let current_head = current_head(&context.repository)?;
+        refuse_opened_switch(
+            context,
+            timestamp,
+            current_head,
+            default_target,
+            DEFAULT_STREAM,
+        )?;
+    }
+
+    context
+        .repository
+        .delete_reference(&named_ref(name), Some(target))
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+
+    if current == name {
+        if let Err(error) = switch_stream(loaded, context, DEFAULT_STREAM, timestamp, "switched") {
+            let cleanup = context
+                .repository
+                .update_reference_cas(&named_ref(name), target, None);
+            return Err(compose_reference_restore_error(error, cleanup));
+        }
+    }
+
+    let removed = loaded.state.streams.remove(name);
+    if let Err(error) = write_state(loaded) {
+        loaded.state.streams.insert(
+            name.to_owned(),
+            removed.expect("stream entry was validated"),
+        );
+        let cleanup = context
+            .repository
+            .update_reference_cas(&named_ref(name), target, None);
+        return Err(compose_reference_restore_error(error, cleanup));
+    }
+    loaded.changed = false;
+    Ok(json!([{
+        "name": name,
+        "action": "deleted",
+    }]))
+}
+
+fn bind_stream(
+    loaded: &mut LoadedState,
+    context: &WorkspaceContext,
+    target: &str,
+    _timestamp: &str,
+) -> Result<Value, StreamError> {
+    let (remote, remote_branch) = parse_bind_target(target)?;
+    let name = current_stream(&loaded.state, &context.worktree)?.to_owned();
+    let entry = loaded
+        .state
+        .streams
+        .get_mut(&name)
+        .ok_or_else(|| StreamError::Failed(format!("no such current stream {name}")))?;
+    entry.remote = Some(remote.to_owned());
+    entry.remote_branch = Some(remote_branch.to_owned());
+    if name == DEFAULT_STREAM && loaded.state.default_branch.is_none() {
+        loaded.state.default_branch = current_branch(context.repository.info());
+    }
+    write_state(loaded)?;
+    loaded.changed = false;
+    Ok(json!([{
+        "name": name,
+        "action": "bound",
+        "remote": remote,
+        "remoteBranch": remote_branch,
+    }]))
+}
+
+fn unbind_stream(
+    loaded: &mut LoadedState,
+    context: &WorkspaceContext,
+    timestamp: &str,
+) -> Result<Value, StreamError> {
+    let name = current_stream(&loaded.state, &context.worktree)?.to_owned();
+    let restored_branch = if name == DEFAULT_STREAM {
+        let entry = context
+            .repository
+            .local_config_entry("init.defaultBranch")
+            .map_err(|error| StreamError::Failed(error.to_string()))?;
+        let value = entry
+            .and_then(|entry| entry.value)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                StreamError::Failed(
+                    "stream unbind on the default stream requires git config init.defaultBranch"
+                        .to_owned(),
+                )
+            })?;
+        Some(value)
+    } else {
+        None
+    };
+    let entry = loaded
+        .state
+        .streams
+        .get_mut(&name)
+        .ok_or_else(|| StreamError::Failed(format!("no such current stream {name}")))?;
+    let remote = entry.remote.clone().unwrap_or_else(|| "origin".to_owned());
+    entry.remote_branch = restored_branch.clone();
+    if let Some(branch) = &restored_branch {
+        loaded.state.default_branch = Some(branch.clone());
+    }
+    write_state(loaded)?;
+    loaded.changed = false;
+    let mut record = json!({
+        "name": name,
+        "action": "unbound",
+        "remote": remote,
+    });
+    if let Some(branch) = restored_branch {
+        record["remoteBranch"] = json!(branch);
+    }
+    let _ = timestamp;
+    Ok(json!([record]))
+}
+
+fn compose_cleanup_error(
+    operation: StreamError,
+    cleanup: Result<(), crate::git_engine::GitRepositoryError>,
+    rollback: Result<(), StreamError>,
+) -> StreamError {
+    let mut message = operation.to_string();
+    if let Err(error) = cleanup {
+        message.push_str(&format!("; cleanup failed: {error}"));
+    }
+    if let Err(error) = rollback {
+        message.push_str(&format!("; rollback failed: {error}"));
+    }
+    StreamError::Failed(message)
+}
+
+fn compose_reference_restore_error(
+    operation: StreamError,
+    restore: Result<GitReference, crate::git_engine::GitRepositoryError>,
+) -> StreamError {
+    match restore {
+        Ok(_) => operation,
+        Err(error) => {
+            StreamError::Failed(format!("{operation}; reference restore failed: {error}"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{run, DEFAULT_STREAM};
+    use crate::git_engine::GitRepository;
+    use crate::test_support::{Required, RequiredErr};
+    use git2::{Repository, Signature};
+    use serde_json::Value;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TestRepository {
+        path: PathBuf,
+    }
+
+    impl TestRepository {
+        fn new() -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .required("test clock is before Unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("soda-stream-core-{unique}"));
+            fs::create_dir_all(&path).required("create stream test repository");
+            let repository = Repository::init(&path).required("initialize stream test repository");
+            fs::write(path.join("file.txt"), b"base\n").required("write stream test file");
+            let mut index = repository.index().required("read stream test index");
+            index
+                .add_path(Path::new("file.txt"))
+                .required("stage stream test file");
+            let tree_id = index.write_tree().required("write stream test tree");
+            index.write().required("persist stream test index");
+            let tree = repository
+                .find_tree(tree_id)
+                .required("find stream test tree");
+            let signature = Signature::now("Soda Stream Test", "stream@example.invalid")
+                .required("create stream test signature");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "stream test root",
+                    &tree,
+                    &[],
+                )
+                .required("create stream test commit");
+            Self { path }
+        }
+
+        fn run(&self, args: &[&str]) -> Value {
+            let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+            run(&args, &self.path).required("run stream command")
+        }
+    }
+
+    impl Drop for TestRepository {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn repository(path: &Path) -> Repository {
+        Repository::open(path).required("open stream test repository")
+    }
+
+    fn stream_file(path: &Path) -> Value {
+        let content =
+            fs::read_to_string(path.join(".sd").join("streams.json")).required("read stream state");
+        serde_json::from_str(&content).required("parse stream state")
+    }
+
+    #[test]
+    fn stream_list_create_switch_and_delete_keep_refs_and_current_metadata_in_sync() {
+        let fixture = TestRepository::new();
+        assert_eq!(
+            fixture.run(&[]),
+            serde_json::json!([{ "name": DEFAULT_STREAM, "current": true }])
+        );
+
+        fixture.run(&["create", "feature"]);
+        let git = repository(&fixture.path);
+        assert!(git.find_reference("refs/sd/streams/feature").is_ok());
+        assert!(git.head_detached().required("read detached named stream"));
+        assert_eq!(
+            fixture.run(&["list"]),
+            serde_json::json!([
+                { "name": "feature", "current": true },
+                { "name": DEFAULT_STREAM, "current": false }
+            ])
+        );
+
+        fixture.run(&["switch", DEFAULT_STREAM]);
+        assert!(!repository(&fixture.path)
+            .head_detached()
+            .required("read restored default stream attachment"));
+        fixture.run(&["delete", "feature"]);
+        assert!(repository(&fixture.path)
+            .find_reference("refs/sd/streams/feature")
+            .is_err());
+        let state = stream_file(&fixture.path);
+        assert_eq!(state["current"]["main"], DEFAULT_STREAM);
+        assert!(state["streams"].get("feature").is_none());
+    }
+
+    #[test]
+    fn stream_create_and_switch_restore_the_recorded_default_branch() {
+        let fixture = TestRepository::new();
+        let git =
+            GitRepository::discover(&fixture.path).required("discover stream test repository");
+        let branch = git
+            .info()
+            .head_name
+            .as_deref()
+            .and_then(|name| name.strip_prefix("refs/heads/"))
+            .required("read default branch")
+            .to_owned();
+        fixture.run(&["create", "detached"]);
+        fixture.run(&["switch", DEFAULT_STREAM]);
+        assert_eq!(
+            GitRepository::discover(&fixture.path)
+                .required("rediscover stream test repository")
+                .info()
+                .head_name
+                .as_deref()
+                .and_then(|name| name.strip_prefix("refs/heads/")),
+            Some(branch.as_str())
+        );
+        assert_eq!(
+            stream_file(&fixture.path)["defaultBranch"],
+            Value::String(branch)
+        );
+    }
+
+    #[test]
+    fn stream_bind_and_unbind_cover_default_and_named_branch_bindings() {
+        let fixture = TestRepository::new();
+        repository(&fixture.path)
+            .config()
+            .required("read stream test config")
+            .set_str("init.defaultBranch", "main")
+            .required("set stream default branch config");
+
+        fixture.run(&["bind", "origin/user/marcusm/foo"]);
+        let state = stream_file(&fixture.path);
+        assert_eq!(state["streams"]["default"]["remote"], "origin");
+        assert_eq!(
+            state["streams"]["default"]["remoteBranch"],
+            "user/marcusm/foo"
+        );
+        fixture.run(&["unbind"]);
+        let state = stream_file(&fixture.path);
+        assert_eq!(state["defaultBranch"], "main");
+        assert_eq!(state["streams"]["default"]["remoteBranch"], "main");
+
+        fixture.run(&["create", "feature"]);
+        fixture.run(&["bind", "upstream/topic"]);
+        fixture.run(&["unbind"]);
+        let state = stream_file(&fixture.path);
+        assert!(state["streams"]["feature"].get("remoteBranch").is_none());
+    }
+
+    #[test]
+    fn stream_invalid_shapes_and_refusals_fail_before_mutation() {
+        let fixture = TestRepository::new();
+        let invalid = run(&["bind".to_owned(), "origin".to_owned()], &fixture.path)
+            .required_err("invalid bind must fail");
+        assert!(invalid.to_string().contains("<remote>/<branch>"));
+        assert!(!fixture.path.join(".sd").exists());
+
+        fixture.run(&["create", "feature"]);
+        let before = stream_file(&fixture.path);
+        let missing = run(&["switch".to_owned(), "missing".to_owned()], &fixture.path)
+            .required_err("missing stream must fail");
+        assert!(missing.to_string().contains("no such stream"));
+        assert_eq!(stream_file(&fixture.path), before);
+
+        let cannot_delete_default = run(
+            &["delete".to_owned(), DEFAULT_STREAM.to_owned()],
+            &fixture.path,
+        )
+        .required_err("default deletion must fail");
+        assert!(cannot_delete_default
+            .to_string()
+            .contains("default stream cannot be deleted"));
+    }
+
+    #[test]
+    fn stream_unbind_default_requires_config_before_metadata_mutation() {
+        let fixture = TestRepository::new();
+        fixture.run(&["bind", "origin/topic"]);
+        let before = stream_file(&fixture.path);
+        let error = run(&["unbind".to_owned()], &fixture.path)
+            .required_err("missing default branch config must fail");
+        assert!(error.to_string().contains("init.defaultBranch"));
+        assert_eq!(stream_file(&fixture.path), before);
+    }
+
+    #[test]
+    fn stream_switch_refuses_opened_files_before_detaching_head() {
+        let fixture = TestRepository::new();
+        fixture.run(&["create", "feature"]);
+        let git_repository = repository(&fixture.path);
+        fs::write(fixture.path.join("file.txt"), b"feature\n")
+            .required("write stream test second commit file");
+        let mut index = git_repository
+            .index()
+            .required("read stream test second commit index");
+        index
+            .add_path(Path::new("file.txt"))
+            .required("stage stream test second commit file");
+        let tree_id = index
+            .write_tree()
+            .required("write stream test second commit tree");
+        index
+            .write()
+            .required("persist stream test second commit index");
+        let tree = git_repository
+            .find_tree(tree_id)
+            .required("find stream test second commit tree");
+        let parent = git_repository
+            .head()
+            .required("read stream test second commit parent")
+            .peel_to_commit()
+            .required("read stream test second commit parent commit");
+        let signature = Signature::now("Soda Stream Test", "stream@example.invalid")
+            .required("create stream test second commit signature");
+        git_repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "stream test second commit",
+                &tree,
+                &[&parent],
+            )
+            .required("create stream test second commit");
+        let pending = crate::workspace::default_pending_state("test");
+        let mut pending = pending;
+        pending
+            .changelists
+            .get_mut("default")
+            .required("read default changelist")
+            .files
+            .push(crate::sidecar::OpenedFile {
+                workspace_path: "file.txt".to_owned(),
+                depot_path: "//depot/file.txt".to_owned(),
+                action: "edit".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: "1".to_owned(),
+                opened_at: "test".to_owned(),
+                auto: None,
+            });
+        let path = fixture.path.join(".sd").join("worktrees").join("main");
+        fs::create_dir_all(&path).required("create pending sidecar directory");
+        crate::sidecar::write_pending(&path.join("pending.json"), &pending)
+            .required("write pending stream test state");
+        let before = repository(&fixture.path)
+            .head()
+            .required("read named stream head")
+            .target()
+            .required("read named stream head target")
+            .to_string();
+        let error = run(
+            &["switch".to_owned(), DEFAULT_STREAM.to_owned()],
+            &fixture.path,
+        )
+        .required_err("opened stream switch must fail");
+        assert!(error.to_string().contains("opened file"));
+        assert_eq!(
+            GitRepository::discover(&fixture.path)
+                .required("rediscover unchanged stream repository")
+                .info()
+                .head
+                .as_deref(),
+            Some(before.as_str())
+        );
+        assert!(repository(&fixture.path)
+            .head_detached()
+            .required("read unchanged named stream attachment"));
+    }
+}
