@@ -47,9 +47,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chunks::ChunkView;
 use crate::journal::{JournalRecord, JournalStatus};
-use crate::restore::{restore_history_transaction, SnapshotRestoreInput};
+use crate::restore::{restore_history_transaction_with_options, SnapshotRestoreInput};
 use crate::sidecar::PendingState;
-use crate::snapshot::{capture_snapshot, SnapshotCaptureInput};
+use crate::snapshot::{capture_snapshot, capture_snapshot_scoped, SnapshotCaptureInput};
 use crate::undo::{
     begin_history_restore_with_drift, history_restore_journal_path, prepare_history_restore,
     read_history, read_snapshot_manifest, record_successful_mutation_with_lock,
@@ -658,17 +658,36 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         .store
         .read(timestamp.clone())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let planned_targets =
+        crate::workspace_ops::select_revert_targets(&before_state, &paths, changelist, all)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut target_paths = planned_targets
+        .iter()
+        .map(|target| normalize_workspace_path(&target.file.workspace_path))
+        .collect::<Vec<_>>();
+    target_paths.sort();
+    target_paths.dedup();
     let before = capture_revert_snapshot(
         &context,
         &event_id,
         SnapshotLabel::Before,
         &timestamp,
         &before_state,
+        &target_paths,
     )?;
-    let targets = context
-        .store
-        .revert_opened_files(&context.repo_root, &paths, changelist, all, &timestamp)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let targets = match context.store.revert_opened_files(
+        &context.repo_root,
+        &paths,
+        changelist,
+        all,
+        &timestamp,
+    ) {
+        Ok(targets) => targets,
+        Err(error) => {
+            cleanup_history_snapshot(Path::new(&before.file)).map_err(CliCommandError::Failed)?;
+            return Err(CliCommandError::Failed(error.to_string()));
+        }
+    };
     let after_state = context
         .store
         .read(timestamp.clone())
@@ -679,6 +698,7 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         SnapshotLabel::After,
         &timestamp,
         &after_state,
+        &target_paths,
     )?;
     record_successful_mutation_with_lock(
         context.store.undo_history_path(),
@@ -693,7 +713,7 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             recorded_at: timestamp.clone(),
             before,
             after,
-            worktree_extra: None,
+            worktree_extra: Some(json!(target_paths)),
             stash: None,
         },
         &timestamp,
@@ -747,27 +767,39 @@ fn capture_history_snapshot(
     pending: &PendingState,
     snapshot_dir: &Path,
     recorded_at: &str,
+    worktree_paths: Option<&[String]>,
 ) -> Result<UndoSnapshotRef, String> {
     let repository_info = context.repository.info();
     let sidequests_json = Vec::new();
-    let manifest = capture_snapshot(
-        snapshot_dir,
-        &SnapshotCaptureInput {
-            workspace_root: &context.store.workspace_root(),
-            repo_root: &context.repo_root,
-            worktree: &context.worktree,
-            head: repository_info.head.as_deref(),
-            ref_name: repository_info.head_name.as_deref(),
-            created_at: recorded_at,
-            pending,
-            sidequests_json: &sidequests_json,
-            state_info: None,
-        },
-    )
+    let input = SnapshotCaptureInput {
+        workspace_root: &context.store.workspace_root(),
+        repo_root: &context.repo_root,
+        worktree: &context.worktree,
+        head: repository_info.head.as_deref(),
+        ref_name: repository_info.head_name.as_deref(),
+        created_at: recorded_at,
+        pending,
+        sidequests_json: &sidequests_json,
+        state_info: None,
+    };
+    let manifest = match worktree_paths {
+        Some(paths) => capture_snapshot_scoped(snapshot_dir, &input, paths),
+        None => capture_snapshot(snapshot_dir, &input),
+    }
     .map_err(|error| error.to_string())?;
+    let rel = snapshot_dir
+        .file_name()
+        .ok_or_else(|| {
+            format!(
+                "undo snapshot path has no event component: {}",
+                snapshot_dir.display()
+            )
+        })?
+        .to_string_lossy()
+        .into_owned();
     Ok(UndoSnapshotRef {
         file: snapshot_dir.to_string_lossy().into_owned(),
-        rel: "snapshot".to_owned(),
+        rel,
         state_hash: manifest.state_hash,
     })
 }
@@ -804,7 +836,7 @@ fn history_move_output(
             output["stashedWorkspaceChanges"] = operation
                 .stash
                 .as_ref()
-                .map(|stash| Value::String(stash.rel.clone()))
+                .map(|_| Value::String("snapshot".to_owned()))
                 .unwrap_or(Value::Null);
             output["redoneBy"] = Value::String("sd redo".to_owned());
             output
@@ -812,12 +844,32 @@ fn history_move_output(
         HistoryDirection::Redo => {
             let mut output = common;
             output["restoredWorkspaceChanges"] = restored_workspace_changes
-                .map(Value::String)
+                .map(|_| Value::String("snapshot".to_owned()))
                 .unwrap_or(Value::Null);
             output["undoneBy"] = Value::String("sd undo".to_owned());
             output
         }
     }
+}
+
+fn preserves_unscoped_revert_worktree(operation: &UndoOperation) -> bool {
+    if operation.command != "revert" {
+        return false;
+    }
+    let Ok(before) = read_snapshot_manifest(&operation.before.file) else {
+        return false;
+    };
+    let Ok(after) = read_snapshot_manifest(&operation.after.file) else {
+        return false;
+    };
+    before.deleted_worktree_files.is_empty()
+        && after.deleted_worktree_files.is_empty()
+        && before.worktree_files.iter().any(|before_reference| {
+            after
+                .worktree_files
+                .iter()
+                .any(|after_reference| after_reference.rel == before_reference.rel)
+        })
 }
 
 fn run_history_move(
@@ -853,6 +905,11 @@ fn run_history_move(
         .filter_map(|reference| reference.rel.strip_prefix("worktree/"))
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    let mut source_worktree_paths = source_worktree_paths;
+    source_worktree_paths.extend(source_manifest.deleted_worktree_files.iter().cloned());
+    source_worktree_paths.sort();
+    source_worktree_paths.dedup();
+    let preserve_unscoped_worktree = preserves_unscoped_revert_worktree(&plan.operation);
     let current_snapshot_dir = if dry_run {
         std::env::temp_dir().join(format!("soda-rs-history-preview-{}", Uuid::new_v4()))
     } else {
@@ -863,17 +920,22 @@ fn run_history_move(
             .join(format!("{event_id}-current-{}", Uuid::new_v4()))
     };
     let current_snapshot_path = current_snapshot_dir.clone();
-    let current_snapshot =
-        match capture_history_snapshot(&context, &pending, &current_snapshot_dir, &timestamp) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                let cleanup = cleanup_history_snapshot(&current_snapshot_dir);
-                return Err(CliCommandError::Failed(match cleanup {
-                    Ok(()) => error,
-                    Err(cleanup_error) => format!("{error}; {cleanup_error}"),
-                }));
-            }
-        };
+    let current_snapshot = match capture_history_snapshot(
+        &context,
+        &pending,
+        &current_snapshot_dir,
+        &timestamp,
+        preserve_unscoped_worktree.then_some(source_worktree_paths.as_slice()),
+    ) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let cleanup = cleanup_history_snapshot(&current_snapshot_dir);
+            return Err(CliCommandError::Failed(match cleanup {
+                Ok(()) => error,
+                Err(cleanup_error) => format!("{error}; {cleanup_error}"),
+            }));
+        }
+    };
     let current_state_hash = current_snapshot.state_hash.clone();
     let drifted = current_state_hash != *expected_state_hash;
 
@@ -937,8 +999,10 @@ fn run_history_move(
         pending: &pending_for_restore,
         sidequests_path: None,
     };
-    let (_, operation) = restore_history_transaction(transaction, &input)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+
+    let (_, operation) =
+        restore_history_transaction_with_options(transaction, &input, preserve_unscoped_worktree)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     Ok(history_move_output(
         direction,
         &operation,
@@ -954,13 +1018,14 @@ fn capture_revert_snapshot(
     label: SnapshotLabel,
     recorded_at: &str,
     pending: &PendingState,
+    worktree_paths: &[String],
 ) -> Result<UndoSnapshotRef, CliCommandError> {
     let snapshot_dir = snapshot_path(context.store.workspace_root(), event_id, label)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let workspace_root = context.store.workspace_root();
     let repository_info = context.repository.info();
     let sidequests_json = Vec::new();
-    let manifest = capture_snapshot(
+    let manifest = capture_snapshot_scoped(
         &snapshot_dir,
         &SnapshotCaptureInput {
             workspace_root: &workspace_root,
@@ -973,11 +1038,22 @@ fn capture_revert_snapshot(
             sidequests_json: &sidequests_json,
             state_info: None,
         },
+        worktree_paths,
     )
     .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let rel = snapshot_dir
+        .file_name()
+        .ok_or_else(|| {
+            CliCommandError::Failed(format!(
+                "undo snapshot path has no event component: {}",
+                snapshot_dir.display()
+            ))
+        })?
+        .to_string_lossy()
+        .into_owned();
     Ok(UndoSnapshotRef {
         file: snapshot_dir.to_string_lossy().into_owned(),
-        rel: "snapshot".to_owned(),
+        rel,
         state_hash: manifest.state_hash,
     })
 }
@@ -5846,6 +5922,104 @@ mod tests {
     }
 
     #[test]
+    fn targeted_opened_revert_scopes_undo_payload_and_preserves_unrelated_drift() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open scoped revert repository");
+        fs::write(root.join(".git/info/exclude"), b".sd/\n")
+            .required("ignore soda workspace in scoped revert test");
+        commit_child(&git, root, "src/other.rs", b"other base\n");
+        let head = git
+            .head()
+            .required("read scoped revert HEAD")
+            .target()
+            .required("scoped revert HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find scoped revert HEAD")
+            .tree()
+            .required("read scoped revert tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read scoped revert main entry")
+            .id()
+            .to_string();
+        fs::write(root.join("src/main.rs"), b"changed main\n").required("write scoped main edit");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open scoped revert workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open scoped main edit");
+        fs::write(root.join("src/other.rs"), b"raw other before\n")
+            .required("write unrelated raw edit");
+
+        assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        let history_path = context.store.undo_history_path();
+        let history = read_history(&history_path).required("read scoped revert history");
+        let operation = history.undo.last().required("scoped revert history entry");
+        let before_manifest = read_snapshot_manifest(Path::new(&operation.before.file))
+            .required("read scoped before");
+        let after_manifest =
+            read_snapshot_manifest(Path::new(&operation.after.file)).required("read scoped after");
+        assert_eq!(
+            before_manifest
+                .worktree_files
+                .iter()
+                .map(|reference| reference.rel.clone())
+                .collect::<Vec<_>>(),
+            vec!["worktree/src/main.rs"]
+        );
+        assert_eq!(
+            after_manifest
+                .worktree_files
+                .iter()
+                .map(|reference| reference.rel.clone())
+                .collect::<Vec<_>>(),
+            vec!["worktree/src/main.rs"]
+        );
+        assert_eq!(operation.worktree_extra, Some(json!(["src/main.rs"])));
+
+        fs::write(root.join("src/other.rs"), b"raw other after revert\n")
+            .required("write unrelated drift after revert");
+        let event_id = operation.event_id.clone();
+        assert_success(&render_at(root, ["undo", event_id.as_str()]), "undo");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read restored main"),
+            b"changed main\n"
+        );
+        assert_eq!(
+            fs::read(root.join("src/other.rs")).required("read preserved unrelated drift"),
+            b"raw other after revert\n"
+        );
+
+        let redo_id = read_history(&history_path)
+            .required("read scoped redo history")
+            .redo
+            .last()
+            .required("scoped redo history entry")
+            .event_id
+            .clone();
+        assert_success(&render_at(root, ["redo", redo_id.as_str()]), "redo");
+        assert_eq!(
+            fs::read(root.join("src/other.rs")).required("read preserved redo drift"),
+            b"raw other after revert\n"
+        );
+    }
+
+    #[test]
     fn undo_redo_revert_command_round_trip() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
@@ -6192,7 +6366,7 @@ mod tests {
             .any(|reference| reference.rel == "worktree/src/main.rs"));
         let redo_manifest = read_snapshot_manifest(Path::new(&redo_operation.after.file))
             .required("read tracked edit redo manifest");
-        assert!(!redo_manifest
+        assert!(redo_manifest
             .worktree_files
             .iter()
             .any(|reference| reference.rel == "worktree/src/main.rs"));

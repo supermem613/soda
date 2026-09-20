@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -1050,6 +1051,49 @@ pub struct HistoryMoveTransition {
     pub restore_snapshot: UndoSnapshotRef,
 }
 
+fn worktree_payload(manifest: &SnapshotManifest) -> BTreeMap<String, Option<String>> {
+    let mut payload = BTreeMap::new();
+    for path in &manifest.deleted_worktree_files {
+        payload.insert(path.clone(), None);
+    }
+    for reference in &manifest.worktree_files {
+        if let Some(path) = reference.rel.strip_prefix("worktree/") {
+            payload.insert(path.to_owned(), Some(reference.state_hash.clone()));
+        }
+    }
+    payload
+}
+
+fn compatible_stashed_drift(operation: &UndoOperation, current_snapshot: &UndoSnapshotRef) -> bool {
+    let Ok(before) = read_snapshot_manifest(&operation.before.file) else {
+        return false;
+    };
+    let Ok(after) = read_snapshot_manifest(&operation.after.file) else {
+        return false;
+    };
+    let Some(stash_ref) = operation.stash.as_ref() else {
+        return false;
+    };
+    let Ok(stash) = read_snapshot_manifest(&stash_ref.file) else {
+        return false;
+    };
+    let Ok(current) = read_snapshot_manifest(&current_snapshot.file) else {
+        return false;
+    };
+    let mut touched = BTreeSet::new();
+    touched.extend(worktree_payload(&before).into_keys());
+    touched.extend(worktree_payload(&after).into_keys());
+    let stashed = worktree_payload(&stash);
+    let current = worktree_payload(&current);
+    let mut paths = BTreeSet::new();
+    paths.extend(stashed.keys().cloned());
+    paths.extend(current.keys().cloned());
+    paths
+        .into_iter()
+        .filter(|path| !touched.contains(path))
+        .all(|path| stashed.get(&path) == current.get(&path))
+}
+
 pub fn move_history_entry_with_drift(
     history: &mut UndoHistory,
     direction: HistoryDirection,
@@ -1080,7 +1124,12 @@ pub fn move_history_entry_with_drift(
                 actual: snapshot.state_hash.clone(),
             });
         }
-        if top.stash.is_some() {
+        let compatible_stash = top
+            .stash
+            .as_ref()
+            .zip(current_snapshot.as_ref())
+            .is_some_and(|(_, snapshot)| compatible_stashed_drift(top, snapshot));
+        if top.stash.is_some() && !compatible_stash {
             return Err(HistoryMoveError::DriftSnapshotConflict {
                 direction,
                 event_id: event_id.to_owned(),
@@ -1097,14 +1146,14 @@ pub fn move_history_entry_with_drift(
     };
     let restore_snapshot = match direction {
         HistoryDirection::Undo => {
-            if drifted {
+            if drifted && operation.stash.is_none() {
                 operation.stash = current_snapshot;
             }
             operation.before.clone()
         }
         HistoryDirection::Redo => {
             let stash = operation.stash.take();
-            if drifted {
+            if drifted && stash.is_none() {
                 operation.stash = current_snapshot;
             }
             stash.unwrap_or_else(|| operation.after.clone())

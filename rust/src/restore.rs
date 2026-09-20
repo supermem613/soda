@@ -148,6 +148,13 @@ impl std::error::Error for HistoryRestoreExecutionError {
 pub fn restore_snapshot_payload(
     input: &SnapshotRestoreInput<'_>,
 ) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
+    restore_snapshot_payload_with_options(input, false)
+}
+
+pub fn restore_snapshot_payload_with_options(
+    input: &SnapshotRestoreInput<'_>,
+    preserve_unscoped_worktree: bool,
+) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
     let manifest = read_snapshot_manifest(input.snapshot_dir)?;
     let current_stream_refs = read_stream_refs(&input.workspace_root.join("streams.json"))?;
     let restored_stream_refs = read_snapshot_stream_refs(input.snapshot_dir, &manifest)?;
@@ -169,13 +176,21 @@ pub fn restore_snapshot_payload(
     }
     let git_state_restored = match (manifest.head.as_deref(), manifest.ref_name.as_deref()) {
         (Some(head), ref_name) => {
-            git_repository
-                .as_ref()
-                .ok_or(SnapshotRestoreError::InvalidGitState {
-                    reason: "a recorded HEAD requires a repository",
-                })?
-                .restore_head(head, ref_name)
-                .map_err(SnapshotRestoreError::Git)?;
+            let repository =
+                git_repository
+                    .as_ref()
+                    .ok_or(SnapshotRestoreError::InvalidGitState {
+                        reason: "a recorded HEAD requires a repository",
+                    })?;
+            let current = repository.info();
+            if !preserve_unscoped_worktree
+                || current.head.as_deref() != Some(head)
+                || current.head_name.as_deref() != ref_name
+            {
+                repository
+                    .restore_head(head, ref_name)
+                    .map_err(SnapshotRestoreError::Git)?;
+            }
             true
         }
         (None, None) => false,
@@ -245,8 +260,16 @@ pub fn restore_snapshot_payload(
 }
 
 pub fn restore_history_transaction(
+    transaction: HistoryRestoreTransaction,
+    input: &SnapshotRestoreInput<'_>,
+) -> Result<(SnapshotRestoreReport, UndoOperation), HistoryRestoreExecutionError> {
+    restore_history_transaction_with_options(transaction, input, false)
+}
+
+pub fn restore_history_transaction_with_options(
     mut transaction: HistoryRestoreTransaction,
     input: &SnapshotRestoreInput<'_>,
+    preserve_unscoped_worktree: bool,
 ) -> Result<(SnapshotRestoreReport, UndoOperation), HistoryRestoreExecutionError> {
     let expected_snapshot = transaction.plan().snapshot_dir.clone();
     if input.snapshot_dir != expected_snapshot {
@@ -261,7 +284,8 @@ pub fn restore_history_transaction(
             .attach_drift_snapshot(current_snapshot)
             .map_err(HistoryRestoreExecutionError::History)?;
     }
-    let report = restore_snapshot_payload(input).map_err(HistoryRestoreExecutionError::Snapshot)?;
+    let report = restore_snapshot_payload_with_options(input, preserve_unscoped_worktree)
+        .map_err(HistoryRestoreExecutionError::Snapshot)?;
     let operation = transaction
         .complete_after_restore()
         .map_err(HistoryRestoreExecutionError::History)?;

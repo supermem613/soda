@@ -148,6 +148,22 @@ pub fn capture_snapshot(
     snapshot_dir: impl AsRef<Path>,
     input: &SnapshotCaptureInput<'_>,
 ) -> Result<SnapshotManifest, SnapshotCaptureError> {
+    capture_snapshot_with_worktree_filter(snapshot_dir, input, None)
+}
+
+pub fn capture_snapshot_scoped(
+    snapshot_dir: impl AsRef<Path>,
+    input: &SnapshotCaptureInput<'_>,
+    worktree_paths: &[String],
+) -> Result<SnapshotManifest, SnapshotCaptureError> {
+    capture_snapshot_with_worktree_filter(snapshot_dir, input, Some(worktree_paths))
+}
+
+fn capture_snapshot_with_worktree_filter(
+    snapshot_dir: impl AsRef<Path>,
+    input: &SnapshotCaptureInput<'_>,
+    worktree_paths: Option<&[String]>,
+) -> Result<SnapshotManifest, SnapshotCaptureError> {
     let snapshot_dir = snapshot_dir.as_ref();
     if snapshot_dir.exists() {
         fs::remove_dir_all(snapshot_dir).map_err(|source| io_error(snapshot_dir, source))?;
@@ -165,6 +181,35 @@ pub fn capture_snapshot(
         .chain(pending_worktree_entries)
     {
         worktree_entries.entry(entry.name.clone()).or_insert(entry);
+    }
+    if let Some(worktree_paths) = worktree_paths {
+        worktree_entries.retain(|name, _| {
+            name.strip_prefix(WORKTREE_PREFIX)
+                .is_some_and(|path| worktree_paths.iter().any(|candidate| candidate == path))
+        });
+        deleted_worktree_files
+            .retain(|path| worktree_paths.iter().any(|candidate| candidate == path));
+        for path in worktree_paths {
+            validate_archive_path(path)?;
+            let source_path = input.repo_root.join(path);
+            let entry_name = format!("{WORKTREE_PREFIX}{path}");
+            if worktree_entries.contains_key(&entry_name)
+                || deleted_worktree_files.iter().any(|deleted| deleted == path)
+            {
+                continue;
+            }
+            if source_path.is_file() {
+                worktree_entries.insert(
+                    entry_name.clone(),
+                    SnapshotEntry {
+                        name: entry_name,
+                        source_path,
+                    },
+                );
+            } else if !source_path.exists() {
+                deleted_worktree_files.push(path.clone());
+            }
+        }
     }
     deleted_worktree_files
         .retain(|relative| !worktree_entries.contains_key(&format!("{WORKTREE_PREFIX}{relative}")));
