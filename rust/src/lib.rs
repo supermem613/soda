@@ -428,6 +428,26 @@ fn state_relative_path(repo_root: &Path, workspace_path: &str) -> String {
     normalize_workspace_path(&relative)
 }
 
+fn prepare_pending_for_history_restore(
+    pending: &PendingState,
+    repo_root: &Path,
+    source_worktree_paths: &[String],
+    target_worktree_paths: &[String],
+) -> PendingState {
+    let mut pending_for_restore = pending.clone();
+    for changelist in pending_for_restore.changelists.values_mut() {
+        for file in &mut changelist.files {
+            let path = state_relative_path(repo_root, &file.workspace_path);
+            let was_in_source = source_worktree_paths.iter().any(|source| source == &path);
+            let is_in_target = target_worktree_paths.iter().any(|target| target == &path);
+            if file.action == "add" && was_in_source && !is_in_target {
+                file.action = "delete".to_owned();
+            }
+        }
+    }
+    pending_for_restore
+}
+
 fn opened_entry(
     state: &PendingState,
     repo_root: &Path,
@@ -846,6 +866,9 @@ fn run_history_move(
         ));
     }
 
+    if !drifted {
+        cleanup_history_snapshot(&current_snapshot_path).map_err(CliCommandError::Failed)?;
+    }
     let current_snapshot = drifted.then_some(current_snapshot);
     let transaction = match begin_history_restore_with_drift(
         &history_path,
@@ -864,9 +887,6 @@ fn run_history_move(
             return Err(CliCommandError::Failed(error));
         }
     };
-    if !drifted {
-        cleanup_history_snapshot(&current_snapshot_path).map_err(CliCommandError::Failed)?;
-    }
     let restored_workspace_changes = if direction == HistoryDirection::Redo {
         plan.operation.stash.as_ref().map(|stash| stash.rel.clone())
     } else {
@@ -880,17 +900,12 @@ fn run_history_move(
         .filter_map(|reference| reference.rel.strip_prefix("worktree/"))
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    let mut pending_for_restore = pending.clone();
-    for changelist in pending_for_restore.changelists.values_mut() {
-        for file in &mut changelist.files {
-            let path = state_relative_path(&context.repo_root, &file.workspace_path);
-            let was_in_source = source_worktree_paths.iter().any(|source| source == &path);
-            let is_in_target = target_worktree_paths.iter().any(|target| target == &path);
-            if was_in_source && !is_in_target {
-                file.action = "delete".to_owned();
-            }
-        }
-    }
+    let pending_for_restore = prepare_pending_for_history_restore(
+        &pending,
+        &context.repo_root,
+        &source_worktree_paths,
+        &target_worktree_paths,
+    );
     let snapshot_dir = transaction.plan().snapshot_dir.clone();
     let workspace_root = context.store.workspace_root();
     let input = SnapshotRestoreInput {
@@ -2111,8 +2126,8 @@ mod tests {
     };
     use crate::test_support::{Required, RequiredErr};
     use crate::undo::{
-        read_history, write_history, UndoHistory, UndoOperation, UndoSnapshotRef, UndoStatus,
-        UNDO_VERSION,
+        read_history, read_snapshot_manifest, write_history, UndoHistory, UndoOperation,
+        UndoSnapshotRef, UndoStatus, UNDO_VERSION,
     };
     use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
     use crate::workspace_store::WorkspaceStoreError;
@@ -5941,6 +5956,107 @@ mod tests {
                 .required("read final undo operation")
                 .event_id,
             event_id
+        );
+    }
+
+    #[test]
+    fn redo_drift_restores_tracked_edits_without_deleting_them() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        fs::write(root.join(".git/info/exclude"), b".sd/\n")
+            .required("ignore soda workspace in tracked edit undo redo test");
+        let git = Repository::open(root).required("open tracked edit undo redo repository");
+        let mut config = git.config().required("open tracked edit undo redo config");
+        config
+            .set_str("core.autocrlf", "false")
+            .required("configure tracked edit undo redo autocrlf");
+        let head = git
+            .head()
+            .required("read tracked edit undo redo HEAD")
+            .target()
+            .required("tracked edit undo redo HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find tracked edit undo redo HEAD")
+            .tree()
+            .required("read tracked edit undo redo tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read tracked edit undo redo path")
+            .id()
+            .to_string();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open tracked edit undo redo workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open tracked edit undo redo file");
+        fs::write(root.join("src/main.rs"), b"a\nB\nc\n").required("write tracked edit undo redo");
+
+        assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        let history_path = context.store.undo_history_path();
+        let event_id = read_history(&history_path)
+            .required("read tracked edit undo redo history")
+            .undo
+            .last()
+            .required("tracked edit undo redo event exists")
+            .event_id
+            .clone();
+
+        assert_success(&render_at(root, ["undo", event_id.as_str()]), "undo");
+        let pending_after_undo = context
+            .store
+            .read("verify pending after undo")
+            .required("read pending after tracked edit undo");
+        assert_eq!(
+            pending_after_undo.changelists[DEFAULT_CHANGELIST].files[0].action,
+            "edit"
+        );
+        let history_after_undo =
+            read_history(&history_path).required("read history after tracked edit undo");
+        let redo_operation = history_after_undo
+            .redo
+            .last()
+            .required("read tracked edit redo operation");
+        let undo_manifest = read_snapshot_manifest(Path::new(&redo_operation.before.file))
+            .required("read tracked edit undo manifest");
+        assert!(undo_manifest
+            .worktree_files
+            .iter()
+            .any(|reference| reference.rel == "worktree/src/main.rs"));
+        let redo_manifest = read_snapshot_manifest(Path::new(&redo_operation.after.file))
+            .required("read tracked edit redo manifest");
+        assert!(!redo_manifest
+            .worktree_files
+            .iter()
+            .any(|reference| reference.rel == "worktree/src/main.rs"));
+        let prepared_pending = crate::prepare_pending_for_history_restore(
+            &pending_after_undo,
+            root,
+            &[String::from("src/main.rs")],
+            &[],
+        );
+        assert_eq!(
+            prepared_pending.changelists[DEFAULT_CHANGELIST].files[0].action,
+            "edit"
+        );
+        fs::write(root.join("src/other.rs"), b"drift\n").required("write tracked edit drift");
+
+        assert_success(&render_at(root, ["redo", event_id.as_str()]), "redo");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read tracked edit after redo"),
+            b"a\nb\nc\n"
         );
     }
 
