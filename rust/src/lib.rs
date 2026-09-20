@@ -6383,6 +6383,79 @@ mod tests {
     }
 
     #[test]
+    fn prepared_history_restore_fails_closed_without_moving_history_on_startup() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open prepared recovery workspace");
+        let history_path = context.store.undo_history_path();
+        let journal_path = crate::undo::history_restore_journal_path(&history_path);
+        let operation = UndoOperation {
+            event_id: "event-prepared-recovery".to_owned(),
+            command: "revert".to_owned(),
+            argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
+            worktree: "main".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-20T00:00:00.000Z".to_owned(),
+            before: UndoSnapshotRef {
+                file: "before".to_owned(),
+                rel: "before".to_owned(),
+                state_hash: "before".to_owned(),
+            },
+            after: UndoSnapshotRef {
+                file: "after".to_owned(),
+                rel: "after".to_owned(),
+                state_hash: "after".to_owned(),
+            },
+            worktree_extra: None,
+            stash: None,
+        };
+        let history_before = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![operation.clone()],
+            redo: Vec::new(),
+            stashes: None,
+        };
+        let history_after = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![operation],
+            stashes: None,
+        };
+        write_history(&history_path, &history_after).required("write prepared recovery history");
+        write_history_restore_journal(
+            &journal_path,
+            &HistoryRestoreJournal {
+                version: HISTORY_RESTORE_JOURNAL_VERSION,
+                direction: HistoryDirection::Undo,
+                event_id: "event-prepared-recovery".to_owned(),
+                history_path: history_path.to_string_lossy().into_owned(),
+                snapshot_dir: root
+                    .join(".sd/journal/undo/snapshots/event-prepared-recovery-before")
+                    .to_string_lossy()
+                    .into_owned(),
+                phase: HistoryRestoreJournalPhase::Prepared,
+                history_before: history_before.clone(),
+                history_after: history_after.clone(),
+            },
+        )
+        .required("write prepared recovery journal");
+
+        let error = match crate::workspace_init::cli_workspace(root, "recover") {
+            Ok(_) => panic!("prepared history restore must fail closed"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(message.contains("history restore recovery conflict"));
+        assert!(message.contains("payload completion was not durably recorded"));
+        assert_eq!(
+            read_history(&history_path).required("read unchanged prepared recovery history"),
+            history_after
+        );
+        assert!(journal_path.exists());
+    }
+
+    #[test]
     fn workspace_context_recovers_redo_retention_on_startup() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();

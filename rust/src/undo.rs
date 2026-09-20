@@ -621,6 +621,12 @@ pub fn recover_history_restore(
         .map_err(HistoryRestoreTransactionError::Journal)?;
     let history = read_history(&history_path).map_err(HistoryRestoreTransactionError::History)?;
 
+    if journal.phase != HistoryRestoreJournalPhase::PayloadApplied {
+        return Err(HistoryRestoreTransactionError::RecoveryConflict {
+            path: journal_path,
+            reason: "payload completion was not durably recorded",
+        });
+    }
     if history == journal.history_after {
         remove_history_restore_journal(&journal_path)
             .map_err(HistoryRestoreTransactionError::Cleanup)?;
@@ -629,12 +635,6 @@ pub fn recover_history_restore(
         return Ok(HistoryRestoreRecoveryOutcome::AlreadyCompleted);
     }
 
-    if journal.phase != HistoryRestoreJournalPhase::PayloadApplied {
-        return Err(HistoryRestoreTransactionError::RecoveryConflict {
-            path: journal_path,
-            reason: "payload completion was not durably recorded",
-        });
-    }
     if history != journal.history_before {
         return Err(HistoryRestoreTransactionError::RecoveryConflict {
             path: history_path,
