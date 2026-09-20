@@ -1521,11 +1521,14 @@ fn record_successful_mutation_with_policy(
     redo_max_entries: usize,
     retention: Option<UndoRetention>,
 ) -> Result<(), MutationHistoryTransactionError> {
+    let snapshot_root = snapshot_root.as_ref();
     let mut lock =
         LockGuard::acquire(lock_dir).map_err(MutationHistoryTransactionError::Acquire)?;
     let operation_result = (|| {
         let history_path = history_path.as_ref();
         let cleanup_roots = recover_redo_retention_if_present(history_path)?;
+        let history_before = read_history(history_path)?;
+        let operation_for_rollback = operation.clone();
         let cleanup_roots = persist_successful_mutation_at_path(
             history_path,
             operation,
@@ -1534,7 +1537,17 @@ fn record_successful_mutation_with_policy(
             retention,
             cleanup_roots,
         )?;
-        cleanup_snapshot_roots(snapshot_root, &cleanup_roots)?;
+        if let Err(error) = cleanup_snapshot_roots(snapshot_root, &cleanup_roots) {
+            write_history(history_path, &history_before)?;
+            cleanup_snapshot_roots(
+                snapshot_root,
+                &[
+                    PathBuf::from(operation_for_rollback.before.file),
+                    PathBuf::from(operation_for_rollback.after.file),
+                ],
+            )?;
+            return Err(error);
+        }
         Ok(())
     })();
     let release_result = lock.release();
@@ -1884,6 +1897,30 @@ pub fn cleanup_snapshot_roots(
             ));
         }
         validated_roots.push(cleanup_root.clone());
+    }
+
+    for cleanup_root in &validated_roots {
+        match fs::symlink_metadata(cleanup_root) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(UndoError::SnapshotCleanupIo {
+                    path: cleanup_root.clone(),
+                    operation: "remove",
+                    source: io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "cleanup root is not a directory",
+                    ),
+                });
+            }
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(UndoError::SnapshotCleanupIo {
+                    path: cleanup_root.clone(),
+                    operation: "remove",
+                    source,
+                });
+            }
+        }
     }
 
     for cleanup_root in validated_roots {
@@ -3629,6 +3666,64 @@ mod tests {
     }
 
     #[test]
+    fn undo_noop_settle_failure_does_not_record_successful_history() {
+        let root = test_root("undo-noop-settle-failure");
+        let history_path = root.join("history.json");
+        let lock_dir = root.join("lock");
+        let snapshot_root = root.join("snapshots");
+        let cleanup_file = snapshot_root.join("settle-failure");
+        let new_before = snapshot_root.join("new-before");
+        let new_after = snapshot_root.join("new-after");
+        fs::create_dir_all(&new_before).required("create new before snapshot");
+        fs::create_dir_all(&new_after).required("create new after snapshot");
+        fs::create_dir_all(&snapshot_root).required("create snapshot root");
+        fs::write(&cleanup_file, b"not a directory").required("create cleanup failure");
+
+        let mut redo = operation();
+        redo.event_id = "settle-redo".to_owned();
+        redo.before = snapshot_ref_at(
+            &cleanup_file.to_string_lossy(),
+            "settle-failure",
+            "settle-before",
+        );
+        redo.after = snapshot_ref_at(
+            &cleanup_file.to_string_lossy(),
+            "settle-failure",
+            "settle-after",
+        );
+        let initial_history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![redo],
+            stashes: None,
+        };
+        write_history(&history_path, &initial_history).required("write settle history");
+
+        let new_operation = operation_with_event("settle-new", &new_before, &new_after);
+        let error = record_successful_mutation_with_lock(
+            &history_path,
+            &lock_dir,
+            &snapshot_root,
+            new_operation,
+            "2026-09-12T00:00:00Z",
+            0,
+        )
+        .expect_err("settle cleanup failure must be returned");
+
+        assert!(matches!(
+            error,
+            MutationHistoryTransactionError::Operation(error)
+                if matches!(error.as_ref(), UndoError::SnapshotCleanupIo { .. })
+        ));
+        assert_eq!(
+            read_history(&history_path).required("read unchanged settle history"),
+            initial_history
+        );
+        assert!(cleanup_file.exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
     fn cleanup_snapshot_roots_deletes_validated_children() {
         let root = test_root("cleanup-snapshot-roots");
         let snapshot_root = root.join("snapshots");
@@ -3661,6 +3756,29 @@ mod tests {
             .required("repeated missing snapshot root cleanup");
 
         assert!(snapshot_root.exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn cleanup_snapshot_roots_validates_all_roots_before_deleting() {
+        let root = test_root("cleanup-snapshot-roots-preflight");
+        let snapshot_root = root.join("snapshots");
+        let valid = snapshot_root.join("valid");
+        let invalid = snapshot_root.join("invalid");
+        fs::create_dir_all(&valid).required("create valid cleanup root");
+        fs::write(valid.join("payload"), b"payload").required("write valid payload");
+        fs::write(&invalid, b"not a directory").required("write invalid cleanup root");
+
+        let error = cleanup_snapshot_roots(&snapshot_root, &[valid.clone(), invalid.clone()])
+            .expect_err("invalid cleanup root must fail before deletion");
+
+        assert!(matches!(
+            error,
+            UndoError::SnapshotCleanupIo { path, operation, .. }
+                if path == invalid && operation == "remove"
+        ));
+        assert!(valid.exists());
+        assert!(invalid.exists());
         fs::remove_dir_all(root).required("cleanup");
     }
 

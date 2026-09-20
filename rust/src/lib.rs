@@ -700,28 +700,33 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         &after_state,
         &target_paths,
     )?;
-    let retention = read_undo_retention(context.store.workspace_root())
+    if targets.is_empty() {
+        cleanup_history_snapshot(Path::new(&before.file)).map_err(CliCommandError::Failed)?;
+        cleanup_history_snapshot(Path::new(&after.file)).map_err(CliCommandError::Failed)?;
+    } else {
+        let retention = read_undo_retention(context.store.workspace_root())
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        record_successful_mutation_with_retention(
+            context.store.undo_history_path(),
+            context.store.undo_lock_path(),
+            context.store.undo_snapshot_root(),
+            UndoOperation {
+                event_id,
+                command: "revert".to_owned(),
+                argv: args.to_vec(),
+                worktree: context.worktree.clone(),
+                status: UndoStatus::Ok,
+                recorded_at: timestamp.clone(),
+                before,
+                after,
+                worktree_extra: Some(json!(target_paths)),
+                stash: None,
+            },
+            &timestamp,
+            retention,
+        )
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    record_successful_mutation_with_retention(
-        context.store.undo_history_path(),
-        context.store.undo_lock_path(),
-        context.store.undo_snapshot_root(),
-        UndoOperation {
-            event_id,
-            command: "revert".to_owned(),
-            argv: args.to_vec(),
-            worktree: context.worktree.clone(),
-            status: UndoStatus::Ok,
-            recorded_at: timestamp.clone(),
-            before,
-            after,
-            worktree_extra: Some(json!(target_paths)),
-            stash: None,
-        },
-        &timestamp,
-        retention,
-    )
-    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
     let records = targets
         .into_iter()
         .map(|target| {
@@ -5960,6 +5965,22 @@ mod tests {
             }])
         );
         assert!(!added_path.exists());
+    }
+
+    #[test]
+    fn undo_noop_settle_revert_does_not_record_history() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open no-op workspace");
+
+        let result = assert_success(&render_at(root, ["revert", "-a"]), "revert");
+
+        assert_eq!(result["data"], json!([]));
+        let history =
+            read_history(context.store.undo_history_path()).required("read no-op undo history");
+        assert!(history.undo.is_empty());
+        assert!(history.redo.is_empty());
     }
 
     #[test]
