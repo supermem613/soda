@@ -123,6 +123,59 @@ pub struct SnapshotManifest {
     pub sidequests: Vec<UndoSnapshotRef>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UndoHygieneScan {
+    pub grace_ms: u128,
+    pub orphan_snapshot_dirs: usize,
+    pub pending_orphan_snapshot_dirs: usize,
+    pub stale_temp_files: usize,
+    pub pending_temp_files: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UndoHygieneReclaim {
+    pub scan: UndoHygieneScan,
+    pub removed_objects: usize,
+    pub reclaimed_bytes: u64,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum UndoHygieneTransactionError {
+    Acquire(LockError),
+    Operation(Box<UndoError>),
+    Release(LockReleaseError),
+    OperationAndRelease {
+        operation: Box<UndoError>,
+        release: LockReleaseError,
+    },
+}
+
+impl fmt::Display for UndoHygieneTransactionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Acquire(error) => error.fmt(formatter),
+            Self::Operation(error) => error.fmt(formatter),
+            Self::Release(error) => error.fmt(formatter),
+            Self::OperationAndRelease { operation, release } => write!(
+                formatter,
+                "undo hygiene operation failed: {operation}; lock release failed: {release}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for UndoHygieneTransactionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Acquire(error) => Some(error),
+            Self::Operation(error) => Some(error),
+            Self::Release(error) => Some(error),
+            Self::OperationAndRelease { operation, .. } => Some(operation),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SnapshotLabel {
     Before,
@@ -175,6 +228,11 @@ pub enum UndoError {
         source: io::Error,
     },
     SnapshotCleanupIo {
+        path: PathBuf,
+        operation: &'static str,
+        source: io::Error,
+    },
+    HygieneIo {
         path: PathBuf,
         operation: &'static str,
         source: io::Error,
@@ -252,6 +310,15 @@ impl fmt::Display for UndoError {
                 "could not {operation} snapshot cleanup root {}: {source}",
                 path.display()
             ),
+            Self::HygieneIo {
+                path,
+                operation,
+                source,
+            } => write!(
+                formatter,
+                "could not {operation} undo hygiene path {}: {source}",
+                path.display()
+            ),
             Self::RedoRetentionRecoveryConflict { path, reason } => {
                 write!(
                     formatter,
@@ -269,7 +336,8 @@ impl std::error::Error for UndoError {
             Self::Sidecar(error) => Some(error),
             Self::JournalIo { source, .. }
             | Self::RedoRetentionJournalIo { source, .. }
-            | Self::SnapshotCleanupIo { source, .. } => Some(source),
+            | Self::SnapshotCleanupIo { source, .. }
+            | Self::HygieneIo { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -1542,6 +1610,376 @@ pub fn cleanup_snapshot_roots(
         }
     }
     Ok(())
+}
+
+pub fn scan_undo_hygiene(
+    workspace_root: impl AsRef<Path>,
+    now_ms: u128,
+    grace_ms: u128,
+) -> Result<UndoHygieneScan, UndoError> {
+    Ok(inspect_undo_hygiene(workspace_root.as_ref(), now_ms, grace_ms)?.scan)
+}
+
+pub fn reclaim_undo_hygiene(
+    workspace_root: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    now_ms: u128,
+    grace_ms: u128,
+) -> Result<UndoHygieneReclaim, UndoHygieneTransactionError> {
+    let mut lock = LockGuard::acquire(lock_dir).map_err(UndoHygieneTransactionError::Acquire)?;
+    let operation_result = (|| {
+        let inspection = inspect_undo_hygiene(workspace_root.as_ref(), now_ms, grace_ms)?;
+        let mut removed_objects = 0;
+        let mut reclaimed_bytes = 0;
+        let mut errors = Vec::new();
+
+        for candidate in inspection.candidates {
+            let result = match candidate.kind {
+                HygieneCandidateKind::SnapshotDir => remove_hygiene_tree_and_count(&candidate.path),
+                HygieneCandidateKind::TempFile => remove_hygiene_file(&candidate.path),
+            };
+            match result {
+                Ok(bytes) => {
+                    removed_objects += 1;
+                    reclaimed_bytes += bytes;
+                }
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+
+        Ok(UndoHygieneReclaim {
+            scan: inspection.scan,
+            removed_objects,
+            reclaimed_bytes,
+            errors,
+        })
+    })();
+    let release_result = lock.release();
+    match (operation_result, release_result) {
+        (Ok(result), Ok(())) => Ok(result),
+        (Err(operation), Ok(())) => {
+            Err(UndoHygieneTransactionError::Operation(Box::new(operation)))
+        }
+        (Ok(_), Err(release)) => Err(UndoHygieneTransactionError::Release(release)),
+        (Err(operation), Err(release)) => Err(UndoHygieneTransactionError::OperationAndRelease {
+            operation: Box::new(operation),
+            release,
+        }),
+    }
+}
+
+struct UndoHygieneInspection {
+    scan: UndoHygieneScan,
+    candidates: Vec<UndoHygieneCandidate>,
+}
+
+struct UndoHygieneCandidate {
+    path: PathBuf,
+    kind: HygieneCandidateKind,
+}
+
+enum HygieneCandidateKind {
+    SnapshotDir,
+    TempFile,
+}
+
+fn inspect_undo_hygiene(
+    workspace_root: &Path,
+    now_ms: u128,
+    grace_ms: u128,
+) -> Result<UndoHygieneInspection, UndoError> {
+    let history_path = undo_history_path(workspace_root);
+    let history = read_history(&history_path)?;
+    let mut reachable = HashSet::new();
+    for operation in history.undo.iter().chain(history.redo.iter()) {
+        add_reachable_snapshot_name(&mut reachable, &operation.before.rel);
+        add_reachable_snapshot_name(&mut reachable, &operation.after.rel);
+        if let Some(stash) = &operation.stash {
+            add_reachable_snapshot_name(&mut reachable, &stash.rel);
+        }
+    }
+    if let Some(stashes) = &history.stashes {
+        for entry in stashes {
+            add_reachable_snapshot_name(&mut reachable, &entry.stash.rel);
+        }
+    }
+
+    let snapshot_root = snapshot_root(workspace_root);
+    let undo_dir = history_path
+        .parent()
+        .ok_or_else(|| hygiene_validation(&history_path, "history path has no parent"))?;
+    let mut scan = UndoHygieneScan {
+        grace_ms,
+        orphan_snapshot_dirs: 0,
+        pending_orphan_snapshot_dirs: 0,
+        stale_temp_files: 0,
+        pending_temp_files: 0,
+    };
+    let mut candidates = Vec::new();
+
+    if snapshot_root.exists() {
+        for entry in fs::read_dir(&snapshot_root).map_err(|source| UndoError::HygieneIo {
+            path: snapshot_root.clone(),
+            operation: "read",
+            source,
+        })? {
+            let entry = entry.map_err(|source| UndoError::HygieneIo {
+                path: snapshot_root.clone(),
+                operation: "read",
+                source,
+            })?;
+            if !entry
+                .file_type()
+                .map_err(|source| UndoError::HygieneIo {
+                    path: entry.path(),
+                    operation: "inspect",
+                    source,
+                })?
+                .is_dir()
+                || reachable.contains(&entry.file_name().to_string_lossy().into_owned())
+            {
+                continue;
+            }
+            let path = entry.path();
+            let created_at_ms = snapshot_created_at_ms(&path)?;
+            if now_ms.saturating_sub(created_at_ms) < grace_ms {
+                scan.pending_orphan_snapshot_dirs += 1;
+            } else {
+                scan.orphan_snapshot_dirs += 1;
+                candidates.push(UndoHygieneCandidate {
+                    path,
+                    kind: HygieneCandidateKind::SnapshotDir,
+                });
+            }
+        }
+    }
+
+    if undo_dir.exists() {
+        for entry in fs::read_dir(undo_dir).map_err(|source| UndoError::HygieneIo {
+            path: undo_dir.to_path_buf(),
+            operation: "read",
+            source,
+        })? {
+            let entry = entry.map_err(|source| UndoError::HygieneIo {
+                path: undo_dir.to_path_buf(),
+                operation: "read",
+                source,
+            })?;
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            let Some(created_at_ms) = history_temp_created_at_ms(&file_name) else {
+                continue;
+            };
+            if !entry
+                .file_type()
+                .map_err(|source| UndoError::HygieneIo {
+                    path: entry.path(),
+                    operation: "inspect",
+                    source,
+                })?
+                .is_file()
+            {
+                continue;
+            }
+            if now_ms.saturating_sub(created_at_ms) < grace_ms {
+                scan.pending_temp_files += 1;
+            } else {
+                scan.stale_temp_files += 1;
+                candidates.push(UndoHygieneCandidate {
+                    path: entry.path(),
+                    kind: HygieneCandidateKind::TempFile,
+                });
+            }
+        }
+    }
+
+    Ok(UndoHygieneInspection { scan, candidates })
+}
+
+fn add_reachable_snapshot_name(reachable: &mut HashSet<String>, rel: &str) {
+    if let Some(name) = rel.rsplit(['/', '\\']).next() {
+        if !name.is_empty() {
+            reachable.insert(name.to_owned());
+        }
+    }
+}
+
+fn snapshot_created_at_ms(path: &Path) -> Result<u128, UndoError> {
+    if let Ok(manifest) = read_snapshot_manifest(path) {
+        if let Some(created_at_ms) = parse_timestamp_ms(&manifest.created_at) {
+            return Ok(created_at_ms);
+        }
+    }
+    let modified = fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .map_err(|source| UndoError::HygieneIo {
+            path: path.to_path_buf(),
+            operation: "inspect",
+            source,
+        })?;
+    modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .map_err(|source| UndoError::HygieneIo {
+            path: path.to_path_buf(),
+            operation: "inspect",
+            source: io::Error::new(io::ErrorKind::InvalidData, source),
+        })
+}
+
+fn parse_timestamp_ms(value: &str) -> Option<u128> {
+    if let Ok(milliseconds) = value.parse::<u128>() {
+        return Some(milliseconds);
+    }
+    let (date, time) = value.split_once('T')?;
+    let mut date_parts = date.split('-');
+    let year = date_parts.next()?.parse::<i64>().ok()?;
+    let month = date_parts.next()?.parse::<u32>().ok()?;
+    let day = date_parts.next()?.parse::<u32>().ok()?;
+    if date_parts.next().is_some() {
+        return None;
+    }
+
+    let time = time.strip_suffix('Z')?;
+    let mut time_parts = time.split(':');
+    let hour = time_parts.next()?.parse::<u32>().ok()?;
+    let minute = time_parts.next()?.parse::<u32>().ok()?;
+    let seconds = time_parts.next()?;
+    if time_parts.next().is_some() {
+        return None;
+    }
+    let (second_text, fraction_text) = seconds.split_once('.').map_or((seconds, ""), |parts| parts);
+    let second = second_text.parse::<u32>().ok()?;
+    let fraction = if fraction_text.is_empty() {
+        0
+    } else {
+        let digits = fraction_text.as_bytes();
+        if !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let mut milliseconds = fraction_text
+            .chars()
+            .take(3)
+            .collect::<String>()
+            .parse::<u32>()
+            .ok()?;
+        if fraction_text.len() == 1 {
+            milliseconds *= 100;
+        } else if fraction_text.len() == 2 {
+            milliseconds *= 10;
+        }
+        milliseconds
+    };
+    if month == 0 || month > 12 || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day)?;
+    let total_ms = i128::from(days)
+        .checked_mul(86_400_000)?
+        .checked_add(i128::from(hour) * 3_600_000)?
+        .checked_add(i128::from(minute) * 60_000)?
+        .checked_add(i128::from(second) * 1_000)?
+        .checked_add(i128::from(fraction))?;
+    u128::try_from(total_ms).ok()
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
+    let year = year.checked_sub(i64::from(month <= 2))?;
+    let era = if year >= 0 {
+        year / 400
+    } else {
+        (year - 399) / 400
+    };
+    let year_of_era = year - era * 400;
+    let month_prime = i64::from(month) + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era.checked_mul(146_097)?
+        .checked_add(day_of_era)?
+        .checked_sub(719_468)
+}
+
+fn history_temp_created_at_ms(name: &str) -> Option<u128> {
+    let suffix = name.strip_prefix("history.json.tmp.")?;
+    let (timestamp, counter) = suffix.split_once('.')?;
+    if counter.is_empty() || !counter.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let timestamp = timestamp.parse::<u128>().ok()?;
+    if timestamp > 100_000_000_000_000 {
+        timestamp.checked_div(1_000_000)
+    } else {
+        Some(timestamp)
+    }
+}
+
+fn remove_hygiene_file(path: &Path) -> Result<u64, UndoError> {
+    let bytes = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.len(),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => 0,
+        Err(source) => {
+            return Err(UndoError::HygieneIo {
+                path: path.to_path_buf(),
+                operation: "inspect",
+                source,
+            });
+        }
+    };
+    match fs::remove_file(path) {
+        Ok(()) => Ok(bytes),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(bytes),
+        Err(source) => Err(UndoError::HygieneIo {
+            path: path.to_path_buf(),
+            operation: "remove",
+            source,
+        }),
+    }
+}
+
+fn remove_hygiene_tree_and_count(path: &Path) -> Result<u64, UndoError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(source) => {
+            return Err(UndoError::HygieneIo {
+                path: path.to_path_buf(),
+                operation: "inspect",
+                source,
+            });
+        }
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return remove_hygiene_file(path);
+    }
+    let mut bytes = 0;
+    for entry in fs::read_dir(path).map_err(|source| UndoError::HygieneIo {
+        path: path.to_path_buf(),
+        operation: "read",
+        source,
+    })? {
+        let entry = entry.map_err(|source| UndoError::HygieneIo {
+            path: path.to_path_buf(),
+            operation: "read",
+            source,
+        })?;
+        bytes += remove_hygiene_tree_and_count(&entry.path())?;
+    }
+    match fs::remove_dir(path) {
+        Ok(()) => Ok(bytes),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(bytes),
+        Err(source) => Err(UndoError::HygieneIo {
+            path: path.to_path_buf(),
+            operation: "remove",
+            source,
+        }),
+    }
+}
+
+fn hygiene_validation(path: &Path, reason: &str) -> UndoError {
+    UndoError::Validation {
+        path: path.to_path_buf(),
+        field: "undoHygiene",
+        reason: reason.to_owned(),
+    }
 }
 
 fn register_stash_identity(
@@ -3533,5 +3971,179 @@ mod tests {
         expected.update(br#"{"b":2,"a":1,"createdAt":"now"}"#);
         expected.update([0]);
         assert_eq!(actual, hex_digest(expected.finalize()));
+    }
+
+    #[test]
+    fn undo_hygiene_scan_distinguishes_reachable_orphan_and_in_grace_residue() {
+        let root = test_root("undo-hygiene-scan");
+        let now_ms = 2_000_000_000_000;
+        let grace_ms = 300_000;
+        let history_path = undo_history_path(&root);
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: vec![UndoOperation {
+                    before: snapshot_ref_at(
+                        &snapshot_root(&root)
+                            .join("reachable-before")
+                            .to_string_lossy(),
+                        "undo/snapshots/reachable-before",
+                        "reachable-before",
+                    ),
+                    after: snapshot_ref_at(
+                        &snapshot_root(&root)
+                            .join("reachable-after")
+                            .to_string_lossy(),
+                        "undo/snapshots/reachable-after",
+                        "reachable-after",
+                    ),
+                    ..operation()
+                }],
+                redo: Vec::new(),
+                stashes: None,
+            },
+        )
+        .required("write hygiene history");
+        write_hygiene_snapshot(&root, "reachable-before", "1");
+        write_hygiene_snapshot(&root, "reachable-after", "1");
+        write_hygiene_snapshot(&root, "orphan-old", "1");
+        write_hygiene_snapshot(&root, "orphan-recent", &(now_ms - 1_000).to_string());
+
+        let undo_dir = history_path.parent().required("undo directory");
+        fs::write(
+            undo_dir.join("history.json.tmp.1.1"),
+            b"stale temporary history",
+        )
+        .required("write stale history temp");
+        fs::write(
+            undo_dir.join(format!("history.json.tmp.{}.2", now_ms - 1_000)),
+            b"recent temporary history",
+        )
+        .required("write recent history temp");
+
+        let scan = scan_undo_hygiene(&root, now_ms, grace_ms).required("scan undo hygiene residue");
+
+        assert_eq!(scan.grace_ms, grace_ms);
+        assert_eq!(scan.orphan_snapshot_dirs, 1);
+        assert_eq!(scan.pending_orphan_snapshot_dirs, 1);
+        assert_eq!(scan.stale_temp_files, 1);
+        assert_eq!(scan.pending_temp_files, 1);
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn undo_hygiene_reclaim_removes_only_grace_expired_unreachable_residue() {
+        let root = test_root("undo-hygiene-reclaim");
+        let lock_dir = root.join("lock");
+        let now_ms = 2_000_000_000_000;
+        let grace_ms = 300_000;
+        let history_path = undo_history_path(&root);
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: vec![UndoOperation {
+                    before: snapshot_ref_at(
+                        &snapshot_root(&root)
+                            .join("reachable-before")
+                            .to_string_lossy(),
+                        "undo/snapshots/reachable-before",
+                        "reachable-before",
+                    ),
+                    after: snapshot_ref_at(
+                        &snapshot_root(&root)
+                            .join("reachable-after")
+                            .to_string_lossy(),
+                        "undo/snapshots/reachable-after",
+                        "reachable-after",
+                    ),
+                    ..operation()
+                }],
+                redo: Vec::new(),
+                stashes: None,
+            },
+        )
+        .required("write hygiene history");
+        write_hygiene_snapshot(&root, "reachable-before", "1");
+        write_hygiene_snapshot(&root, "reachable-after", "1");
+        write_hygiene_snapshot(&root, "orphan-old", "1");
+        write_hygiene_snapshot(&root, "orphan-recent", &(now_ms - 1_000).to_string());
+
+        let undo_dir = history_path.parent().required("undo directory");
+        let stale_temp = undo_dir.join("history.json.tmp.1.1");
+        let recent_temp = undo_dir.join(format!("history.json.tmp.{}.2", now_ms - 1_000));
+        fs::write(&stale_temp, b"stale temporary history").required("write stale history temp");
+        fs::write(&recent_temp, b"recent temporary history").required("write recent history temp");
+
+        let expected_bytes =
+            fs::metadata(snapshot_root(&root).join("orphan-old").join("payload.txt"))
+                .required("stat orphan payload")
+                .len()
+                + fs::metadata(snapshot_manifest_path(
+                    snapshot_root(&root).join("orphan-old"),
+                ))
+                .required("stat orphan manifest")
+                .len()
+                + fs::metadata(&stale_temp)
+                    .required("stat stale history temp")
+                    .len();
+        let reclaim = reclaim_undo_hygiene(&root, &lock_dir, now_ms, grace_ms)
+            .required("reclaim undo hygiene");
+
+        assert_eq!(reclaim.scan.orphan_snapshot_dirs, 1);
+        assert_eq!(reclaim.scan.stale_temp_files, 1);
+        assert_eq!(reclaim.removed_objects, 2);
+        assert_eq!(reclaim.reclaimed_bytes, expected_bytes);
+        assert!(reclaim.errors.is_empty());
+        assert!(!snapshot_root(&root).join("orphan-old").exists());
+        assert!(!stale_temp.exists());
+        assert!(snapshot_root(&root).join("reachable-before").exists());
+        assert!(snapshot_root(&root).join("reachable-after").exists());
+        assert!(snapshot_root(&root).join("orphan-recent").exists());
+        assert!(recent_temp.exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn undo_hygiene_reclaim_refuses_a_contended_writer_lock() {
+        let root = test_root("undo-hygiene-lock");
+        let lock_dir = root.join("lock");
+        let now_ms = 2_000_000_000_000;
+        let history_path = undo_history_path(&root);
+        write_history(&history_path, &UndoHistory::default()).required("write hygiene history");
+        write_hygiene_snapshot(&root, "orphan-old", "1");
+        let _lock = crate::locks::LockGuard::acquire(&lock_dir).required("hold hygiene lock");
+
+        let error = reclaim_undo_hygiene(&root, &lock_dir, now_ms, 300_000)
+            .required_err("contended hygiene reclaim must fail");
+
+        assert!(matches!(
+            error,
+            UndoHygieneTransactionError::Acquire(crate::locks::LockError::Contended { .. })
+        ));
+        assert!(snapshot_root(&root).join("orphan-old").exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn undo_hygiene_parses_numeric_and_rfc3339_snapshot_timestamps() {
+        assert_eq!(parse_timestamp_ms("2_000"), None);
+        assert_eq!(parse_timestamp_ms("2000"), Some(2_000));
+        assert_eq!(parse_timestamp_ms("1970-01-01T00:00:01.250Z"), Some(1_250));
+    }
+
+    fn write_hygiene_snapshot(root: &Path, name: &str, created_at: &str) {
+        let snapshot = snapshot_root(root).join(name);
+        fs::create_dir_all(&snapshot).required("create hygiene snapshot");
+        fs::write(snapshot.join("payload.txt"), name.as_bytes()).required("write hygiene payload");
+        write_snapshot_manifest(
+            &snapshot,
+            &SnapshotManifest {
+                created_at: created_at.to_owned(),
+                ..manifest()
+            },
+        )
+        .required("write hygiene manifest");
     }
 }
