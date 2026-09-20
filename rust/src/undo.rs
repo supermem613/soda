@@ -16,6 +16,26 @@ pub const SNAPSHOT_VERSION: u32 = 1;
 pub const SNAPSHOT_KIND: &str = "soda-undo-snapshot";
 pub const HISTORY_RESTORE_JOURNAL_VERSION: u32 = 1;
 pub const REDO_RETENTION_JOURNAL_VERSION: u32 = 1;
+pub const DEFAULT_UNDO_MAX_ENTRIES: usize = 50;
+pub const DEFAULT_UNDO_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+pub const DEFAULT_UNDO_MIN_ENTRIES: usize = 10;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UndoRetention {
+    pub max_entries: usize,
+    pub max_bytes: u64,
+    pub min_entries: usize,
+}
+
+impl Default for UndoRetention {
+    fn default() -> Self {
+        Self {
+            max_entries: DEFAULT_UNDO_MAX_ENTRIES,
+            max_bytes: DEFAULT_UNDO_MAX_BYTES,
+            min_entries: DEFAULT_UNDO_MIN_ENTRIES,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotHashEntry {
@@ -1344,18 +1364,46 @@ fn persist_successful_mutation_at_path(
     history_path: &Path,
     operation: UndoOperation,
     discarded_at: &str,
-    max_entries: usize,
+    redo_max_entries: usize,
+    retention: Option<UndoRetention>,
     mut cleanup_roots: Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>, UndoError> {
     let history_before = read_history(history_path)?;
     let mut history = history_before.clone();
     let mut current_cleanup_roots =
-        discard_redo_retaining_stashes(&mut history, discarded_at, max_entries)?;
+        discard_redo_retaining_stashes(&mut history, discarded_at, redo_max_entries)?;
     let mut cleanup_paths = cleanup_roots.iter().cloned().collect();
     for cleanup_root in current_cleanup_roots.drain(..) {
         add_cleanup_root(&mut cleanup_roots, &mut cleanup_paths, cleanup_root);
     }
     history.undo.push(operation);
+    if let Some(retention) = retention {
+        let evicted = evict_undo_history(&mut history, retention)?;
+        let mut cleanup_paths = cleanup_roots.iter().cloned().collect();
+        for operation in evicted {
+            for snapshot in [&operation.before, &operation.after] {
+                add_cleanup_root(
+                    &mut cleanup_roots,
+                    &mut cleanup_paths,
+                    PathBuf::from(&snapshot.file),
+                );
+            }
+            if let Some(snapshot_root) = Path::new(&operation.before.file).parent() {
+                add_cleanup_root(
+                    &mut cleanup_roots,
+                    &mut cleanup_paths,
+                    snapshot_root.join(format!("{}-current", operation.event_id)),
+                );
+            }
+            if let Some(stash) = operation.stash {
+                add_cleanup_root(
+                    &mut cleanup_roots,
+                    &mut cleanup_paths,
+                    PathBuf::from(stash.file),
+                );
+            }
+        }
+    }
 
     let journal_path = redo_retention_journal_path(history_path);
     write_redo_retention_journal(
@@ -1393,6 +1441,45 @@ pub fn record_successful_mutation_with_lock(
     discarded_at: &str,
     max_entries: usize,
 ) -> Result<(), MutationHistoryTransactionError> {
+    record_successful_mutation_with_policy(
+        history_path,
+        lock_dir,
+        snapshot_root,
+        operation,
+        discarded_at,
+        max_entries,
+        None,
+    )
+}
+
+pub fn record_successful_mutation_with_retention(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    snapshot_root: impl AsRef<Path>,
+    operation: UndoOperation,
+    discarded_at: &str,
+    retention: UndoRetention,
+) -> Result<(), MutationHistoryTransactionError> {
+    record_successful_mutation_with_policy(
+        history_path,
+        lock_dir,
+        snapshot_root,
+        operation,
+        discarded_at,
+        retention.max_entries,
+        Some(retention),
+    )
+}
+
+fn record_successful_mutation_with_policy(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    snapshot_root: impl AsRef<Path>,
+    operation: UndoOperation,
+    discarded_at: &str,
+    redo_max_entries: usize,
+    retention: Option<UndoRetention>,
+) -> Result<(), MutationHistoryTransactionError> {
     let mut lock =
         LockGuard::acquire(lock_dir).map_err(MutationHistoryTransactionError::Acquire)?;
     let operation_result = (|| {
@@ -1402,7 +1489,8 @@ pub fn record_successful_mutation_with_lock(
             history_path,
             operation,
             discarded_at,
-            max_entries,
+            redo_max_entries,
+            retention,
             cleanup_roots,
         )?;
         cleanup_snapshot_roots(snapshot_root, &cleanup_roots)?;
@@ -1484,6 +1572,118 @@ pub fn discard_redo_retaining_stashes(
         Some(retained)
     };
     Ok(cleanup_roots)
+}
+
+pub fn evict_undo_history(
+    history: &mut UndoHistory,
+    retention: UndoRetention,
+) -> Result<Vec<UndoOperation>, UndoError> {
+    let count_keep_from = history.undo.len().saturating_sub(retention.max_entries);
+    let floor_keep_from = history.undo.len().saturating_sub(retention.min_entries);
+    let mut byte_keep_from = 0;
+    let mut bytes: u64 = 0;
+
+    for index in (0..history.undo.len()).rev() {
+        let remaining_bytes = retention.max_bytes.saturating_sub(bytes);
+        let measured = measure_operation_snapshot_bytes(&history.undo[index], remaining_bytes)?;
+        if measured.exceeded {
+            byte_keep_from = (index + 1).max(floor_keep_from);
+            break;
+        }
+        bytes = bytes.saturating_add(measured.bytes);
+    }
+
+    let evict_count = count_keep_from
+        .max(byte_keep_from)
+        .min(history.undo.len().saturating_sub(retention.min_entries));
+    Ok(history.undo.drain(..evict_count).collect())
+}
+
+struct MeasuredSnapshotBytes {
+    bytes: u64,
+    exceeded: bool,
+}
+
+fn measure_operation_snapshot_bytes(
+    operation: &UndoOperation,
+    remaining_bytes: u64,
+) -> Result<MeasuredSnapshotBytes, UndoError> {
+    let mut bytes = 0;
+    for snapshot in [&operation.before, &operation.after] {
+        let measured = measure_snapshot_tree(
+            Path::new(&snapshot.file),
+            remaining_bytes.saturating_sub(bytes),
+        )?;
+        bytes = bytes.saturating_add(measured.bytes);
+        if measured.exceeded {
+            return Ok(MeasuredSnapshotBytes {
+                bytes,
+                exceeded: true,
+            });
+        }
+    }
+    if let Some(snapshot_root) = Path::new(&operation.before.file).parent() {
+        let current = snapshot_root.join(format!("{}-current", operation.event_id));
+        let measured = measure_snapshot_tree(&current, remaining_bytes.saturating_sub(bytes))?;
+        bytes = bytes.saturating_add(measured.bytes);
+        if measured.exceeded {
+            return Ok(MeasuredSnapshotBytes {
+                bytes,
+                exceeded: true,
+            });
+        }
+    }
+    Ok(MeasuredSnapshotBytes {
+        bytes,
+        exceeded: false,
+    })
+}
+
+fn measure_snapshot_tree(
+    path: &Path,
+    remaining_bytes: u64,
+) -> Result<MeasuredSnapshotBytes, UndoError> {
+    if !path.exists() {
+        return Ok(MeasuredSnapshotBytes {
+            bytes: 0,
+            exceeded: false,
+        });
+    }
+    let mut pending = vec![path.to_path_buf()];
+    let mut bytes: u64 = 0;
+    while let Some(current) = pending.pop() {
+        let metadata = fs::metadata(&current).map_err(|source| UndoError::JournalIo {
+            path: current.clone(),
+            operation: "measure undo snapshot",
+            source,
+        })?;
+        if metadata.is_file() {
+            bytes = bytes.saturating_add(metadata.len());
+            if bytes > remaining_bytes {
+                return Ok(MeasuredSnapshotBytes {
+                    bytes,
+                    exceeded: true,
+                });
+            }
+            continue;
+        }
+        for entry in fs::read_dir(&current).map_err(|source| UndoError::JournalIo {
+            path: current.clone(),
+            operation: "measure undo snapshot",
+            source,
+        })? {
+            let entry = entry.map_err(|source| UndoError::JournalIo {
+                path: current.clone(),
+                operation: "measure undo snapshot",
+                source,
+            })?;
+            pending.push(entry.path());
+        }
+    }
+    Ok(MeasuredSnapshotBytes {
+        bytes,
+        exceeded: false,
+    })
 }
 
 fn recover_redo_retention_if_present(history_path: &Path) -> Result<Vec<PathBuf>, UndoError> {
@@ -2511,6 +2711,22 @@ mod tests {
         }
     }
 
+    fn operation_with_event(event_id: &str, before: &Path, after: &Path) -> UndoOperation {
+        let mut operation = operation();
+        operation.event_id = event_id.to_owned();
+        operation.before = snapshot_ref_at(
+            &before.to_string_lossy(),
+            &format!("{event_id}-before"),
+            "before",
+        );
+        operation.after = snapshot_ref_at(
+            &after.to_string_lossy(),
+            &format!("{event_id}-after"),
+            "after",
+        );
+        operation
+    }
+
     fn manifest() -> SnapshotManifest {
         SnapshotManifest {
             version: SNAPSHOT_VERSION,
@@ -2544,6 +2760,55 @@ mod tests {
             serde_json::from_str::<UndoHistory>(&json).required("parse history"),
             history
         );
+    }
+
+    #[test]
+    fn undo_retention_evicts_oldest_by_count_and_bytes_but_preserves_minimum() {
+        let root = test_root("undo-retention");
+        let snapshot_root = root.join("snapshots");
+        let mut operations = Vec::new();
+        for (event_id, size) in [("event-1", 1), ("event-2", 4), ("event-3", 4)] {
+            let before = snapshot_root.join(format!("{event_id}-before"));
+            let after = snapshot_root.join(format!("{event_id}-after"));
+            fs::create_dir_all(&before).required("create before snapshot");
+            fs::create_dir_all(&after).required("create after snapshot");
+            fs::write(before.join("payload"), vec![b'x'; size]).required("write before payload");
+            fs::write(after.join("payload"), vec![b'y'; size]).required("write after payload");
+            operations.push(operation_with_event(event_id, &before, &after));
+        }
+        let mut history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: operations,
+            redo: Vec::new(),
+            stashes: None,
+        };
+
+        let evicted = evict_undo_history(
+            &mut history,
+            UndoRetention {
+                max_entries: 2,
+                max_bytes: 10,
+                min_entries: 2,
+            },
+        )
+        .required("evict undo history");
+
+        assert_eq!(
+            evicted
+                .iter()
+                .map(|operation| operation.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["event-1"]
+        );
+        assert_eq!(
+            history
+                .undo
+                .iter()
+                .map(|operation| operation.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["event-2", "event-3"]
+        );
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]

@@ -52,10 +52,10 @@ use crate::sidecar::PendingState;
 use crate::snapshot::{capture_snapshot, capture_snapshot_scoped, SnapshotCaptureInput};
 use crate::undo::{
     begin_history_restore_with_drift, history_restore_journal_path, prepare_history_restore,
-    read_history, read_snapshot_manifest, record_successful_mutation_with_lock,
+    read_history, read_snapshot_manifest, record_successful_mutation_with_retention,
     recover_history_restore, recover_redo_retaining_stashes_with_lock, redo_retention_journal_path,
     snapshot_path, validate_event_id, HistoryDirection, SnapshotLabel, UndoOperation,
-    UndoSnapshotRef, UndoStatus,
+    UndoRetention, UndoSnapshotRef, UndoStatus,
 };
 use crate::workspace::{find_opened_file, normalize_workspace_path, DEFAULT_CHANGELIST};
 use crate::workspace_init::{cli_workspace, read_repo_meta, WorkspaceContext};
@@ -700,7 +700,7 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         &after_state,
         &target_paths,
     )?;
-    record_successful_mutation_with_lock(
+    record_successful_mutation_with_retention(
         context.store.undo_history_path(),
         context.store.undo_lock_path(),
         context.store.undo_snapshot_root(),
@@ -717,7 +717,7 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             stash: None,
         },
         &timestamp,
-        50,
+        UndoRetention::default(),
     )
     .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let records = targets

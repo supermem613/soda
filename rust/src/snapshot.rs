@@ -10,6 +10,7 @@ use crate::undo::{
     hash_snapshot_entries, validate_archive_path, write_snapshot_manifest, SnapshotHashEntry,
     SnapshotManifest, UndoError, UndoSnapshotRef,
 };
+use serde_json::Value;
 
 const WORKSPACE_PREFIX: &str = "workspace/";
 const WORKTREE_PREFIX: &str = "worktree/";
@@ -216,6 +217,10 @@ fn capture_snapshot_with_worktree_filter(
     let mut hash_entries = Vec::new();
     let mut workspace_files = Vec::new();
     let mut worktree_files = Vec::new();
+    let state_info = input
+        .state_info
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_state_info(input, &workspace_entries));
 
     for entry in workspace_entries
         .into_iter()
@@ -232,8 +237,16 @@ fn capture_snapshot_with_worktree_filter(
         }
         fs::write(&destination, &bytes).map_err(|source| io_error(&destination, source))?;
 
+        let hash_bytes = if entry.name == format!("{WORKSPACE_PREFIX}streams.json") {
+            canonical_json_bytes(&bytes)
+        } else {
+            bytes.clone()
+        };
         let state_hash = hash_snapshot_entries(
-            [SnapshotHashEntry::new(entry.name.clone(), bytes.clone())],
+            [SnapshotHashEntry::new(
+                entry.name.clone(),
+                hash_bytes.clone(),
+            )],
             None,
         );
         let reference = UndoSnapshotRef {
@@ -246,7 +259,7 @@ fn capture_snapshot_with_worktree_filter(
         } else {
             worktree_files.push(reference);
         }
-        hash_entries.push(SnapshotHashEntry::new(entry.name, bytes));
+        hash_entries.push(SnapshotHashEntry::new(entry.name, hash_bytes));
     }
     for relative in &deleted_worktree_files {
         hash_entries.push(SnapshotHashEntry::new(
@@ -278,7 +291,7 @@ fn capture_snapshot_with_worktree_filter(
         worktree: input.worktree.to_owned(),
         head: input.head.map(str::to_owned),
         ref_name: input.ref_name.map(str::to_owned),
-        state_hash: hash_snapshot_entries(hash_entries, input.state_info),
+        state_hash: hash_snapshot_entries(hash_entries, Some(&state_info)),
         workspace_files,
         worktree_files,
         deleted_worktree_files,
@@ -286,6 +299,37 @@ fn capture_snapshot_with_worktree_filter(
     };
     write_snapshot_manifest(snapshot_dir, &manifest)?;
     Ok(manifest)
+}
+
+fn default_state_info(
+    input: &SnapshotCaptureInput<'_>,
+    workspace_entries: &[SnapshotEntry],
+) -> String {
+    let streams = workspace_entries
+        .iter()
+        .find(|entry| entry.name == format!("{WORKSPACE_PREFIX}streams.json"))
+        .and_then(|entry| fs::read(&entry.source_path).ok())
+        .map(|bytes| canonical_json_value(&bytes))
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    serde_json::json!({
+        "worktree": input.worktree,
+        "head": input.head,
+        "ref": input.ref_name,
+        "streams": streams,
+    })
+    .to_string()
+}
+
+fn canonical_json_bytes(bytes: &[u8]) -> Vec<u8> {
+    match serde_json::to_vec(&canonical_json_value(bytes)) {
+        Ok(canonical) => canonical,
+        Err(_) => bytes.to_vec(),
+    }
+}
+
+fn canonical_json_value(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).unwrap_or_else(|_| serde_json::json!({}))
 }
 
 fn collect_native_worktree_entries(
@@ -622,6 +666,54 @@ mod tests {
             read_snapshot_manifest(&snapshot).required("read snapshot manifest"),
             manifest
         );
+    }
+
+    #[test]
+    fn default_state_hash_includes_head_ref_and_normalized_streams() {
+        let root = test_root("default-state-hash");
+        let workspace = root.join("workspace");
+        let repo = root.join("repo");
+        let first_snapshot = root.join("first");
+        let second_snapshot = root.join("second");
+        let third_snapshot = root.join("third");
+        fs::create_dir_all(&workspace).required("create workspace");
+        fs::create_dir_all(&repo).required("create repo");
+        fs::write(workspace.join("streams.json"), br#"{"z":1,"a":{"b":2}}"#)
+            .required("write streams");
+        let pending = PendingState {
+            version: 2,
+            changelists: BTreeMap::new(),
+            chunk_ownership: None,
+        };
+        let sidequests = br#"{"version":1,"sidequests":{}}"#;
+        let first_input = SnapshotCaptureInput {
+            workspace_root: &workspace,
+            repo_root: &repo,
+            worktree: "default",
+            head: Some("head-one"),
+            ref_name: Some("refs/heads/main"),
+            created_at: "2026-09-20T00:00:00Z",
+            pending: &pending,
+            sidequests_json: sidequests,
+            state_info: None,
+        };
+        let second_input = SnapshotCaptureInput {
+            head: Some("head-two"),
+            ..first_input
+        };
+
+        let first = capture_snapshot(&first_snapshot, &first_input).required("capture first");
+        let second = capture_snapshot(&second_snapshot, &second_input).required("capture second");
+        fs::write(workspace.join("streams.json"), br#"{"a":{"b":2},"z":1}"#)
+            .required("rewrite streams");
+        let third_input = SnapshotCaptureInput {
+            head: Some("head-one"),
+            ..second_input
+        };
+        let third = capture_snapshot(&third_snapshot, &third_input).required("capture third");
+
+        assert_ne!(first.state_hash, second.state_hash);
+        assert_eq!(first.state_hash, third.state_hash);
     }
 
     #[test]
