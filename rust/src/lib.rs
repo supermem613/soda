@@ -3063,6 +3063,7 @@ mod tests {
         CliOutput, GitRepository, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
         SUCCESS_EXIT_CODE, VERSION,
     };
+    use crate::dpk::{write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
     use crate::journal::{
         append_record, ErrorMetadata, JournalRecord, JournalStatus, LifecycleHooks,
         RecoveryMetadata, UndoMetadata,
@@ -3080,6 +3081,7 @@ mod tests {
         REDO_RETENTION_JOURNAL_VERSION, UNDO_VERSION,
     };
     use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
+    use crate::workspace_init::cli_workspace;
     use crate::workspace_store::WorkspaceStoreError;
     use git2::{IndexEntry, IndexTime, Oid, Repository, Signature, Time};
     use serde_json::{json, Value};
@@ -9405,6 +9407,145 @@ mod tests {
                 },
             ])
         );
+    }
+
+    #[test]
+    fn dpk_apply_delete_and_rollback() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open DPK safety repository");
+        let base = git
+            .head()
+            .required("read DPK safety HEAD")
+            .target()
+            .required("DPK safety HEAD has a target");
+        let base_bytes = git
+            .find_commit(base)
+            .required("find DPK safety HEAD")
+            .tree()
+            .required("read DPK safety tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read DPK safety path")
+            .id();
+        let base_bytes = git
+            .find_blob(base_bytes)
+            .required("read DPK safety base blob")
+            .content()
+            .to_vec();
+        let delete_manifest = || {
+            DpkManifest::new(
+                "soda-native",
+                "soda",
+                "native",
+                0,
+                vec!["delete safety".to_owned()],
+                vec![DpkRecord::new(
+                    0,
+                    DpkAction::Delete,
+                    DpkFileType::Text,
+                    "//depot/src/main.rs",
+                    1,
+                    "//depot/src/main.rs",
+                    Some(base_bytes.clone()),
+                    None,
+                    None,
+                )],
+            )
+        };
+
+        assert_success(&render_at(root, ["change", "target"]), "change");
+        write_archive(&root.join("delete.dpk"), &delete_manifest())
+            .required("write DPK delete archive");
+        assert_success(
+            &render_at(root, ["apply", "delete.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert!(!root.join("src/main.rs").exists());
+        let opened = assert_success(&render_at(root, ["opened", "-c", "target"]), "opened");
+        assert_eq!(
+            opened["data"]["changelists"][0]["files"],
+            json!([{
+                "path": "src/main.rs",
+                "rev": "head",
+                "action": "delete",
+                "type": "text",
+            }])
+        );
+
+        let drift_repository = TestRepository::new();
+        let drift_root = drift_repository.path.as_path();
+        assert_success(&render_at(drift_root, ["change", "target"]), "change");
+        write_archive(&drift_root.join("delete.dpk"), &delete_manifest())
+            .required("write DPK drift archive");
+        fs::write(drift_root.join("src/main.rs"), b"drifted bytes\n").required("write DPK drift");
+        assert_success(
+            &render_at(drift_root, ["apply", "delete.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert!(!drift_root.join("src/main.rs").exists());
+        let drift_pending = cli_workspace(drift_root, "verify")
+            .required("open DPK drift workspace")
+            .store
+            .read("verify")
+            .required("read DPK drift pending");
+        assert_eq!(drift_pending.changelists["target"].files.len(), 1);
+        assert_eq!(
+            drift_pending.changelists["target"].files[0].action,
+            "delete"
+        );
+
+        let rollback_repository = TestRepository::new();
+        let rollback_root = rollback_repository.path.as_path();
+        assert_success(&render_at(rollback_root, ["change", "target"]), "change");
+        let rollback_manifest = DpkManifest::new(
+            "soda-native",
+            "soda",
+            "native",
+            0,
+            vec!["rollback safety".to_owned()],
+            vec![
+                DpkRecord::new(
+                    0,
+                    DpkAction::Add,
+                    DpkFileType::Text,
+                    "//depot/assets",
+                    0,
+                    "//depot/assets",
+                    None,
+                    Some(b"asset file\n".to_vec()),
+                    None,
+                ),
+                DpkRecord::new(
+                    1,
+                    DpkAction::Add,
+                    DpkFileType::Text,
+                    "//depot/assets/child.txt",
+                    0,
+                    "//depot/assets/child.txt",
+                    None,
+                    Some(b"child file\n".to_vec()),
+                    None,
+                ),
+            ],
+        );
+        write_archive(&rollback_root.join("rollback.dpk"), &rollback_manifest)
+            .required("write DPK rollback archive");
+        let rollback = assert_failed(
+            &render_at(rollback_root, ["apply", "rollback.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert!(rollback["error"]
+            .as_str()
+            .required("read DPK rollback error")
+            .contains("assets"));
+        assert!(!rollback_root.join("assets").exists());
+        assert!(!rollback_root.join("assets/child.txt").exists());
+        let rollback_pending = cli_workspace(rollback_root, "verify")
+            .required("open DPK rollback workspace")
+            .store
+            .read("verify")
+            .required("read DPK rollback pending");
+        assert!(rollback_pending.changelists["target"].files.is_empty());
     }
 
     fn extract_timing_ms(output: &str) -> &str {
