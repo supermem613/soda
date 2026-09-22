@@ -64,6 +64,18 @@ pub struct GitInterlockInspection {
     pub hooks: Vec<GitInterlockHookInspection>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GitInterlockDeveloperInspection {
+    #[serde(rename = "repoRoot")]
+    pub repo_root: PathBuf,
+    #[serde(rename = "hooksDir")]
+    pub hooks_dir: PathBuf,
+    pub disabled: bool,
+    pub reason: Option<String>,
+    #[serde(rename = "markerPath")]
+    pub marker_path: Option<PathBuf>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitInterlockUninstall {
     pub retained_configured_hooks_path: Option<PathBuf>,
@@ -166,6 +178,45 @@ pub fn inspect_git_interlock<P: AsRef<Path>>(
 ) -> Result<GitInterlockInspection, GitInterlockError> {
     let (repository, root) = open_repository(repository_root.as_ref())?;
     inspect_repository(&repository, &root)
+}
+
+pub fn inspect_developer_git_interlock<P: AsRef<Path>>(
+    repository_root: P,
+) -> Result<GitInterlockDeveloperInspection, GitInterlockError> {
+    let (_, root) = open_repository(repository_root.as_ref())?;
+    inspect_developer_git_interlock_at(&root)
+}
+
+pub fn disable_developer_git_interlock<P: AsRef<Path>>(
+    repository_root: P,
+    reason: &str,
+) -> Result<GitInterlockDeveloperInspection, GitInterlockError> {
+    let (_, root) = open_repository(repository_root.as_ref())?;
+    install_git_interlock(&root)?;
+    let workspace = WorkspacePaths::from_repo_root(&root);
+    let hooks_dir = workspace.git_interlock_hooks_dir();
+    fs::create_dir_all(&hooks_dir).map_err(|source| io_error(&hooks_dir, source))?;
+    let marker_path = hooks_dir.join(".developer-disabled");
+    let marker_reason = if reason.trim().is_empty() {
+        "developer bypass"
+    } else {
+        reason.trim()
+    };
+    fs::write(&marker_path, marker_reason).map_err(|source| io_error(&marker_path, source))?;
+    remove_developer_marker(&hooks_dir.join(".disabled"))?;
+    inspect_developer_git_interlock_at(&root)
+}
+
+pub fn enable_developer_git_interlock<P: AsRef<Path>>(
+    repository_root: P,
+) -> Result<GitInterlockDeveloperInspection, GitInterlockError> {
+    let (_, root) = open_repository(repository_root.as_ref())?;
+    let workspace = WorkspacePaths::from_repo_root(&root);
+    let hooks_dir = workspace.git_interlock_hooks_dir();
+    remove_developer_marker(&hooks_dir.join(".developer-disabled"))?;
+    remove_developer_marker(&hooks_dir.join(".disabled"))?;
+    install_git_interlock(&root)?;
+    inspect_developer_git_interlock_at(&root)
 }
 
 pub fn install_git_interlock<P: AsRef<Path>>(
@@ -378,6 +429,29 @@ fn inspect_repository(
     })
 }
 
+fn inspect_developer_git_interlock_at(
+    repo_root: &Path,
+) -> Result<GitInterlockDeveloperInspection, GitInterlockError> {
+    let hooks_dir = WorkspacePaths::from_repo_root(repo_root).git_interlock_hooks_dir();
+    let state = developer_disabled_state(&hooks_dir)?;
+    let marker_path = if state.disabled {
+        if hooks_dir.join(".developer-disabled").is_file() {
+            Some(hooks_dir.join(".developer-disabled"))
+        } else {
+            Some(hooks_dir.join(".disabled"))
+        }
+    } else {
+        None
+    };
+    Ok(GitInterlockDeveloperInspection {
+        repo_root: repo_root.to_path_buf(),
+        hooks_dir,
+        disabled: state.disabled,
+        reason: state.reason,
+        marker_path,
+    })
+}
+
 fn hook_body_for(name: &str) -> String {
     REQUIRED_HOOKS
         .iter()
@@ -521,6 +595,14 @@ fn developer_disabled_state(
             reason: None,
         }),
         Err(source) => Err(io_error(&legacy_marker, source)),
+    }
+}
+
+fn remove_developer_marker(path: &Path) -> Result<(), GitInterlockError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io_error(path, source)),
     }
 }
 

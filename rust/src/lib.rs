@@ -12,6 +12,7 @@ pub mod filelog;
 pub mod files;
 pub mod git_engine;
 pub mod history;
+pub mod hooks;
 pub mod interlock;
 pub mod interlock_meta;
 pub mod journal;
@@ -53,6 +54,12 @@ fn inspect_git_interlock_reports_healthy_managed_hooks() {
 #[test]
 fn lifecycle_interlock_install_and_uninit_restores_prior_hooks_path() {
     crate::lifecycle::tests::lifecycle_interlock_install_and_uninit_restores_prior_hooks_path();
+}
+
+#[cfg(test)]
+#[test]
+fn hooks_status_reports_managed_state() {
+    crate::hooks::tests::hooks_status_reports_managed_state();
 }
 pub use git_engine::{
     rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
@@ -235,6 +242,10 @@ Commands:
                                          Clone a repository and initialize Soda
   uninit                                Remove this repository's .sd workspace
   status                                 Read repository and workspace status
+  hooks status                          Report live managed-hooks state
+  dev git-interlock disable -d <reason> Disable raw git interlock hooks locally
+  dev git-interlock enable              Enable raw git interlock hooks locally
+  dev git-interlock status              Report local git interlock bypass state
   stream [list]                          List named streams
   stream create <name>                   Create and enter a detached named stream
   stream switch <name>                   Switch between the default and named streams
@@ -410,6 +421,8 @@ fn is_workspace_command(command: &str) -> bool {
             | "filelog"
             | "files"
             | "history"
+            | "hooks"
+            | "dev"
             | "journal"
             | "init"
             | "connect"
@@ -455,6 +468,8 @@ fn run_workspace_command(
                 | "describe"
                 | "files"
                 | "history"
+                | "hooks"
+                | "dev"
                 | "labels"
                 | "print"
                 | "status"
@@ -514,6 +529,14 @@ fn run_workspace_command(
         "history" => crate::history::run(args, repo_root).map_err(|error| match error {
             crate::history::HistoryError::Invalid(message) => CliCommandError::Invalid(message),
             crate::history::HistoryError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "hooks" => crate::hooks::run_hooks(args, repo_root).map_err(|error| match error {
+            crate::hooks::HooksCommandError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::hooks::HooksCommandError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "dev" => crate::hooks::run_dev(args, repo_root).map_err(|error| match error {
+            crate::hooks::HooksCommandError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::hooks::HooksCommandError::Failed(message) => CliCommandError::Failed(message),
         }),
         "journal" => run_journal(args, repo_root),
         "init" | "connect" | "clone" | "uninit" => crate::lifecycle::run(command, args, repo_root)
