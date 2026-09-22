@@ -12,6 +12,7 @@ pub mod filelog;
 pub mod files;
 pub mod git_engine;
 pub mod history;
+pub mod interlock_meta;
 pub mod journal;
 pub mod labels;
 pub mod lifecycle;
@@ -123,6 +124,46 @@ pub(crate) mod test_support {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn interlock_meta_round_trip() {
+    use crate::interlock_meta::{read_interlock_meta, write_interlock_meta, InterlockMetadata};
+    use crate::test_support::Required;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let counter = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let root = PathBuf::from("target")
+        .join("interlock-meta-tests")
+        .join(format!("round-trip-{counter}"));
+    let path = root.join("git-hooks-meta.json");
+    let metadata = InterlockMetadata {
+        prior_hooks_path: Some(PathBuf::from("custom-hooks")),
+        resolved_managed_path: PathBuf::from(r"C:\workspace\.sd\git-hooks"),
+        repository_root: PathBuf::from(r"C:\workspace"),
+        scope: "local".to_owned(),
+        generation: 7,
+        captured_at: "2026-09-22T18:30:40.164Z".to_owned(),
+        current_configured_path: Some(PathBuf::from(r"C:\workspace\.sd\git-hooks")),
+        restoration_token: "restore-token-7".to_owned(),
+    };
+
+    write_interlock_meta(&path, &metadata).required("write interlock metadata");
+    let restored = read_interlock_meta(&path).required("read interlock metadata");
+
+    assert_eq!(restored, metadata);
+    let json = std::fs::read_to_string(&path).required("read metadata JSON");
+    assert!(json.contains("\"priorHooksPath\""));
+    assert!(json.contains("\"resolvedManagedPath\""));
+    assert!(json.contains("\"repositoryRoot\""));
+    assert!(json.contains("\"capturedAt\""));
+    assert!(json.contains("\"currentConfiguredPath\""));
+    assert!(json.contains("\"restorationToken\""));
+
+    std::fs::remove_dir_all(root).required("remove metadata test directory");
 }
 
 const HELP_TEXT: &str = "\

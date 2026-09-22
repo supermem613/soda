@@ -30,6 +30,18 @@ impl WorkspacePaths {
         self.root.join("meta.json")
     }
 
+    pub fn git_interlock_hooks_dir(&self) -> PathBuf {
+        self.root.join("git-hooks")
+    }
+
+    pub fn git_interlock_trusted_hooks_dir(&self) -> PathBuf {
+        self.root.join("git-hooks-trusted")
+    }
+
+    pub fn git_interlock_meta_path(&self) -> PathBuf {
+        self.root.join("git-hooks-meta.json")
+    }
+
     pub fn repo_id_path(&self) -> PathBuf {
         self.root.join("repo-id")
     }
@@ -236,6 +248,25 @@ mod tests {
         assert_eq!(
             workspace.shelf_archive_path("shelf-1"),
             shelves.join("shelf-1.dpk")
+        );
+    }
+
+    #[test]
+    fn git_interlock_paths_are_exact_without_filesystem_access() {
+        let workspace = paths();
+        let root = Path::new(r"C:\nonexistent\soda\.sd");
+
+        assert_eq!(
+            workspace.git_interlock_hooks_dir(),
+            root.join("git-hooks")
+        );
+        assert_eq!(
+            workspace.git_interlock_trusted_hooks_dir(),
+            root.join("git-hooks-trusted")
+        );
+        assert_eq!(
+            workspace.git_interlock_meta_path(),
+            root.join("git-hooks-meta.json")
         );
     }
 
