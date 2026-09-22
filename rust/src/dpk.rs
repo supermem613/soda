@@ -984,16 +984,56 @@ mod tests {
             )],
         );
         let bytes = encode_archive(&manifest).required("archive should encode");
-        let mut zip = ZipArchive::new(Cursor::new(bytes)).required("zip should open");
+        let mut zip = ZipArchive::new(Cursor::new(bytes.as_slice())).required("zip should open");
         let entry = zip
             .by_name("00_large.txt_v0_changed")
             .required("facet should exist");
         assert_eq!(entry.compression(), CompressionMethod::Deflated);
+        let second_bytes =
+            encode_archive(&manifest).required("archive should encode a second time");
+        assert_eq!(bytes, second_bytes);
+        let decoded = decode_archive(&second_bytes).required("archive should decode");
+        assert_eq!(decoded.manifest.records[0].changed, Some(large));
+    }
+
+    #[test]
+    fn small_facets_use_store_and_preserve_binary_bytes() {
+        let mut binary = [0u8; FACET_THRESHOLD];
+        binary[1] = 0xff;
+        binary[2] = 0x01;
+        let manifest = DpkManifest::new(
+            "p:1",
+            "u",
+            "c",
+            1,
+            Vec::new(),
+            vec![record(
+                0,
+                DpkAction::Add,
+                DpkFileType::Binary,
+                "//depot/small.bin",
+                None,
+                Some(&binary),
+            )],
+        );
+        let bytes = encode_archive(&manifest).required("archive should encode");
+        let mut zip = ZipArchive::new(Cursor::new(bytes.as_slice())).required("zip should open");
+        let mut entry = zip
+            .by_name("00_small.bin_v0_changed")
+            .required("facet should exist");
+        assert_eq!(entry.compression(), CompressionMethod::Stored);
+        let mut contents = Vec::new();
+        entry
+            .read_to_end(&mut contents)
+            .required("facet should read");
+        assert_eq!(contents, binary);
+
         let decoded = decode_archive(
             &encode_archive(&manifest).required("archive should encode a second time"),
         )
         .required("archive should decode");
-        assert_eq!(decoded.manifest.records[0].changed, Some(large));
+        assert_eq!(decoded.manifest.records[0].changed, Some(binary.to_vec()));
+        assert_eq!(decoded.manifest.records[0].file_type, DpkFileType::Binary);
     }
 
     #[test]
@@ -1027,6 +1067,32 @@ mod tests {
         assert!(matches!(
             decode_archive(&non_ascii).required_err("non-ASCII manifest must fail"),
             DpkError::InvalidManifest(reason) if reason == "manifest is not ASCII"
+        ));
+    }
+
+    #[test]
+    fn malformed_facet_layouts_fail_before_decode() {
+        let manifest =
+            "VerSDPak:6\nPort:p:1\nUser:u\nClient:c\nDatime:1\n00:edit:text:oc_://depot/a.txt:1://client/a.txt\n";
+
+        let missing_orig =
+            raw_archive_with_entries(manifest, &[("00_a.txt_v1_changed", b"new\n".as_slice())]);
+        assert!(matches!(
+            decode_archive(&missing_orig).required_err("missing orig must fail"),
+            DpkError::MissingFacet(name) if name == "00_a.txt_v1"
+        ));
+
+        let unexpected = raw_archive_with_entries(
+            manifest,
+            &[
+                ("00_a.txt_v1", b"old\n".as_slice()),
+                ("00_a.txt_v1_changed", b"new\n".as_slice()),
+                ("00_a.txt_v1_diff", b"diff\n".as_slice()),
+            ],
+        );
+        assert!(matches!(
+            decode_archive(&unexpected).required_err("unexpected diff must fail"),
+            DpkError::UnexpectedFacet(name) if name == "00_a.txt_v1_diff"
         ));
     }
 
