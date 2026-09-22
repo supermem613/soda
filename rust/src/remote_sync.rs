@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::conflicts;
 use crate::git_engine::{GitRepository, GitRepositoryError};
+use crate::journal::JournalLifecycleHook;
 use crate::merge::{self, MergeTransaction};
 use crate::sidecar;
 use crate::stream::{self, DEFAULT_STREAM};
@@ -117,6 +118,16 @@ pub fn run(
     args: &[String],
     requested_root: &Path,
 ) -> Result<Value, RemoteSyncError> {
+    let mut hook_journal = Vec::new();
+    run_with_hook_journal(command, args, requested_root, &mut hook_journal)
+}
+
+pub fn run_with_hook_journal(
+    command: &str,
+    args: &[String],
+    requested_root: &Path,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> Result<Value, RemoteSyncError> {
     let operation = match command {
         "pull" => Operation::Pull,
         "push" => Operation::Push,
@@ -132,8 +143,8 @@ pub fn run(
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     match operation {
         Operation::Pull => run_pull(&context, &timestamp, parse_pull(args)?),
-        Operation::Push => run_push(&context, &timestamp, parse_push(args)?),
-        Operation::Sync => run_sync(&context, &timestamp, parse_sync(args)?),
+        Operation::Push => run_push(&context, &timestamp, parse_push(args)?, hook_journal),
+        Operation::Sync => run_sync(&context, &timestamp, parse_sync(args)?, hook_journal),
     }
 }
 
@@ -149,14 +160,16 @@ fn run_push(
     context: &WorkspaceContext,
     timestamp: &str,
     options: PushOptions,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, RemoteSyncError> {
-    push_core(context, timestamp, &options).map(|outcome| outcome.value())
+    push_core(context, timestamp, &options, hook_journal).map(|outcome| outcome.value())
 }
 
 fn run_sync(
     context: &WorkspaceContext,
     timestamp: &str,
     options: SyncOptions,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, RemoteSyncError> {
     let pull_options = PullOptions {
         remote: options.remote.clone(),
@@ -175,7 +188,7 @@ fn run_sync(
         branch: None,
         target: None,
     };
-    let pushed = push_core(context, timestamp, &push_options)?;
+    let pushed = push_core(context, timestamp, &push_options, hook_journal)?;
     let status = if options.preview { "preview" } else { "synced" };
     Ok(json!([{
         "status": status,
@@ -370,6 +383,7 @@ fn push_core(
     context: &WorkspaceContext,
     timestamp: &str,
     options: &PushOptions,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Outcome, RemoteSyncError> {
     let target = resolve_target(
         context,
@@ -407,7 +421,7 @@ fn push_core(
                 action: Some("create".to_owned()),
             });
         }
-        run_pre_push_guard(context, &target, None)?;
+        run_pre_push_guard(context, &target, None, hook_journal)?;
         push_ref(context, &target, false)?;
         stream::record_published(
             context,
@@ -480,7 +494,7 @@ fn push_core(
         )));
     }
     if action != "up-to-date" {
-        run_pre_push_guard(context, &target, Some(remote_tip))?;
+        run_pre_push_guard(context, &target, Some(remote_tip), hook_journal)?;
         push_ref(context, &target, action == "force-with-lease")?;
     }
     stream::record_published(
@@ -649,6 +663,7 @@ fn run_pre_push_guard(
     context: &WorkspaceContext,
     target: &StreamTarget,
     remote_tip: Option<Oid>,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(), RemoteSyncError> {
     let remote = context
         .repository
@@ -668,14 +683,23 @@ fn run_pre_push_guard(
         "{} {} {} {}\n",
         target.source_ref, target.ours, remote_ref, old_oid
     );
-    crate::hook_protocol::run_guard_hook(
+    let result = crate::hook_protocol::run_guard_hook_result(
         &context.repo_root,
         "pre-push",
         [target.remote.clone(), remote_url],
         stdin.into_bytes(),
-    )
-    .map_err(RemoteSyncError::Failed)?;
-    Ok(())
+    );
+    let Some(result) = result else {
+        return Ok(());
+    };
+    hook_journal.push(result.journal_entry());
+    if result.outcome == crate::hook_protocol::HookOutcome::Success {
+        Ok(())
+    } else {
+        Err(RemoteSyncError::Failed(
+            crate::hook_protocol::format_hook_failure(&result),
+        ))
+    }
 }
 
 fn update_target(

@@ -245,21 +245,30 @@ pub fn run_guard_hook(
     argv: impl IntoIterator<Item = impl Into<OsString>>,
     stdin: impl Into<Vec<u8>>,
 ) -> Result<Option<HookResultV1>, String> {
+    let result = run_guard_hook_result(repo_root, hook_name, argv, stdin);
+    match result {
+        None => Ok(None),
+        Some(result) if result.outcome == HookOutcome::Success => Ok(Some(result)),
+        Some(result) => Err(format_hook_failure(&result)),
+    }
+}
+
+pub fn run_guard_hook_result(
+    repo_root: &Path,
+    hook_name: &str,
+    argv: impl IntoIterator<Item = impl Into<OsString>>,
+    stdin: impl Into<Vec<u8>>,
+) -> Option<HookResultV1> {
     let hook_path = lifecycle_hook_candidate_path(repo_root, hook_name);
     if !hook_path.is_file() {
-        return Ok(None);
+        return None;
     }
 
     let plan = HookPlanV1::new(HookPhase::Guard, hook_name, hook_path, repo_root)
         .with_argv(argv)
         .with_stdin(stdin);
     let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
-    let result = execute_hook(&request);
-    if result.outcome == HookOutcome::Success {
-        Ok(Some(result))
-    } else {
-        Err(format_hook_failure(&result))
-    }
+    Some(execute_hook(&request))
 }
 
 pub fn run_reference_transaction_hook(
@@ -275,7 +284,7 @@ pub fn run_reference_transaction_hook(
     )
 }
 
-fn format_hook_failure(result: &HookResultV1) -> String {
+pub(crate) fn format_hook_failure(result: &HookResultV1) -> String {
     let outcome = match result.outcome {
         HookOutcome::Failed => format!("exited with status {}", result.exit_code),
         HookOutcome::SpawnError => "could not start".to_owned(),

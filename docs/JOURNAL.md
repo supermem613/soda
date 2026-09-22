@@ -34,6 +34,12 @@ back out of the stdout preview. The preview is capped, so it cannot be relied on
 to prove what ran; without a structured field the journal could not answer
 whether a repo's `post-merge` hook fired after a `sd sync`, or why it did not.
 
+Initialized Rust workspace commands persist one begin/end pair at the public
+`render_at` boundary. The end record includes lifecycle and guard hook metadata,
+including failed hook outcomes, in `lifecycleHooks`. Pairing is exact once per
+captured command. Journal append failures are forensic-only and never replace
+the command output, exit code, or original error.
+
 `sd journal <event-id>` derives event detail from the command's JSON output
 preview. If a command refuses to act, the command record should emit structured
 cause fields such as a stable `reason`, current and incoming commit IDs, and the

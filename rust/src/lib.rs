@@ -82,7 +82,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chunks::ChunkView;
 use crate::dpk::DpkAction;
-use crate::journal::{JournalRecord, JournalStatus};
+use crate::journal::{append_record, JournalLifecycleHook, JournalRecord, JournalStatus};
 use crate::restore::{restore_history_transaction_with_options, SnapshotRestoreInput};
 use crate::shelf::{ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, ShelfMetadata};
 use crate::shelf_manifest::ShelfManifestEntry;
@@ -335,65 +335,39 @@ where
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let started_at = Instant::now();
-    match args.as_slice() {
-        [] => CliOutput {
-            stdout: error_envelope(
-                "sd",
-                "soda: a command is required",
-                USAGE_HINT,
-                started_at.elapsed().as_millis(),
-            ),
-            exit_code: INVALID_INPUT_EXIT_CODE,
-        },
-        [arg] if arg == "-h" || arg == "--help" => CliOutput {
-            stdout: HELP_TEXT.to_owned(),
-            exit_code: SUCCESS_EXIT_CODE,
-        },
-        [arg] if arg == "-V" => CliOutput {
-            stdout: VERSION_TEXT.to_owned(),
-            exit_code: SUCCESS_EXIT_CODE,
-        },
-        [command, rest @ ..] if is_workspace_command(command) => {
-            let lifecycle = match prepare_lifecycle_dispatch(command, rest, repo_root.as_ref()) {
-                Ok(lifecycle) => lifecycle,
-                Err(error) => {
-                    return CliOutput {
-                        stdout: error_envelope(
-                            command,
-                            &format!("soda: {error}"),
-                            USAGE_HINT,
-                            started_at.elapsed().as_millis(),
-                        ),
-                        exit_code: COMMAND_ERROR_EXIT_CODE,
-                    }
-                }
-            };
-            let dispatch_args = lifecycle
-                .as_ref()
-                .map(|dispatch| dispatch.dispatch_args.as_slice())
-                .unwrap_or(rest);
-            match run_workspace_command(command, dispatch_args, repo_root.as_ref()) {
-                Ok(data) => {
-                    let after_head = lifecycle
-                        .as_ref()
-                        .and_then(|_| read_repository_head(repo_root.as_ref()));
-                    match attach_lifecycle_hook(
-                        command,
-                        &data,
-                        lifecycle.as_ref(),
-                        after_head.as_deref(),
-                        repo_root.as_ref(),
-                    ) {
-                        Ok((data, hook)) => CliOutput {
-                            stdout: success_envelope_with_hook(
-                                command,
-                                &data,
-                                started_at.elapsed().as_millis(),
-                                hook.as_ref(),
-                            ),
-                            exit_code: SUCCESS_EXIT_CODE,
-                        },
-                        Err(error) => CliOutput {
+    let mut hook_journal = Vec::new();
+    let mut runtime_journal = if args.first().is_some_and(|command| {
+        is_workspace_command(command) && !matches!(command.as_str(), "journal" | "uninit")
+    }) {
+        RuntimeJournalCapture::start(repo_root.as_ref(), &args, started_at)
+    } else {
+        None
+    };
+    let output = (|| -> CliOutput {
+        match args.as_slice() {
+            [] => CliOutput {
+                stdout: error_envelope(
+                    "sd",
+                    "soda: a command is required",
+                    USAGE_HINT,
+                    started_at.elapsed().as_millis(),
+                ),
+                exit_code: INVALID_INPUT_EXIT_CODE,
+            },
+            [arg] if arg == "-h" || arg == "--help" => CliOutput {
+                stdout: HELP_TEXT.to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            },
+            [arg] if arg == "-V" => CliOutput {
+                stdout: VERSION_TEXT.to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            },
+            [command, rest @ ..] if is_workspace_command(command) => {
+                let lifecycle = match prepare_lifecycle_dispatch(command, rest, repo_root.as_ref())
+                {
+                    Ok(lifecycle) => lifecycle,
+                    Err(error) => {
+                        return CliOutput {
                             stdout: error_envelope(
                                 command,
                                 &format!("soda: {error}"),
@@ -401,40 +375,87 @@ where
                                 started_at.elapsed().as_millis(),
                             ),
                             exit_code: COMMAND_ERROR_EXIT_CODE,
-                        },
+                        }
                     }
+                };
+                let dispatch_args = lifecycle
+                    .as_ref()
+                    .map(|dispatch| dispatch.dispatch_args.as_slice())
+                    .unwrap_or(rest);
+                match run_workspace_command(
+                    command,
+                    dispatch_args,
+                    repo_root.as_ref(),
+                    &mut hook_journal,
+                ) {
+                    Ok(data) => {
+                        let after_head = lifecycle
+                            .as_ref()
+                            .and_then(|_| read_repository_head(repo_root.as_ref()));
+                        match attach_lifecycle_hook(
+                            command,
+                            &data,
+                            lifecycle.as_ref(),
+                            after_head.as_deref(),
+                            repo_root.as_ref(),
+                            &mut hook_journal,
+                        ) {
+                            Ok((data, hook)) => CliOutput {
+                                stdout: success_envelope_with_hook(
+                                    command,
+                                    &data,
+                                    started_at.elapsed().as_millis(),
+                                    hook.as_ref(),
+                                ),
+                                exit_code: SUCCESS_EXIT_CODE,
+                            },
+                            Err(error) => CliOutput {
+                                stdout: error_envelope(
+                                    command,
+                                    &format!("soda: {error}"),
+                                    USAGE_HINT,
+                                    started_at.elapsed().as_millis(),
+                                ),
+                                exit_code: COMMAND_ERROR_EXIT_CODE,
+                            },
+                        }
+                    }
+                    Err(CliCommandError::Invalid(error)) => CliOutput {
+                        stdout: error_envelope(
+                            command,
+                            &format!("soda: {error}"),
+                            USAGE_HINT,
+                            started_at.elapsed().as_millis(),
+                        ),
+                        exit_code: INVALID_INPUT_EXIT_CODE,
+                    },
+                    Err(CliCommandError::Failed(error)) => CliOutput {
+                        stdout: error_envelope(
+                            command,
+                            &format!("soda: {error}"),
+                            USAGE_HINT,
+                            started_at.elapsed().as_millis(),
+                        ),
+                        exit_code: COMMAND_ERROR_EXIT_CODE,
+                    },
                 }
-                Err(CliCommandError::Invalid(error)) => CliOutput {
-                    stdout: error_envelope(
-                        command,
-                        &format!("soda: {error}"),
-                        USAGE_HINT,
-                        started_at.elapsed().as_millis(),
-                    ),
-                    exit_code: INVALID_INPUT_EXIT_CODE,
-                },
-                Err(CliCommandError::Failed(error)) => CliOutput {
-                    stdout: error_envelope(
-                        command,
-                        &format!("soda: {error}"),
-                        USAGE_HINT,
-                        started_at.elapsed().as_millis(),
-                    ),
-                    exit_code: COMMAND_ERROR_EXIT_CODE,
-                },
             }
-        }
 
-        [command, ..] => CliOutput {
-            stdout: error_envelope(
-                command,
-                &format!("soda: unsupported command '{command}'"),
-                USAGE_HINT,
-                started_at.elapsed().as_millis(),
-            ),
-            exit_code: INVALID_INPUT_EXIT_CODE,
-        },
+            [command, ..] => CliOutput {
+                stdout: error_envelope(
+                    command,
+                    &format!("soda: unsupported command '{command}'"),
+                    USAGE_HINT,
+                    started_at.elapsed().as_millis(),
+                ),
+                exit_code: INVALID_INPUT_EXIT_CODE,
+            },
+        }
+    })();
+    if let Some(runtime_journal) = runtime_journal.take() {
+        runtime_journal.finish(&output, &hook_journal);
     }
+    output
 }
 
 struct LifecycleDispatch {
@@ -480,6 +501,7 @@ fn attach_lifecycle_hook(
     lifecycle: Option<&LifecycleDispatch>,
     after_head: Option<&str>,
     repo_root: &Path,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(Value, Option<crate::hook_protocol::HookResultV1>), String> {
     let Some(lifecycle) = lifecycle else {
         return Ok((data.clone(), None));
@@ -538,6 +560,7 @@ fn attach_lifecycle_hook(
     ) else {
         return Ok((data.clone(), None));
     };
+    hook_journal.push(result.journal_entry());
     let hook_value = serde_json::to_value(&result)
         .map_err(|error| format!("could not render hook result: {error}"))?;
     Ok((attach_hook_value(data, hook_value), Some(result)))
@@ -573,6 +596,92 @@ fn attach_hook_value(data: &Value, hook: Value) -> Value {
 enum CliCommandError {
     Invalid(String),
     Failed(String),
+}
+
+struct RuntimeJournalCapture {
+    journal_dir: PathBuf,
+    event_id: String,
+    started_at: Instant,
+    started_ts: String,
+}
+
+impl RuntimeJournalCapture {
+    fn start(repo_root: &Path, args: &[String], started_at: Instant) -> Option<Self> {
+        let paths = WorkspacePaths::from_repo_root(repo_root);
+        if !paths.meta_path().is_file() {
+            return None;
+        }
+        let started_ts = timestamp_now().ok()?;
+        let event_id = Uuid::new_v4().to_string();
+        let cwd = std::env::current_dir()
+            .unwrap_or_else(|_| repo_root.to_path_buf())
+            .to_string_lossy()
+            .into_owned();
+        let record = JournalRecord::Begin {
+            v: 1,
+            event_id: event_id.clone(),
+            ts: started_ts.clone(),
+            command: args.first().cloned().unwrap_or_default(),
+            argv: args.to_vec(),
+            cwd,
+            worktree: None,
+            pid: std::process::id(),
+            sd_version: Some(VERSION.to_owned()),
+            recovery: None,
+            undo: None,
+        };
+        let _ = append_record(
+            paths.journal_dir(),
+            &record,
+            crate::journal::JournalLimits::default(),
+        );
+        Some(Self {
+            journal_dir: paths.journal_dir(),
+            event_id,
+            started_at,
+            started_ts,
+        })
+    }
+
+    fn finish(self, output: &CliOutput, hook_journal: &[JournalLifecycleHook]) {
+        let status = if output.exit_code == SUCCESS_EXIT_CODE {
+            JournalStatus::Ok
+        } else {
+            JournalStatus::Error
+        };
+        let end_ts = timestamp_now().unwrap_or_else(|_| self.started_ts.clone());
+        let error_message = if output.exit_code == SUCCESS_EXIT_CODE {
+            None
+        } else {
+            serde_json::from_str::<Value>(&output.stdout)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+        };
+        let record = JournalRecord::End {
+            v: 1,
+            event_id: self.event_id,
+            ts: end_ts,
+            status,
+            exit_code: Some(i32::from(output.exit_code)),
+            duration_ms: self.started_at.elapsed().as_millis() as u64,
+            error_message,
+            error: None,
+            output_preview: (!output.stdout.is_empty()).then(|| output.stdout.clone()),
+            recovery: None,
+            lifecycle_hooks: (!hook_journal.is_empty()).then(|| hook_journal.to_vec()),
+            undo: None,
+        };
+        let _ = append_record(
+            self.journal_dir,
+            &record,
+            crate::journal::JournalLimits::default(),
+        );
+    }
 }
 
 fn is_workspace_command(command: &str) -> bool {
@@ -627,6 +736,7 @@ fn run_workspace_command(
     command: &str,
     args: &[String],
     repo_root: &Path,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, CliCommandError> {
     let offline_dpk_diff = command == "diff"
         && args
@@ -663,7 +773,7 @@ fn run_workspace_command(
         "revert" => run_revert(args, repo_root),
         "undo" => run_history_move(args, repo_root, HistoryDirection::Undo),
         "redo" => run_history_move(args, repo_root, HistoryDirection::Redo),
-        "submit" => run_submit(args, repo_root),
+        "submit" => run_submit(args, repo_root, hook_journal),
         "unsubmit" => crate::unsubmit::run(args, repo_root).map_err(|error| match error {
             crate::unsubmit::UnsubmitError::Invalid(message) => CliCommandError::Invalid(message),
             crate::unsubmit::UnsubmitError::Failed(message) => CliCommandError::Failed(message),
@@ -757,14 +867,15 @@ fn run_workspace_command(
             crate::stream_ops::StreamOpsError::Failed(message) => CliCommandError::Failed(message),
         }),
         "pull" | "push" | "sync" => {
-            crate::remote_sync::run(command, args, repo_root).map_err(|error| match error {
-                crate::remote_sync::RemoteSyncError::Invalid(message) => {
-                    CliCommandError::Invalid(message)
-                }
-                crate::remote_sync::RemoteSyncError::Failed(message) => {
-                    CliCommandError::Failed(message)
-                }
-            })
+            crate::remote_sync::run_with_hook_journal(command, args, repo_root, hook_journal)
+                .map_err(|error| match error {
+                    crate::remote_sync::RemoteSyncError::Invalid(message) => {
+                        CliCommandError::Invalid(message)
+                    }
+                    crate::remote_sync::RemoteSyncError::Failed(message) => {
+                        CliCommandError::Failed(message)
+                    }
+                })
         }
         "rewind" | "clean" => {
             crate::stream_ops::run(command, args, repo_root).map_err(|error| match error {
@@ -1516,14 +1627,26 @@ fn run_reference_transaction_phase(
     old_oid: &str,
     new_oid: &str,
     reference: &str,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(), String> {
-    crate::hook_protocol::run_reference_transaction_hook(
+    let result = crate::hook_protocol::run_guard_hook_result(
         repo_root,
-        phase,
+        "reference-transaction",
+        [phase.to_owned()],
         format!("{old_oid} {new_oid} {reference}\n").into_bytes(),
-    )
-    .map(|_| ())
-    .map_err(|error| format!("reference-transaction {phase} phase failed: {error}"))
+    );
+    let Some(result) = result else {
+        return Ok(());
+    };
+    hook_journal.push(result.journal_entry());
+    if result.outcome == crate::hook_protocol::HookOutcome::Success {
+        Ok(())
+    } else {
+        Err(format!(
+            "reference-transaction {phase} phase failed: {}",
+            crate::hook_protocol::format_hook_failure(&result)
+        ))
+    }
 }
 
 fn reference_transaction_failure_with_abort(
@@ -1532,14 +1655,26 @@ fn reference_transaction_failure_with_abort(
     new_oid: &str,
     reference: &str,
     error: String,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> String {
-    match run_reference_transaction_phase(repo_root, "aborted", old_oid, new_oid, reference) {
+    match run_reference_transaction_phase(
+        repo_root,
+        "aborted",
+        old_oid,
+        new_oid,
+        reference,
+        hook_journal,
+    ) {
         Ok(()) => error,
         Err(aborted_error) => format!("{error}; {aborted_error}"),
     }
 }
 
-fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+fn run_submit(
+    args: &[String],
+    repo_root: &Path,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> Result<Value, CliCommandError> {
     let mut changelist = DEFAULT_CHANGELIST;
     let mut description = None;
     let mut index = 0;
@@ -1651,13 +1786,20 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
                 .collect::<Vec<_>>();
 
-            crate::hook_protocol::run_guard_hook(
+            let pre_commit = crate::hook_protocol::run_guard_hook_result(
                 repo_root,
                 "pre-commit",
                 std::iter::empty::<String>(),
                 Vec::new(),
-            )
-            .map_err(CliCommandError::Failed)?;
+            );
+            if let Some(result) = pre_commit {
+                hook_journal.push(result.journal_entry());
+                if result.outcome != crate::hook_protocol::HookOutcome::Success {
+                    return Err(CliCommandError::Failed(
+                        crate::hook_protocol::format_hook_failure(&result),
+                    ));
+                }
+            }
 
             let head = context
                 .repository
@@ -1803,11 +1945,21 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             let old_oid = head.to_string();
             let new_oid = commit.to_string();
             if let Err(error) = run_reference_transaction_phase(
-                repo_root, "prepared", &old_oid, &new_oid, reference,
+                repo_root,
+                "prepared",
+                &old_oid,
+                &new_oid,
+                reference,
+                hook_journal,
             ) {
                 return Err(CliCommandError::Failed(
                     reference_transaction_failure_with_abort(
-                        repo_root, &old_oid, &new_oid, reference, error,
+                        repo_root,
+                        &old_oid,
+                        &new_oid,
+                        reference,
+                        error,
+                        hook_journal,
                     ),
                 ));
             }
@@ -1819,7 +1971,12 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 let error = format!("reference-transaction CAS update failed: {error}");
                 return Err(CliCommandError::Failed(
                     reference_transaction_failure_with_abort(
-                        repo_root, &old_oid, &new_oid, reference, error,
+                        repo_root,
+                        &old_oid,
+                        &new_oid,
+                        reference,
+                        error,
+                        hook_journal,
                     ),
                 ));
             }
@@ -1830,6 +1987,7 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 &old_oid,
                 &new_oid,
                 reference,
+                hook_journal,
             )
             .err();
             for path in deleted_paths {
