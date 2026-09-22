@@ -64,6 +64,11 @@ pub struct GitInterlockInspection {
     pub hooks: Vec<GitInterlockHookInspection>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GitInterlockUninstall {
+    pub retained_configured_hooks_path: Option<PathBuf>,
+}
+
 #[derive(Debug)]
 pub enum GitInterlockError {
     Git(GitRepositoryError),
@@ -183,15 +188,13 @@ pub fn install_git_interlock<P: AsRef<Path>>(
         .filter(|value| !value.trim().is_empty())
         .is_some_and(|value| paths_equal(&normalize_configured_path(&root, value), &managed_path));
 
-    if let Some(configured_hooks_path) = configured_hooks_path
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .filter(|_| !is_managed)
-    {
+    if !is_managed {
         capture_prior_hooks_path(
             &workspace,
             &root,
-            configured_hooks_path,
+            configured_hooks_path
+                .as_deref()
+                .filter(|value| !value.trim().is_empty()),
             &managed_path,
             &managed_config_value,
         )?;
@@ -206,6 +209,82 @@ pub fn install_git_interlock<P: AsRef<Path>>(
     }
 
     inspect_repository(&repository, &root)
+}
+
+pub fn uninstall_git_interlock<P: AsRef<Path>>(
+    repository_root: P,
+) -> Result<GitInterlockUninstall, GitInterlockError> {
+    let (repository, root) = open_repository(repository_root.as_ref())?;
+    let workspace = WorkspacePaths::from_repo_root(&root);
+    let hooks_dir = workspace.git_interlock_hooks_dir();
+    let managed_path = absolute_path(&hooks_dir)?;
+    let configured_hooks_path = repository
+        .local_config_value("core.hooksPath")?
+        .filter(|value| !value.trim().is_empty());
+    let configured_managed = configured_hooks_path.as_deref().is_some_and(|value| {
+        paths_equal(
+            &normalize_configured_path(&root, value),
+            &managed_path,
+        )
+    });
+
+    match fs::symlink_metadata(&hooks_dir) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(GitInterlockError::Invalid(format!(
+                "refusing to remove symbolic-link interlock hooks directory {}",
+                hooks_dir.display()
+            )));
+        }
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(GitInterlockError::Invalid(format!(
+                "refusing to remove non-directory interlock hooks path {}",
+                hooks_dir.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error(&hooks_dir, source)),
+    }
+
+    if hooks_dir.is_dir() {
+        for (name, _, _) in REQUIRED_HOOKS {
+            let path = hooks_dir.join(name);
+            match fs::read_to_string(&path) {
+                Ok(body) if body == hook_body_for(name) => {
+                    fs::remove_file(&path).map_err(|source| io_error(&path, source))?;
+                }
+                Ok(_) => {}
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(io_error(&path, source)),
+            }
+        }
+    }
+
+    let retained_configured_hooks_path = if configured_managed {
+        let metadata_path = workspace.git_interlock_meta_path();
+        match read_interlock_meta(&metadata_path) {
+            Ok(metadata) if valid_metadata(&metadata, &root, &managed_path) => {
+                match metadata.prior_hooks_path {
+                    Some(prior_hooks_path) => repository.set_local_config_value(
+                        "core.hooksPath",
+                        &prior_hooks_path.to_string_lossy(),
+                    )?,
+                    None => repository.unset_local_config_value("core.hooksPath")?,
+                }
+                None
+            }
+            Ok(_) | Err(SidecarError::Read { .. }) | Err(SidecarError::Parse { .. }) => {
+                configured_hooks_path.map(PathBuf::from)
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        configured_hooks_path.map(PathBuf::from)
+    };
+
+    Ok(GitInterlockUninstall {
+        retained_configured_hooks_path,
+    })
 }
 
 fn open_repository(path: &Path) -> Result<(GitRepository, PathBuf), GitInterlockError> {
@@ -310,7 +389,7 @@ fn hook_body_for(name: &str) -> String {
 fn capture_prior_hooks_path(
     workspace: &WorkspacePaths,
     repo_root: &Path,
-    prior_hooks_path: &str,
+    prior_hooks_path: Option<&str>,
     managed_path: &Path,
     managed_config_value: &str,
 ) -> Result<(), GitInterlockError> {
@@ -324,10 +403,11 @@ fn capture_prior_hooks_path(
         metadata
     } else {
         let captured_at = captured_at()?;
-        let resolved_prior_path = normalize_configured_path(repo_root, prior_hooks_path);
+        let resolved_prior_path =
+            prior_hooks_path.map(|path| normalize_configured_path(repo_root, path));
         let generation = 1;
         let restoration_token = restoration_token(
-            prior_hooks_path,
+            prior_hooks_path.unwrap_or(""),
             managed_path,
             "install-adopt-prior-hooks",
             generation,
@@ -335,7 +415,7 @@ fn capture_prior_hooks_path(
             managed_config_value,
         );
         let metadata = InterlockMetadata {
-            prior_hooks_path: Some(PathBuf::from(prior_hooks_path)),
+            prior_hooks_path: prior_hooks_path.map(PathBuf::from),
             resolved_managed_path: managed_path.to_path_buf(),
             repository_root: repo_root.to_path_buf(),
             scope: "install-adopt-prior-hooks".to_owned(),
@@ -345,9 +425,12 @@ fn capture_prior_hooks_path(
             restoration_token,
         };
         write_interlock_meta(&metadata_path, &metadata)?;
-        let pointer_path = workspace.git_interlock_hooks_dir().join("prior.path");
-        let pointer = format!("{}\n", slash_path(&resolved_prior_path));
-        fs::write(&pointer_path, pointer).map_err(|source| io_error(&pointer_path, source))?;
+        if let Some(resolved_prior_path) = resolved_prior_path {
+            let pointer_path = workspace.git_interlock_hooks_dir().join("prior.path");
+            let pointer = format!("{}\n", slash_path(&resolved_prior_path));
+            fs::write(&pointer_path, pointer)
+                .map_err(|source| io_error(&pointer_path, source))?;
+        }
         metadata
     };
 
@@ -366,6 +449,37 @@ fn capture_prior_hooks_path(
         fs::write(&pointer_path, pointer).map_err(|source| io_error(&pointer_path, source))?;
     }
     Ok(())
+}
+
+fn valid_metadata(metadata: &InterlockMetadata, repo_root: &Path, managed_path: &Path) -> bool {
+    if !paths_equal(&metadata.repository_root, repo_root)
+        || !paths_equal(&metadata.resolved_managed_path, managed_path)
+        || metadata
+            .current_configured_path
+            .as_deref()
+            .is_none_or(|path| !paths_equal(path, managed_path))
+        || metadata.scope != "install-adopt-prior-hooks"
+        || metadata.generation == 0
+    {
+        return false;
+    }
+
+    let prior_hooks_path = metadata
+        .prior_hooks_path
+        .as_deref()
+        .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
+    let current_configured_path = metadata
+        .current_configured_path
+        .as_deref()
+        .map_or_else(String::new, slash_path);
+    restoration_token(
+        &prior_hooks_path,
+        managed_path,
+        &metadata.scope,
+        metadata.generation,
+        &metadata.captured_at,
+        &current_configured_path,
+    ) == metadata.restoration_token
 }
 
 fn existing_metadata_needs_pointer(

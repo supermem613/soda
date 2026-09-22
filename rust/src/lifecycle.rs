@@ -138,6 +138,11 @@ pub fn uninit(invocation_root: &Path, args: &[String]) -> Result<Value, Lifecycl
     let paths = WorkspacePaths::from_common_git_dir(&repository.info().common_git_dir)
         .ok_or_else(|| failed("repository common git directory has no parent".to_owned()))?;
     let workspace_root = paths.root().to_path_buf();
+    let repository_root = repository
+        .info()
+        .worktree
+        .clone()
+        .ok_or_else(|| failed("uninit requires a repository worktree".to_owned()))?;
 
     match fs::symlink_metadata(&workspace_root) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -168,22 +173,33 @@ pub fn uninit(invocation_root: &Path, args: &[String]) -> Result<Value, Lifecycl
         }
     }
 
+    let interlock = crate::interlock::uninstall_git_interlock(&repository_root)
+        .map_err(|error| failed(format!("could not uninstall git interlock: {error}")))?;
     fs::remove_dir_all(&workspace_root).map_err(|error| {
         failed(format!(
             "could not remove workspace {}: {error}",
             workspace_root.display()
         ))
     })?;
-    Ok(json!([{
+    let mut output = json!([{
         "action": "uninitialized",
         "removed": true,
         "workspacePath": workspace_root.to_string_lossy(),
-    }]))
+    }]);
+    if let Some(retained_path) = interlock.retained_configured_hooks_path {
+        output[0]["interlock"] = json!({
+            "retainedHooksPath": retained_path.to_string_lossy(),
+        });
+    }
+    Ok(output)
 }
 
 fn initialize(repository_root: &Path) -> Result<RepoMeta, LifecycleError> {
-    initialize_or_adopt(repository_root, timestamp_now()?)
-        .map_err(|error| failed(format!("could not initialize workspace: {error}")))
+    let metadata = initialize_or_adopt(repository_root, timestamp_now()?)
+        .map_err(|error| failed(format!("could not initialize workspace: {error}")))?;
+    crate::interlock::install_git_interlock(repository_root)
+        .map_err(|error| failed(format!("could not install git interlock: {error}")))?;
+    Ok(metadata)
 }
 
 fn discover_worktree(path: &Path) -> Result<PathBuf, LifecycleError> {
@@ -399,7 +415,7 @@ fn failed(message: impl Into<String>) -> LifecycleError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{render_at, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SUCCESS_EXIT_CODE};
     use git2::{Repository, Signature};
@@ -478,6 +494,55 @@ mod tests {
             fs::read(repository.root.join("keep.txt")).expect("read keep file"),
             b"keep\n"
         );
+    }
+
+    pub(crate) fn lifecycle_interlock_install_and_uninit_restores_prior_hooks_path() {
+        let repository = TestRepository::new("interlock-lifecycle");
+        let prior_hooks_path = repository.root.join("custom-hooks");
+        let user_hook_path = prior_hooks_path.join("user-hook");
+        fs::create_dir_all(&prior_hooks_path).expect("create prior hooks directory");
+        fs::write(&user_hook_path, b"user hook\n").expect("write user hook");
+        Repository::open(&repository.root)
+            .expect("open lifecycle repository")
+            .config()
+            .expect("open lifecycle config")
+            .set_str("core.hooksPath", "custom-hooks")
+            .expect("set prior hooks path");
+
+        let initialized = render_at(&repository.root, ["init"]);
+        assert_eq!(initialized.exit_code, SUCCESS_EXIT_CODE, "{}", initialized.stdout);
+
+        let inspection =
+            crate::interlock::inspect_git_interlock(&repository.root).expect("inspect interlock");
+        assert_eq!(
+            inspection.status,
+            crate::interlock::GitInterlockStatus::Healthy
+        );
+        assert!(inspection.hooks.iter().all(|hook| hook.exists && hook.matches));
+
+        let workspace = WorkspacePaths::from_repo_root(&repository.root);
+        let metadata =
+            crate::interlock_meta::read_interlock_meta(&workspace.git_interlock_meta_path())
+                .expect("read interlock metadata");
+        assert_eq!(metadata.prior_hooks_path.as_deref(), Some(Path::new("custom-hooks")));
+
+        let uninitialized = render_at(&repository.root, ["uninit"]);
+        assert_eq!(
+            uninitialized.exit_code,
+            SUCCESS_EXIT_CODE,
+            "{}",
+            uninitialized.stdout
+        );
+        let restored = Repository::open(&repository.root)
+            .expect("reopen lifecycle repository")
+            .config()
+            .expect("open restored lifecycle config")
+            .get_string("core.hooksPath")
+            .expect("read restored hooks path");
+        assert_eq!(restored, "custom-hooks");
+        assert!(!workspace.git_interlock_hooks_dir().exists());
+        assert!(user_hook_path.is_file());
+        assert!(!workspace.root().exists());
     }
 
     #[test]

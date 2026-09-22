@@ -48,6 +48,12 @@ pub mod workspace_store;
 fn inspect_git_interlock_reports_healthy_managed_hooks() {
     crate::interlock::tests::inspect_git_interlock_reports_healthy_managed_hooks();
 }
+
+#[cfg(test)]
+#[test]
+fn lifecycle_interlock_install_and_uninit_restores_prior_hooks_path() {
+    crate::lifecycle::tests::lifecycle_interlock_install_and_uninit_restores_prior_hooks_path();
+}
 pub use git_engine::{
     rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
     GitSignature, ObjectFormat, RepositoryInfo, RepositoryState,
