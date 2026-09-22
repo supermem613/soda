@@ -747,7 +747,8 @@ fn restoration_token(
 pub(crate) mod tests {
     use super::*;
     use crate::test_support::Required;
-    use git2::Repository;
+    use git2::{Repository, Signature};
+    use std::process::Command;
 
     struct TestRepository {
         root: PathBuf,
@@ -854,5 +855,129 @@ pub(crate) mod tests {
             inspect_git_interlock(&repository.root).required("inspect restored interlock");
         assert_eq!(restored.status, GitInterlockStatus::Healthy);
         assert!(!restored.developer_disabled);
+    }
+
+    fn run_git(root: &Path, args: &[&str]) -> std::process::Output {
+        Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_AUTHOR_NAME", "Soda Test")
+            .env("GIT_AUTHOR_EMAIL", "soda-test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Soda Test")
+            .env("GIT_COMMITTER_EMAIL", "soda-test@example.invalid")
+            .output()
+            .expect("run git command")
+    }
+
+    #[test]
+    fn managed_hooks_block_raw_git_commit_and_push_with_command_guidance() {
+        let repository = TestRepository::new();
+        let git_repository = Repository::open(&repository.root).required("open raw git repository");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create raw git test signature");
+        let tree = git_repository
+            .treebuilder(None)
+            .required("create raw git test tree builder")
+            .write()
+            .required("write raw git test tree");
+        git_repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "raw git guard base",
+                &git_repository
+                    .find_tree(tree)
+                    .required("find raw git test tree"),
+                &[],
+            )
+            .required("create raw git guard base commit");
+
+        let remote_root = repository
+            .root
+            .parent()
+            .required("find raw git test parent")
+            .join("soda-interlock-raw-git-remote");
+        let remote = Repository::init_bare(&remote_root).required("initialize raw git remote");
+        git_repository
+            .remote(
+                "origin",
+                remote_root.to_str().required("render raw git remote path"),
+            )
+            .required("configure raw git remote");
+        install_git_interlock(&repository.root).required("install raw git guard interlock");
+
+        let commit = run_git(
+            &repository.root,
+            &["commit", "--allow-empty", "-m", "blocked"],
+        );
+        let commit_output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&commit.stdout),
+            String::from_utf8_lossy(&commit.stderr)
+        );
+        assert!(!commit.status.success());
+        assert!(
+            commit_output.contains("raw git commit blocked"),
+            "{commit_output}"
+        );
+        assert_eq!(
+            git_repository
+                .head()
+                .required("read raw git head")
+                .peel_to_commit()
+                .required("read raw git commit")
+                .message(),
+            Ok("raw git guard base")
+        );
+
+        let disabled = disable_developer_git_interlock(&repository.root, "raw git debugging")
+            .required("disable raw git interlock for bypass");
+        assert!(disabled.disabled);
+        assert_eq!(disabled.reason.as_deref(), Some("raw git debugging"));
+        let bypassed_commit = run_git(
+            &repository.root,
+            &["commit", "--allow-empty", "-m", "bypassed"],
+        );
+        assert!(
+            bypassed_commit.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&bypassed_commit.stdout),
+            String::from_utf8_lossy(&bypassed_commit.stderr)
+        );
+        enable_developer_git_interlock(&repository.root).required("re-enable raw git interlock");
+
+        let push = run_git(
+            &repository.root,
+            &["push", "origin", "HEAD:refs/heads/main"],
+        );
+        let push_output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&push.stdout),
+            String::from_utf8_lossy(&push.stderr)
+        );
+        assert!(!push.status.success());
+        assert!(
+            push_output.contains("raw git push blocked"),
+            "{push_output}"
+        );
+        assert!(remote.find_reference("refs/heads/main").is_err());
+
+        disable_developer_git_interlock(&repository.root, "raw git push debugging")
+            .required("disable raw git interlock for push bypass");
+        let bypassed_push = run_git(
+            &repository.root,
+            &["push", "origin", "HEAD:refs/heads/main"],
+        );
+        assert!(
+            bypassed_push.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&bypassed_push.stdout),
+            String::from_utf8_lossy(&bypassed_push.stderr)
+        );
+        enable_developer_git_interlock(&repository.root)
+            .required("restore raw git interlock after push bypass");
+
+        fs::remove_dir_all(remote_root).expect("remove raw git remote");
     }
 }
