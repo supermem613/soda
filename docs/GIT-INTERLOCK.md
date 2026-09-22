@@ -20,7 +20,14 @@ operation through the Git CLI:
 
 - `sd submit` runs `pre-commit` before creating the commit object, then runs
   `reference-transaction` with the `prepared` phase and the pending reference
-  update before moving `HEAD`.
+  update before moving `HEAD`. After the `HEAD` reference CAS succeeds, it runs
+  the `committed` phase.
+- If the prepared guard or the `HEAD` CAS fails, `sd submit` runs the
+  `aborted` phase and preserves the original captured failure. A missing
+  reference-transaction hook remains a no-op for all three phases.
+- A committed-phase failure is post-mutation: the reference update remains
+  submitted, the command reports the committed-hook error, and Soda still
+  completes pending-state and undo cleanup before returning that error.
 - `sd push` runs `pre-push` before contacting the remote. It passes the remote
   name and URL as arguments and sends Git's local-ref, local-object,
   remote-ref, and remote-object records on stdin.

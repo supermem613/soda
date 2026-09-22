@@ -262,6 +262,19 @@ pub fn run_guard_hook(
     }
 }
 
+pub fn run_reference_transaction_hook(
+    repo_root: &Path,
+    phase: &str,
+    stdin: impl Into<Vec<u8>>,
+) -> Result<Option<HookResultV1>, String> {
+    run_guard_hook(
+        repo_root,
+        "reference-transaction",
+        [phase.to_owned()],
+        stdin,
+    )
+}
+
 fn format_hook_failure(result: &HookResultV1) -> String {
     let outcome = match result.outcome {
         HookOutcome::Failed => format!("exited with status {}", result.exit_code),

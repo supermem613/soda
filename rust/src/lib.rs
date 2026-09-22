@@ -1510,6 +1510,35 @@ fn looks_like_revision(candidate: &str) -> bool {
                 .all(|character| character.is_ascii_hexdigit()))
 }
 
+fn run_reference_transaction_phase(
+    repo_root: &Path,
+    phase: &str,
+    old_oid: &str,
+    new_oid: &str,
+    reference: &str,
+) -> Result<(), String> {
+    crate::hook_protocol::run_reference_transaction_hook(
+        repo_root,
+        phase,
+        format!("{old_oid} {new_oid} {reference}\n").into_bytes(),
+    )
+    .map(|_| ())
+    .map_err(|error| format!("reference-transaction {phase} phase failed: {error}"))
+}
+
+fn reference_transaction_failure_with_abort(
+    repo_root: &Path,
+    old_oid: &str,
+    new_oid: &str,
+    reference: &str,
+    error: String,
+) -> String {
+    match run_reference_transaction_phase(repo_root, "aborted", old_oid, new_oid, reference) {
+        Ok(()) => error,
+        Err(aborted_error) => format!("{error}; {aborted_error}"),
+    }
+}
+
 fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
     let mut changelist = DEFAULT_CHANGELIST;
     let mut description = None;
@@ -1771,18 +1800,38 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 .repository
                 .commit_files(&changes, &message, &signature, &signature)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            crate::hook_protocol::run_guard_hook(
-                repo_root,
-                "reference-transaction",
-                ["prepared".to_owned()],
-                format!("{head} {commit} {reference}\n").into_bytes(),
-            )
-            .map_err(CliCommandError::Failed)?;
-            context
-                .repository
-                .update_reference_cas(reference, commit, Some(head))
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let old_oid = head.to_string();
+            let new_oid = commit.to_string();
+            if let Err(error) = run_reference_transaction_phase(
+                repo_root, "prepared", &old_oid, &new_oid, reference,
+            ) {
+                return Err(CliCommandError::Failed(
+                    reference_transaction_failure_with_abort(
+                        repo_root, &old_oid, &new_oid, reference, error,
+                    ),
+                ));
+            }
+            if let Err(error) =
+                context
+                    .repository
+                    .update_reference_cas(reference, commit, Some(head))
+            {
+                let error = format!("reference-transaction CAS update failed: {error}");
+                return Err(CliCommandError::Failed(
+                    reference_transaction_failure_with_abort(
+                        repo_root, &old_oid, &new_oid, reference, error,
+                    ),
+                ));
+            }
             submitted_commit = Some(commit.to_string());
+            let committed_error = run_reference_transaction_phase(
+                repo_root,
+                "committed",
+                &old_oid,
+                &new_oid,
+                reference,
+            )
+            .err();
             for path in deleted_paths {
                 let worktree_path = repo_root.join(&path);
                 if worktree_path.exists() {
@@ -1900,6 +1949,11 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                     "submitted {commit}, but recording undo history failed: {error}"
                 ))
             })?;
+            if let Some(error) = committed_error {
+                return Err(CliCommandError::Failed(format!(
+                    "submitted {commit}, but {error}"
+                )));
+            }
 
             Ok(json!([{
                 "submittedChange": commit.to_string(),
@@ -3590,6 +3644,52 @@ mod tests {
         assert_eq!(value["command"], command);
         assert!(value["error"].as_str().is_some());
         value
+    }
+
+    fn write_submit_guard_hook(root: &Path, name: &str, body: String) {
+        let hooks_dir = root.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).required("create submit guard hooks directory");
+        let hook = hooks_dir.join(name);
+        fs::write(&hook, body).required("write submit guard hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&hook)
+                .required("read submit guard hook metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&hook, permissions).required("make submit guard hook executable");
+        }
+    }
+
+    fn seed_added_submit_file(
+        root: &Path,
+        changelist: &str,
+        workspace_path: &str,
+        opened_at: &str,
+    ) -> PathBuf {
+        assert_success(&render_at(root, ["change", changelist]), "change");
+        let added_path = root.join(workspace_path);
+        fs::write(&added_path, b"submitted content\n").required("write submit file");
+        let context =
+            crate::workspace_init::cli_workspace(root, opened_at).required("open submit workspace");
+        context
+            .store
+            .open_file(
+                changelist,
+                OpenedFile {
+                    workspace_path: workspace_path.to_owned(),
+                    depot_path: format!("//depot/{workspace_path}"),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: opened_at.to_owned(),
+                    auto: None,
+                },
+                opened_at,
+            )
+            .required("open submit file");
+        added_path
     }
 
     fn commit_child(repository: &Repository, root: &Path, path: &str, contents: &[u8]) -> Oid {
@@ -5951,7 +6051,7 @@ mod tests {
     }
 
     #[test]
-    fn submit_commits_added_files_and_clears_pending_state() {
+    fn reference_transaction_phases_run_in_order_and_clear_pending_state() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
         let git = Repository::open(root).required("open submit test repository");
@@ -6032,7 +6132,7 @@ mod tests {
         assert_eq!(result["data"][0]["files"], json!(["src/added.txt"]));
         assert_eq!(
             fs::read_to_string(&trace_path).required("read submit guard trace"),
-            "pre-commit\nreference-transaction:prepared\n"
+            "pre-commit\nreference-transaction:prepared\nreference-transaction:committed\n"
         );
 
         let head = git
@@ -6099,6 +6199,211 @@ mod tests {
         assert!(persisted.changelists["default"].files.is_empty());
         assert!(!persisted.changelists.contains_key("feature"));
         assert!(added_path.exists());
+    }
+
+    #[test]
+    fn reference_transaction_prepared_failure_runs_aborted_without_moving_head() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open prepared failure repository");
+        let mut config = git.config().required("open prepared failure test config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure prepared failure author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure prepared failure author email");
+        let before = git
+            .head()
+            .required("read prepared failure HEAD")
+            .target()
+            .required("prepared failure HEAD has an object id");
+        let trace_path = root.join("hook-trace.txt");
+        let trace = trace_path.to_string_lossy().replace('\\', "/");
+        write_submit_guard_hook(
+            root,
+            "reference-transaction",
+            format!(
+                "#!/bin/sh\nprintf 'reference-transaction:%s\\n' \"$1\" >> \"{trace}\"\nif [ \"$1\" = \"prepared\" ]; then printf 'prepared guard output\\n' >&2; exit 9; fi\n"
+            ),
+        );
+        let added_path = seed_added_submit_file(root, "feature", "src/prepared.txt", "prepared");
+
+        let failure = assert_failed(
+            &render_at(root, ["submit", "-c", "feature", "-d", "Prepared failure"]),
+            "submit",
+        );
+        let error = failure["error"].as_str().required("prepared failure error");
+        assert!(error.contains("prepared"));
+        assert!(error.contains("prepared guard output"));
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read prepared failure trace"),
+            "reference-transaction:prepared\nreference-transaction:aborted\n"
+        );
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen prepared failure repository")
+                .head()
+                .required("read prepared failure result HEAD")
+                .target(),
+            Some(before)
+        );
+        assert!(added_path.is_file());
+        let state = crate::workspace_init::cli_workspace(root, "prepared-verify")
+            .required("open prepared failure workspace")
+            .store
+            .read("prepared-verify")
+            .required("read prepared failure pending state");
+        assert!(state
+            .changelists
+            .get("feature")
+            .is_some_and(|changelist| !changelist.files.is_empty()));
+    }
+
+    #[test]
+    fn reference_transaction_cas_failure_runs_aborted_without_submitting() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open CAS failure repository");
+        let mut config = git.config().required("open CAS failure test config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure CAS failure author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure CAS failure author email");
+        let before = git
+            .head()
+            .required("read CAS failure HEAD")
+            .target()
+            .required("CAS failure HEAD has an object id");
+        let parent = git
+            .find_commit(before)
+            .required("read CAS failure parent commit");
+        let signature = Signature::now("CAS Author", "cas@example.invalid")
+            .required("create CAS failure signature");
+        let alternate = git
+            .commit(
+                Some("refs/heads/cas-alternate"),
+                &signature,
+                &signature,
+                "CAS race",
+                &parent.tree().required("read CAS failure parent tree"),
+                &[&parent],
+            )
+            .required("create CAS failure alternate commit");
+        let head_ref = git
+            .head()
+            .required("read CAS failure branch")
+            .name()
+            .required("CAS failure branch has a name")
+            .to_owned();
+        let trace_path = root.join("hook-trace.txt");
+        let trace = trace_path.to_string_lossy().replace('\\', "/");
+        write_submit_guard_hook(
+            root,
+            "reference-transaction",
+            format!(
+                "#!/bin/sh\nprintf 'reference-transaction:%s\\n' \"$1\" >> \"{trace}\"\nif [ \"$1\" = \"prepared\" ]; then git -c core.hooksPath=__no_hooks__ update-ref \"{head_ref}\" \"{alternate}\"; fi\n"
+            ),
+        );
+        let added_path = seed_added_submit_file(root, "feature", "src/cas.txt", "cas");
+
+        let failure = assert_failed(
+            &render_at(root, ["submit", "-c", "feature", "-d", "CAS failure"]),
+            "submit",
+        );
+        assert!(!failure["error"]
+            .as_str()
+            .required("CAS failure error")
+            .trim()
+            .is_empty());
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read CAS failure trace"),
+            "reference-transaction:prepared\nreference-transaction:aborted\n"
+        );
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen CAS failure repository")
+                .head()
+                .required("read CAS failure result HEAD")
+                .target(),
+            Some(alternate)
+        );
+        assert!(added_path.is_file());
+        let state = crate::workspace_init::cli_workspace(root, "cas-verify")
+            .required("open CAS failure workspace")
+            .store
+            .read("cas-verify")
+            .required("read CAS failure pending state");
+        assert!(state
+            .changelists
+            .get("feature")
+            .is_some_and(|changelist| !changelist.files.is_empty()));
+    }
+
+    #[test]
+    fn reference_transaction_committed_failure_reports_post_mutation_and_cleans_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open committed failure repository");
+        let mut config = git.config().required("open committed failure test config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure committed failure author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure committed failure author email");
+        let before = git
+            .head()
+            .required("read committed failure HEAD")
+            .target()
+            .required("committed failure HEAD has an object id");
+        let trace_path = root.join("hook-trace.txt");
+        let trace = trace_path.to_string_lossy().replace('\\', "/");
+        write_submit_guard_hook(
+            root,
+            "reference-transaction",
+            format!(
+                "#!/bin/sh\nprintf 'reference-transaction:%s\\n' \"$1\" >> \"{trace}\"\nif [ \"$1\" = \"committed\" ]; then printf 'committed guard output\\n' >&2; exit 13; fi\n"
+            ),
+        );
+        let added_path = seed_added_submit_file(root, "feature", "src/committed.txt", "committed");
+
+        let failure = assert_failed(
+            &render_at(root, ["submit", "-c", "feature", "-d", "Committed failure"]),
+            "submit",
+        );
+        let error = failure["error"]
+            .as_str()
+            .required("committed failure error");
+        assert!(error.contains("submitted"));
+        assert!(error.contains("committed"));
+        assert!(error.contains("committed guard output"));
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read committed failure trace"),
+            "reference-transaction:prepared\nreference-transaction:committed\n"
+        );
+        let after = Repository::open(root)
+            .required("reopen committed failure repository")
+            .head()
+            .required("read committed failure result HEAD")
+            .target()
+            .required("committed failure result HEAD has an object id");
+        assert_ne!(after, before);
+        assert!(added_path.exists());
+        let context = crate::workspace_init::cli_workspace(root, "committed-verify")
+            .required("open committed failure workspace");
+        let state = context
+            .store
+            .read("committed-verify")
+            .required("read committed failure pending state");
+        assert!(state.changelists["default"].files.is_empty());
+        assert!(!state.changelists.contains_key("feature"));
+        let history = read_history(context.store.undo_history_path())
+            .required("read committed failure undo history");
+        assert_eq!(history.undo.len(), 1);
+        assert_eq!(history.undo[0].command, "submit");
     }
 
     #[test]
