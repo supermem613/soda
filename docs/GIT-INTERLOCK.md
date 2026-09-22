@@ -11,7 +11,27 @@ The managed dispatcher is a small bridge between the repo's Git hooks and the `s
 - The dispatcher lives in the repo workspace, so the checkout stays a normal Git repository.
 - The managed hook set covers `pre-commit`, `reference-transaction`, and `pre-push`.
 - `core.hooksPath` points at the managed dispatcher directory. `prior.path` names the previous hooks directory. Original hook files are not copied.
-- Trusted soda Git for commit-class verbs passes the original hooks path so those original hooks still run. `checkout` and `merge` use an empty hooks path because soda runs `post-checkout` and `post-merge` itself at the verb boundary.
+- Trusted Soda commit and push operations execute the original guard hooks from the recorded prior hooks path. `checkout` and `merge` use an empty hooks path because Soda runs `post-checkout` and `post-merge` itself at the verb boundary.
+
+## Trusted guard execution
+
+The native Rust command path preserves the guard boundary without routing the
+operation through the Git CLI:
+
+- `sd submit` runs `pre-commit` before creating the commit object, then runs
+  `reference-transaction` with the `prepared` phase and the pending reference
+  update before moving `HEAD`.
+- `sd push` runs `pre-push` before contacting the remote. It passes the remote
+  name and URL as arguments and sends Git's local-ref, local-object,
+  remote-ref, and remote-object records on stdin.
+- A missing guard hook is a no-op. A non-zero exit, spawn failure, timeout,
+  capture-limit breach, or unsupported executor fails the Soda command before
+  the guarded reference or remote mutation.
+
+Guard hooks use the same approved host executor as lifecycle hooks. The
+executor is limited to repository hook files and preserves the hook's cwd,
+argv, stdin, output capture, and Git-shell resolution on Windows. It is not a
+general command runner.
 
 ## Lifecycle hooks: invoked in place, not dispatched
 
@@ -27,12 +47,12 @@ Installing a managed dispatcher for these two would double-fire them. A managed 
 
 Hook output is captured into the command's JSON envelope as `data.hooks[]` rather than inherited, so stdout stays a single JSON document. A non-zero hook exit is a warning, not a failure: the reconcile or switch already succeeded, so the command still exits 0 and reports the exit code. Pass `-k` to skip the invocation for a single command, or set `lifecycleHooks.enabled` to `false` to disable it for the repo (see [`CONFIG.md`](./CONFIG.md)). `sd journal` records what ran on each event's `lifecycleHooks` field.
 
-The lifecycle boundary has one narrow host-process exception to the Rust
+The hook boundary has one narrow host-process exception to the Rust
 no-child-process rule. The core-owned hook protocol may invoke the repository's
-configured hook file through Git's `sh.exe` on Windows, or the hook file
-directly on other platforms. This executor is limited to `post-merge` and
-`post-checkout`, preserves Git's argv/cwd/environment contract, captures both
-output streams, and is not a general command-runner API.
+configured guard or lifecycle hook file through Git's `sh.exe` on Windows, or
+the hook file directly on other platforms. It preserves the Git
+argv/cwd/stdin contract, captures both output streams, and is not a general
+command-runner API.
 
 ## Inspect
 

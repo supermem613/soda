@@ -407,6 +407,7 @@ fn push_core(
                 action: Some("create".to_owned()),
             });
         }
+        run_pre_push_guard(context, &target, None)?;
         push_ref(context, &target, false)?;
         stream::record_published(
             context,
@@ -479,6 +480,7 @@ fn push_core(
         )));
     }
     if action != "up-to-date" {
+        run_pre_push_guard(context, &target, Some(remote_tip))?;
         push_ref(context, &target, action == "force-with-lease")?;
     }
     stream::record_published(
@@ -641,6 +643,39 @@ fn push_ref(
         .repository
         .push_remote(&target.remote, &[refspec.as_str()])
         .map_err(git_error)
+}
+
+fn run_pre_push_guard(
+    context: &WorkspaceContext,
+    target: &StreamTarget,
+    remote_tip: Option<Oid>,
+) -> Result<(), RemoteSyncError> {
+    let remote = context
+        .repository
+        .list_remotes()
+        .map_err(git_error)?
+        .into_iter()
+        .find(|remote| remote.name == target.remote)
+        .ok_or_else(|| {
+            RemoteSyncError::Failed(format!("remote {} is not configured", target.remote))
+        })?;
+    let remote_url = remote.push_url.unwrap_or(remote.fetch_url);
+    let remote_ref = format!("refs/heads/{}", target.branch);
+    let old_oid = remote_tip
+        .map(|oid| oid.to_string())
+        .unwrap_or_else(|| "0".repeat(target.ours.to_string().len()));
+    let stdin = format!(
+        "{} {} {} {}\n",
+        target.source_ref, target.ours, remote_ref, old_oid
+    );
+    crate::hook_protocol::run_guard_hook(
+        &context.repo_root,
+        "pre-push",
+        [target.remote.clone(), remote_url],
+        stdin.into_bytes(),
+    )
+    .map_err(RemoteSyncError::Failed)?;
+    Ok(())
 }
 
 fn update_target(
@@ -1188,5 +1223,43 @@ mod tests {
         push_branch(&other, "main");
         let conflicted = super::run("pull", &[], &client_path).expect("record merge conflict");
         assert_eq!(status(&conflicted), "conflicted");
+    }
+
+    #[test]
+    fn push_runs_pre_push_guard_before_remote_mutation() {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let client_path = temporary.path().join("client");
+        let bare = Repository::init_bare(&bare_path).expect("initialize bare pre-push remote");
+        let client = init_repository(&client_path);
+        client
+            .remote("origin", bare_path.to_str().expect("pre-push remote path"))
+            .expect("configure pre-push origin");
+        commit_file(&client, "README.md", "base\n", "base");
+        crate::workspace_init::initialize(&client_path, "pre-push-test")
+            .expect("initialize pre-push soda workspace");
+
+        let hooks_dir = client_path.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).expect("create pre-push guard hooks directory");
+        let hook = hooks_dir.join("pre-push");
+        fs::write(
+            &hook,
+            "#!/bin/sh\nprintf 'blocked by pre-push\\n' >&2\nexit 11\n",
+        )
+        .expect("write pre-push guard hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&hook)
+                .expect("read pre-push guard hook metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&hook, permissions).expect("make pre-push guard hook executable");
+        }
+
+        let error = super::run("push", &[], &client_path)
+            .expect_err("failing pre-push hook must block remote mutation");
+        assert!(error.to_string().contains("pre-push"));
+        assert!(bare.find_reference("refs/heads/main").is_err());
     }
 }

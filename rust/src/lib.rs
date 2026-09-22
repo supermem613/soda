@@ -1622,6 +1622,14 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
                 .collect::<Vec<_>>();
 
+            crate::hook_protocol::run_guard_hook(
+                repo_root,
+                "pre-commit",
+                std::iter::empty::<String>(),
+                Vec::new(),
+            )
+            .map_err(CliCommandError::Failed)?;
+
             let head = context
                 .repository
                 .head_commit()
@@ -1763,6 +1771,13 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 .repository
                 .commit_files(&changes, &message, &signature, &signature)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            crate::hook_protocol::run_guard_hook(
+                repo_root,
+                "reference-transaction",
+                ["prepared".to_owned()],
+                format!("{head} {commit} {reference}\n").into_bytes(),
+            )
+            .map_err(CliCommandError::Failed)?;
             context
                 .repository
                 .update_reference_cas(reference, commit, Some(head))
@@ -5947,6 +5962,33 @@ mod tests {
         config
             .set_str("user.email", "submit-author@example.invalid")
             .required("configure submit author email");
+        let hooks_dir = root.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).required("create submit guard hooks directory");
+        let trace_path = root.join("hook-trace.txt");
+        let trace = trace_path.to_string_lossy().replace('\\', "/");
+        for (name, body) in [
+            (
+                "pre-commit",
+                format!("#!/bin/sh\nprintf 'pre-commit\\n' >> \"{trace}\"\n"),
+            ),
+            (
+                "reference-transaction",
+                format!("#!/bin/sh\nprintf 'reference-transaction:%s\\n' \"$1\" >> \"{trace}\"\n"),
+            ),
+        ] {
+            let hook = hooks_dir.join(name);
+            fs::write(&hook, body).required("write submit guard hook");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut permissions = fs::metadata(&hook)
+                    .required("read submit guard hook metadata")
+                    .permissions();
+                permissions.set_mode(0o755);
+                fs::set_permissions(&hook, permissions)
+                    .required("make submit guard hook executable");
+            }
+        }
         let before = git
             .head()
             .required("read submit test HEAD")
@@ -5988,6 +6030,10 @@ mod tests {
         let commit_id = git2::Oid::from_str(commit_id).required("parse submitted commit id");
         assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
         assert_eq!(result["data"][0]["files"], json!(["src/added.txt"]));
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read submit guard trace"),
+            "pre-commit\nreference-transaction:prepared\n"
+        );
 
         let head = git
             .head()
@@ -6053,6 +6099,91 @@ mod tests {
         assert!(persisted.changelists["default"].files.is_empty());
         assert!(!persisted.changelists.contains_key("feature"));
         assert!(added_path.exists());
+    }
+
+    #[test]
+    fn submit_runs_pre_commit_guard_before_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open pre-commit guard test repository");
+        let mut config = git.config().required("open pre-commit guard test config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure pre-commit guard author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure pre-commit guard author email");
+        let before = git
+            .head()
+            .required("read pre-commit guard test HEAD")
+            .target()
+            .required("pre-commit guard test HEAD has an object id");
+
+        let hooks_dir = root.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).required("create pre-commit guard hooks directory");
+        let hook = hooks_dir.join("pre-commit");
+        fs::write(
+            &hook,
+            "#!/bin/sh\nprintf 'blocked by pre-commit\\n' >&2\nexit 9\n",
+        )
+        .required("write pre-commit guard hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&hook)
+                .required("read pre-commit guard hook metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&hook, permissions)
+                .required("make pre-commit guard hook executable");
+        }
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let added_path = root.join("src/guarded.txt");
+        fs::write(&added_path, b"guarded content\n").required("write guarded submit file");
+        let context = crate::workspace_init::cli_workspace(root, "guard-seed")
+            .required("open pre-commit guard workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/guarded.txt".to_owned(),
+                    depot_path: "//depot/src/guarded.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "guard-seed".to_owned(),
+                    auto: None,
+                },
+                "guard-seed",
+            )
+            .required("open guarded submit file");
+
+        let failure = render_at(
+            root,
+            ["submit", "-c", "feature", "-d", "Blocked guarded submit"],
+        );
+        assert_eq!(failure.exit_code, COMMAND_ERROR_EXIT_CODE);
+        assert!(json_output(&failure)["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("pre-commit")));
+        assert_eq!(
+            git.head()
+                .required("read HEAD after blocked submit")
+                .target(),
+            Some(before)
+        );
+        assert!(added_path.is_file());
+        let state = crate::workspace_init::cli_workspace(root, "guard-after")
+            .required("reopen pre-commit guard workspace")
+            .store
+            .read("guard-after")
+            .required("read pending state after blocked submit");
+        assert!(state
+            .changelists
+            .get("feature")
+            .is_some_and(|changelist| !changelist.files.is_empty()));
     }
 
     #[test]

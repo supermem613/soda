@@ -239,6 +239,52 @@ pub fn execute_hook(request: &HookRequestV1) -> HookResultV1 {
     }
 }
 
+pub fn run_guard_hook(
+    repo_root: &Path,
+    hook_name: &str,
+    argv: impl IntoIterator<Item = impl Into<OsString>>,
+    stdin: impl Into<Vec<u8>>,
+) -> Result<Option<HookResultV1>, String> {
+    let hook_path = lifecycle_hook_candidate_path(repo_root, hook_name);
+    if !hook_path.is_file() {
+        return Ok(None);
+    }
+
+    let plan = HookPlanV1::new(HookPhase::Guard, hook_name, hook_path, repo_root)
+        .with_argv(argv)
+        .with_stdin(stdin);
+    let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
+    let result = execute_hook(&request);
+    if result.outcome == HookOutcome::Success {
+        Ok(Some(result))
+    } else {
+        Err(format_hook_failure(&result))
+    }
+}
+
+fn format_hook_failure(result: &HookResultV1) -> String {
+    let outcome = match result.outcome {
+        HookOutcome::Failed => format!("exited with status {}", result.exit_code),
+        HookOutcome::SpawnError => "could not start".to_owned(),
+        HookOutcome::CaptureLimit => "exceeded the output capture limit".to_owned(),
+        HookOutcome::Timeout => "timed out".to_owned(),
+        HookOutcome::Skipped => "was skipped".to_owned(),
+        HookOutcome::Unsupported => "is unsupported".to_owned(),
+        HookOutcome::Success => "succeeded".to_owned(),
+    };
+    let detail = result
+        .error
+        .as_deref()
+        .map(|error| format!(": {error}"))
+        .unwrap_or_default();
+    let output = if result.output_preview.is_empty() {
+        String::new()
+    } else {
+        format!("; output: {}", result.output_preview)
+    };
+    format!("{} hook {}{}{}", result.hook, outcome, detail, output)
+}
+
 fn execute_approved_host(request: &HookRequestV1) -> HookResultV1 {
     let started = Instant::now();
     let plan = &request.plan;
@@ -762,6 +808,37 @@ mod tests {
             .is_some_and(|error| error.contains("unsupported")));
 
         fs::remove_dir_all(root).expect("remove hook protocol test directory");
+    }
+
+    #[test]
+    fn guard_hook_requires_success_and_reports_failure_details() {
+        let root = temp_root("guard-failure");
+        let hooks_dir = root.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).expect("create guard hook directory");
+        let hook = hooks_dir.join("pre-commit");
+        fs::write(&hook, "#!/bin/sh\nprintf 'guard output\\n' >&2\nexit 9\n")
+            .expect("write guard hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&hook)
+                .expect("read guard hook metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&hook, permissions).expect("make guard hook executable");
+        }
+
+        let error = run_guard_hook(
+            &root,
+            "pre-commit",
+            std::iter::empty::<String>(),
+            Vec::new(),
+        )
+        .expect_err("a failing guard hook must be rejected");
+
+        assert!(error.contains("pre-commit hook exited with status 9"));
+        assert!(error.contains("guard output"));
+        fs::remove_dir_all(root).expect("remove guard hook test directory");
     }
 
     #[test]

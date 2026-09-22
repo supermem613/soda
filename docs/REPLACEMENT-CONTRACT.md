@@ -128,11 +128,11 @@ The accepted design must provide an in-process Rust implementation or an
 explicitly approved host/API boundary for each integration while preserving
 arguments, environment/configuration meaning, output capture, exit/error
 behavior, and exactly-once rules. Strict TypeScript parity approves one narrow
-host-process exception for repository lifecycle hook files: the core-owned
-executor may invoke `post-merge` and `post-checkout` through Git's shell
-resolution on Windows, or directly on other platforms. This exception is not a
-general command-runner API and does not permit product-wide child-process
-fallbacks.
+host-process exception for repository guard and lifecycle hook files: the
+core-owned executor may invoke `pre-commit`, `reference-transaction`,
+`pre-push`, `post-merge`, and `post-checkout` through Git's shell resolution
+on Windows, or directly on other platforms. This exception is not a general
+command-runner API and does not permit product-wide child-process fallbacks.
 
 If feasibility, security, or parity is unproven for any integration, the
 integration remains an open acceptance decision below. Until resolved, the
