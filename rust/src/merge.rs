@@ -736,7 +736,7 @@ fn direct_reference_target(
     })
 }
 
-fn conflict_record(
+pub(crate) fn conflict_record(
     conflict: &GitMergeConflict,
     current: &str,
     source: &str,
@@ -800,7 +800,7 @@ fn apply_cached_resolution(
     Ok(())
 }
 
-fn configured_signature(context: &WorkspaceContext) -> Result<GitSignature, MergeError> {
+pub(crate) fn configured_signature(context: &WorkspaceContext) -> Result<GitSignature, MergeError> {
     let name = context
         .repository
         .local_config_value("user.name")
@@ -844,7 +844,7 @@ fn restore_path(
     materialize_write(repo_root, relative, Some(&bytes), Some(entry.mode))
 }
 
-fn materialize_write(
+pub(crate) fn materialize_write(
     repo_root: &Path,
     relative: &str,
     bytes: Option<&[u8]>,

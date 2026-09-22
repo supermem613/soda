@@ -62,6 +62,17 @@ struct StreamEntry {
     extra: BTreeMap<String, Value>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StreamBinding {
+    pub name: String,
+    pub remote: Option<String>,
+    pub remote_branch: Option<String>,
+    pub last_pushed_tip: Option<String>,
+    pub target_ref: Option<String>,
+    pub target_source: Option<String>,
+    pub default_branch: Option<String>,
+}
+
 impl StreamsState {
     fn fresh(worktree: &str, branch: Option<String>, timestamp: &str) -> Self {
         let mut streams = BTreeMap::new();
@@ -280,6 +291,130 @@ fn current_stream<'a>(state: &'a StreamsState, worktree: &str) -> Result<&'a str
         .ok_or_else(|| {
             StreamError::Failed(format!("stream state has no current worktree {worktree}"))
         })
+}
+
+pub fn current_binding(
+    context: &WorkspaceContext,
+    timestamp: &str,
+) -> Result<StreamBinding, StreamError> {
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let loaded = load_state(&paths, context, timestamp)?;
+    if loaded.changed {
+        write_state(&loaded)?;
+    }
+    let name = current_stream(&loaded.state, &context.worktree)?.to_owned();
+    let entry = loaded
+        .state
+        .streams
+        .get(&name)
+        .ok_or_else(|| StreamError::Failed(format!("no such current stream {name}")))?;
+    let last_pushed_tip = entry
+        .extra
+        .get("lastPushedTip")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let (target_ref, target_source) = entry
+        .extra
+        .get("pr")
+        .and_then(Value::as_object)
+        .map(|pr| {
+            (
+                pr.get("targetRef")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                pr.get("targetSource")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            )
+        })
+        .unwrap_or((None, None));
+    Ok(StreamBinding {
+        name,
+        remote: entry.remote.clone(),
+        remote_branch: entry.remote_branch.clone(),
+        last_pushed_tip,
+        target_ref,
+        target_source,
+        default_branch: loaded.state.default_branch.clone(),
+    })
+}
+
+pub fn record_published(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    remote: &str,
+    branch: &str,
+    tip: &str,
+    explicit_target: Option<&str>,
+) -> Result<(), StreamError> {
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let mut loaded = load_state(&paths, context, timestamp)?;
+    let name = current_stream(&loaded.state, &context.worktree)?.to_owned();
+    let default_branch = loaded.state.default_branch.clone();
+    let entry = loaded
+        .state
+        .streams
+        .get_mut(&name)
+        .ok_or_else(|| StreamError::Failed(format!("no such current stream {name}")))?;
+    entry.remote = Some(remote.to_owned());
+    entry.remote_branch = Some(branch.to_owned());
+    entry.extra.insert("lastPushedTip".to_owned(), json!(tip));
+
+    let source_ref = if name == DEFAULT_STREAM {
+        context
+            .repository
+            .info()
+            .head_name
+            .clone()
+            .unwrap_or_else(|| format!("refs/heads/{branch}"))
+    } else {
+        format!("{STREAM_REF_PREFIX}{name}")
+    };
+    let existing_pr = entry
+        .extra
+        .get("pr")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let target_ref = explicit_target
+        .map(review_ref)
+        .or_else(|| {
+            existing_pr
+                .get("targetRef")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            default_branch
+                .as_deref()
+                .map(|branch| format!("refs/heads/{branch}"))
+        });
+    if name != DEFAULT_STREAM || explicit_target.is_some() || target_ref.is_some() {
+        let mut pr = existing_pr;
+        pr.insert("sourceRef".to_owned(), json!(source_ref));
+        if let Some(target_ref) = target_ref {
+            pr.insert("targetRef".to_owned(), json!(target_ref));
+            pr.insert(
+                "targetSource".to_owned(),
+                json!(if explicit_target.is_some() {
+                    "explicit"
+                } else {
+                    "repo-default"
+                }),
+            );
+        }
+        pr.insert("lastSeenRemoteTip".to_owned(), json!(tip));
+        entry.extra.insert("pr".to_owned(), Value::Object(pr));
+    }
+    write_state(&loaded)
+}
+
+fn review_ref(value: &str) -> String {
+    if value.starts_with("refs/") {
+        value.to_owned()
+    } else {
+        format!("refs/heads/{value}")
+    }
 }
 
 fn current_branch(info: &crate::git_engine::RepositoryInfo) -> Option<String> {

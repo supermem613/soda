@@ -17,6 +17,7 @@ pub mod merge;
 pub mod path_policy;
 pub mod print;
 pub mod reconcile;
+pub mod remote_sync;
 pub mod resolution_cache;
 pub mod resolve;
 pub mod restore;
@@ -182,6 +183,11 @@ Commands:
   stream unbind                           Clear or restore the current stream binding
   stream compact [-n] [-d <text>] [-b <rev>] [-t <bytes>]
                                          Collapse unpushed history onto a verified base
+  pull [-r <remote>] [-n] [-f] [-e] [<branch>]
+                                         Reconcile the current stream from a remote
+  push [-r <remote>] [-n] [-t <target>] [<branch>]
+                                         Publish the current stream to a remote
+  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream
   rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision
   clean [-n] [-x]                         Archive and remove untracked files
 ";
@@ -354,6 +360,9 @@ fn is_workspace_command(command: &str) -> bool {
             | "shelf"
             | "status"
             | "stream"
+            | "pull"
+            | "push"
+            | "sync"
             | "rewind"
             | "clean"
     )
@@ -470,6 +479,16 @@ fn run_workspace_command(
             }
             crate::stream_ops::StreamOpsError::Failed(message) => CliCommandError::Failed(message),
         }),
+        "pull" | "push" | "sync" => {
+            crate::remote_sync::run(command, args, repo_root).map_err(|error| match error {
+                crate::remote_sync::RemoteSyncError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::remote_sync::RemoteSyncError::Failed(message) => {
+                    CliCommandError::Failed(message)
+                }
+            })
+        }
         "rewind" | "clean" => {
             crate::stream_ops::run(command, args, repo_root).map_err(|error| match error {
                 crate::stream_ops::StreamOpsError::Invalid(message) => {
@@ -3468,6 +3487,10 @@ mod tests {
         let expected = expected.replace(
             "  status                                 Read repository and workspace status\n",
             "  shelf save [cl]                       Save a pending changelist as a shelf\n  shelf list                            List saved shelves\n  shelf show [id]                       Show a saved shelf\n  shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f]\n                                         Restore a saved shelf\n  shelf delete <id>                     Delete a saved shelf\n  init [path]                           Initialize or adopt a repository workspace\n  connect [repository-or-url]           Connect a repository to Soda\n  clone <repository-or-url> [destination]\n                                         Clone a repository and initialize Soda\n  uninit                                Remove this repository's .sd workspace\n  status                                 Read repository and workspace status\n  stream [list]                          List named streams\n  stream create <name>                   Create and enter a detached named stream\n  stream switch <name>                   Switch between the default and named streams\n  stream delete <name>                   Delete a named stream\n  stream bind <remote>/<branch>          Bind the current stream to a remote branch\n  stream unbind                           Clear or restore the current stream binding\n  stream compact [-n] [-d <text>] [-b <rev>] [-t <bytes>]\n                                         Collapse unpushed history onto a verified base\n  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n  clean [-n] [-x]                         Archive and remove untracked files\n",
+        );
+        let expected = expected.replace(
+            "  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
+            "  pull [-r <remote>] [-n] [-f] [-e] [<branch>]\n                                         Reconcile the current stream from a remote\n  push [-r <remote>] [-n] [-t <target>] [<branch>]\n                                         Publish the current stream to a remote\n  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
         );
 
         assert_eq!(

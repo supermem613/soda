@@ -1272,15 +1272,8 @@ impl GitRepository {
                 .read_tree(&ours_tree)
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             for entry in merge_index.iter() {
-                let path = std::str::from_utf8(&entry.path)
-                    .map(str::to_owned)
-                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
                 let stage = ((entry.flags >> 12) & 0x3) as i32;
                 if stage == 0 {
-                    partial_index
-                        .add(&entry)
-                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-                } else if stage == 3 && conflict_paths.contains(&path) {
                     partial_index
                         .add(&entry)
                         .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
@@ -1296,9 +1289,6 @@ impl GitRepository {
             let partial_tree = partial_index
                 .write_tree_to(&self._repository)
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-            merge_index
-                .write()
-                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             return Ok(GitMergeResult {
                 partial_tree,
                 writes,
@@ -1309,9 +1299,6 @@ impl GitRepository {
 
         let partial_tree = merge_index
             .write_tree_to(&self._repository)
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        merge_index
-            .write()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         Ok(GitMergeResult {
             partial_tree,
@@ -2919,7 +2906,7 @@ impl GitRepository {
         let commit = self.commit_start(target)?;
         let mut checkout = CheckoutBuilder::new();
         checkout.force();
-        checkout.update_index(false);
+        checkout.update_index(true);
         self._repository
             .checkout_tree(commit.as_object(), Some(&mut checkout))
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
@@ -2929,6 +2916,9 @@ impl GitRepository {
         let mut index = self
             ._repository
             .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .clear()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         index
             .read_tree(&tree)
@@ -2997,13 +2987,16 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         let mut checkout = CheckoutBuilder::new();
         checkout.force();
-        checkout.update_index(false);
+        checkout.update_index(true);
         self._repository
             .checkout_tree(commit.as_object(), Some(&mut checkout))
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
         let mut index = self
             ._repository
             .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .clear()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         index
             .read_tree(&tree)

@@ -1,0 +1,1192 @@
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use git2::{Oid, Reference};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::conflicts;
+use crate::git_engine::{GitRepository, GitRepositoryError};
+use crate::merge::{self, MergeTransaction};
+use crate::sidecar;
+use crate::stream::{self, DEFAULT_STREAM};
+use crate::workspace_init::{cli_workspace_for_transaction_recovery, WorkspaceContext};
+use crate::workspace_paths::WorkspacePaths;
+
+#[derive(Debug)]
+pub enum RemoteSyncError {
+    Invalid(String),
+    Failed(String),
+}
+
+impl fmt::Display for RemoteSyncError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) | Self::Failed(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for RemoteSyncError {}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum Operation {
+    Pull,
+    Push,
+    Sync,
+}
+
+#[derive(Debug, Default)]
+struct PullOptions {
+    remote: Option<String>,
+    preview: bool,
+    force: bool,
+    fetch_only: bool,
+    branch: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct PushOptions {
+    remote: Option<String>,
+    preview: bool,
+    branch: Option<String>,
+    target: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct SyncOptions {
+    remote: Option<String>,
+    preview: bool,
+    force: bool,
+}
+
+#[derive(Debug, Clone)]
+struct StreamTarget {
+    stream: String,
+    remote: String,
+    branch: String,
+    target_ref: String,
+    source_ref: String,
+    ours: Oid,
+    last_pushed_tip: Option<Oid>,
+    lease_allowed: bool,
+}
+
+#[derive(Debug)]
+struct Outcome {
+    status: String,
+    stream: String,
+    remote: String,
+    branch: String,
+    target_ref: String,
+    ours: Oid,
+    theirs: Option<Oid>,
+    ahead: usize,
+    behind: usize,
+    conflicts: usize,
+    action: Option<String>,
+}
+
+impl Outcome {
+    fn value(&self) -> Value {
+        let mut value = json!({
+            "status": self.status,
+            "stream": self.stream,
+            "remote": self.remote,
+            "branch": self.branch,
+            "targetRef": self.target_ref,
+            "upstream": format!("{}/{}", self.remote, self.branch),
+            "commit": self.ours.to_string(),
+            "ahead": self.ahead,
+            "behind": self.behind,
+            "conflicts": self.conflicts,
+        });
+        if let Some(theirs) = self.theirs {
+            value["remoteTip"] = json!(theirs.to_string());
+        }
+        if let Some(action) = &self.action {
+            value["action"] = json!(action);
+        }
+        Value::Array(vec![value])
+    }
+}
+
+pub fn run(
+    command: &str,
+    args: &[String],
+    requested_root: &Path,
+) -> Result<Value, RemoteSyncError> {
+    let operation = match command {
+        "pull" => Operation::Pull,
+        "push" => Operation::Push,
+        "sync" => Operation::Sync,
+        other => {
+            return Err(RemoteSyncError::Invalid(format!(
+                "unsupported remote command '{other}'"
+            )))
+        }
+    };
+    let timestamp = timestamp_now()?;
+    let context = cli_workspace_for_transaction_recovery(requested_root, timestamp.clone())
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    match operation {
+        Operation::Pull => run_pull(&context, &timestamp, parse_pull(args)?),
+        Operation::Push => run_push(&context, &timestamp, parse_push(args)?),
+        Operation::Sync => run_sync(&context, &timestamp, parse_sync(args)?),
+    }
+}
+
+fn run_pull(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    options: PullOptions,
+) -> Result<Value, RemoteSyncError> {
+    pull_core(context, timestamp, &options).map(|outcome| outcome.value())
+}
+
+fn run_push(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    options: PushOptions,
+) -> Result<Value, RemoteSyncError> {
+    push_core(context, timestamp, &options).map(|outcome| outcome.value())
+}
+
+fn run_sync(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    options: SyncOptions,
+) -> Result<Value, RemoteSyncError> {
+    let pull_options = PullOptions {
+        remote: options.remote.clone(),
+        preview: options.preview,
+        force: options.force,
+        fetch_only: false,
+        branch: None,
+    };
+    let pulled = pull_core(context, timestamp, &pull_options)?;
+    if pulled.status == "conflicted" {
+        return Ok(pulled.value());
+    }
+    let push_options = PushOptions {
+        remote: options.remote,
+        preview: options.preview,
+        branch: None,
+        target: None,
+    };
+    let pushed = push_core(context, timestamp, &push_options)?;
+    let status = if options.preview { "preview" } else { "synced" };
+    Ok(json!([{
+        "status": status,
+        "stream": pushed.stream,
+        "remote": pushed.remote,
+        "branch": pushed.branch,
+        "tip": pushed.ours.to_string(),
+        "pullStatus": pulled.status,
+        "pushStatus": pushed.status,
+        "pullAction": pulled.action,
+        "pushAction": pushed.action,
+    }]))
+}
+
+fn pull_core(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    options: &PullOptions,
+) -> Result<Outcome, RemoteSyncError> {
+    let target = resolve_target(
+        context,
+        timestamp,
+        options.remote.as_deref(),
+        options.branch.as_deref(),
+        options.branch.is_some(),
+        true,
+    )?;
+    if target.stream == DEFAULT_STREAM && options.branch.is_some() {
+        return Err(RemoteSyncError::Invalid(
+            "'pull <branch>' is only valid for a named stream".to_owned(),
+        ));
+    }
+    let remotes = context.repository.list_remotes().map_err(git_error)?;
+    if remotes.is_empty() && target.stream == DEFAULT_STREAM && options.remote.is_none() {
+        return Ok(Outcome {
+            status: "up-to-date".to_owned(),
+            stream: target.stream,
+            remote: target.remote,
+            branch: target.branch,
+            target_ref: target.target_ref,
+            ours: target.ours,
+            theirs: None,
+            ahead: 0,
+            behind: 0,
+            conflicts: 0,
+            action: Some("no-remote".to_owned()),
+        });
+    }
+    if !remotes.iter().any(|entry| entry.name == target.remote) {
+        return Err(RemoteSyncError::Failed(format!(
+            "no remote '{}' configured",
+            target.remote
+        )));
+    }
+    ensure_no_pending_merge(context, options.preview)?;
+    if !options.preview && !options.fetch_only && !options.force {
+        refuse_dirty_worktree(context)?;
+    }
+    let remote_tip = fetch_branch(&context.repository, &target.remote, &target.branch)?;
+    let Some(theirs) = remote_tip else {
+        let remote_name = target.remote.clone();
+        let branch_name = target.branch.clone();
+        let outcome = Outcome {
+            status: "no-remote".to_owned(),
+            stream: target.stream,
+            remote: remote_name.clone(),
+            branch: branch_name.clone(),
+            target_ref: target.target_ref,
+            ours: target.ours,
+            theirs: None,
+            ahead: 0,
+            behind: 0,
+            conflicts: 0,
+            action: Some("missing".to_owned()),
+        };
+        if options.fetch_only || options.preview {
+            return Ok(outcome);
+        }
+        return Err(RemoteSyncError::Failed(format!(
+            "remote branch {}/{} does not exist",
+            remote_name, branch_name
+        )));
+    };
+
+    let repository = &context.repository;
+    let ahead = repository
+        .rev_list_count(theirs, target.ours)
+        .map_err(git_error)?;
+    let behind = repository
+        .rev_list_count(target.ours, theirs)
+        .map_err(git_error)?;
+
+    if options.fetch_only {
+        return Ok(Outcome {
+            status: "fetched".to_owned(),
+            stream: target.stream,
+            remote: target.remote,
+            branch: target.branch,
+            target_ref: target.target_ref,
+            ours: target.ours,
+            theirs: Some(theirs),
+            ahead,
+            behind,
+            conflicts: 0,
+            action: Some("fetch".to_owned()),
+        });
+    }
+
+    let status = if target.ours == theirs {
+        "up-to-date"
+    } else if repository
+        .is_ancestor(target.ours, theirs)
+        .map_err(git_error)?
+    {
+        "fast-forward"
+    } else if repository
+        .is_ancestor(theirs, target.ours)
+        .map_err(git_error)?
+    {
+        "ahead"
+    } else {
+        "diverged"
+    };
+
+    if options.preview {
+        return Ok(Outcome {
+            status: "preview".to_owned(),
+            stream: target.stream,
+            remote: target.remote,
+            branch: target.branch,
+            target_ref: target.target_ref,
+            ours: target.ours,
+            theirs: Some(theirs),
+            ahead,
+            behind,
+            conflicts: 0,
+            action: Some(status.to_owned()),
+        });
+    }
+
+    let outcome = match status {
+        "up-to-date" => Outcome {
+            status: "up-to-date".to_owned(),
+            stream: target.stream,
+            remote: target.remote,
+            branch: target.branch,
+            target_ref: target.target_ref,
+            ours: target.ours,
+            theirs: Some(theirs),
+            ahead,
+            behind,
+            conflicts: 0,
+            action: None,
+        },
+        "ahead" => Outcome {
+            status: "ahead".to_owned(),
+            stream: target.stream,
+            remote: target.remote,
+            branch: target.branch,
+            target_ref: target.target_ref,
+            ours: target.ours,
+            theirs: Some(theirs),
+            ahead,
+            behind,
+            conflicts: 0,
+            action: None,
+        },
+        "fast-forward" => {
+            update_target(context, &target, theirs)?;
+            Outcome {
+                status: "fast-forward".to_owned(),
+                stream: target.stream,
+                remote: target.remote,
+                branch: target.branch,
+                target_ref: target.target_ref,
+                ours: theirs,
+                theirs: Some(theirs),
+                ahead,
+                behind,
+                conflicts: 0,
+                action: None,
+            }
+        }
+        "diverged" => merge_remote(context, timestamp, &target, theirs)?,
+        _ => unreachable!(),
+    };
+
+    Ok(outcome)
+}
+
+fn push_core(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    options: &PushOptions,
+) -> Result<Outcome, RemoteSyncError> {
+    let target = resolve_target(
+        context,
+        timestamp,
+        options.remote.as_deref(),
+        options.branch.as_deref(),
+        options.branch.is_some(),
+        false,
+    )?;
+    if target.stream == DEFAULT_STREAM && options.branch.is_some() {
+        return Err(RemoteSyncError::Invalid(
+            "'push <branch>' is only valid for a named stream".to_owned(),
+        ));
+    }
+    if target.stream == DEFAULT_STREAM && options.target.is_some() {
+        return Err(RemoteSyncError::Invalid(
+            "'-t' is only valid for a named stream".to_owned(),
+        ));
+    }
+    validate_remote(context, &target.remote)?;
+    let remote_tip = fetch_branch(&context.repository, &target.remote, &target.branch)?;
+    let Some(remote_tip) = remote_tip else {
+        if options.preview {
+            return Ok(Outcome {
+                status: "preview".to_owned(),
+                stream: target.stream,
+                remote: target.remote,
+                branch: target.branch,
+                target_ref: target.target_ref,
+                ours: target.ours,
+                theirs: None,
+                ahead: commit_count_from_root(context, target.ours)?,
+                behind: 0,
+                conflicts: 0,
+                action: Some("create".to_owned()),
+            });
+        }
+        push_ref(context, &target, false)?;
+        stream::record_published(
+            context,
+            timestamp,
+            &target.remote,
+            &target.branch,
+            &target.ours.to_string(),
+            options.target.as_deref(),
+        )
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        return Ok(Outcome {
+            status: "published".to_owned(),
+            stream: target.stream,
+            remote: target.remote,
+            branch: target.branch,
+            target_ref: target.target_ref,
+            ours: target.ours,
+            theirs: None,
+            ahead: 0,
+            behind: 0,
+            conflicts: 0,
+            action: Some("create".to_owned()),
+        });
+    };
+
+    let repository = &context.repository;
+    let ahead = repository
+        .rev_list_count(remote_tip, target.ours)
+        .map_err(git_error)?;
+    let behind = repository
+        .rev_list_count(target.ours, remote_tip)
+        .map_err(git_error)?;
+    let same_target = target.lease_allowed
+        && target
+            .last_pushed_tip
+            .map(|tip| tip == remote_tip)
+            .unwrap_or(false);
+    let action = if remote_tip == target.ours {
+        "up-to-date"
+    } else if repository
+        .is_ancestor(remote_tip, target.ours)
+        .map_err(git_error)?
+    {
+        "fast-forward"
+    } else if same_target {
+        "force-with-lease"
+    } else {
+        "refuse"
+    };
+
+    if options.preview {
+        return Ok(Outcome {
+            status: "preview".to_owned(),
+            stream: target.stream,
+            remote: target.remote,
+            branch: target.branch,
+            target_ref: target.target_ref,
+            ours: target.ours,
+            theirs: Some(remote_tip),
+            ahead,
+            behind,
+            conflicts: 0,
+            action: Some(action.to_owned()),
+        });
+    }
+    if action == "refuse" {
+        return Err(RemoteSyncError::Failed(format!(
+            "{}/{} has work the current stream does not have; run sd pull or sd sync first",
+            target.remote, target.branch
+        )));
+    }
+    if action != "up-to-date" {
+        push_ref(context, &target, action == "force-with-lease")?;
+    }
+    stream::record_published(
+        context,
+        timestamp,
+        &target.remote,
+        &target.branch,
+        &target.ours.to_string(),
+        options.target.as_deref(),
+    )
+    .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    Ok(Outcome {
+        status: if action == "up-to-date" {
+            "up-to-date".to_owned()
+        } else {
+            "published".to_owned()
+        },
+        stream: target.stream,
+        remote: target.remote,
+        branch: target.branch,
+        target_ref: target.target_ref,
+        ours: target.ours,
+        theirs: Some(remote_tip),
+        ahead,
+        behind,
+        conflicts: 0,
+        action: Some(action.to_owned()),
+    })
+}
+
+fn resolve_target(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    remote_override: Option<&str>,
+    branch_override: Option<&str>,
+    allow_branch_override: bool,
+    restrict_named_target: bool,
+) -> Result<StreamTarget, RemoteSyncError> {
+    let binding = stream::current_binding(context, timestamp)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    let info = context.repository.info();
+    let source_ref = if binding.name == DEFAULT_STREAM {
+        info.head_name.clone().ok_or_else(|| {
+            RemoteSyncError::Failed("remote sync requires a branch checkout".to_owned())
+        })?
+    } else {
+        format!("refs/sd/streams/{}", binding.name)
+    };
+    let ours = context.repository.head_commit().map_err(git_error)?;
+    let default_branch = binding.default_branch.clone().or_else(|| {
+        info.head_name
+            .as_deref()
+            .and_then(|name| name.strip_prefix("refs/heads/"))
+            .map(str::to_owned)
+    });
+    let branch = if allow_branch_override {
+        branch_override.map(str::to_owned)
+    } else {
+        None
+    }
+    .or(binding.remote_branch.clone())
+    .or(default_branch)
+    .ok_or_else(|| {
+        RemoteSyncError::Failed(format!(
+            "stream {} is not bound to a remote branch",
+            binding.name
+        ))
+    })?;
+    validate_branch(&branch)?;
+    let remote = remote_override
+        .map(str::to_owned)
+        .or(binding.remote.clone())
+        .unwrap_or_else(|| "origin".to_owned());
+    let lease_allowed = binding.remote.as_deref() == Some(remote.as_str())
+        && binding.remote_branch.as_deref() == Some(branch.as_str());
+    if binding.name != DEFAULT_STREAM {
+        if let (Some(bound), Some(explicit)) = (binding.remote.as_deref(), remote_override) {
+            if bound != explicit {
+                return Err(RemoteSyncError::Failed(format!(
+                    "remote {explicit} is not authorized for stream {}; it is bound to {bound}",
+                    binding.name
+                )));
+            }
+        }
+        if restrict_named_target {
+            if let Some(explicit) = branch_override {
+                let bound_branch = binding.remote_branch.as_deref();
+                let target_branch = binding
+                    .target_ref
+                    .as_deref()
+                    .and_then(|value| value.strip_prefix("refs/heads/"));
+                if bound_branch != Some(explicit) && target_branch != Some(explicit) {
+                    return Err(RemoteSyncError::Failed(format!(
+                        "remote branch {explicit} is not authorized for stream {}; use its bound branch",
+                        binding.name
+                    )));
+                }
+            }
+        }
+    }
+    Ok(StreamTarget {
+        stream: binding.name,
+        remote,
+        branch,
+        target_ref: source_ref.clone(),
+        source_ref,
+        ours,
+        last_pushed_tip: binding
+            .last_pushed_tip
+            .as_deref()
+            .and_then(|value| Oid::from_str(value).ok()),
+        lease_allowed,
+    })
+}
+
+fn ensure_no_pending_merge(
+    context: &WorkspaceContext,
+    preview: bool,
+) -> Result<(), RemoteSyncError> {
+    if preview {
+        return Ok(());
+    }
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let transaction_path = paths.merge_transaction_path(&context.worktree);
+    if transaction_path.is_file() {
+        return Err(RemoteSyncError::Failed(
+            "a stream merge is in progress; finalize it before reconciling again".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn fetch_branch(
+    repository: &GitRepository,
+    remote: &str,
+    branch: &str,
+) -> Result<Option<Oid>, RemoteSyncError> {
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    match repository.fetch_remote(remote, &[refspec.as_str()]) {
+        Ok(_) => {}
+        Err(error) if missing_remote_branch(&error) => return Ok(None),
+        Err(error) => return Err(git_error(error)),
+    }
+    let tracking_ref = format!("refs/remotes/{remote}/{branch}");
+    match repository.resolve_reference(&tracking_ref) {
+        Ok(reference) => Ok(reference.target),
+        Err(error) if missing_reference(&error) => Ok(None),
+        Err(error) => Err(git_error(error)),
+    }
+}
+
+fn push_ref(
+    context: &WorkspaceContext,
+    target: &StreamTarget,
+    force: bool,
+) -> Result<(), RemoteSyncError> {
+    let prefix = if force { "+" } else { "" };
+    let refspec = format!("{prefix}{}:refs/heads/{}", target.source_ref, target.branch);
+    context
+        .repository
+        .push_remote(&target.remote, &[refspec.as_str()])
+        .map_err(git_error)
+}
+
+fn update_target(
+    context: &WorkspaceContext,
+    target: &StreamTarget,
+    new_tip: Oid,
+) -> Result<(), RemoteSyncError> {
+    context
+        .repository
+        .update_reference_cas(&target.target_ref, new_tip, Some(target.ours))
+        .map_err(git_error)?;
+    if target.stream == DEFAULT_STREAM {
+        context
+            .repository
+            .checkout_branch(
+                target
+                    .target_ref
+                    .strip_prefix("refs/heads/")
+                    .ok_or_else(|| {
+                        RemoteSyncError::Failed(
+                            "default stream target is not a local branch".to_owned(),
+                        )
+                    })?,
+            )
+            .map_err(git_error)?;
+    } else {
+        context
+            .repository
+            .checkout_detached(new_tip)
+            .map_err(git_error)?;
+    }
+    Ok(())
+}
+
+fn merge_remote(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    target: &StreamTarget,
+    theirs: Oid,
+) -> Result<Outcome, RemoteSyncError> {
+    let base = context
+        .repository
+        .merge_base(target.ours, theirs)
+        .map_err(git_error)?;
+    let result = context
+        .repository
+        .merge_commits(base, target.ours, theirs)
+        .map_err(git_error)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let transaction_path = paths.merge_transaction_path(&context.worktree);
+    let remote_ref = format!("refs/remotes/{}/{}", target.remote, target.branch);
+    let transaction = MergeTransaction {
+        version: 2,
+        id: Uuid::new_v4().to_string(),
+        origin: "remote-pull".to_owned(),
+        current_commit: target.ours.to_string(),
+        incoming_commit: theirs.to_string(),
+        base: base.to_string(),
+        partial_tree: result.partial_tree.to_string(),
+        conflict_paths: result
+            .conflicts
+            .iter()
+            .map(|conflict| conflict.path.clone())
+            .collect(),
+        target_ref: target.target_ref.clone(),
+        source_stream: Some(remote_ref.clone()),
+        touched_paths: result.touched_paths.clone(),
+        created_at: timestamp.to_owned(),
+    };
+    let mut conflict_records = Vec::new();
+    for conflict in &result.conflicts {
+        let triple_hash = crate::resolution_cache::triple_hash(
+            conflict.base.bytes.as_deref(),
+            conflict.ours.bytes.as_deref(),
+            conflict.theirs.bytes.as_deref(),
+            conflict.base.mode,
+            conflict.ours.mode,
+            conflict.theirs.mode,
+        );
+        conflict_records.push(merge::conflict_record(
+            conflict,
+            &target.ours.to_string(),
+            &remote_ref,
+            triple_hash,
+        ));
+    }
+    conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), conflict_records)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    sidecar::write_json_atomic(&transaction_path, &transaction)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    for write in &result.writes {
+        merge::materialize_write(
+            &context.repo_root,
+            &write.path,
+            write.bytes.as_deref(),
+            write.mode,
+        )
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    }
+    for conflict in &result.conflicts {
+        merge::materialize_write(
+            &context.repo_root,
+            &conflict.path,
+            Some(&conflict.marker_bytes),
+            conflict.ours.mode.or(conflict.theirs.mode),
+        )
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    }
+    if result.conflicts.is_empty() {
+        let signature = merge::configured_signature(context)
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        let commit = context
+            .repository
+            .commit_object(
+                result.partial_tree,
+                &[target.ours, theirs],
+                &format!("Merge {remote_ref}"),
+                &signature,
+                &signature,
+            )
+            .map_err(git_error)?;
+        context
+            .repository
+            .update_reference_cas(&target.target_ref, commit, Some(target.ours))
+            .map_err(git_error)?;
+        if target.stream == DEFAULT_STREAM {
+            context
+                .repository
+                .checkout_branch(target.target_ref.trim_start_matches("refs/heads/"))
+                .map_err(git_error)?;
+        } else {
+            context
+                .repository
+                .checkout_detached(commit)
+                .map_err(git_error)?;
+        }
+        fs_remove(&transaction_path)?;
+        conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), Vec::new())
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        return Ok(Outcome {
+            status: "merged".to_owned(),
+            stream: target.stream.clone(),
+            remote: target.remote.clone(),
+            branch: target.branch.clone(),
+            target_ref: target.target_ref.clone(),
+            ours: commit,
+            theirs: Some(theirs),
+            ahead: 0,
+            behind: 0,
+            conflicts: 0,
+            action: Some("merge".to_owned()),
+        });
+    }
+    Ok(Outcome {
+        status: "conflicted".to_owned(),
+        stream: target.stream.clone(),
+        remote: target.remote.clone(),
+        branch: target.branch.clone(),
+        target_ref: target.target_ref.clone(),
+        ours: target.ours,
+        theirs: Some(theirs),
+        ahead: 0,
+        behind: 0,
+        conflicts: result.conflicts.len(),
+        action: Some("merge".to_owned()),
+    })
+}
+
+fn commit_count_from_root(context: &WorkspaceContext, ours: Oid) -> Result<usize, RemoteSyncError> {
+    let first = context
+        .repository
+        .first_commit()
+        .map_err(git_error)?
+        .unwrap_or(ours);
+    context
+        .repository
+        .rev_list_count(first, ours)
+        .map_err(git_error)
+}
+
+fn refuse_dirty_worktree(context: &WorkspaceContext) -> Result<(), RemoteSyncError> {
+    let dirty = context
+        .repository
+        .worktree_status()
+        .map_err(git_error)?
+        .into_iter()
+        .filter(|entry| {
+            entry.path != ".sd"
+                && !entry.path.starts_with(".sd/")
+                && !entry.path.starts_with(".sd\\")
+        })
+        .filter(|entry| entry.conflicted || !entry.staged.is_empty() || !entry.worktree.is_empty())
+        .map(|entry| entry.path)
+        .collect::<Vec<_>>();
+    if dirty.is_empty() {
+        Ok(())
+    } else {
+        Err(RemoteSyncError::Failed(format!(
+            "opened or modified files block remote synchronization: {}",
+            dirty.join(", ")
+        )))
+    }
+}
+
+fn validate_remote(context: &WorkspaceContext, remote: &str) -> Result<(), RemoteSyncError> {
+    let remotes = context.repository.list_remotes().map_err(git_error)?;
+    if remotes.iter().any(|entry| entry.name == remote) {
+        Ok(())
+    } else {
+        Err(RemoteSyncError::Failed(format!(
+            "no remote '{remote}' configured"
+        )))
+    }
+}
+
+fn validate_branch(branch: &str) -> Result<(), RemoteSyncError> {
+    if branch.trim().is_empty() || branch.starts_with('-') {
+        return Err(RemoteSyncError::Invalid(
+            "remote branch must not be empty".to_owned(),
+        ));
+    }
+    if !Reference::is_valid_name(&format!("refs/heads/{branch}")) {
+        return Err(RemoteSyncError::Invalid(format!(
+            "invalid remote branch '{branch}'"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_pull(args: &[String]) -> Result<PullOptions, RemoteSyncError> {
+    let mut options = PullOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-r" => {
+                index += 1;
+                options.remote = Some(
+                    args.get(index)
+                        .ok_or_else(|| missing_value("-r"))?
+                        .to_owned(),
+                );
+            }
+            "-n" => options.preview = true,
+            "-f" => options.force = true,
+            "-e" | "--fetch-only" => options.fetch_only = true,
+            value if value.starts_with('-') => return Err(unknown_option(value)),
+            value => {
+                if options.branch.replace(value.to_owned()).is_some() {
+                    return Err(RemoteSyncError::Invalid(
+                        "pull accepts at most one branch argument".to_owned(),
+                    ));
+                }
+            }
+        }
+        index += 1;
+    }
+    Ok(options)
+}
+
+fn parse_push(args: &[String]) -> Result<PushOptions, RemoteSyncError> {
+    let mut options = PushOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-r" => {
+                index += 1;
+                options.remote = Some(
+                    args.get(index)
+                        .ok_or_else(|| missing_value("-r"))?
+                        .to_owned(),
+                );
+            }
+            "-n" => options.preview = true,
+            "-t" => {
+                index += 1;
+                options.target = Some(
+                    args.get(index)
+                        .ok_or_else(|| missing_value("-t"))?
+                        .to_owned(),
+                );
+            }
+            value if value.starts_with('-') => return Err(unknown_option(value)),
+            value => {
+                if options.branch.replace(value.to_owned()).is_some() {
+                    return Err(RemoteSyncError::Invalid(
+                        "push accepts at most one branch argument".to_owned(),
+                    ));
+                }
+            }
+        }
+        index += 1;
+    }
+    Ok(options)
+}
+
+fn parse_sync(args: &[String]) -> Result<SyncOptions, RemoteSyncError> {
+    let mut options = SyncOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-r" => {
+                index += 1;
+                options.remote = Some(
+                    args.get(index)
+                        .ok_or_else(|| missing_value("-r"))?
+                        .to_owned(),
+                );
+            }
+            "-n" => options.preview = true,
+            "-f" => options.force = true,
+            value if value.starts_with('-') => return Err(unknown_option(value)),
+            _ => {
+                return Err(RemoteSyncError::Invalid(
+                    "sync takes no file or revision arguments".to_owned(),
+                ))
+            }
+        }
+        index += 1;
+    }
+    Ok(options)
+}
+
+fn missing_value(flag: &str) -> RemoteSyncError {
+    RemoteSyncError::Invalid(format!("{flag} requires a value"))
+}
+
+fn unknown_option(option: &str) -> RemoteSyncError {
+    RemoteSyncError::Invalid(format!("unknown option '{option}'"))
+}
+
+fn missing_remote_branch(error: &GitRepositoryError) -> bool {
+    let text = error.to_string().to_ascii_lowercase();
+    text.contains("could not find remote ref")
+        || text.contains("remote branch") && text.contains("not found")
+}
+
+fn missing_reference(error: &GitRepositoryError) -> bool {
+    error.to_string().to_ascii_lowercase().contains("not found")
+}
+
+fn git_error(error: GitRepositoryError) -> RemoteSyncError {
+    RemoteSyncError::Failed(error.to_string())
+}
+
+fn fs_remove(path: &PathBuf) -> Result<(), RemoteSyncError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(RemoteSyncError::Failed(format!(
+            "could not remove recovery marker {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn timestamp_now() -> Result<String, RemoteSyncError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().to_string())
+        .map_err(|_| RemoteSyncError::Failed("system clock is before Unix epoch".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use git2::{Oid, Repository, Signature};
+    use serde_json::Value;
+    use uuid::Uuid;
+
+    use super::{parse_pull, parse_push, parse_sync};
+
+    struct TempRepository(PathBuf);
+
+    impl TempRepository {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("soda-remote-sync-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).expect("create remote sync test directory");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempRepository {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn init_repository(path: &Path) -> Repository {
+        let repository = Repository::init(path).expect("initialize test repository");
+        repository
+            .set_head("refs/heads/main")
+            .expect("set test repository HEAD");
+        let mut config = repository.config().expect("open test repository config");
+        config
+            .set_str("user.name", "Soda Phase 12")
+            .expect("set test user name");
+        config
+            .set_str("user.email", "phase12@example.test")
+            .expect("set test user email");
+        repository
+    }
+
+    fn commit_file(repository: &Repository, path: &str, contents: &str, message: &str) -> Oid {
+        let worktree = repository.workdir().expect("test repository worktree");
+        let file = worktree.join(path);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).expect("create test file parent");
+        }
+        fs::write(&file, contents).expect("write test file");
+
+        let mut index = repository.index().expect("open test index");
+        index
+            .add_path(Path::new(path))
+            .expect("stage test file in index");
+        index.write().expect("write test index");
+        let tree_id = index.write_tree().expect("write test tree");
+        let tree = repository.find_tree(tree_id).expect("read test tree");
+        let signature =
+            Signature::now("Soda Phase 12", "phase12@example.test").expect("create test signature");
+        let parent = repository
+            .head()
+            .ok()
+            .and_then(|head| head.target())
+            .and_then(|target| repository.find_commit(target).ok());
+        let parents = parent.iter().collect::<Vec<_>>();
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parents,
+            )
+            .expect("create test commit")
+    }
+
+    fn push_branch(repository: &Repository, branch: &str) {
+        let mut remote = repository.find_remote("origin").expect("find test origin");
+        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        remote
+            .push(&[refspec.as_str()], None)
+            .expect("push test branch");
+    }
+
+    fn status(value: &Value) -> &str {
+        value
+            .as_array()
+            .and_then(|records| records.first())
+            .and_then(|record| record.get("status"))
+            .and_then(Value::as_str)
+            .expect("remote sync status")
+    }
+
+    #[test]
+    fn remote_command_parsers_reject_missing_values() {
+        assert!(parse_pull(&["-r".to_owned()]).is_err());
+        assert!(parse_push(&["-t".to_owned()]).is_err());
+        assert!(parse_sync(&["file.txt".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn native_remote_sync_covers_stream_publish_fast_forward_merge_and_conflict() {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let client_path = temporary.path().join("client");
+        let other_path = temporary.path().join("other");
+        let bare = Repository::init_bare(&bare_path).expect("initialize bare remote");
+        let mut client = init_repository(&client_path);
+        client
+            .remote("origin", bare_path.to_str().expect("bare remote path"))
+            .expect("configure client origin");
+        commit_file(&client, "README.md", "base\n", "base");
+        push_branch(&client, "main");
+        bare.set_head("refs/heads/main").expect("set bare HEAD");
+
+        crate::workspace_init::initialize(&client_path, "test").expect("initialize soda workspace");
+
+        let initial_pull =
+            super::run("pull", &[], &client_path).expect("pull initial remote branch");
+        assert_eq!(status(&initial_pull), "up-to-date");
+
+        crate::stream::run(&["create".to_owned(), "feature".to_owned()], &client_path)
+            .expect("create named stream");
+        let published =
+            super::run("push", &["feature".to_owned()], &client_path).expect("publish stream");
+        assert_eq!(status(&published), "published");
+        assert_eq!(
+            bare.find_reference("refs/heads/feature")
+                .expect("read published stream")
+                .target()
+                .expect("published stream tip"),
+            client
+                .head()
+                .expect("read stream HEAD")
+                .target()
+                .expect("stream tip")
+        );
+
+        let preview = super::run("push", &["-n".to_owned()], &client_path)
+            .expect("preview named stream push");
+        assert_eq!(status(&preview), "preview");
+
+        crate::stream::run(&["switch".to_owned(), "default".to_owned()], &client_path)
+            .expect("switch default stream");
+        Repository::clone(bare_path.to_str().expect("bare remote path"), &other_path)
+            .expect("clone second test client");
+        let other = Repository::open(&other_path).expect("open second test client");
+        commit_file(&other, "remote.txt", "remote\n", "remote fast-forward");
+        push_branch(&other, "main");
+
+        let before_fast_forward = client.head().expect("read client head").target();
+        let fast_forward = super::run("pull", &[], &client_path).expect("pull fast-forward");
+        assert_eq!(status(&fast_forward), "fast-forward");
+        assert_ne!(
+            before_fast_forward,
+            client.head().expect("read fast-forwarded head").target()
+        );
+        client = Repository::open(&client_path).expect("refresh client after pull");
+
+        commit_file(&client, "local.txt", "local\n", "local divergence");
+        commit_file(&other, "remote-2.txt", "remote-2\n", "remote divergence");
+        push_branch(&other, "main");
+        let merged = super::run("pull", &[], &client_path).expect("merge clean divergence");
+        assert_eq!(status(&merged), "merged");
+        assert_eq!(
+            client
+                .head()
+                .expect("read merged head")
+                .peel_to_commit()
+                .expect("read merged commit")
+                .parent_count(),
+            2
+        );
+
+        client = Repository::open(&client_path).expect("refresh client after merge");
+        commit_file(&client, "conflict.txt", "local\n", "local conflict");
+        commit_file(&other, "conflict.txt", "remote\n", "remote conflict");
+        push_branch(&other, "main");
+        let conflicted = super::run("pull", &[], &client_path).expect("record merge conflict");
+        assert_eq!(status(&conflicted), "conflicted");
+    }
+}
