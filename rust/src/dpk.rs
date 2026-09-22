@@ -872,6 +872,10 @@ mod tests {
     }
 
     fn raw_archive(manifest: &str) -> Vec<u8> {
+        raw_archive_with_entries(manifest, &[])
+    }
+
+    fn raw_archive_with_entries(manifest: &str, entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         writer
             .start_file("_MANIFEST", SimpleFileOptions::default())
@@ -879,6 +883,14 @@ mod tests {
         writer
             .write_all(manifest.as_bytes())
             .required("manifest entry should write");
+        for (name, contents) in entries {
+            writer
+                .start_file(*name, SimpleFileOptions::default())
+                .required("facet entry should start");
+            writer
+                .write_all(contents)
+                .required("facet entry should write");
+        }
         writer
             .finish()
             .required("archive should finish")
@@ -1016,6 +1028,66 @@ mod tests {
             decode_archive(&non_ascii).required_err("non-ASCII manifest must fail"),
             DpkError::InvalidManifest(reason) if reason == "manifest is not ASCII"
         ));
+    }
+
+    #[test]
+    fn cross_version_fixtures_decode_with_expected_facets() {
+        let fixtures = [
+            (
+                1,
+                "VerSDPak:1\nUser:u\nClient:c\nDatime:1\n00:edit:text://depot/a.txt:1\n",
+                vec![
+                    ("00_a.txt_v1", b"old\n".as_slice()),
+                    ("00_a.txt_v1_changed", b"new\n".as_slice()),
+                ],
+                "oc_",
+                "old\n",
+                "new\n",
+            ),
+            (
+                2,
+                "VerSDPak:2\nUser:u\nClient:c\nDatime:1\n00:add:text://depot/a.txt:0://client/a.txt\n",
+                vec![("00_a.txt_v0_changed", b"new\n".as_slice())],
+                "_c_",
+                "",
+                "new\n",
+            ),
+            (
+                3,
+                "VerSDPak:3\nPort:p:1\nUser:u\nClient:c\nDatime:1\n00:edit:text://depot/a.txt:1://client/a.txt\n",
+                vec![
+                    ("00_a.txt_v1", b"old\n".as_slice()),
+                    ("00_a.txt_v1_changed", b"new\n".as_slice()),
+                ],
+                "oc_",
+                "old\n",
+                "new\n",
+            ),
+            (
+                6,
+                "VerSDPak:6\nPort:p:1\nUser:u\nClient:c\nDatime:1\n00:edit:text:oc_://depot/a.txt:1://client/a.txt\n",
+                vec![
+                    ("00_a.txt_v1", b"old\n".as_slice()),
+                    ("00_a.txt_v1_changed", b"new\n".as_slice()),
+                ],
+                "oc_",
+                "old\n",
+                "new\n",
+            ),
+        ];
+
+        for (version, manifest, entries, ocd, orig, changed) in fixtures {
+            let archive = raw_archive_with_entries(manifest, &entries);
+            let decoded = decode_archive(&archive).required("fixture should decode");
+            let record = &decoded.manifest.records[0];
+            assert_eq!(decoded.manifest.version, version);
+            assert_eq!(record.ocd, ocd);
+            assert_eq!(
+                record.orig.as_deref(),
+                (!orig.is_empty()).then_some(orig.as_bytes())
+            );
+            assert_eq!(record.changed.as_deref(), Some(changed.as_bytes()));
+        }
     }
 
     #[test]
