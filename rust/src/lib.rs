@@ -96,8 +96,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::chunks::ChunkView;
 use crate::dpk::DpkAction;
@@ -3597,8 +3596,8 @@ mod tests {
     use super::{
         attach_lifecycle_hook, classify, map_submit_lock_error, read_repository_head, render,
         render_at, workspace_context, Classification, CliOutput, GitRepository, LifecycleDispatch,
-        COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SUCCESS_EXIT_CODE,
-        VERSION,
+        RuntimeJournalCapture, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
+        SUCCESS_EXIT_CODE, VERSION,
     };
     use crate::dpk::{read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
     use crate::journal::{
@@ -3626,7 +3625,7 @@ mod tests {
     use std::fs;
     use std::io::{self, ErrorKind};
     use std::path::{Path, PathBuf};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     struct TestRepository {
         path: PathBuf,
@@ -6748,6 +6747,131 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&trace_path).required("read skipped lifecycle trace"),
             format!("post-merge:1:0\npost-merge:1:0\npost-checkout:3:{before}:{after}:1\n")
+        );
+    }
+
+    #[test]
+    fn lifecycle_hook_failure_is_journaled_and_next_invocation_recovers() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["init"]), "init");
+        write_submit_guard_hook(
+            root,
+            "post-checkout",
+            "#!/bin/sh\nprintf 'lifecycle failed\\n'\nexit 7\n".to_owned(),
+        );
+
+        let first_before = read_repository_head(root).required("read first recovery head");
+        let first_after = repository
+            .commit_current_index("first lifecycle recovery move")
+            .to_string();
+        let first_dispatch = LifecycleDispatch {
+            dispatch_args: Vec::new(),
+            no_hooks: false,
+            preview: false,
+            before_head: Some(first_before.clone()),
+        };
+        let first_args = vec!["stream".to_owned()];
+        let first_capture = RuntimeJournalCapture::start(root, &first_args, Instant::now())
+            .required("start first lifecycle journal");
+        let mut first_journal = Vec::new();
+        let (_, failed_hook) = attach_lifecycle_hook(
+            "stream",
+            &json!({"status": "switched"}),
+            Some(&first_dispatch),
+            Some(&first_after),
+            root,
+            &mut first_journal,
+        )
+        .required("attach failed lifecycle hook");
+        let failed_hook = failed_hook.required("failed lifecycle hook result");
+        assert_eq!(
+            failed_hook.outcome,
+            crate::hook_protocol::HookOutcome::Failed
+        );
+        assert_eq!(failed_hook.exit_code, 7);
+        assert_eq!(first_journal[0].completion.as_deref(), Some("failed"));
+        first_capture.finish(
+            &CliOutput {
+                stdout: "{}".to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            },
+            &first_journal,
+        );
+
+        write_submit_guard_hook(
+            root,
+            "post-checkout",
+            "#!/bin/sh\nprintf 'lifecycle recovered\\n'\nexit 0\n".to_owned(),
+        );
+        let second_after = repository
+            .commit_current_index("second lifecycle recovery move")
+            .to_string();
+        let second_dispatch = LifecycleDispatch {
+            before_head: Some(first_after),
+            ..first_dispatch
+        };
+        let second_args = vec!["stream".to_owned()];
+        let second_capture = RuntimeJournalCapture::start(root, &second_args, Instant::now())
+            .required("start second lifecycle journal");
+        let mut second_journal = Vec::new();
+        let (_, recovered_hook) = attach_lifecycle_hook(
+            "stream",
+            &json!({"status": "switched"}),
+            Some(&second_dispatch),
+            Some(&second_after),
+            root,
+            &mut second_journal,
+        )
+        .required("attach recovered lifecycle hook");
+        let recovered_hook = recovered_hook.required("recovered lifecycle hook result");
+        assert_eq!(
+            recovered_hook.outcome,
+            crate::hook_protocol::HookOutcome::Success
+        );
+        assert_eq!(second_journal[0].completion.as_deref(), Some("success"));
+        second_capture.finish(
+            &CliOutput {
+                stdout: "{}".to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            },
+            &second_journal,
+        );
+
+        let context = crate::workspace_init::cli_workspace(root, "read recovery journal")
+            .required("reopen recovery journal workspace");
+        let records = crate::journal::read_records(context.store.journal_dir(), isize::MAX).records;
+        let ends = records
+            .iter()
+            .filter_map(|record| match record {
+                JournalRecord::End {
+                    status,
+                    lifecycle_hooks,
+                    ..
+                } => Some((status, lifecycle_hooks)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ends.len(), 2);
+        assert!(matches!(ends[0].0, JournalStatus::Ok));
+        assert!(matches!(ends[1].0, JournalStatus::Ok));
+        assert_eq!(
+            ends[0]
+                .1
+                .as_ref()
+                .required("recovered lifecycle journal hooks")[0]
+                .completion
+                .as_deref(),
+            Some("success")
+        );
+        assert_eq!(
+            ends[1]
+                .1
+                .as_ref()
+                .required("failed lifecycle journal hooks")[0]
+                .completion
+                .as_deref(),
+            Some("failed")
         );
     }
 
