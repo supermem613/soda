@@ -9,6 +9,7 @@ use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
 use crate::git_engine::{GitErrorDetails, GitRepository, GitRepositoryError};
+use crate::locks::{self, GuardedError, LockError, LockReleaseError};
 use crate::sidecar::{self, SidecarError};
 use crate::undo::{
     history_restore_journal_path, recover_history_restore,
@@ -17,10 +18,10 @@ use crate::undo::{
 use crate::workspace_paths::WorkspacePaths;
 use crate::workspace_store::WorkspaceStore;
 
-const WORKSPACE_DIRECTORY: &str = ".sd";
 const REPO_ID_FILE: &str = "repo-id";
 const META_VERSION: u8 = 1;
 const COUNTER_INITIAL_VALUE: &str = "1\n";
+const SIDEQUESTS_VERSION: u64 = 2;
 
 #[derive(Debug)]
 pub struct FilesystemError {
@@ -65,6 +66,15 @@ pub enum MetadataError {
         path: PathBuf,
         found: u8,
     },
+    Incomplete {
+        path: PathBuf,
+        field: &'static str,
+    },
+    IdentityMismatch {
+        path: PathBuf,
+        metadata_identity: String,
+        identity: String,
+    },
     Rename {
         path: PathBuf,
         temporary_path: PathBuf,
@@ -103,6 +113,24 @@ impl fmt::Display for MetadataError {
                     path.display()
                 )
             }
+            Self::Incomplete { path, field } => {
+                write!(
+                    formatter,
+                    "metadata {} is missing a non-empty {field}",
+                    path.display()
+                )
+            }
+            Self::IdentityMismatch {
+                path,
+                metadata_identity,
+                identity,
+            } => {
+                write!(
+                    formatter,
+                    "metadata {} has repository identity {metadata_identity}, expected {identity}",
+                    path.display()
+                )
+            }
             Self::Rename {
                 path,
                 temporary_path,
@@ -124,6 +152,7 @@ impl std::error::Error for MetadataError {
             Self::Parse { source, .. } => Some(source),
             Self::Serialize { source, .. } => Some(source),
             Self::UnsupportedVersion { .. } => None,
+            Self::Incomplete { .. } | Self::IdentityMismatch { .. } => None,
             Self::Rename { source, .. } => Some(source),
         }
     }
@@ -230,6 +259,48 @@ impl From<SidecarError> for WorkspaceConfigError {
 }
 
 #[derive(Debug)]
+pub enum SidequestRegistryError {
+    LockAcquire(LockError),
+    LockRelease(LockReleaseError),
+    LockCompromised(LockError),
+    Sidecar(SidecarError),
+    UnsupportedVersion { path: PathBuf, found: u64 },
+    Invalid { path: PathBuf, reason: String },
+}
+
+impl fmt::Display for SidequestRegistryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LockAcquire(error) => error.fmt(formatter),
+            Self::LockRelease(error) => error.fmt(formatter),
+            Self::LockCompromised(error) => error.fmt(formatter),
+            Self::Sidecar(error) => error.fmt(formatter),
+            Self::UnsupportedVersion { path, found } => write!(
+                formatter,
+                "unsupported sidequest registry version {found} at {}",
+                path.display()
+            ),
+            Self::Invalid { path, reason } => write!(
+                formatter,
+                "invalid sidequest registry {}: {reason}",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SidequestRegistryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::LockAcquire(error) | Self::LockCompromised(error) => Some(error),
+            Self::LockRelease(error) => Some(error),
+            Self::Sidecar(error) => Some(error),
+            Self::UnsupportedVersion { .. } | Self::Invalid { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub enum WorkspaceInitError {
     Discovery(GitRepositoryError),
     Filesystem(FilesystemError),
@@ -237,6 +308,7 @@ pub enum WorkspaceInitError {
     Identity(IdentityError),
     StaleWorkspace(StaleWorkspaceError),
     Configuration(WorkspaceConfigError),
+    SidequestRegistry(SidequestRegistryError),
     Reconcile(String),
     Undo(String),
     Recovery(String),
@@ -251,6 +323,7 @@ impl fmt::Display for WorkspaceInitError {
             Self::Identity(error) => error.fmt(formatter),
             Self::StaleWorkspace(error) => error.fmt(formatter),
             Self::Configuration(error) => error.fmt(formatter),
+            Self::SidequestRegistry(error) => error.fmt(formatter),
             Self::Reconcile(error) => formatter.write_str(error),
             Self::Undo(error) => formatter.write_str(error),
             Self::Recovery(error) => formatter.write_str(error),
@@ -267,6 +340,7 @@ impl std::error::Error for WorkspaceInitError {
             Self::Identity(error) => Some(error),
             Self::StaleWorkspace(error) => Some(error),
             Self::Configuration(error) => Some(error),
+            Self::SidequestRegistry(error) => Some(error),
             Self::Reconcile(_) | Self::Undo(_) | Self::Recovery(_) => None,
         }
     }
@@ -345,7 +419,13 @@ pub fn initialize(
     let metadata = match read_meta_at(&paths)? {
         Some(mut metadata) => {
             if metadata.repo_id != identity.as_str() {
-                metadata.repo_id = identity.as_str().to_owned();
+                return Err(WorkspaceInitError::Metadata(
+                    MetadataError::IdentityMismatch {
+                        path: paths.meta_path(),
+                        metadata_identity: metadata.repo_id,
+                        identity: identity.as_str().to_owned(),
+                    },
+                ));
             }
             metadata.repo_path = repo_root.to_string_lossy().into_owned();
             metadata.origin_url = origin_url;
@@ -442,11 +522,14 @@ fn cli_workspace_impl(
             message: "the current repository has no worktree".to_owned(),
         }))
     })?;
-    initialize(&repo_root, timestamp.clone())?;
+    let metadata = initialize(&repo_root, timestamp.clone())?;
     let paths = paths_for_repository(&repository)?;
     let worktree = worktree_name(&repository)?;
     let store = WorkspaceStore::new(paths, &worktree);
     let profile_dir = read_optional_profile_dir(store.workspace_root());
+    if let Ok(Some(profile_dir)) = profile_dir.as_ref() {
+        repair_profile_sidequest_identities(profile_dir, &RepoIdentity(metadata.repo_id))?;
+    }
     recover_workspace_transactions(&store)?;
     if !store.unsubmit_transaction_path().exists()
         && !WorkspacePaths::new(store.workspace_root())
@@ -464,6 +547,135 @@ fn cli_workspace_impl(
         worktree,
         profile_dir,
     })
+}
+
+fn repair_profile_sidequest_identities(
+    profile_dir: &Path,
+    current_identity: &RepoIdentity,
+) -> Result<(), WorkspaceInitError> {
+    let result = locks::run_guarded(profile_dir, locks::LockOptions::default(), || {
+        repair_profile_sidequest_identities_locked(profile_dir, current_identity)
+    });
+    match result {
+        Ok(()) => Ok(()),
+        Err(GuardedError::Acquire(error)) => Err(WorkspaceInitError::SidequestRegistry(
+            SidequestRegistryError::LockAcquire(error),
+        )),
+        Err(GuardedError::Release(error)) => Err(WorkspaceInitError::SidequestRegistry(
+            SidequestRegistryError::LockRelease(error),
+        )),
+        Err(GuardedError::Compromised(error)) => Err(WorkspaceInitError::SidequestRegistry(
+            SidequestRegistryError::LockCompromised(error),
+        )),
+        Err(GuardedError::Operation(error)) => Err(WorkspaceInitError::SidequestRegistry(error)),
+    }
+}
+
+fn repair_profile_sidequest_identities_locked(
+    profile_dir: &Path,
+    current_identity: &RepoIdentity,
+) -> Result<(), SidequestRegistryError> {
+    let path = profile_dir.join("sidequests.json");
+    let (mut registry, existed) =
+        sidecar::read_json_strict(&path, Value::Null).map_err(SidequestRegistryError::Sidecar)?;
+    if !existed {
+        return Ok(());
+    }
+    validate_sidequest_registry(&path, &registry)?;
+    let original = registry.clone();
+
+    let Some(sidequests) = registry
+        .get_mut("sidequests")
+        .and_then(Value::as_object_mut)
+    else {
+        return Err(SidequestRegistryError::Invalid {
+            path: path.clone(),
+            reason: "registry sidequests must be a JSON object".to_owned(),
+        });
+    };
+    let names: Vec<String> = sidequests.keys().cloned().collect();
+    for name in names {
+        let Some(entry) = sidequests.get_mut(&name).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let active = matches!(
+            entry.get("state").and_then(Value::as_str),
+            Some("active" | "finishing")
+        );
+        if !active || entry.contains_key("repoIdentity") {
+            continue;
+        }
+        let Some(repo_root) = entry
+            .get("repoRoot")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+        else {
+            continue;
+        };
+        let Ok(Some(entry_identity)) = read_repo_identity(repo_root) else {
+            continue;
+        };
+        if entry_identity.as_str() == current_identity.as_str() {
+            entry.insert(
+                "repoIdentity".to_owned(),
+                Value::String(format!("repo:{}", entry_identity.as_str())),
+            );
+        }
+    }
+
+    if registry != original {
+        sidecar::write_json_atomic(&path, &registry).map_err(SidequestRegistryError::Sidecar)?;
+    }
+    Ok(())
+}
+
+fn validate_sidequest_registry(
+    path: &Path,
+    registry: &Value,
+) -> Result<(), SidequestRegistryError> {
+    let object = registry
+        .as_object()
+        .ok_or_else(|| SidequestRegistryError::Invalid {
+            path: path.to_path_buf(),
+            reason: "registry must be a JSON object".to_owned(),
+        })?;
+    let version = object
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| SidequestRegistryError::Invalid {
+            path: path.to_path_buf(),
+            reason: "registry version must be an integer".to_owned(),
+        })?;
+    if version != SIDEQUESTS_VERSION {
+        return Err(SidequestRegistryError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            found: version,
+        });
+    }
+    let sidequests = object
+        .get("sidequests")
+        .and_then(Value::as_object)
+        .ok_or_else(|| SidequestRegistryError::Invalid {
+            path: path.to_path_buf(),
+            reason: "registry sidequests must be a JSON object".to_owned(),
+        })?;
+    for (name, entry) in sidequests {
+        let Some(entry) = entry.as_object() else {
+            return Err(SidequestRegistryError::Invalid {
+                path: path.to_path_buf(),
+                reason: format!("entry {name:?} must be a JSON object"),
+            });
+        };
+        for field in ["state", "repoRoot", "repoIdentity"] {
+            if entry.get(field).is_some_and(|value| !value.is_string()) {
+                return Err(SidequestRegistryError::Invalid {
+                    path: path.to_path_buf(),
+                    reason: format!("entry {name:?} field {field} must be a string"),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn reject_incomplete_transactions(context: &WorkspaceContext) -> Result<(), WorkspaceInitError> {
@@ -619,13 +831,12 @@ pub fn read_optional_profile_dir(
 
 fn paths_for_repository(repository: &GitRepository) -> Result<WorkspacePaths, WorkspaceInitError> {
     let common_git_dir = &repository.info().common_git_dir;
-    let repo_dir = common_git_dir.parent().ok_or_else(|| {
+    WorkspacePaths::from_common_git_dir(common_git_dir).ok_or_else(|| {
         WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
             code: "InvalidCommonGitDir".to_owned(),
             message: "repository common git directory has no parent".to_owned(),
         }))
-    })?;
-    Ok(WorkspacePaths::new(repo_dir.join(WORKSPACE_DIRECTORY)))
+    })
 }
 
 fn worktree_name(repository: &GitRepository) -> Result<String, WorkspaceInitError> {
@@ -737,8 +948,8 @@ fn read_identity_at(paths: &WorkspacePaths) -> Result<Option<RepoIdentity>, Work
 }
 
 fn ensure_identity_at(paths: &WorkspacePaths) -> Result<RepoIdentity, WorkspaceInitError> {
-    match fs::metadata(paths.root()) {
-        Ok(metadata) if metadata.is_dir() => {}
+    let workspace_existed = match fs::metadata(paths.root()) {
+        Ok(metadata) if metadata.is_dir() => true,
         Ok(_) => {
             return Err(WorkspaceInitError::Filesystem(FilesystemError {
                 operation: "inspect workspace".to_owned(),
@@ -749,7 +960,10 @@ fn ensure_identity_at(paths: &WorkspacePaths) -> Result<RepoIdentity, WorkspaceI
                 ),
             }));
         }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => create_directory(paths.root())?,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            create_directory(paths.root())?;
+            false
+        }
         Err(source) => {
             return Err(WorkspaceInitError::Filesystem(FilesystemError {
                 operation: "inspect workspace".to_owned(),
@@ -757,7 +971,7 @@ fn ensure_identity_at(paths: &WorkspacePaths) -> Result<RepoIdentity, WorkspaceI
                 source,
             }));
         }
-    }
+    };
 
     let path = paths.repo_id_path();
     match fs::read_to_string(&path) {
@@ -768,7 +982,12 @@ fn ensure_identity_at(paths: &WorkspacePaths) -> Result<RepoIdentity, WorkspaceI
             }
             return Ok(RepoIdentity(identity.to_owned()));
         }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            if workspace_existed {
+                let metadata = read_meta_at(paths)?.ok_or_else(|| stale_workspace(paths))?;
+                return create_identity_at(paths, &metadata.repo_id);
+            }
+        }
         Err(source) => {
             return Err(WorkspaceInitError::Identity(IdentityError::Read {
                 path,
@@ -777,7 +996,14 @@ fn ensure_identity_at(paths: &WorkspacePaths) -> Result<RepoIdentity, WorkspaceI
         }
     }
 
-    let identity = Uuid::new_v4().to_string();
+    create_identity_at(paths, &Uuid::new_v4().to_string())
+}
+
+fn create_identity_at(
+    paths: &WorkspacePaths,
+    identity: &str,
+) -> Result<RepoIdentity, WorkspaceInitError> {
+    let path = paths.repo_id_path();
     let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
@@ -807,7 +1033,7 @@ fn ensure_identity_at(paths: &WorkspacePaths) -> Result<RepoIdentity, WorkspaceI
                 source,
             })
         })?;
-    Ok(RepoIdentity(identity))
+    Ok(RepoIdentity(identity.to_owned()))
 }
 
 fn stale_workspace(paths: &WorkspacePaths) -> WorkspaceInitError {
@@ -842,6 +1068,26 @@ fn read_meta_at(paths: &WorkspacePaths) -> Result<Option<RepoMeta>, WorkspaceIni
                 found: metadata.version,
             },
         ));
+    }
+    for (field, value) in [
+        ("repoId", metadata.repo_id.as_str()),
+        ("repoPath", metadata.repo_path.as_str()),
+        ("createdAt", metadata.created_at.as_str()),
+        ("lastUsed", metadata.last_used.as_str()),
+        ("clonePrefix", metadata.clone_prefix.as_str()),
+    ] {
+        if value.trim().is_empty() {
+            return Err(WorkspaceInitError::Metadata(MetadataError::Incomplete {
+                path: path.clone(),
+                field,
+            }));
+        }
+    }
+    if metadata.repo_id != metadata.repo_id.trim() {
+        return Err(WorkspaceInitError::Metadata(MetadataError::Incomplete {
+            path,
+            field: "repoId",
+        }));
     }
     Ok(Some(metadata))
 }
@@ -909,8 +1155,9 @@ fn clone_prefix(first_commit: Option<git2::Oid>, repo_root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        initialize, read_profile_dir, read_repo_identity, read_repo_meta, try_repo_identity,
-        RepoMeta, WorkspaceConfigError, WorkspaceInitError,
+        cli_workspace, initialize, read_profile_dir, read_repo_identity, read_repo_meta,
+        try_repo_identity, MetadataError, RepoIdentity, RepoMeta, SidequestRegistryError,
+        WorkspaceConfigError, WorkspaceInitError,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{Repository, Signature};
@@ -1033,7 +1280,7 @@ mod tests {
     }
 
     #[test]
-    fn pristine_workspace_is_distinct_from_stale_workspace_and_explicit_init_recovers() {
+    fn pristine_workspace_is_distinct_from_stale_workspace_and_stale_init_fails_closed() {
         let repository = TestRepository::new("stale");
         assert_eq!(
             try_repo_identity(repository.path()).required("read pristine identity"),
@@ -1044,10 +1291,91 @@ mod tests {
         let error = try_repo_identity(repository.path()).required_err("stale workspace must fail");
         assert!(matches!(error, WorkspaceInitError::StaleWorkspace(_)));
 
-        let metadata = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
-            .required("recover stale workspace");
-        assert!(!metadata.repo_id.is_empty());
-        assert!(repository.workspace().join("repo-id").is_file());
+        let error = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
+            .required_err("stale initialization must fail");
+        assert!(matches!(error, WorkspaceInitError::StaleWorkspace(_)));
+    }
+
+    #[test]
+    fn missing_identity_backfills_from_metadata_and_is_idempotent() {
+        let repository = TestRepository::new("backfill");
+        let initialized = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
+            .required("initialize workspace");
+        let workspace = repository.workspace();
+        let identity_path = workspace.join("repo-id");
+        fs::remove_file(&identity_path).required("remove identity for backfill");
+        let metadata_before = fs::read_to_string(workspace.join("meta.json"))
+            .required("read metadata before backfill");
+
+        let recovered =
+            initialize(repository.path(), "2026-01-03T03:04:05.000Z").required("backfill identity");
+        let identity_after =
+            fs::read_to_string(&identity_path).required("read backfilled identity");
+        assert_eq!(recovered.repo_id, initialized.repo_id);
+        assert_eq!(identity_after.trim(), initialized.repo_id);
+
+        let identity_snapshot = identity_after.clone();
+        crate::workspace_init::ensure_repo_identity(repository.path())
+            .required("repeat identity recovery");
+        assert_eq!(
+            fs::read_to_string(identity_path).required("read idempotent identity"),
+            identity_snapshot
+        );
+        assert_ne!(
+            metadata_before,
+            fs::read_to_string(workspace.join("meta.json"))
+                .required("read metadata after backfill")
+        );
+    }
+
+    #[test]
+    fn mismatched_metadata_identity_is_rejected_without_overwrite() {
+        let repository = TestRepository::new("identity-mismatch");
+        initialize(repository.path(), "2026-01-02T03:04:05.000Z").required("initialize workspace");
+        let workspace = repository.workspace();
+        let identity_path = workspace.join("repo-id");
+        let identity = fs::read_to_string(&identity_path).required("read identity");
+        let metadata_path = workspace.join("meta.json");
+        let mut metadata: RepoMeta =
+            serde_json::from_str(&fs::read_to_string(&metadata_path).required("read metadata"))
+                .required("parse metadata");
+        metadata.repo_id = "different-repository".to_owned();
+        fs::write(
+            &metadata_path,
+            serde_json::to_vec(&metadata).required("serialize mismatched metadata"),
+        )
+        .required("write mismatched metadata");
+
+        let error = initialize(repository.path(), "2026-01-03T03:04:05.000Z")
+            .required_err("mismatched identity must fail");
+        assert!(matches!(
+            error,
+            WorkspaceInitError::Metadata(MetadataError::IdentityMismatch { .. })
+        ));
+        assert_eq!(
+            fs::read_to_string(identity_path).required("read preserved identity"),
+            identity
+        );
+    }
+
+    #[test]
+    fn incomplete_metadata_is_rejected_during_identity_backfill() {
+        let repository = TestRepository::new("incomplete-metadata");
+        let workspace = repository.workspace();
+        fs::create_dir_all(&workspace).required("create workspace");
+        fs::write(
+            workspace.join("meta.json"),
+            br#"{"version":1,"repoId":"identity"}"#,
+        )
+        .required("write incomplete metadata");
+
+        let error = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
+            .required_err("incomplete metadata must fail");
+        assert!(matches!(
+            error,
+            WorkspaceInitError::Metadata(MetadataError::Parse { .. })
+        ));
+        assert!(!workspace.join("repo-id").exists());
     }
 
     #[test]
@@ -1062,6 +1390,176 @@ mod tests {
         assert!(serde_json::to_string(&read)
             .required("serialize metadata")
             .contains("\"firstCommitSha\""));
+    }
+
+    #[test]
+    fn profile_sidequest_identity_backfill_matches_only_the_same_clone() {
+        let repository = TestRepository::new("sidequest-identity-match");
+        let other_repository = TestRepository::new("sidequest-identity-other");
+        let initialized = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
+            .required("initialize repository");
+        initialize(other_repository.path(), "2026-01-02T03:04:05.000Z")
+            .required("initialize other repository");
+        let profile = repository.path().join("profile");
+        let path = profile.join("sidequests.json");
+        fs::create_dir_all(&profile).required("create profile directory");
+        let current_root = repository.path().to_string_lossy().to_string();
+        let other_root = other_repository.path().to_string_lossy().to_string();
+        let registry = serde_json::json!({
+            "version": 2,
+            "sidequests": {
+                "active-same": {
+                    "name": "active-same",
+                    "repoRoot": current_root,
+                    "state": "active"
+                },
+                "finishing-same": {
+                    "name": "finishing-same",
+                    "repoRoot": repository.path().to_string_lossy(),
+                    "state": "finishing"
+                },
+                "active-other": {
+                    "name": "active-other",
+                    "repoRoot": other_root,
+                    "state": "active"
+                },
+                "active-existing": {
+                    "name": "active-existing",
+                    "repoRoot": repository.path().to_string_lossy(),
+                    "repoIdentity": "repo:existing",
+                    "state": "active"
+                },
+                "published-same": {
+                    "name": "published-same",
+                    "repoRoot": repository.path().to_string_lossy(),
+                    "state": "published"
+                },
+                "finishing-unreadable": {
+                    "name": "finishing-unreadable",
+                    "repoRoot": repository.path().join("missing").to_string_lossy(),
+                    "state": "finishing"
+                }
+            }
+        });
+        fs::write(
+            &path,
+            serde_json::to_vec(&registry).required("serialize sidequest registry"),
+        )
+        .required("write sidequest registry");
+
+        super::repair_profile_sidequest_identities(
+            &profile,
+            &RepoIdentity(initialized.repo_id.clone()),
+        )
+        .required("backfill sidequest identities");
+
+        let repaired: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).required("read repaired registry"))
+                .required("parse repaired registry");
+        assert_eq!(
+            repaired["sidequests"]["active-same"]["repoIdentity"],
+            format!("repo:{}", initialized.repo_id)
+        );
+        assert_eq!(
+            repaired["sidequests"]["finishing-same"]["repoIdentity"],
+            format!("repo:{}", initialized.repo_id)
+        );
+        assert!(repaired["sidequests"]["active-other"]["repoIdentity"].is_null());
+        assert_eq!(
+            repaired["sidequests"]["active-existing"]["repoIdentity"],
+            "repo:existing"
+        );
+        assert!(repaired["sidequests"]["published-same"]["repoIdentity"].is_null());
+        assert!(repaired["sidequests"]["finishing-unreadable"]["repoIdentity"].is_null());
+    }
+
+    #[test]
+    fn profile_sidequest_identity_backfill_rejects_invalid_registry_evidence() {
+        let repository = TestRepository::new("sidequest-identity-invalid");
+        let initialized = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
+            .required("initialize repository");
+        let profile = repository.path().join("profile");
+        let path = profile.join("sidequests.json");
+        fs::create_dir_all(&profile).required("create profile directory");
+        let current_identity = RepoIdentity(initialized.repo_id);
+
+        for (contents, expected) in [
+            (
+                br#"{"version":2,"sidequests":["invalid"]}"#.to_vec(),
+                "invalid sidequest registry",
+            ),
+            (
+                br#"{"version":3,"sidequests":{}}"#.to_vec(),
+                "unsupported sidequest registry version",
+            ),
+            (br#"{"version":2,"sidequests":}"#.to_vec(), "parse sidecar"),
+        ] {
+            fs::write(&path, &contents).required("write invalid registry");
+            let before = fs::read(&path).required("read invalid registry");
+            let error = super::repair_profile_sidequest_identities(&profile, &current_identity)
+                .required_err("invalid registry must fail");
+            assert!(matches!(
+                error,
+                WorkspaceInitError::SidequestRegistry(
+                    SidequestRegistryError::Invalid { .. }
+                        | SidequestRegistryError::UnsupportedVersion { .. }
+                        | SidequestRegistryError::Sidecar(_)
+                )
+            ));
+            assert_eq!(
+                fs::read(&path).required("read preserved invalid registry"),
+                before,
+                "{expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_sidequest_identity_backfill_is_idempotent_and_runs_at_startup() {
+        let repository = TestRepository::new("sidequest-identity-startup");
+        let initialized = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
+            .required("initialize repository");
+        let profile = repository.path().join("profile");
+        let path = profile.join("sidequests.json");
+        let workspace = repository.workspace();
+        fs::create_dir_all(&profile).required("create profile directory");
+        fs::write(
+            workspace.join("config.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "profileDir": profile.to_string_lossy()
+            }))
+            .required("serialize workspace config"),
+        )
+        .required("write workspace config");
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 2,
+                "sidequests": {
+                    "startup-entry": {
+                        "repoRoot": repository.path().to_string_lossy(),
+                        "state": "active"
+                    }
+                }
+            }))
+            .required("serialize startup registry"),
+        )
+        .required("write startup registry");
+
+        cli_workspace(repository.path(), "2026-01-03T03:04:05.000Z")
+            .required("run startup backfill");
+        let after_first_startup = fs::read(&path).required("read first startup result");
+        cli_workspace(repository.path(), "2026-01-04T03:04:05.000Z")
+            .required("run idempotent startup backfill");
+        let after_second_startup = fs::read(&path).required("read second startup result");
+
+        assert_eq!(after_first_startup, after_second_startup);
+        let repaired: serde_json::Value =
+            serde_json::from_slice(&after_second_startup).required("parse startup registry");
+        assert_eq!(
+            repaired["sidequests"]["startup-entry"]["repoIdentity"],
+            format!("repo:{}", initialized.repo_id)
+        );
     }
 
     #[test]
