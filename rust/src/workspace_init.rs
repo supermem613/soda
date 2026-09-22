@@ -237,6 +237,7 @@ pub enum WorkspaceInitError {
     Identity(IdentityError),
     StaleWorkspace(StaleWorkspaceError),
     Configuration(WorkspaceConfigError),
+    Reconcile(String),
     Undo(String),
 }
 
@@ -249,6 +250,7 @@ impl fmt::Display for WorkspaceInitError {
             Self::Identity(error) => error.fmt(formatter),
             Self::StaleWorkspace(error) => error.fmt(formatter),
             Self::Configuration(error) => error.fmt(formatter),
+            Self::Reconcile(error) => formatter.write_str(error),
             Self::Undo(error) => formatter.write_str(error),
         }
     }
@@ -263,7 +265,7 @@ impl std::error::Error for WorkspaceInitError {
             Self::Identity(error) => Some(error),
             Self::StaleWorkspace(error) => Some(error),
             Self::Configuration(error) => Some(error),
-            Self::Undo(_) => None,
+            Self::Reconcile(_) | Self::Undo(_) => None,
         }
     }
 }
@@ -400,6 +402,7 @@ pub fn cli_workspace(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
 ) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let timestamp = timestamp.into();
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
     let repo_root = repository.info().worktree.clone().ok_or_else(|| {
         WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
@@ -407,12 +410,17 @@ pub fn cli_workspace(
             message: "the current repository has no worktree".to_owned(),
         }))
     })?;
-    initialize(&repo_root, timestamp)?;
+    initialize(&repo_root, timestamp.clone())?;
     let paths = paths_for_repository(&repository)?;
     let worktree = worktree_name(&repository)?;
     let store = WorkspaceStore::new(paths, &worktree);
     let profile_dir = read_optional_profile_dir(store.workspace_root());
     recover_workspace_transactions(&store)?;
+    if !store.unsubmit_transaction_path().exists() {
+        store
+            .reconcile(&repository, &timestamp)
+            .map_err(|error| WorkspaceInitError::Reconcile(error.to_string()))?;
+    }
     Ok(WorkspaceContext {
         repository,
         repo_root,

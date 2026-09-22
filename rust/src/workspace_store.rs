@@ -20,6 +20,7 @@ pub enum WorkspaceStoreError {
     Sidecar(SidecarError),
     Workspace(WorkspaceOpError),
     WorkspaceRepair(WorkspaceRepairError),
+    Reconcile(String),
     CarryJournal,
     CarriedConflict(String),
     Filesystem { path: PathBuf, source: io::Error },
@@ -35,6 +36,7 @@ impl fmt::Display for WorkspaceStoreError {
             Self::Sidecar(error) => error.fmt(formatter),
             Self::Workspace(error) => error.fmt(formatter),
             Self::WorkspaceRepair(error) => error.fmt(formatter),
+            Self::Reconcile(error) => formatter.write_str(error),
             Self::CarryJournal => formatter
                 .write_str("a previous pull was interrupted with carried work not yet recorded."),
             Self::CarriedConflict(paths) => {
@@ -63,7 +65,7 @@ impl std::error::Error for WorkspaceStoreError {
             Self::Sidecar(error) => Some(error),
             Self::Workspace(error) => Some(error),
             Self::WorkspaceRepair(error) => Some(error),
-            Self::CarryJournal | Self::CarriedConflict(_) => None,
+            Self::Reconcile(_) | Self::CarryJournal | Self::CarriedConflict(_) => None,
             Self::Filesystem { source, .. } => Some(source),
             Self::Git(_) => None,
         }
@@ -87,6 +89,7 @@ enum MutationError {
     Sidecar(SidecarError),
     Workspace(WorkspaceOpError),
     WorkspaceRepair(WorkspaceRepairError),
+    Reconcile(String),
     CarryJournal,
     CarriedConflict(String),
     Filesystem { path: PathBuf, source: io::Error },
@@ -117,6 +120,7 @@ impl fmt::Display for MutationError {
             Self::Sidecar(error) => error.fmt(formatter),
             Self::Workspace(error) => error.fmt(formatter),
             Self::WorkspaceRepair(error) => error.fmt(formatter),
+            Self::Reconcile(error) => formatter.write_str(error),
             Self::CarryJournal => formatter
                 .write_str("a previous pull was interrupted with carried work not yet recorded."),
             Self::CarriedConflict(paths) => {
@@ -142,6 +146,7 @@ fn map_mutation_error(error: MutationError) -> WorkspaceStoreError {
         MutationError::Sidecar(error) => WorkspaceStoreError::Sidecar(error),
         MutationError::Workspace(error) => WorkspaceStoreError::Workspace(error),
         MutationError::WorkspaceRepair(error) => WorkspaceStoreError::WorkspaceRepair(error),
+        MutationError::Reconcile(error) => WorkspaceStoreError::Reconcile(error),
         MutationError::CarryJournal => WorkspaceStoreError::CarryJournal,
         MutationError::CarriedConflict(paths) => WorkspaceStoreError::CarriedConflict(paths),
         MutationError::Filesystem { path, source } => {
@@ -167,6 +172,9 @@ fn map_guarded<T>(
         }
         Err(GuardedError::Operation(MutationError::WorkspaceRepair(error))) => {
             Err(WorkspaceStoreError::WorkspaceRepair(error))
+        }
+        Err(GuardedError::Operation(MutationError::Reconcile(error))) => {
+            Err(WorkspaceStoreError::Reconcile(error))
         }
         Err(GuardedError::Operation(MutationError::CarryJournal)) => {
             Err(WorkspaceStoreError::CarryJournal)
@@ -286,6 +294,10 @@ impl WorkspaceStore {
 
     pub fn lock_path(&self) -> PathBuf {
         self.paths.worktree_dir(&self.worktree)
+    }
+
+    pub fn unsubmit_transaction_path(&self) -> PathBuf {
+        self.paths.unsubmit_transaction_path(&self.worktree)
     }
 
     pub fn assert_submit_allowed(
@@ -413,6 +425,56 @@ impl WorkspaceStore {
                         .map_err(MutationError::Sidecar)?;
                 }
                 Ok(result)
+            },
+        ))
+    }
+
+    pub fn reconcile(
+        &self,
+        repository: &crate::git_engine::GitRepository,
+        timestamp: &str,
+    ) -> Result<crate::reconcile::ReconcileReport, WorkspaceStoreError> {
+        let pending_path = self.pending_path();
+        let state_path = self.paths.state_path(&self.worktree);
+        let lock_path = self.lock_path();
+        let pending_fallback = default_pending_state(timestamp.to_owned());
+        let state_fallback = WorkspaceState {
+            version: STATE_VERSION,
+            last_known_head: None,
+            last_reconcile_at: None,
+            stale_checkout: None,
+        };
+
+        map_guarded(locks::run_guarded(
+            lock_path,
+            locks::LockOptions::default(),
+            || {
+                let (pending, _) = sidecar::read_pending(&pending_path, pending_fallback.clone())
+                    .map_err(MutationError::Sidecar)?;
+                let state_read = sidecar::read_state(&state_path, state_fallback.clone());
+                if let Some(warning) = state_read.warning {
+                    return Err(MutationError::Reconcile(warning));
+                }
+
+                let mut next_pending = pending.clone();
+                let mut next_state = state_read.value.clone();
+                let report = crate::reconcile::reconcile(
+                    repository,
+                    &mut next_pending,
+                    &mut next_state,
+                    timestamp,
+                )
+                .map_err(|error| MutationError::Reconcile(error.to_string()))?;
+
+                if next_pending != pending {
+                    sidecar::write_pending(&pending_path, &next_pending)
+                        .map_err(MutationError::Sidecar)?;
+                }
+                if next_state != state_read.value {
+                    sidecar::write_state(&state_path, &next_state)
+                        .map_err(MutationError::Sidecar)?;
+                }
+                Ok(report)
             },
         ))
     }

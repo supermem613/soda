@@ -73,7 +73,12 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         diagnostics.push(warning);
     }
 
-    let native_files = read_native_files(&repository, &repo_root, &mut diagnostics)?;
+    let phantom_paths = crate::reconcile::phantom_dirty_paths(&discovered)
+        .map_err(|error| StatusError::Failed(error.to_string()))?;
+    let native_files = read_native_files(&repository, &repo_root, &mut diagnostics)?
+        .into_iter()
+        .filter(|file| !phantom_paths.contains(&file.path))
+        .collect::<Vec<_>>();
     let head = repo_info.head.clone().unwrap_or_default();
     let branch = repo_info
         .head_name

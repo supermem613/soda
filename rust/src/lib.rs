@@ -16,6 +16,7 @@ pub mod locks;
 pub mod merge;
 pub mod path_policy;
 pub mod print;
+pub mod reconcile;
 pub mod resolve;
 pub mod restore;
 pub mod shelf;
