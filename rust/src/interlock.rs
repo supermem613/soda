@@ -789,4 +789,70 @@ pub(crate) mod tests {
         let inspected = inspect_git_interlock(&repository.root).required("inspect git interlock");
         assert_eq!(inspected, installed);
     }
+
+    pub(crate) fn inspect_git_interlock_reports_and_repairs_drift() {
+        let repository = TestRepository::new();
+        let installed =
+            install_git_interlock(&repository.root).required("install initial git interlock");
+        let mut config = Repository::open(&repository.root)
+            .required("open drift test repository")
+            .config()
+            .required("open drift test config");
+        config
+            .set_str("core.hooksPath", "custom-hooks")
+            .required("steal git hooks path");
+
+        let stolen = inspect_git_interlock(&repository.root).required("inspect stolen hooks path");
+        assert_eq!(stolen.status, GitInterlockStatus::UserOwnedHooksPath);
+        assert!(!stolen.healthy);
+        assert_eq!(
+            stolen.configured_hooks_path,
+            Some(PathBuf::from("custom-hooks"))
+        );
+
+        let repaired = install_git_interlock(&repository.root).required("repair stolen hooks path");
+        assert_eq!(repaired.status, GitInterlockStatus::Healthy);
+        assert!(repaired.healthy);
+        assert_eq!(repaired.hooks_dir, installed.hooks_dir);
+
+        fs::remove_file(repaired.hooks_dir.join("pre-push"))
+            .required("remove managed hook for drift test");
+        let missing = inspect_git_interlock(&repository.root).required("inspect missing hook");
+        assert_eq!(missing.status, GitInterlockStatus::MissingStaleManagedHooks);
+        assert_eq!(missing.missing_hooks, vec!["pre-push".to_owned()]);
+
+        let restored =
+            install_git_interlock(&repository.root).required("restore missing managed hook");
+        assert_eq!(restored.status, GitInterlockStatus::Healthy);
+        assert!(restored
+            .hooks
+            .iter()
+            .all(|hook| hook.exists && hook.matches));
+    }
+
+    pub(crate) fn developer_git_interlock_bypass_is_explicit_and_reversible() {
+        let repository = TestRepository::new();
+        install_git_interlock(&repository.root).required("install bypass test interlock");
+
+        let disabled = disable_developer_git_interlock(&repository.root, "local hook debugging")
+            .required("disable developer git interlock");
+        assert!(disabled.disabled);
+        assert_eq!(disabled.reason.as_deref(), Some("local hook debugging"));
+        let inspection =
+            inspect_git_interlock(&repository.root).required("inspect disabled interlock");
+        assert_eq!(inspection.status, GitInterlockStatus::DeveloperDisabled);
+        assert!(inspection.developer_disabled);
+        assert_eq!(
+            inspection.developer_disabled_reason.as_deref(),
+            Some("local hook debugging")
+        );
+
+        let enabled =
+            enable_developer_git_interlock(&repository.root).required("enable developer interlock");
+        assert!(!enabled.disabled);
+        let restored =
+            inspect_git_interlock(&repository.root).required("inspect restored interlock");
+        assert_eq!(restored.status, GitInterlockStatus::Healthy);
+        assert!(!restored.developer_disabled);
+    }
 }

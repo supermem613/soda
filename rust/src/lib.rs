@@ -53,6 +53,18 @@ fn inspect_git_interlock_reports_healthy_managed_hooks() {
 
 #[cfg(test)]
 #[test]
+fn inspect_git_interlock_reports_and_repairs_drift() {
+    crate::interlock::tests::inspect_git_interlock_reports_and_repairs_drift();
+}
+
+#[cfg(test)]
+#[test]
+fn developer_git_interlock_bypass_is_explicit_and_reversible() {
+    crate::interlock::tests::developer_git_interlock_bypass_is_explicit_and_reversible();
+}
+
+#[cfg(test)]
+#[test]
 fn lifecycle_interlock_install_and_uninit_restores_prior_hooks_path() {
     crate::lifecycle::tests::lifecycle_interlock_install_and_uninit_restores_prior_hooks_path();
 }
