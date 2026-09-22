@@ -639,18 +639,19 @@ fn validate_sidequest_registry(
             path: path.to_path_buf(),
             reason: "registry must be a JSON object".to_owned(),
         })?;
-    let version = object
-        .get("version")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| SidequestRegistryError::Invalid {
-            path: path.to_path_buf(),
-            reason: "registry version must be an integer".to_owned(),
-        })?;
-    if version != SIDEQUESTS_VERSION {
-        return Err(SidequestRegistryError::UnsupportedVersion {
-            path: path.to_path_buf(),
-            found: version,
-        });
+    if let Some(version_value) = object.get("version") {
+        let version = version_value
+            .as_u64()
+            .ok_or_else(|| SidequestRegistryError::Invalid {
+                path: path.to_path_buf(),
+                reason: "registry version must be an integer".to_owned(),
+            })?;
+        if version != SIDEQUESTS_VERSION {
+            return Err(SidequestRegistryError::UnsupportedVersion {
+                path: path.to_path_buf(),
+                found: version,
+            });
+        }
     }
     let sidequests = object
         .get("sidequests")

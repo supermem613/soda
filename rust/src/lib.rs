@@ -375,6 +375,12 @@ fn run_workspace_command(
             | "connect"
             | "clone"
             | "uninit"
+            | "describe"
+            | "files"
+            | "history"
+            | "labels"
+            | "print"
+            | "status"
     ) {
         crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;

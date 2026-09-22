@@ -862,9 +862,10 @@ fn run_clean(
         .repository
         .untracked_paths(include_ignored)
         .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+    let protected_roots = clean_protected_roots(context)?;
     let mut paths = BTreeSet::new();
     for candidate in candidates {
-        expand_clean_path(&context.repo_root, &candidate, &mut paths)?;
+        expand_clean_path(&context.repo_root, &candidate, &mut paths, &protected_roots)?;
     }
     let planned = paths.into_iter().collect::<Vec<_>>();
     let recovery_path = clean_recovery_path(context, timestamp)?;
@@ -933,7 +934,7 @@ fn run_clean(
         }
         removed.push(path.clone());
     }
-    prune_empty_directories(&context.repo_root, &removed)?;
+    prune_empty_directories(&context.repo_root, &removed, &protected_roots)?;
     Ok(json!({
         "dryRun": false,
         "includeIgnored": include_ignored,
@@ -948,9 +949,10 @@ fn expand_clean_path(
     repo_root: &Path,
     candidate: &str,
     paths: &mut BTreeSet<String>,
+    protected_roots: &[String],
 ) -> Result<(), StreamOpsError> {
     let normalized = candidate.replace('\\', "/");
-    if protected_path(&normalized) {
+    if protected_path(&normalized, protected_roots) {
         return Ok(());
     }
     let absolute = repo_root.join(&normalized);
@@ -976,7 +978,7 @@ fn expand_clean_path(
             } else {
                 format!("{normalized}/{}", entry.file_name().to_string_lossy())
             };
-            expand_clean_path(repo_root, &child, paths)?;
+            expand_clean_path(repo_root, &child, paths, protected_roots)?;
         }
     } else if metadata.is_file() {
         paths.insert(normalized);
@@ -984,8 +986,35 @@ fn expand_clean_path(
     Ok(())
 }
 
-fn protected_path(path: &str) -> bool {
-    path == ".sd" || path.starts_with(".sd/") || path == ".git" || path.starts_with(".git/")
+fn protected_path(path: &str, protected_roots: &[String]) -> bool {
+    (path == ".sd" || path.starts_with(".sd/") || path == ".git" || path.starts_with(".git/"))
+        || protected_roots
+            .iter()
+            .any(|root| path == root || path.starts_with(&format!("{root}/")))
+}
+
+fn clean_protected_roots(context: &WorkspaceContext) -> Result<Vec<String>, StreamOpsError> {
+    let Some(profile_dir) = context
+        .profile_dir
+        .as_ref()
+        .map_err(|error| StreamOpsError::Failed(error.to_string()))?
+    else {
+        return Ok(Vec::new());
+    };
+    let profile_dir = if profile_dir.is_absolute() {
+        profile_dir.clone()
+    } else {
+        context.repo_root.join(profile_dir)
+    };
+    let Ok(relative) = profile_dir.strip_prefix(&context.repo_root) else {
+        return Ok(Vec::new());
+    };
+    let relative = path_to_git(relative);
+    if relative.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Ok(vec![relative])
+    }
 }
 
 fn clean_recovery_path(
@@ -1022,7 +1051,11 @@ fn archive_bytes(manifest: &DpkManifest, path: &str) -> Result<Vec<u8>, StreamOp
         })
 }
 
-fn prune_empty_directories(repo_root: &Path, removed: &[String]) -> Result<(), StreamOpsError> {
+fn prune_empty_directories(
+    repo_root: &Path,
+    removed: &[String],
+    protected_roots: &[String],
+) -> Result<(), StreamOpsError> {
     let mut parents = BTreeSet::new();
     for path in removed {
         let mut current = PathBuf::from(path);
@@ -1031,7 +1064,7 @@ fn prune_empty_directories(repo_root: &Path, removed: &[String]) -> Result<(), S
                 break;
             }
             let parent_text = path_to_git(parent);
-            if parent_text.is_empty() || protected_path(&parent_text) {
+            if parent_text.is_empty() || protected_path(&parent_text, protected_roots) {
                 break;
             }
             parents.insert(parent.to_path_buf());
