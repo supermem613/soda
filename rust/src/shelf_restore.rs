@@ -525,6 +525,8 @@ fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
                 ours_mode: None,
                 theirs_mode: None,
                 marker_bytes: None,
+                triple_hash: None,
+                decisions: None,
             });
         }
     }

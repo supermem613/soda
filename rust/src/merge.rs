@@ -11,6 +11,8 @@ use uuid::Uuid;
 
 use crate::conflicts::{self, CarriedConflict};
 use crate::git_engine::{GitMergeConflict, GitMergeResult, GitRepository, GitSignature};
+use crate::locks::{self, GuardedError};
+use crate::resolution_cache::{self, ResolutionCacheEntry};
 use crate::sidecar;
 use crate::stream::DEFAULT_STREAM;
 use crate::workspace_init::WorkspaceContext;
@@ -81,9 +83,11 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> 
         crate::workspace_init::cli_workspace_for_transaction_recovery(requested_root, timestamp)
             .map_err(|error| MergeError::Failed(error.to_string()))?;
     match mode {
-        MergeMode::Start { source, force } => start(&context, &source, force),
-        MergeMode::Continue => continue_merge(&context),
-        MergeMode::Abort => abort_merge(&context),
+        MergeMode::Start { source, force } => {
+            run_locked(&context, || start_locked(&context, &source, force))
+        }
+        MergeMode::Continue => run_locked(&context, || continue_merge_locked(&context)),
+        MergeMode::Abort => run_locked(&context, || abort_merge_locked(&context)),
     }
 }
 
@@ -114,7 +118,7 @@ pub fn assert_no_active_merge(context: &WorkspaceContext) -> Result<(), MergeErr
 }
 
 pub fn continue_from_submit(context: &WorkspaceContext) -> Result<Value, MergeError> {
-    continue_merge(context)
+    run_locked(context, || continue_merge_locked(context))
 }
 
 pub fn validate_restart_transaction(
@@ -143,7 +147,26 @@ pub fn validate_restart_transaction(
     validate_conflict_store(&transaction, &store)
 }
 
-fn start(context: &WorkspaceContext, source: &str, force: bool) -> Result<Value, MergeError> {
+fn run_locked<T, F>(context: &WorkspaceContext, operation: F) -> Result<T, MergeError>
+where
+    F: FnOnce() -> Result<T, MergeError>,
+{
+    match locks::run_guarded(
+        context.store.lock_path(),
+        locks::LockOptions::default(),
+        operation,
+    ) {
+        Ok(value) => Ok(value),
+        Err(GuardedError::Operation(error)) => Err(error),
+        Err(error) => Err(MergeError::Failed(error.to_string())),
+    }
+}
+
+fn start_locked(
+    context: &WorkspaceContext,
+    source: &str,
+    force: bool,
+) -> Result<Value, MergeError> {
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     if transaction_path.exists() {
@@ -240,11 +263,29 @@ fn start(context: &WorkspaceContext, source: &str, force: bool) -> Result<Value,
         created_at: timestamp,
     };
 
-    let conflict_records = result
-        .conflicts
+    let cache = resolution_cache::read_workspace_resolution_cache(&paths)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let mut conflict_records = Vec::new();
+    for conflict in &result.conflicts {
+        let triple_hash = resolution_cache::triple_hash(
+            conflict.base.bytes.as_deref(),
+            conflict.ours.bytes.as_deref(),
+            conflict.theirs.bytes.as_deref(),
+            conflict.base.mode,
+            conflict.ours.mode,
+            conflict.theirs.mode,
+        );
+        if let Some(entry) = resolution_cache::lookup_in_cache(&cache, Some(&triple_hash)) {
+            apply_cached_resolution(context, conflict, entry, &triple_hash)?;
+        } else {
+            conflict_records.push(conflict_record(conflict, current, source, triple_hash));
+        }
+    }
+    let unresolved_count = conflict_records.len();
+    let unresolved_paths = conflict_records
         .iter()
-        .map(|conflict| conflict_record(conflict, current, source))
-        .collect::<Vec<_>>();
+        .map(|record| record.path.clone())
+        .collect::<BTreeSet<_>>();
     conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), conflict_records)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     sidecar::write_json_atomic(&transaction_path, &transaction)
@@ -259,6 +300,9 @@ fn start(context: &WorkspaceContext, source: &str, force: bool) -> Result<Value,
         )?;
     }
     for conflict in &result.conflicts {
+        if !unresolved_paths.contains(conflict.path.as_str()) {
+            continue;
+        }
         materialize_write(
             &context.repo_root,
             &conflict.path,
@@ -267,16 +311,16 @@ fn start(context: &WorkspaceContext, source: &str, force: bool) -> Result<Value,
         )?;
     }
 
-    let status_name = if result.conflicts.is_empty() {
+    let status_name = if unresolved_count == 0 {
         "merged"
     } else {
         "conflicted"
     };
     let _ = force;
-    Ok(status(status_name, current, source, result.conflicts.len()))
+    Ok(status(status_name, current, source, unresolved_count))
 }
 
-fn continue_merge(context: &WorkspaceContext) -> Result<Value, MergeError> {
+fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError> {
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
@@ -322,14 +366,24 @@ fn continue_merge(context: &WorkspaceContext) -> Result<Value, MergeError> {
         let bytes = context
             .repository
             .read_worktree_bytes(Path::new(path))
-            .map_err(|error| MergeError::Failed(error.to_string()))?
-            .ok_or_else(|| {
-                MergeError::Failed(format!("resolved conflict path is missing: {path}"))
-            })?;
-        if contains_conflict_marker(&bytes) {
-            return Err(MergeError::Failed(format!(
-                "cannot continue; conflict markers remain in {path}"
-            )));
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        match bytes {
+            Some(bytes) => {
+                if contains_conflict_marker(&bytes) {
+                    return Err(MergeError::Failed(format!(
+                        "cannot continue; conflict markers remain in {path}"
+                    )));
+                }
+            }
+            None if staged
+                .iter()
+                .any(|staged_path| staged_path.as_str() == path.as_str()) =>
+            {
+                return Err(MergeError::Failed(format!(
+                    "cannot continue; unresolved index stages remain for missing path {path}"
+                )));
+            }
+            None => {}
         }
     }
 
@@ -374,7 +428,7 @@ fn continue_merge(context: &WorkspaceContext) -> Result<Value, MergeError> {
     }]))
 }
 
-fn abort_merge(context: &WorkspaceContext) -> Result<Value, MergeError> {
+fn abort_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError> {
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
@@ -682,7 +736,12 @@ fn direct_reference_target(
     })
 }
 
-fn conflict_record(conflict: &GitMergeConflict, current: &str, source: &str) -> CarriedConflict {
+fn conflict_record(
+    conflict: &GitMergeConflict,
+    current: &str,
+    source: &str,
+    triple_hash: String,
+) -> CarriedConflict {
     CarriedConflict {
         path: conflict.path.clone(),
         current_ref: Some(current.to_owned()),
@@ -694,7 +753,51 @@ fn conflict_record(conflict: &GitMergeConflict, current: &str, source: &str) -> 
         ours_mode: conflict.ours.mode,
         theirs_mode: conflict.theirs.mode,
         marker_bytes: Some(encode_base64(&conflict.marker_bytes)),
+        triple_hash: Some(triple_hash),
+        decisions: None,
     }
+}
+
+fn apply_cached_resolution(
+    context: &WorkspaceContext,
+    conflict: &GitMergeConflict,
+    entry: &ResolutionCacheEntry,
+    triple_hash: &str,
+) -> Result<(), MergeError> {
+    let key = format!("file:{triple_hash}");
+    let bytes = entry
+        .decoded_resolution(&key)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let mode = entry
+        .mode
+        .as_deref()
+        .map(|value| {
+            value.parse::<i32>().map_err(|_| {
+                MergeError::Failed(format!("invalid cached file mode {value:?} for {key}"))
+            })
+        })
+        .transpose()?;
+
+    match bytes {
+        Some(bytes) => {
+            let mode = mode.ok_or_else(|| {
+                MergeError::Failed(format!("cached file resolution {key} has no mode"))
+            })?;
+            materialize_write(&context.repo_root, &conflict.path, Some(&bytes), Some(mode))?;
+            context
+                .repository
+                .add_worktree_path(&conflict.path, mode)
+                .map_err(|error| MergeError::Failed(error.to_string()))?;
+        }
+        None => {
+            remove_worktree_path(&context.repo_root.join(&conflict.path))?;
+            context
+                .repository
+                .remove_path(Path::new(&conflict.path))
+                .map_err(|error| MergeError::Failed(error.to_string()))?;
+        }
+    }
+    Ok(())
 }
 
 fn configured_signature(context: &WorkspaceContext) -> Result<GitSignature, MergeError> {

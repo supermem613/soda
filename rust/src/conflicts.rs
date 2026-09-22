@@ -39,6 +39,21 @@ pub struct CarriedConflict {
     pub theirs_mode: Option<i32>,
     #[serde(rename = "markerBytes", skip_serializing_if = "Option::is_none")]
     pub marker_bytes: Option<String>,
+    #[serde(
+        rename = "tripleHash",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub triple_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions: Option<BTreeMap<String, ChunkDecision>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ChunkDecision {
+    pub kind: String,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
 }
 
 pub const CONFLICTS_VERSION: u32 = 3;

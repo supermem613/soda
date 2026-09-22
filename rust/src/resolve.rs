@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 
 use crate::conflicts::{self, CarriedConflict, CarriedConflictStore};
 use crate::git_engine::{rel_repo_path, GitFileMode, GitRepository};
+use crate::locks::{self, GuardedError};
+use crate::resolution_cache;
 use crate::sidecar;
 use crate::workspace_init::cli_workspace;
 use crate::workspace_paths::WorkspacePaths;
@@ -47,7 +49,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ResolveError
     }
 
     let workspace_root = repo_root.join(".sd");
-    let (mut store, conflict_path, existed) = if workspace_root.exists() {
+    if workspace_root.exists() {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| ResolveError::Failed("system clock is before Unix epoch".to_owned()))?
@@ -57,19 +59,75 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ResolveError
             .map_err(|error| ResolveError::Failed(error.to_string()))?;
         let paths = WorkspacePaths::new(context.store.workspace_root());
         let conflict_path = paths.conflicts_path(&context.worktree);
-        let (store, existed) = conflicts::read_conflict_store(&conflict_path)
-            .map_err(|error| ResolveError::Failed(error.to_string()))?;
-        (store, Some(conflict_path), existed)
-    } else {
-        (
-            CarriedConflictStore {
-                version: conflicts::CONFLICTS_VERSION,
-                conflicts: Vec::new(),
-            },
-            None,
-            false,
-        )
-    };
+        let lock_path = context.store.lock_path();
+        return run_locked(&lock_path, || {
+            let (store, existed) = conflicts::read_conflict_store(&conflict_path)
+                .map_err(|error| ResolveError::Failed(error.to_string()))?;
+            resolve_locked(
+                ResolveExecution {
+                    repository: &repository,
+                    repo_root,
+                    request: &request,
+                    relative: &relative,
+                    conflict_path: Some(&conflict_path),
+                    cache_paths: Some(&paths),
+                },
+                store,
+                existed,
+            )
+        });
+    }
+
+    resolve_locked(
+        ResolveExecution {
+            repository: &repository,
+            repo_root,
+            request: &request,
+            relative: &relative,
+            conflict_path: None,
+            cache_paths: None,
+        },
+        CarriedConflictStore {
+            version: conflicts::CONFLICTS_VERSION,
+            conflicts: Vec::new(),
+        },
+        false,
+    )
+}
+
+fn run_locked<T, F>(lock_path: &Path, operation: F) -> Result<T, ResolveError>
+where
+    F: FnOnce() -> Result<T, ResolveError>,
+{
+    match locks::run_guarded(lock_path, locks::LockOptions::default(), operation) {
+        Ok(value) => Ok(value),
+        Err(GuardedError::Operation(error)) => Err(error),
+        Err(error) => Err(ResolveError::Failed(error.to_string())),
+    }
+}
+
+struct ResolveExecution<'a> {
+    repository: &'a GitRepository,
+    repo_root: &'a Path,
+    request: &'a ResolveRequest,
+    relative: &'a str,
+    conflict_path: Option<&'a Path>,
+    cache_paths: Option<&'a WorkspacePaths>,
+}
+
+fn resolve_locked(
+    execution: ResolveExecution<'_>,
+    mut store: CarriedConflictStore,
+    existed: bool,
+) -> Result<Value, ResolveError> {
+    let ResolveExecution {
+        repository,
+        repo_root,
+        request,
+        relative,
+        conflict_path,
+        cache_paths,
+    } = execution;
     let record = store
         .conflicts
         .iter()
@@ -88,10 +146,10 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ResolveError
         )));
     }
 
-    let accepted = match request.choice {
+    let (accepted, resolved_bytes, resolved_mode) = match &request.choice {
         Choice::Worktree => {
             let bytes = repository
-                .read_worktree_bytes(&relative)
+                .read_worktree_bytes(relative)
                 .map_err(|error| ResolveError::Failed(error.to_string()))?
                 .ok_or_else(|| {
                     ResolveError::Failed(format!(
@@ -103,11 +161,11 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ResolveError
                     "conflict markers remain in {relative}; edit them before resolving"
                 )));
             }
-            let mode = mode_from_worktree(&repository, &relative)?;
+            let mode = mode_from_worktree(repository, relative)?;
             repository
-                .add_worktree_path(&relative, mode)
+                .add_worktree_path(relative, mode)
                 .map_err(|error| ResolveError::Failed(error.to_string()))?;
-            "worktree".to_owned()
+            ("worktree".to_owned(), Some(bytes), Some(mode))
         }
         Choice::Current | Choice::Incoming | Choice::Base | Choice::Reference(_) => {
             let stage = selected_stage(&request.choice, record.as_ref());
@@ -124,28 +182,51 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ResolveError
                     let bytes = repository
                         .read_blob(entry.oid)
                         .map_err(|error| ResolveError::Failed(error.to_string()))?;
-                    let path = repo_root.join(&relative);
+                    let path = repo_root.join(relative);
                     write_resolved_file(&path, &bytes, entry.mode)?;
                     repository
                         .add_cacheinfo(entry.mode, entry.oid, PathBuf::from(&relative))
                         .map_err(|error| ResolveError::Failed(error.to_string()))?;
+                    (
+                        choice_name(&request.choice, record.as_ref()),
+                        Some(bytes),
+                        Some(entry.mode),
+                    )
                 }
                 None => {
-                    let path = repo_root.join(&relative);
+                    let path = repo_root.join(relative);
                     remove_resolved_file(&path)?;
                     repository
                         .remove_path(PathBuf::from(&relative))
                         .map_err(|error| ResolveError::Failed(error.to_string()))?;
+                    (choice_name(&request.choice, record.as_ref()), None, None)
                 }
             }
-            choice_name(&request.choice, record.as_ref())
         }
     };
+
+    if let Some(paths) = cache_paths {
+        let provenance = if accepted == "worktree" {
+            accepted.clone()
+        } else {
+            format!("take-ref:{accepted}")
+        };
+        resolution_cache::record_whole_file_resolution(
+            paths,
+            record
+                .as_ref()
+                .and_then(|conflict| conflict.triple_hash.as_deref()),
+            resolved_bytes.as_deref(),
+            resolved_mode,
+            &provenance,
+        )
+        .map_err(|error| ResolveError::Failed(error.to_string()))?;
+    }
 
     if existed {
         store.conflicts.retain(|conflict| conflict.path != relative);
         sidecar::write_json_atomic(
-            conflict_path.as_deref().ok_or_else(|| {
+            conflict_path.ok_or_else(|| {
                 ResolveError::Failed("conflict sidecar path is unavailable".to_owned())
             })?,
             &store,
