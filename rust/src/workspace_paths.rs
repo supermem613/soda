@@ -256,10 +256,7 @@ mod tests {
         let workspace = paths();
         let root = Path::new(r"C:\nonexistent\soda\.sd");
 
-        assert_eq!(
-            workspace.git_interlock_hooks_dir(),
-            root.join("git-hooks")
-        );
+        assert_eq!(workspace.git_interlock_hooks_dir(), root.join("git-hooks"));
         assert_eq!(
             workspace.git_interlock_trusted_hooks_dir(),
             root.join("git-hooks-trusted")

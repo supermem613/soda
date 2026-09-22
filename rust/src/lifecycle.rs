@@ -510,7 +510,11 @@ pub(crate) mod tests {
             .expect("set prior hooks path");
 
         let initialized = render_at(&repository.root, ["init"]);
-        assert_eq!(initialized.exit_code, SUCCESS_EXIT_CODE, "{}", initialized.stdout);
+        assert_eq!(
+            initialized.exit_code, SUCCESS_EXIT_CODE,
+            "{}",
+            initialized.stdout
+        );
 
         let inspection =
             crate::interlock::inspect_git_interlock(&repository.root).expect("inspect interlock");
@@ -518,18 +522,23 @@ pub(crate) mod tests {
             inspection.status,
             crate::interlock::GitInterlockStatus::Healthy
         );
-        assert!(inspection.hooks.iter().all(|hook| hook.exists && hook.matches));
+        assert!(inspection
+            .hooks
+            .iter()
+            .all(|hook| hook.exists && hook.matches));
 
         let workspace = WorkspacePaths::from_repo_root(&repository.root);
         let metadata =
             crate::interlock_meta::read_interlock_meta(&workspace.git_interlock_meta_path())
                 .expect("read interlock metadata");
-        assert_eq!(metadata.prior_hooks_path.as_deref(), Some(Path::new("custom-hooks")));
+        assert_eq!(
+            metadata.prior_hooks_path.as_deref(),
+            Some(Path::new("custom-hooks"))
+        );
 
         let uninitialized = render_at(&repository.root, ["uninit"]);
         assert_eq!(
-            uninitialized.exit_code,
-            SUCCESS_EXIT_CODE,
+            uninitialized.exit_code, SUCCESS_EXIT_CODE,
             "{}",
             uninitialized.stdout
         );

@@ -75,8 +75,9 @@ fn parse_disable_reason(args: &[String]) -> Result<&str, HooksCommandError> {
 }
 
 fn hooks_status_data(inspection: &GitInterlockInspection) -> Value {
-    let integrated =
-        inspection.healthy && inspection.is_managed && inspection.status != GitInterlockStatus::DeveloperDisabled;
+    let integrated = inspection.healthy
+        && inspection.is_managed
+        && inspection.status != GitInterlockStatus::DeveloperDisabled;
     let contention = inspection.status == GitInterlockStatus::UserOwnedHooksPath;
     json!({
         "action": "status",

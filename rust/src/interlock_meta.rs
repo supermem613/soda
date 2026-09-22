@@ -37,10 +37,7 @@ pub fn read_interlock_meta(path: &Path) -> Result<InterlockMetadata, SidecarErro
     })
 }
 
-pub fn write_interlock_meta(
-    path: &Path,
-    metadata: &InterlockMetadata,
-) -> Result<(), SidecarError> {
+pub fn write_interlock_meta(path: &Path, metadata: &InterlockMetadata) -> Result<(), SidecarError> {
     sidecar::write_json_atomic(path, metadata)
 }
 

@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
-use crate::interlock_meta::{
-    read_interlock_meta, write_interlock_meta, InterlockMetadata,
-};
+use crate::interlock_meta::{read_interlock_meta, write_interlock_meta, InterlockMetadata};
 use crate::sidecar::SidecarError;
 use crate::workspace_paths::WorkspacePaths;
 
@@ -95,7 +93,11 @@ impl fmt::Display for GitInterlockError {
             Self::Git(error) => write!(formatter, "{error}"),
             Self::Sidecar(error) => write!(formatter, "{error}"),
             Self::Io { path, source } => {
-                write!(formatter, "could not update git interlock path {}: {source}", path.display())
+                write!(
+                    formatter,
+                    "could not update git interlock path {}: {source}",
+                    path.display()
+                )
             }
             Self::Invalid(message) => formatter.write_str(message),
         }
@@ -272,12 +274,9 @@ pub fn uninstall_git_interlock<P: AsRef<Path>>(
     let configured_hooks_path = repository
         .local_config_value("core.hooksPath")?
         .filter(|value| !value.trim().is_empty());
-    let configured_managed = configured_hooks_path.as_deref().is_some_and(|value| {
-        paths_equal(
-            &normalize_configured_path(&root, value),
-            &managed_path,
-        )
-    });
+    let configured_managed = configured_hooks_path
+        .as_deref()
+        .is_some_and(|value| paths_equal(&normalize_configured_path(&root, value), &managed_path));
 
     match fs::symlink_metadata(&hooks_dir) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -502,8 +501,7 @@ fn capture_prior_hooks_path(
         if let Some(resolved_prior_path) = resolved_prior_path {
             let pointer_path = workspace.git_interlock_hooks_dir().join("prior.path");
             let pointer = format!("{}\n", slash_path(&resolved_prior_path));
-            fs::write(&pointer_path, pointer)
-                .map_err(|source| io_error(&pointer_path, source))?;
+            fs::write(&pointer_path, pointer).map_err(|source| io_error(&pointer_path, source))?;
         }
         metadata
     };
@@ -567,9 +565,7 @@ fn existing_metadata_needs_pointer(
             .is_file()
 }
 
-fn developer_disabled_state(
-    hooks_dir: &Path,
-) -> Result<DeveloperDisabledState, GitInterlockError> {
+fn developer_disabled_state(hooks_dir: &Path) -> Result<DeveloperDisabledState, GitInterlockError> {
     let developer_marker = hooks_dir.join(".developer-disabled");
     match fs::metadata(&developer_marker) {
         Ok(_) => {
@@ -606,11 +602,7 @@ fn remove_developer_marker(path: &Path) -> Result<(), GitInterlockError> {
     }
 }
 
-fn write_managed_hook(
-    hooks_dir: &Path,
-    name: &str,
-    body: &str,
-) -> Result<(), GitInterlockError> {
+fn write_managed_hook(hooks_dir: &Path, name: &str, body: &str) -> Result<(), GitInterlockError> {
     let path = hooks_dir.join(name);
     fs::write(&path, body).map_err(|source| io_error(&path, source))?;
     #[cfg(unix)]
@@ -640,8 +632,7 @@ fn absolute_path(path: &Path) -> Result<PathBuf, GitInterlockError> {
     if path.is_absolute() {
         return Ok(normalize_path(path));
     }
-    let current_dir =
-        std::env::current_dir().map_err(|source| io_error(Path::new("."), source))?;
+    let current_dir = std::env::current_dir().map_err(|source| io_error(Path::new("."), source))?;
     Ok(normalize_path(&current_dir.join(path)))
 }
 
@@ -784,17 +775,18 @@ pub(crate) mod tests {
     pub(crate) fn inspect_git_interlock_reports_healthy_managed_hooks() {
         let repository = TestRepository::new();
 
-        let installed =
-            install_git_interlock(&repository.root).required("install git interlock");
+        let installed = install_git_interlock(&repository.root).required("install git interlock");
         assert_eq!(installed.status, GitInterlockStatus::Healthy);
         assert!(installed.healthy);
         assert!(installed.is_managed);
         assert_eq!(installed.missing_hooks, Vec::<String>::new());
         assert_eq!(installed.stale_hooks, Vec::<String>::new());
-        assert!(installed.hooks.iter().all(|hook| hook.exists && hook.matches));
+        assert!(installed
+            .hooks
+            .iter()
+            .all(|hook| hook.exists && hook.matches));
 
-        let inspected =
-            inspect_git_interlock(&repository.root).required("inspect git interlock");
+        let inspected = inspect_git_interlock(&repository.root).required("inspect git interlock");
         assert_eq!(inspected, installed);
     }
 }
