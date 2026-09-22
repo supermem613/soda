@@ -12,7 +12,6 @@ use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::locks::{self, GuardedError};
 use crate::sidecar::{self, OpenedFile, PendingChangelist, WorkspaceState, STATE_VERSION};
 use crate::workspace::default_pending_state;
-use crate::workspace_init::cli_workspace;
 use crate::workspace_paths::WorkspacePaths;
 
 const TRANSACTION_VERSION: u32 = 1;
@@ -137,8 +136,9 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, UnsubmitError> {
     let dry_run = dry_run == 1;
 
     let timestamp = current_timestamp()?;
-    let workspace_context = cli_workspace(repo_root, timestamp.clone())
-        .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
+    let workspace_context =
+        crate::workspace_init::cli_workspace_for_transaction_recovery(repo_root, timestamp.clone())
+            .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
     let workspace = workspace_paths(&workspace_context.repository)?;
     let context = UnsubmitContext {
         repo_root: workspace_context.repo_root,
@@ -163,9 +163,15 @@ fn run_locked(
 ) -> Result<Value, UnsubmitError> {
     let merge_path = context.workspace.merge_transaction_path(&context.worktree);
     if fs::metadata(&merge_path).is_ok() {
-        return Err(UnsubmitError::Failed(
-            "a merge transaction is in progress; unsubmit is blocked".to_owned(),
-        ));
+        let barrier = "a merge transaction is in progress; unsubmit is blocked";
+        if let Err(error) = crate::merge::validate_restart_transaction(
+            repository,
+            context.workspace.root(),
+            &context.worktree,
+        ) {
+            return Err(UnsubmitError::Failed(format!("{barrier}: {error}")));
+        }
+        return Err(UnsubmitError::Failed(barrier.to_owned()));
     }
 
     let transaction_path = context
@@ -950,6 +956,43 @@ fn is_zero(value: &usize) -> bool {
 }
 
 fn validate_transaction_shape(transaction: &UnsubmitTransaction) -> Result<(), UnsubmitError> {
+    if transaction.operation_id.trim().is_empty()
+        || transaction.target_ref.trim().is_empty()
+        || !transaction.target_ref.starts_with("refs/heads/")
+        || transaction.created_at.trim().is_empty()
+        || transaction.updated_at.trim().is_empty()
+        || transaction
+            .expected
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .any(|path| !valid_transaction_path(path))
+    {
+        return Err(UnsubmitError::Failed(
+            "unsubmit transaction has invalid recovery metadata".to_owned(),
+        ));
+    }
+    let mut expected_paths = std::collections::BTreeSet::new();
+    for entry in &transaction.expected {
+        if !matches!(entry.action.as_str(), "add" | "edit" | "delete")
+            || !expected_paths.insert(&entry.path)
+            || entry.file_type.trim().is_empty()
+        {
+            return Err(UnsubmitError::Failed(
+                "unsubmit transaction has invalid expected path metadata".to_owned(),
+            ));
+        }
+        for blob in [entry.old_blob.as_deref(), entry.parent_blob.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            Oid::from_str(blob).map_err(|error| {
+                UnsubmitError::Failed(format!(
+                    "unsubmit transaction has an invalid blob for {}: {error}",
+                    entry.path
+                ))
+            })?;
+        }
+    }
     let valid = match transaction.version {
         TRANSACTION_VERSION => {
             transaction.parent.is_some()
@@ -959,6 +1002,7 @@ fn validate_transaction_shape(transaction: &UnsubmitTransaction) -> Result<(), U
                     .mode
                     .is_none_or(|mode| mode == UnsubmitMode::Single)
         }
+
         RANGE_TRANSACTION_VERSION => {
             transaction.mode == Some(UnsubmitMode::Range)
                 && ((transaction.base.is_some() && transaction.parent.is_none())
@@ -974,6 +1018,20 @@ fn validate_transaction_shape(transaction: &UnsubmitTransaction) -> Result<(), U
             "invalid unsubmit transaction version and field combination".to_owned(),
         ))
     }
+}
+
+fn valid_transaction_path(path: &str) -> bool {
+    let candidate = Path::new(path);
+    !path.trim().is_empty()
+        && !candidate.is_absolute()
+        && !candidate.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
 }
 
 fn normalize_transaction(transaction: &mut UnsubmitTransaction) {
@@ -1082,6 +1140,21 @@ fn opened_file(context: &UnsubmitContext, entry: &ExpectedPath, timestamp: &str)
         opened_at: timestamp.to_owned(),
         auto: None,
     }
+}
+
+pub fn validate_restart_transaction(
+    repository: &GitRepository,
+    path: &Path,
+) -> Result<(), UnsubmitError> {
+    let transaction = read_transaction(path)?.ok_or_else(|| {
+        UnsubmitError::Failed(format!(
+            "unsubmit recovery marker {} disappeared during startup",
+            path.display()
+        ))
+    })?;
+    let old_tip = parse_transaction_oid(&transaction.old_tip, "old tip")?;
+    let base = parse_transaction_oid(transaction_base_ref(&transaction)?, "base")?;
+    validate_transaction(repository, &transaction, old_tip, base)
 }
 
 fn read_transaction(path: &Path) -> Result<Option<UnsubmitTransaction>, UnsubmitError> {

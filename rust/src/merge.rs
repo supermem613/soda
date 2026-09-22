@@ -10,10 +10,10 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::conflicts::{self, CarriedConflict};
-use crate::git_engine::{GitMergeConflict, GitRepository, GitSignature};
+use crate::git_engine::{GitMergeConflict, GitMergeResult, GitRepository, GitSignature};
 use crate::sidecar;
 use crate::stream::DEFAULT_STREAM;
-use crate::workspace_init::{cli_workspace, WorkspaceContext};
+use crate::workspace_init::WorkspaceContext;
 use crate::workspace_paths::WorkspacePaths;
 
 const MERGE_TRANSACTION_VERSION: u32 = 2;
@@ -77,8 +77,9 @@ struct StreamEntry {
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> {
     let mode = parse_mode(args)?;
     let timestamp = timestamp_now()?;
-    let context = cli_workspace(requested_root, timestamp)
-        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let context =
+        crate::workspace_init::cli_workspace_for_transaction_recovery(requested_root, timestamp)
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
     match mode {
         MergeMode::Start { source, force } => start(&context, &source, force),
         MergeMode::Continue => continue_merge(&context),
@@ -116,6 +117,32 @@ pub fn continue_from_submit(context: &WorkspaceContext) -> Result<Value, MergeEr
     continue_merge(context)
 }
 
+pub fn validate_restart_transaction(
+    repository: &GitRepository,
+    workspace_root: &Path,
+    worktree: &str,
+) -> Result<(), MergeError> {
+    let paths = WorkspacePaths::new(workspace_root);
+    let transaction_path = paths.merge_transaction_path(worktree);
+    let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
+        MergeError::Failed(format!(
+            "merge recovery marker {} disappeared during startup",
+            transaction_path.display()
+        ))
+    })?;
+    let conflict_path = paths.conflicts_path(worktree);
+    let (store, existed) = conflicts::read_conflict_store(&conflict_path)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if !existed {
+        return Err(MergeError::Failed(format!(
+            "merge transaction {} exists but its conflict sidecar is missing",
+            transaction_path.display()
+        )));
+    }
+    validate_transaction_graph(repository, &transaction)?;
+    validate_conflict_store(&transaction, &store)
+}
+
 fn start(context: &WorkspaceContext, source: &str, force: bool) -> Result<Value, MergeError> {
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
@@ -123,6 +150,14 @@ fn start(context: &WorkspaceContext, source: &str, force: bool) -> Result<Value,
         let _ = read_transaction(&transaction_path)?;
         return Err(MergeError::Failed(
             "a stream merge is already in progress; finalize it before starting another".to_owned(),
+        ));
+    }
+    let unsubmit_path = paths.unsubmit_transaction_path(&context.worktree);
+    if unsubmit_path.exists() {
+        crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        return Err(MergeError::Failed(
+            "an unsubmit transaction is in progress; resume it before starting a merge".to_owned(),
         ));
     }
     assert_no_active_merge(context)?;
@@ -257,6 +292,7 @@ fn continue_merge(context: &WorkspaceContext) -> Result<Value, MergeError> {
             "merge transaction exists but its conflict sidecar is missing".to_owned(),
         ));
     }
+    validate_transaction_state(&context.repository, &transaction, &store)?;
     if !store.conflicts.is_empty() {
         return Err(MergeError::Failed(format!(
             "cannot continue; unresolved conflicts remain in {}",
@@ -296,6 +332,8 @@ fn continue_merge(context: &WorkspaceContext) -> Result<Value, MergeError> {
             )));
         }
     }
+
+    replay_clean_transaction(context, &transaction)?;
 
     let current = parse_oid(&transaction.current_commit, "current merge commit")?;
     let incoming = parse_oid(&transaction.incoming_commit, "incoming merge commit")?;
@@ -345,13 +383,14 @@ fn abort_merge(context: &WorkspaceContext) -> Result<Value, MergeError> {
         )
     })?;
     let conflict_path = paths.conflicts_path(&context.worktree);
-    let (_, existed) = conflicts::read_conflict_store(&conflict_path)
+    let (store, existed) = conflicts::read_conflict_store(&conflict_path)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     if !existed {
         return Err(MergeError::Failed(
             "merge transaction exists but its conflict sidecar is missing".to_owned(),
         ));
     }
+    validate_transaction_state(&context.repository, &transaction, &store)?;
 
     let current = parse_oid(&transaction.current_commit, "current merge commit")?;
     let incoming = parse_oid(&transaction.incoming_commit, "incoming merge commit")?;
@@ -425,20 +464,185 @@ fn read_transaction(path: &Path) -> Result<Option<MergeTransaction>, MergeError>
         )));
     }
     if transaction.id.trim().is_empty()
-        || transaction.origin.trim().is_empty()
+        || transaction.origin != "stream-merge"
         || transaction.current_commit.trim().is_empty()
         || transaction.incoming_commit.trim().is_empty()
         || transaction.base.trim().is_empty()
         || transaction.partial_tree.trim().is_empty()
         || transaction.target_ref.trim().is_empty()
+        || transaction.created_at.trim().is_empty()
     {
         return Err(MergeError::Failed(format!(
             "merge transaction {} is incomplete",
             path.display()
         )));
     }
+    Uuid::parse_str(&transaction.id)
+        .map_err(|error| MergeError::Failed(format!("invalid merge transaction id: {error}")))?;
+    let _ = parse_oid(&transaction.current_commit, "merge current commit")?;
+    let _ = parse_oid(&transaction.incoming_commit, "merge incoming commit")?;
+    let _ = parse_oid(&transaction.base, "merge base")?;
     let _ = parse_oid(&transaction.partial_tree, "merge partial tree")?;
+    if !transaction.target_ref.starts_with(STREAM_REF_PREFIX)
+        || transaction
+            .target_ref
+            .trim_start_matches(STREAM_REF_PREFIX)
+            .is_empty()
+        || transaction
+            .source_stream
+            .as_deref()
+            .is_some_and(|source| source.trim().is_empty())
+        || !valid_paths(&transaction.conflict_paths)
+        || !valid_paths(&transaction.touched_paths)
+    {
+        return Err(MergeError::Failed(format!(
+            "merge transaction {} has invalid recovery metadata",
+            path.display()
+        )));
+    }
     Ok(Some(transaction))
+}
+
+fn valid_paths(paths: &[String]) -> bool {
+    let mut unique = BTreeSet::new();
+    paths.iter().all(|path| {
+        let candidate = Path::new(path);
+        !path.trim().is_empty()
+            && !candidate.is_absolute()
+            && !candidate.components().any(|component| {
+                matches!(
+                    component,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+            && unique.insert(path)
+    })
+}
+
+fn validate_transaction_graph(
+    repository: &GitRepository,
+    transaction: &MergeTransaction,
+) -> Result<(), MergeError> {
+    let current = parse_oid(&transaction.current_commit, "merge current commit")?;
+    let incoming = parse_oid(&transaction.incoming_commit, "merge incoming commit")?;
+    let base = parse_oid(&transaction.base, "merge base")?;
+    let _partial_tree = parse_oid(&transaction.partial_tree, "merge partial tree")?;
+    let actual_base = repository
+        .merge_base(current, incoming)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if actual_base != base {
+        return Err(MergeError::Failed(
+            "merge transaction base no longer matches its two input commits".to_owned(),
+        ));
+    }
+    if let Some(source) = transaction.source_stream.as_deref() {
+        let source_ref = format!("{STREAM_REF_PREFIX}{source}");
+        let source_target = direct_reference_target(repository, &source_ref, source)?;
+        if source_target != incoming {
+            return Err(MergeError::Failed(format!(
+                "merge source stream {source} changed while the merge was in progress"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_conflict_store(
+    transaction: &MergeTransaction,
+    store: &conflicts::CarriedConflictStore,
+) -> Result<(), MergeError> {
+    let expected = transaction.conflict_paths.iter().collect::<BTreeSet<_>>();
+    let mut unique = BTreeSet::new();
+    for path in store.conflicts.iter().map(|conflict| &conflict.path) {
+        if !expected.contains(path) || !unique.insert(path) {
+            return Err(MergeError::Failed(
+                "merge conflict sidecar contains paths not recorded by its transaction".to_owned(),
+            ));
+        }
+    }
+    if transaction.conflict_paths.is_empty() && !store.conflicts.is_empty() {
+        return Err(MergeError::Failed(
+            "merge transaction has no conflicts but its conflict sidecar is not empty".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_transaction_state(
+    repository: &GitRepository,
+    transaction: &MergeTransaction,
+    store: &conflicts::CarriedConflictStore,
+) -> Result<(), MergeError> {
+    validate_transaction_graph(repository, transaction)?;
+    let current = parse_oid(&transaction.current_commit, "merge current commit")?;
+    let reference = repository
+        .resolve_reference(&transaction.target_ref)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let head = repository
+        .head_commit()
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if reference.target != Some(current) || head != current {
+        return Err(MergeError::Failed(format!(
+            "merge target {} changed while the merge was in progress",
+            transaction.target_ref
+        )));
+    }
+    validate_conflict_store(transaction, store)
+}
+
+fn replay_clean_transaction(
+    context: &WorkspaceContext,
+    transaction: &MergeTransaction,
+) -> Result<(), MergeError> {
+    if !transaction.conflict_paths.is_empty() {
+        return Ok(());
+    }
+    let current = parse_oid(&transaction.current_commit, "merge current commit")?;
+    let incoming = parse_oid(&transaction.incoming_commit, "merge incoming commit")?;
+    let base = parse_oid(&transaction.base, "merge base")?;
+    let expected_partial = parse_oid(&transaction.partial_tree, "merge partial tree")?;
+    let result: GitMergeResult = context
+        .repository
+        .merge_commits(base, current, incoming)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if result.partial_tree != expected_partial
+        || !result.conflicts.is_empty()
+        || result.touched_paths != transaction.touched_paths
+    {
+        return Err(MergeError::Failed(
+            "merge transaction evidence no longer matches the recorded merge result".to_owned(),
+        ));
+    }
+    let index_tree = context
+        .repository
+        .write_tree()
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let current_tree = context
+        .repository
+        .commit_tree_id(current)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if index_tree != expected_partial {
+        if index_tree != current_tree {
+            return Err(MergeError::Failed(
+                "merge index changed while recovering a clean merge transaction".to_owned(),
+            ));
+        }
+        context
+            .repository
+            .read_tree(expected_partial)
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+    }
+    for write in &result.writes {
+        materialize_write(
+            &context.repo_root,
+            &write.path,
+            write.bytes.as_deref(),
+            write.mode,
+        )?;
+    }
+    Ok(())
 }
 
 fn read_streams(paths: &WorkspacePaths) -> Result<StreamsState, MergeError> {

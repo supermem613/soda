@@ -363,6 +363,21 @@ fn run_workspace_command(
     args: &[String],
     repo_root: &Path,
 ) -> Result<Value, CliCommandError> {
+    if !matches!(
+        command,
+        "merge"
+            | "unsubmit"
+            | "submit"
+            | "conflicts"
+            | "resolve"
+            | "init"
+            | "connect"
+            | "clone"
+            | "uninit"
+    ) {
+        crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
     match command {
         "change" => run_change(args, repo_root),
         "reword" => run_reword(args, repo_root),
@@ -1225,9 +1240,19 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         index += 1;
     }
 
-    let context = workspace_context(repo_root)?;
+    let context =
+        crate::workspace_init::cli_workspace_for_transaction_recovery(repo_root, timestamp_now()?)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let timestamp = timestamp_now()?;
     let merge_paths = WorkspacePaths::new(context.store.workspace_root());
+    let unsubmit_path = context.store.unsubmit_transaction_path();
+    if unsubmit_path.exists() {
+        crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        return Err(CliCommandError::Failed(
+            "an unsubmit transaction is in progress; resume it with 'sd unsubmit'".to_owned(),
+        ));
+    }
     if merge_paths
         .merge_transaction_path(&context.worktree)
         .exists()

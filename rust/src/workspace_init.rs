@@ -239,6 +239,7 @@ pub enum WorkspaceInitError {
     Configuration(WorkspaceConfigError),
     Reconcile(String),
     Undo(String),
+    Recovery(String),
 }
 
 impl fmt::Display for WorkspaceInitError {
@@ -252,6 +253,7 @@ impl fmt::Display for WorkspaceInitError {
             Self::Configuration(error) => error.fmt(formatter),
             Self::Reconcile(error) => formatter.write_str(error),
             Self::Undo(error) => formatter.write_str(error),
+            Self::Recovery(error) => formatter.write_str(error),
         }
     }
 }
@@ -265,7 +267,7 @@ impl std::error::Error for WorkspaceInitError {
             Self::Identity(error) => Some(error),
             Self::StaleWorkspace(error) => Some(error),
             Self::Configuration(error) => Some(error),
-            Self::Reconcile(_) | Self::Undo(_) => None,
+            Self::Reconcile(_) | Self::Undo(_) | Self::Recovery(_) => None,
         }
     }
 }
@@ -402,6 +404,36 @@ pub fn cli_workspace(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
 ) -> Result<WorkspaceContext, WorkspaceInitError> {
+    cli_workspace_impl(repo_root, timestamp)
+}
+
+pub fn cli_workspace_for_transaction_recovery(
+    repo_root: impl AsRef<Path>,
+    timestamp: impl Into<String>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
+    cli_workspace_impl(repo_root, timestamp)
+}
+
+pub fn cli_workspace_with_transaction_barrier(
+    repo_root: impl AsRef<Path>,
+    timestamp: impl Into<String>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let context = cli_workspace_impl(repo_root, timestamp)?;
+    reject_incomplete_transactions(&context)?;
+    Ok(context)
+}
+
+pub fn transaction_barrier(
+    repo_root: impl AsRef<Path>,
+    timestamp: impl Into<String>,
+) -> Result<(), WorkspaceInitError> {
+    cli_workspace_with_transaction_barrier(repo_root, timestamp).map(|_| ())
+}
+
+fn cli_workspace_impl(
+    repo_root: impl AsRef<Path>,
+    timestamp: impl Into<String>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
     let timestamp = timestamp.into();
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
     let repo_root = repository.info().worktree.clone().ok_or_else(|| {
@@ -416,7 +448,11 @@ pub fn cli_workspace(
     let store = WorkspaceStore::new(paths, &worktree);
     let profile_dir = read_optional_profile_dir(store.workspace_root());
     recover_workspace_transactions(&store)?;
-    if !store.unsubmit_transaction_path().exists() {
+    if !store.unsubmit_transaction_path().exists()
+        && !WorkspacePaths::new(store.workspace_root())
+            .merge_transaction_path(&worktree)
+            .exists()
+    {
         store
             .reconcile(&repository, &timestamp)
             .map_err(|error| WorkspaceInitError::Reconcile(error.to_string()))?;
@@ -428,6 +464,39 @@ pub fn cli_workspace(
         worktree,
         profile_dir,
     })
+}
+
+fn reject_incomplete_transactions(context: &WorkspaceContext) -> Result<(), WorkspaceInitError> {
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let merge_path = paths.merge_transaction_path(&context.worktree);
+    if merge_path.exists() {
+        crate::merge::validate_restart_transaction(
+            &context.repository,
+            paths.root(),
+            &context.worktree,
+        )
+        .map_err(|error| {
+            WorkspaceInitError::Recovery(format!("merge recovery evidence is invalid: {error}"))
+        })?;
+        return Err(WorkspaceInitError::Recovery(
+            "a stream merge transaction is in progress; resolve it or run 'sd merge abort'"
+                .to_owned(),
+        ));
+    }
+
+    let unsubmit_path = paths.unsubmit_transaction_path(&context.worktree);
+    if unsubmit_path.exists() {
+        crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
+            .map_err(|error| {
+                WorkspaceInitError::Recovery(format!(
+                    "unsubmit recovery evidence is invalid: {error}"
+                ))
+            })?;
+        return Err(WorkspaceInitError::Recovery(
+            "an unsubmit transaction is in progress; resume it with 'sd unsubmit'".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn recover_workspace_transactions(store: &WorkspaceStore) -> Result<(), WorkspaceInitError> {
