@@ -3063,7 +3063,7 @@ mod tests {
         CliOutput, GitRepository, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
         SUCCESS_EXIT_CODE, VERSION,
     };
-    use crate::dpk::{write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+    use crate::dpk::{read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
     use crate::journal::{
         append_record, ErrorMetadata, JournalRecord, JournalStatus, LifecycleHooks,
         RecoveryMetadata, UndoMetadata,
@@ -9338,6 +9338,13 @@ mod tests {
             ),
             "pack",
         );
+        let packed = read_archive(&artifact_path).required("read packed DPK archive");
+        assert!(packed.manifest.datime > 0);
+        assert!(packed.manifest.provenance.contains_key("sourceRepoRoot"));
+        assert!(packed.manifest.provenance.contains_key("sourceWorktree"));
+        assert!(packed.manifest.provenance.contains_key("sourceHead"));
+        assert!(packed.manifest.provenance.contains_key("sourceRef"));
+        assert!(!packed.manifest.provenance.contains_key("SourceRepoRoot"));
         let destination_artifact = destination_root.join("artifact.dpk");
         fs::copy(&artifact_path, &destination_artifact).required("copy DPK artifact");
 

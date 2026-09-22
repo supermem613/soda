@@ -23,6 +23,10 @@ Description:<text>            may appear multiple times for multi-line
 
 `Description` lines are concatenated with LF separators when the pack is applied. The header ends when the first per-file record (a line starting with one or more digits followed by `:`) appears.
 
+Writers may add `X-Soda-<key>:<value>` provenance headers. Readers preserve these
+keys and values without interpreting unknown entries. The native writer emits
+`sourceRepoRoot`, `sourceWorktree`, `sourceHead`, and `sourceRef`.
+
 ### Per-file record lines
 
 Format depends on `VerSDPak`:

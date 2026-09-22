@@ -127,7 +127,7 @@ fn run_pack(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
         "soda-native",
         "soda",
         "native",
-        0,
+        unix_timestamp_now()?,
         description.lines().map(str::to_owned).collect(),
         records.clone(),
     );
@@ -1171,16 +1171,16 @@ fn require_worktree(bytes: Option<Vec<u8>>, path: &str) -> Result<Vec<u8>, DpkOp
 fn pack_provenance(context: &WorkspaceContext) -> BTreeMap<String, String> {
     let mut provenance = BTreeMap::new();
     provenance.insert(
-        "SourceRepoRoot".to_owned(),
+        "sourceRepoRoot".to_owned(),
         context.repo_root.to_string_lossy().into_owned(),
     );
-    provenance.insert("SourceWorktree".to_owned(), context.worktree.clone());
+    provenance.insert("sourceWorktree".to_owned(), context.worktree.clone());
     provenance.insert(
-        "SourceHead".to_owned(),
+        "sourceHead".to_owned(),
         context.repository.info().head.clone().unwrap_or_default(),
     );
     provenance.insert(
-        "SourceRef".to_owned(),
+        "sourceRef".to_owned(),
         context
             .repository
             .info()
@@ -1228,6 +1228,13 @@ fn timestamp_now() -> Result<String, DpkOpsError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis().to_string())
+        .map_err(|_| DpkOpsError::Failed("system clock is before Unix epoch".to_owned()))
+}
+
+fn unix_timestamp_now() -> Result<i64, DpkOpsError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
         .map_err(|_| DpkOpsError::Failed("system clock is before Unix epoch".to_owned()))
 }
 
