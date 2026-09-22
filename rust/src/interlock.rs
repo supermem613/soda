@@ -1,0 +1,604 @@
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::git_engine::{GitRepository, GitRepositoryError};
+use crate::interlock_meta::{
+    read_interlock_meta, write_interlock_meta, InterlockMetadata,
+};
+use crate::sidecar::SidecarError;
+use crate::workspace_paths::WorkspacePaths;
+
+const REQUIRED_HOOKS: [(&str, &str, &str); 3] = [
+    ("pre-commit", "commit", "sd submit"),
+    ("reference-transaction", "commit", "sd submit"),
+    ("pre-push", "push", "sd push"),
+];
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GitInterlockStatus {
+    Healthy,
+    MissingCoreHooksPath,
+    MissingStaleManagedHooks,
+    UserOwnedHooksPath,
+    DeveloperDisabled,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GitInterlockHookInspection {
+    pub name: String,
+    pub path: PathBuf,
+    pub exists: bool,
+    pub matches: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GitInterlockInspection {
+    #[serde(rename = "repoRoot")]
+    pub repo_root: PathBuf,
+    #[serde(rename = "workspaceDir")]
+    pub workspace_dir: PathBuf,
+    #[serde(rename = "hooksDir")]
+    pub hooks_dir: PathBuf,
+    #[serde(rename = "configuredHooksPath")]
+    pub configured_hooks_path: Option<PathBuf>,
+    #[serde(rename = "isManaged")]
+    pub is_managed: bool,
+    pub installed: bool,
+    pub healthy: bool,
+    pub status: GitInterlockStatus,
+    #[serde(rename = "developerDisabled")]
+    pub developer_disabled: bool,
+    #[serde(rename = "developerDisabledReason")]
+    pub developer_disabled_reason: Option<String>,
+    #[serde(rename = "missingHooks")]
+    pub missing_hooks: Vec<String>,
+    #[serde(rename = "staleHooks")]
+    pub stale_hooks: Vec<String>,
+    pub hooks: Vec<GitInterlockHookInspection>,
+}
+
+#[derive(Debug)]
+pub enum GitInterlockError {
+    Git(GitRepositoryError),
+    Sidecar(SidecarError),
+    Io { path: PathBuf, source: io::Error },
+    Invalid(String),
+}
+
+impl fmt::Display for GitInterlockError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Git(error) => write!(formatter, "{error}"),
+            Self::Sidecar(error) => write!(formatter, "{error}"),
+            Self::Io { path, source } => {
+                write!(formatter, "could not update git interlock path {}: {source}", path.display())
+            }
+            Self::Invalid(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for GitInterlockError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Git(error) => Some(error),
+            Self::Sidecar(error) => Some(error),
+            Self::Io { source, .. } => Some(source),
+            Self::Invalid(_) => None,
+        }
+    }
+}
+
+impl From<GitRepositoryError> for GitInterlockError {
+    fn from(error: GitRepositoryError) -> Self {
+        Self::Git(error)
+    }
+}
+
+impl From<SidecarError> for GitInterlockError {
+    fn from(error: SidecarError) -> Self {
+        Self::Sidecar(error)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DeveloperDisabledState {
+    disabled: bool,
+    reason: Option<String>,
+}
+
+pub fn hook_body(blocked_verb: &str, guidance: &str) -> String {
+    [
+        "#!/bin/sh",
+        "",
+        "hook_dir=$(CDPATH= cd -- \"$(dirname \"$0\")\" && pwd)",
+        "hook_path=$0",
+        "prior_dir_file=\"$hook_dir/prior.path\"",
+        "prior_hook_path=",
+        "if [ -f \"$prior_dir_file\" ]; then",
+        "  IFS= read -r prior_dir < \"$prior_dir_file\" || true",
+        "  prior_hook_path=\"$prior_dir/$(basename \"$hook_path\")\"",
+        "fi",
+        "guard_path=\"$hook_dir/.dispatching-$(basename \"$hook_path\")\"",
+        "",
+        "if [ -f \"$guard_path\" ]; then",
+        "  echo 'soda: managed hook recursion detected' >&2",
+        "  exit 1",
+        "fi",
+        "",
+        "if [ \"${SODA_GIT_INTERLOCK_ALLOW-}\" = \"1\" ] || [ \"$(git config --bool --get soda.gitInterlock.allow 2>/dev/null)\" = \"true\" ]; then",
+        "  if [ -n \"$prior_hook_path\" ] && [ -f \"$prior_hook_path\" ]; then",
+        "    : > \"$guard_path\"",
+        "    \"$prior_hook_path\" \"$@\"",
+        "    status=$?",
+        "    rm -f \"$guard_path\"",
+        "    exit \"$status\"",
+        "  fi",
+        "  exit 0",
+        "fi",
+        "",
+        "if [ -f \"$hook_dir/.developer-disabled\" ] || [ -f \"$hook_dir/.disabled\" ]; then",
+        "  exit 0",
+        "fi",
+        "",
+        &format!("echo 'soda: raw git {blocked_verb} blocked in this sd-powered repo' >&2"),
+        &format!("echo 'Use \"{guidance}\" instead.' >&2"),
+        "exit 1",
+        "",
+    ]
+    .join("\n")
+}
+
+pub fn inspect_git_interlock<P: AsRef<Path>>(
+    repository_root: P,
+) -> Result<GitInterlockInspection, GitInterlockError> {
+    let (repository, root) = open_repository(repository_root.as_ref())?;
+    inspect_repository(&repository, &root)
+}
+
+pub fn install_git_interlock<P: AsRef<Path>>(
+    repository_root: P,
+) -> Result<GitInterlockInspection, GitInterlockError> {
+    let (repository, root) = open_repository(repository_root.as_ref())?;
+    let workspace = WorkspacePaths::from_repo_root(&root);
+    let hooks_dir = workspace.git_interlock_hooks_dir();
+    fs::create_dir_all(&hooks_dir).map_err(|source| io_error(&hooks_dir, source))?;
+
+    for (name, blocked_verb, guidance) in REQUIRED_HOOKS {
+        write_managed_hook(&hooks_dir, name, &hook_body(blocked_verb, guidance))?;
+    }
+
+    let configured_hooks_path = repository.local_config_value("core.hooksPath")?;
+    let managed_path = absolute_path(&hooks_dir)?;
+    let managed_config_value = slash_path(&managed_path);
+    let is_managed = configured_hooks_path
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .is_some_and(|value| paths_equal(&normalize_configured_path(&root, value), &managed_path));
+
+    if let Some(configured_hooks_path) = configured_hooks_path
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .filter(|_| !is_managed)
+    {
+        capture_prior_hooks_path(
+            &workspace,
+            &root,
+            configured_hooks_path,
+            &managed_path,
+            &managed_config_value,
+        )?;
+    }
+
+    if configured_hooks_path
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+        || !is_managed
+    {
+        repository.set_local_config_value("core.hooksPath", &managed_config_value)?;
+    }
+
+    inspect_repository(&repository, &root)
+}
+
+fn open_repository(path: &Path) -> Result<(GitRepository, PathBuf), GitInterlockError> {
+    let repository = GitRepository::discover(path)?;
+    let root = repository
+        .info()
+        .worktree
+        .clone()
+        .ok_or_else(|| GitInterlockError::Invalid("repository has no worktree".to_owned()))?;
+    Ok((repository, absolute_path(&root)?))
+}
+
+fn inspect_repository(
+    repository: &GitRepository,
+    repo_root: &Path,
+) -> Result<GitInterlockInspection, GitInterlockError> {
+    let workspace = WorkspacePaths::from_repo_root(repo_root);
+    let hooks_dir = workspace.git_interlock_hooks_dir();
+    let configured_value = repository.local_config_value("core.hooksPath")?;
+    let configured_hooks_path = configured_value.clone().map(PathBuf::from);
+    let is_managed = configured_value
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .is_some_and(|value| {
+            paths_equal(
+                &normalize_configured_path(repo_root, value),
+                &absolute_path_without_io(&hooks_dir),
+            )
+        });
+
+    let mut hooks = Vec::with_capacity(REQUIRED_HOOKS.len());
+    for (name, _, _) in REQUIRED_HOOKS {
+        let path = hooks_dir.join(name);
+        let body = match fs::read_to_string(&path) {
+            Ok(body) => Some(body),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+            Err(source) => return Err(io_error(&path, source)),
+        };
+        hooks.push(GitInterlockHookInspection {
+            name: name.to_owned(),
+            path,
+            exists: body.is_some(),
+            matches: body
+                .as_deref()
+                .is_some_and(|body| body == hook_body_for(name)),
+        });
+    }
+
+    let developer_disabled = developer_disabled_state(&hooks_dir)?;
+    let missing_hooks = hooks
+        .iter()
+        .filter(|hook| !hook.exists)
+        .map(|hook| hook.name.clone())
+        .collect::<Vec<_>>();
+    let stale_hooks = hooks
+        .iter()
+        .filter(|hook| hook.exists && !hook.matches)
+        .map(|hook| hook.name.clone())
+        .collect::<Vec<_>>();
+
+    let status = if developer_disabled.disabled {
+        GitInterlockStatus::DeveloperDisabled
+    } else if configured_value
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+    {
+        GitInterlockStatus::MissingCoreHooksPath
+    } else if !is_managed {
+        GitInterlockStatus::UserOwnedHooksPath
+    } else if !missing_hooks.is_empty() || !stale_hooks.is_empty() {
+        GitInterlockStatus::MissingStaleManagedHooks
+    } else {
+        GitInterlockStatus::Healthy
+    };
+    let healthy = status == GitInterlockStatus::Healthy;
+
+    Ok(GitInterlockInspection {
+        repo_root: repo_root.to_path_buf(),
+        workspace_dir: workspace.root().to_path_buf(),
+        hooks_dir,
+        configured_hooks_path,
+        is_managed,
+        installed: healthy,
+        healthy,
+        status,
+        developer_disabled: developer_disabled.disabled,
+        developer_disabled_reason: developer_disabled.reason,
+        missing_hooks,
+        stale_hooks,
+        hooks,
+    })
+}
+
+fn hook_body_for(name: &str) -> String {
+    REQUIRED_HOOKS
+        .iter()
+        .find(|(required_name, _, _)| *required_name == name)
+        .map(|(_, blocked_verb, guidance)| hook_body(blocked_verb, guidance))
+        .unwrap_or_default()
+}
+
+fn capture_prior_hooks_path(
+    workspace: &WorkspacePaths,
+    repo_root: &Path,
+    prior_hooks_path: &str,
+    managed_path: &Path,
+    managed_config_value: &str,
+) -> Result<(), GitInterlockError> {
+    let metadata_path = workspace.git_interlock_meta_path();
+    let existing = match read_interlock_meta(&metadata_path) {
+        Ok(metadata) => Some(metadata),
+        Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let metadata = if let Some(metadata) = existing {
+        metadata
+    } else {
+        let captured_at = captured_at()?;
+        let resolved_prior_path = normalize_configured_path(repo_root, prior_hooks_path);
+        let generation = 1;
+        let restoration_token = restoration_token(
+            prior_hooks_path,
+            managed_path,
+            "install-adopt-prior-hooks",
+            generation,
+            &captured_at,
+            managed_config_value,
+        );
+        let metadata = InterlockMetadata {
+            prior_hooks_path: Some(PathBuf::from(prior_hooks_path)),
+            resolved_managed_path: managed_path.to_path_buf(),
+            repository_root: repo_root.to_path_buf(),
+            scope: "install-adopt-prior-hooks".to_owned(),
+            generation,
+            captured_at,
+            current_configured_path: Some(PathBuf::from(managed_config_value)),
+            restoration_token,
+        };
+        write_interlock_meta(&metadata_path, &metadata)?;
+        let pointer_path = workspace.git_interlock_hooks_dir().join("prior.path");
+        let pointer = format!("{}\n", slash_path(&resolved_prior_path));
+        fs::write(&pointer_path, pointer).map_err(|source| io_error(&pointer_path, source))?;
+        metadata
+    };
+
+    if existing_metadata_needs_pointer(&metadata, workspace) {
+        let prior_path = metadata
+            .prior_hooks_path
+            .as_deref()
+            .map(|path| normalize_configured_path(repo_root, &path.to_string_lossy()))
+            .ok_or_else(|| {
+                GitInterlockError::Invalid(
+                    "interlock metadata has no prior hooks path for an adopted config".to_owned(),
+                )
+            })?;
+        let pointer_path = workspace.git_interlock_hooks_dir().join("prior.path");
+        let pointer = format!("{}\n", slash_path(&prior_path));
+        fs::write(&pointer_path, pointer).map_err(|source| io_error(&pointer_path, source))?;
+    }
+    Ok(())
+}
+
+fn existing_metadata_needs_pointer(
+    metadata: &InterlockMetadata,
+    workspace: &WorkspacePaths,
+) -> bool {
+    metadata.prior_hooks_path.is_some()
+        && !workspace
+            .git_interlock_hooks_dir()
+            .join("prior.path")
+            .is_file()
+}
+
+fn developer_disabled_state(
+    hooks_dir: &Path,
+) -> Result<DeveloperDisabledState, GitInterlockError> {
+    let developer_marker = hooks_dir.join(".developer-disabled");
+    match fs::metadata(&developer_marker) {
+        Ok(_) => {
+            let reason = fs::read_to_string(&developer_marker)
+                .map_err(|source| io_error(&developer_marker, source))?;
+            return Ok(DeveloperDisabledState {
+                disabled: true,
+                reason: (!reason.trim().is_empty()).then(|| reason.trim().to_owned()),
+            });
+        }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error(&developer_marker, source)),
+    }
+
+    let legacy_marker = hooks_dir.join(".disabled");
+    match fs::metadata(&legacy_marker) {
+        Ok(_) => Ok(DeveloperDisabledState {
+            disabled: true,
+            reason: None,
+        }),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(DeveloperDisabledState {
+            disabled: false,
+            reason: None,
+        }),
+        Err(source) => Err(io_error(&legacy_marker, source)),
+    }
+}
+
+fn write_managed_hook(
+    hooks_dir: &Path,
+    name: &str,
+    body: &str,
+) -> Result<(), GitInterlockError> {
+    let path = hooks_dir.join(name);
+    fs::write(&path, body).map_err(|source| io_error(&path, source))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut permissions = fs::metadata(&path)
+            .map_err(|source| io_error(&path, source))?
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).map_err(|source| io_error(&path, source))?;
+    }
+    Ok(())
+}
+
+fn normalize_configured_path(repo_root: &Path, configured: &str) -> PathBuf {
+    let configured = Path::new(configured.trim());
+    let path = if configured.is_absolute() {
+        configured.to_path_buf()
+    } else {
+        repo_root.join(configured)
+    };
+    normalize_path(&path)
+}
+
+fn absolute_path(path: &Path) -> Result<PathBuf, GitInterlockError> {
+    if path.is_absolute() {
+        return Ok(normalize_path(path));
+    }
+    let current_dir =
+        std::env::current_dir().map_err(|source| io_error(Path::new("."), source))?;
+    Ok(normalize_path(&current_dir.join(path)))
+}
+
+fn absolute_path_without_io(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        normalize_path(path)
+    } else {
+        std::env::current_dir()
+            .map(|current_dir| normalize_path(&current_dir.join(path)))
+            .unwrap_or_else(|_| normalize_path(path))
+    }
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            Component::Normal(value) => normalized.push(value),
+            Component::Prefix(value) => normalized.push(value.as_os_str()),
+            Component::RootDir => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        slash_path(left).eq_ignore_ascii_case(&slash_path(right))
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn slash_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn io_error(path: &Path, source: io::Error) -> GitInterlockError {
+    GitInterlockError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn captured_at() -> Result<String, GitInterlockError> {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| GitInterlockError::Invalid("system clock is before Unix epoch".to_owned()))?;
+    let days = duration.as_secs() / 86_400;
+    let seconds = duration.as_secs() % 86_400;
+    let (year, month, day) = civil_date(days as i64);
+    Ok(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        seconds / 3_600,
+        (seconds % 3_600) / 60,
+        seconds % 60,
+        duration.subsec_millis()
+    ))
+}
+
+fn civil_date(days_since_epoch: i64) -> (i64, i64, i64) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_part = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_part + 2) / 5 + 1;
+    let month = month_part + if month_part < 10 { 3 } else { -9 };
+    (year + i64::from(month <= 2), month, day)
+}
+
+fn restoration_token(
+    prior_hooks_path: &str,
+    managed_path: &Path,
+    scope: &str,
+    generation: u64,
+    captured_at: &str,
+    current_config: &str,
+) -> String {
+    let mut digest = Sha256::new();
+    for value in [
+        prior_hooks_path,
+        &slash_path(managed_path),
+        scope,
+        &generation.to_string(),
+        captured_at,
+        current_config,
+    ] {
+        digest.update(value.as_bytes());
+        digest.update([0]);
+    }
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::test_support::Required;
+    use git2::Repository;
+
+    struct TestRepository {
+        root: PathBuf,
+    }
+
+    impl TestRepository {
+        fn new() -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .required("system clock is before Unix epoch")
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!("soda-interlock-{unique}"));
+            fs::create_dir_all(&root).required("create test repository directory");
+            Repository::init(&root).required("initialize test repository");
+            Self { root }
+        }
+    }
+
+    impl Drop for TestRepository {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.root).required("remove test repository directory");
+        }
+    }
+
+    pub(crate) fn inspect_git_interlock_reports_healthy_managed_hooks() {
+        let repository = TestRepository::new();
+
+        let installed =
+            install_git_interlock(&repository.root).required("install git interlock");
+        assert_eq!(installed.status, GitInterlockStatus::Healthy);
+        assert!(installed.healthy);
+        assert!(installed.is_managed);
+        assert_eq!(installed.missing_hooks, Vec::<String>::new());
+        assert_eq!(installed.stale_hooks, Vec::<String>::new());
+        assert!(installed.hooks.iter().all(|hook| hook.exists && hook.matches));
+
+        let inspected =
+            inspect_git_interlock(&repository.root).required("inspect git interlock");
+        assert_eq!(inspected, installed);
+    }
+}

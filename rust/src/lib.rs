@@ -12,6 +12,7 @@ pub mod filelog;
 pub mod files;
 pub mod git_engine;
 pub mod history;
+pub mod interlock;
 pub mod interlock_meta;
 pub mod journal;
 pub mod labels;
@@ -41,6 +42,12 @@ pub mod workspace_ops;
 pub mod workspace_paths;
 pub mod workspace_repair;
 pub mod workspace_store;
+
+#[cfg(test)]
+#[test]
+fn inspect_git_interlock_reports_healthy_managed_hooks() {
+    crate::interlock::tests::inspect_git_interlock_reports_healthy_managed_hooks();
+}
 pub use git_engine::{
     rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
     GitSignature, ObjectFormat, RepositoryInfo, RepositoryState,
