@@ -3595,9 +3595,10 @@ fn escape_json(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify, map_submit_lock_error, render, render_at, workspace_context, Classification,
-        CliOutput, GitRepository, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
-        SUCCESS_EXIT_CODE, VERSION,
+        attach_lifecycle_hook, classify, map_submit_lock_error, read_repository_head, render,
+        render_at, workspace_context, Classification, CliOutput, GitRepository, LifecycleDispatch,
+        COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SUCCESS_EXIT_CODE,
+        VERSION,
     };
     use crate::dpk::{read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
     use crate::journal::{
@@ -6629,6 +6630,125 @@ mod tests {
             .required("read committed failure undo history");
         assert_eq!(history.undo.len(), 1);
         assert_eq!(history.undo[0].command, "submit");
+    }
+
+    #[test]
+    fn lifecycle_boundaries_dispatch_expected_hooks_once_and_honor_no_hooks() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let trace_path = root.join("lifecycle-trace.txt");
+        let trace = trace_path.to_string_lossy().replace('\\', "/");
+        write_submit_guard_hook(
+            root,
+            "post-merge",
+            format!("#!/bin/sh\nprintf 'post-merge:%s:%s\\n' \"$#\" \"$1\" >> \"{trace}\"\n"),
+        );
+        write_submit_guard_hook(
+            root,
+            "post-checkout",
+            format!(
+                "#!/bin/sh\nprintf 'post-checkout:%s:%s:%s:%s\\n' \"$#\" \"$1\" \"$2\" \"$3\" >> \"{trace}\"\n"
+            ),
+        );
+
+        let before = read_repository_head(root).required("read lifecycle boundary base head");
+        let after = repository
+            .commit_current_index("lifecycle boundary move")
+            .to_string();
+        let dispatch = LifecycleDispatch {
+            dispatch_args: Vec::new(),
+            no_hooks: false,
+            preview: false,
+            before_head: Some(before.clone()),
+        };
+        let mut hook_journal = Vec::new();
+
+        let (pull_data, pull_hook) = attach_lifecycle_hook(
+            "pull",
+            &json!([{"status": "fast-forward"}]),
+            Some(&dispatch),
+            Some(&after),
+            root,
+            &mut hook_journal,
+        )
+        .required("dispatch pull lifecycle hook");
+        assert_eq!(
+            pull_hook
+                .as_ref()
+                .required("pull lifecycle hook result")
+                .hook,
+            "post-merge"
+        );
+        assert_eq!(pull_data["hooks"][0]["hook"], "post-merge");
+
+        let (sync_data, sync_hook) = attach_lifecycle_hook(
+            "sync",
+            &json!([{"pullStatus": "merged"}]),
+            Some(&dispatch),
+            Some(&after),
+            root,
+            &mut hook_journal,
+        )
+        .required("dispatch sync lifecycle hook");
+        assert_eq!(
+            sync_hook
+                .as_ref()
+                .required("sync lifecycle hook result")
+                .hook,
+            "post-merge"
+        );
+        assert_eq!(sync_data["hooks"][0]["hook"], "post-merge");
+
+        let (stream_data, stream_hook) = attach_lifecycle_hook(
+            "stream",
+            &json!({"status": "switched"}),
+            Some(&dispatch),
+            Some(&after),
+            root,
+            &mut hook_journal,
+        )
+        .required("dispatch stream lifecycle hook");
+        assert_eq!(
+            stream_hook
+                .as_ref()
+                .required("stream lifecycle hook result")
+                .hook,
+            "post-checkout"
+        );
+        assert_eq!(stream_data["hooks"][0]["hook"], "post-checkout");
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read lifecycle hook trace"),
+            format!("post-merge:1:0\npost-merge:1:0\npost-checkout:3:{before}:{after}:1\n")
+        );
+        assert_eq!(hook_journal.len(), 3);
+
+        let no_hooks = LifecycleDispatch {
+            no_hooks: true,
+            ..dispatch
+        };
+        let (skipped_data, skipped_hook) = attach_lifecycle_hook(
+            "stream",
+            &json!({"status": "switched"}),
+            Some(&no_hooks),
+            Some(&after),
+            root,
+            &mut hook_journal,
+        )
+        .required("dispatch skipped lifecycle hook");
+        assert_eq!(skipped_data["hooks"][0]["skipped"], "flag");
+        assert_eq!(
+            skipped_hook
+                .as_ref()
+                .required("skipped lifecycle hook result")
+                .skipped
+                .as_deref(),
+            Some("flag")
+        );
+        assert_eq!(hook_journal.len(), 4);
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read skipped lifecycle trace"),
+            format!("post-merge:1:0\npost-merge:1:0\npost-checkout:3:{before}:{after}:1\n")
+        );
     }
 
     #[test]

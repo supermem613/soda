@@ -879,6 +879,48 @@ mod tests {
     }
 
     #[test]
+    fn lifecycle_hook_skip_reasons_cover_flag_preview_and_config() {
+        let root = temp_root("lifecycle-skips");
+        let hooks_dir = root.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).expect("create lifecycle skip hooks directory");
+        let hook = hooks_dir.join("post-merge");
+        fs::write(&hook, "#!/bin/sh\nexit 0\n").expect("write lifecycle skip hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&hook)
+                .expect("read lifecycle skip hook metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&hook, permissions).expect("make lifecycle skip hook executable");
+        }
+
+        let flag =
+            run_lifecycle_hook(&root, "post-merge", ["0"], true, false).expect("flag skip result");
+        assert_eq!(flag.outcome, HookOutcome::Skipped);
+        assert_eq!(flag.skipped.as_deref(), Some("flag"));
+
+        let preview = run_lifecycle_hook(&root, "post-merge", ["0"], false, true)
+            .expect("preview skip result");
+        assert_eq!(preview.outcome, HookOutcome::Skipped);
+        assert_eq!(preview.skipped.as_deref(), Some("preview"));
+
+        let config_dir = root.join(".sd");
+        fs::create_dir_all(&config_dir).expect("create lifecycle skip config directory");
+        fs::write(
+            config_dir.join("config.json"),
+            br#"{"lifecycleHooks":{"enabled":false}}"#,
+        )
+        .expect("disable lifecycle hooks in config");
+        let config = run_lifecycle_hook(&root, "post-merge", ["0"], false, false)
+            .expect("config skip result");
+        assert_eq!(config.outcome, HookOutcome::Skipped);
+        assert_eq!(config.skipped.as_deref(), Some("config"));
+
+        fs::remove_dir_all(root).expect("remove lifecycle skip test directory");
+    }
+
+    #[test]
     fn capture_limit_kills_a_hook_that_exceeds_the_declared_bound() {
         let root = temp_root("capture-limit");
         let hook = write_hook(
