@@ -555,6 +555,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn uninit_retains_external_hooks_path_after_interlock_ownership_changes() {
+        let repository = TestRepository::new("interlock-retain");
+        let initialized = render_at(&repository.root, ["init"]);
+        assert_eq!(
+            initialized.exit_code, SUCCESS_EXIT_CODE,
+            "{}",
+            initialized.stdout
+        );
+
+        let external_hooks_path = repository.root.join("external-hooks");
+        let external_hook = external_hooks_path.join("pre-commit");
+        fs::create_dir_all(&external_hooks_path).expect("create external hooks directory");
+        fs::write(&external_hook, b"external hook\n").expect("write external hook");
+        Repository::open(&repository.root)
+            .expect("open retained-hooks repository")
+            .config()
+            .expect("open retained-hooks config")
+            .set_str(
+                "core.hooksPath",
+                external_hooks_path
+                    .to_str()
+                    .expect("render external hooks path"),
+            )
+            .expect("take external hooks ownership");
+
+        let uninitialized = render_at(&repository.root, ["uninit"]);
+        assert_eq!(
+            uninitialized.exit_code, SUCCESS_EXIT_CODE,
+            "{}",
+            uninitialized.stdout
+        );
+        let retained = Repository::open(&repository.root)
+            .expect("reopen retained-hooks repository")
+            .config()
+            .expect("open retained-hooks restored config")
+            .get_string("core.hooksPath")
+            .expect("read retained hooks path");
+        assert_eq!(PathBuf::from(retained), external_hooks_path);
+        assert_eq!(
+            fs::read(&external_hook).expect("read retained external hook"),
+            b"external hook\n"
+        );
+        assert!(!repository.root.join(".sd").exists());
+    }
+
+    #[test]
     fn invalid_clone_refuses_before_destination_mutation() {
         let repository = TestRepository::new("invalid-clone");
         let destination = repository.root.join("clone-destination");
