@@ -886,11 +886,103 @@ fn failed(error: impl fmt::Display) -> ShelfRestoreError {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_options, RestoreOptions};
-    use crate::test_support::Required;
-    use git2::Repository;
+    use super::{parse_options, run, RestoreOptions};
+    use crate::shelf::{
+        self, ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, ShelfMetadata,
+    };
+    use crate::shelf_manifest::{self, ShelfManifest, ShelfManifestEntry};
+    use crate::test_support::{Required, RequiredErr};
+    use crate::workspace_init::cli_workspace;
+    use crate::workspace_paths::WorkspacePaths;
+    use git2::{Repository, Signature};
+    use std::fs;
     use std::path::Path;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct RestoreRepository {
+        root: PathBuf,
+    }
+
+    impl RestoreRepository {
+        fn new() -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .required("test clock is before Unix epoch")
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!("soda-shelf-restore-{unique}"));
+            fs::create_dir_all(&root).required("create restore test repository");
+            let repository = Repository::init(&root).required("initialize restore test repository");
+            fs::write(root.join("file.txt"), b"head\n").required("write restore test file");
+            let mut index = repository.index().required("read restore test index");
+            index
+                .add_path(Path::new("file.txt"))
+                .required("stage restore test file");
+            let tree_id = index.write_tree().required("write restore test tree");
+            index.write().required("persist restore test index");
+            let tree = repository
+                .find_tree(tree_id)
+                .required("find restore test tree");
+            let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+                .required("create restore test signature");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "restore test commit",
+                    &tree,
+                    &[],
+                )
+                .required("create restore test commit");
+            Self { root }
+        }
+    }
+
+    impl Drop for RestoreRepository {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.root).required("remove restore test repository");
+        }
+    }
+
+    fn install_restore_shelf(root: &Path, shelf_id: &str) -> (Vec<u8>, Vec<u8>) {
+        let paths = WorkspacePaths::from_repo_root(root);
+        let archive = ShelfArchive::new(
+            ShelfMetadata::new(
+                "perforce:1666",
+                "marcus",
+                "client",
+                1_758_000_000,
+                vec!["restore description".to_owned()],
+            ),
+            vec![ShelfFileRecord::new(
+                ShelfAction::Edit,
+                ShelfFileType::Text,
+                "//depot/file.txt",
+                Some(b"shelved\n".to_vec()),
+                Some(b"head\n".to_vec()),
+            )],
+        );
+        shelf::write_shelf_archive(&paths, shelf_id, &archive)
+            .required("write restore test shelf archive");
+        let mut manifest = ShelfManifest::default();
+        manifest.shelves.insert(
+            shelf_id.to_owned(),
+            ShelfManifestEntry {
+                id: shelf_id.to_owned(),
+                source_cl: "source".to_owned(),
+                name: "restore shelf".to_owned(),
+                timestamp: "seed".to_owned(),
+            },
+        );
+        shelf_manifest::write_manifest(&paths, &manifest)
+            .required("write restore test shelf manifest");
+        (
+            fs::read(paths.shelf_archive_path(shelf_id))
+                .required("read restore test shelf archive"),
+            fs::read(paths.shelf_manifest_path()).required("read restore test shelf manifest"),
+        )
+    }
 
     #[test]
     fn shelf_restore_options_accept_all_supported_flags() {
@@ -949,5 +1041,83 @@ mod tests {
             .windows(b"theirs".len())
             .any(|window| window == b"theirs"));
         std::fs::remove_dir_all(repository_root).required("remove merge test repository");
+    }
+
+    #[test]
+    fn shelf_restore_refusal_keep_and_default_consumption_retain_expected_artifacts() {
+        let repository = RestoreRepository::new();
+        let root = repository.root.as_path();
+        let shelf_id = "s-0123456789";
+        cli_workspace(root, "seed").required("initialize restore test workspace");
+        let (archive_before, manifest_before) = install_restore_shelf(root, shelf_id);
+        let paths = WorkspacePaths::from_repo_root(root);
+
+        fs::write(root.join("file.txt"), b"local work\n").required("write local restore work");
+        let refusal =
+            run(&[shelf_id.to_owned()], root).required_err("restore should refuse local work");
+        assert!(
+            refusal
+                .to_string()
+                .contains("refusing to overwrite local work"),
+            "unexpected restore refusal: {refusal}"
+        );
+        assert_eq!(
+            fs::read(paths.shelf_archive_path(shelf_id))
+                .required("read archive after refused restore"),
+            archive_before
+        );
+        assert_eq!(
+            fs::read(paths.shelf_manifest_path()).required("read manifest after refused restore"),
+            manifest_before
+        );
+        assert_eq!(
+            fs::read(root.join("file.txt")).required("read file after refused restore"),
+            b"local work\n"
+        );
+
+        fs::write(root.join("file.txt"), b"head\n").required("restore clean test file");
+        let kept = run(&[shelf_id.to_owned(), "-k".to_owned()], root)
+            .required("keep restore should succeed");
+        assert_eq!(kept[0]["kept"], true);
+        assert_eq!(
+            fs::read(root.join("file.txt")).required("read file after kept restore"),
+            b"shelved\n"
+        );
+        assert_eq!(
+            fs::read(paths.shelf_archive_path(shelf_id))
+                .required("read archive after kept restore"),
+            archive_before
+        );
+        assert_eq!(
+            fs::read(paths.shelf_manifest_path()).required("read manifest after kept restore"),
+            manifest_before
+        );
+
+        let restored = run(&[], root).required("default restore should succeed");
+        assert_eq!(restored[0]["kept"], false);
+        assert_eq!(
+            fs::read(root.join("file.txt")).required("read file after default restore"),
+            b"shelved\n"
+        );
+        assert!(!paths.shelf_archive_path(shelf_id).exists());
+        let manifest =
+            shelf_manifest::read_manifest(&paths).required("read manifest after default restore");
+        assert!(!manifest.shelves.contains_key(shelf_id));
+        let pending = cli_workspace(root, "verify")
+            .required("reopen restore test workspace")
+            .store
+            .read("verify")
+            .required("read pending after default restore");
+        assert_eq!(
+            pending
+                .changelists
+                .get("default")
+                .required("read default changelist")
+                .files
+                .iter()
+                .map(|file| file.workspace_path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["file.txt"]
+        );
     }
 }

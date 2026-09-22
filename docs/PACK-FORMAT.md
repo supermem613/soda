@@ -150,6 +150,12 @@ Records retain their bundle order when `seqno` and facet names are assigned. Thi
 
 The command writes `diff.dpk` by default when `-o` is omitted. It writes the normal version-6 manifest metadata and the same `X-Soda-sourceRepoRoot`, `X-Soda-sourceWorktree`, `X-Soda-sourceHead`, and `X-Soda-sourceRef` provenance headers as pending-changelist packs.
 
+## Clean recovery archives
+
+`sd clean` writes a version-6 DPK recovery archive before deleting a non-empty clean plan. Each planned path is an `add` record with a `changed` facet containing the exact working-tree bytes. Text and binary file types are preserved. The archive is written under `clean-recovery` in the configured profile directory, with a deterministic name in the form `clean-<safe-worktree>-<timestamp>.dpk`; characters outside ASCII letters, digits, `_`, `.`, and `-` in the worktree name are replaced with `_`.
+
+Dry-run output reports the number of planned files and the recovery path without writing the archive. An empty plan reports `recovery: null` and does not publish an archive. Recovery publication remains before deletion so a failed deletion can restore already removed files from the same DPK records.
+
 ## DPK diff rendering
 
 `sd diff -p <file.dpk>` and `sd diff --from-dpk <file.dpk>` read a DPK archive as a portable, read-only diff source. The file-backed read path uses a buffered seekable reader and does not first copy the complete archive into a second byte buffer. The command returns a bundle whose first record has `kind:meta`, `source:dpk`, `readOnly:true`, the resolved `archive` path, the archive `version`, its joined `description`, and manifest `provenance`. The command does not initialize or read a Soda workspace.

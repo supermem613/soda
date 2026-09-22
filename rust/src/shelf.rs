@@ -449,7 +449,9 @@ mod tests {
     use crate::dpk::DpkFileType;
     use crate::test_support::{Required, RequiredErr};
     use std::fs;
+    use std::io::{Cursor, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use zip::{write::SimpleFileOptions, ZipWriter};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -485,6 +487,82 @@ mod tests {
                 }
             })
             .required("test root should be removed");
+    }
+
+    fn legacy_shelf_fixture(version: u8) -> Vec<u8> {
+        let manifest = match version {
+            1 => concat!(
+                "VerSDPak:1\n",
+                "User:marcus\n",
+                "Client:client\n",
+                "Datime:1758000000\n",
+                "Description:legacy description\n",
+                "Description:second line\n",
+                "X-Soda-BlockedOperations:submit\n",
+                "00:edit:text://depot/legacy.txt:1\n",
+                "01:add:binary://depot/payload.bin:0\n",
+            ),
+            2 => concat!(
+                "VerSDPak:2\n",
+                "User:marcus\n",
+                "Client:client\n",
+                "Datime:1758000000\n",
+                "Description:legacy description\n",
+                "Description:second line\n",
+                "X-Soda-BlockedOperations:submit\n",
+                "00:edit:text://depot/legacy.txt:1://client/legacy.txt\n",
+                "01:add:binary://depot/payload.bin:0://client/payload.bin\n",
+            ),
+            3 => concat!(
+                "VerSDPak:3\n",
+                "Port:perforce:1666\n",
+                "User:marcus\n",
+                "Client:client\n",
+                "Datime:1758000000\n",
+                "Description:legacy description\n",
+                "Description:second line\n",
+                "X-Soda-BlockedOperations:submit\n",
+                "00:edit:text://depot/legacy.txt:1://client/legacy.txt\n",
+                "01:add:binary://depot/payload.bin:0://client/payload.bin\n",
+            ),
+            6 => concat!(
+                "VerSDPak:6\n",
+                "Port:perforce:1666\n",
+                "User:marcus\n",
+                "Client:client\n",
+                "Datime:1758000000\n",
+                "Description:legacy description\n",
+                "Description:second line\n",
+                "X-Soda-BlockedOperations:submit\n",
+                "00:edit:text:oc_://depot/legacy.txt:1://client/legacy.txt\n",
+                "01:add:binary:_c_://depot/payload.bin:0://client/payload.bin\n",
+            ),
+            other => panic!("unsupported fixture version {other}"),
+        };
+
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file("_MANIFEST", SimpleFileOptions::default())
+            .required("manifest entry should start");
+        writer
+            .write_all(manifest.as_bytes())
+            .required("manifest entry should write");
+        for (name, contents) in [
+            ("00_legacy.txt_v1", b"original\r\n".as_slice()),
+            ("00_legacy.txt_v1_changed", b"changed\r\n".as_slice()),
+            ("01_payload.bin_v0_changed", &[0, 255, 1, 0][..]),
+        ] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .required("facet entry should start");
+            writer
+                .write_all(contents)
+                .required("facet entry should write");
+        }
+        writer
+            .finish()
+            .required("fixture archive should finish")
+            .into_inner()
     }
 
     #[test]
@@ -541,6 +619,48 @@ mod tests {
                 ("//depot/edit.txt", "oc_"),
             ]
         );
+    }
+
+    #[test]
+    fn legacy_and_current_dpk_versions_decode_as_shelf_archives() {
+        for version in [1_u8, 2, 3, 6] {
+            let decoded = decode_shelf_archive(&legacy_shelf_fixture(version))
+                .required("cross-version shelf fixture should decode");
+            let expected_port = if version <= 2 {
+                String::new()
+            } else {
+                "perforce:1666".to_owned()
+            };
+            let mut expected_provenance = BTreeMap::new();
+            expected_provenance.insert("BlockedOperations".to_owned(), "submit".to_owned());
+            let expected = ShelfArchive::new(
+                ShelfMetadata {
+                    port: expected_port,
+                    user: "marcus".to_owned(),
+                    client: "client".to_owned(),
+                    datime: 1_758_000_000,
+                    descriptions: vec!["legacy description".to_owned(), "second line".to_owned()],
+                    provenance: expected_provenance,
+                },
+                vec![
+                    ShelfFileRecord::new(
+                        ShelfAction::Edit,
+                        ShelfFileType::Text,
+                        "//depot/legacy.txt",
+                        Some(b"changed\r\n".to_vec()),
+                        Some(b"original\r\n".to_vec()),
+                    ),
+                    ShelfFileRecord::new(
+                        ShelfAction::Add,
+                        ShelfFileType::Binary,
+                        "//depot/payload.bin",
+                        Some(vec![0, 255, 1, 0]),
+                        None,
+                    ),
+                ],
+            );
+            assert_eq!(decoded, expected);
+        }
     }
 
     #[test]

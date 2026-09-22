@@ -11,6 +11,7 @@ use crate::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkRecord};
 use crate::git_engine::{GitRepository, GitSignature};
 use crate::sidecar::{self, OpenedFile, PendingChangelist, PendingState};
 use crate::stream;
+use crate::workspace::classify_workspace_file;
 use crate::workspace_init::{cli_workspace, WorkspaceContext};
 use crate::workspace_paths::WorkspacePaths;
 
@@ -582,26 +583,30 @@ fn run_rewind(
     timestamp: &str,
 ) -> Result<Value, StreamOpsError> {
     let options = parse_rewind_options(args)?;
-    let index_entries = context
-        .repository
-        .list_index_entries()
-        .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
     let invocation_prefix = invocation_prefix(requested_root, &context.repo_root)?;
     let mut selected = BTreeMap::new();
     for raw_spec in options.specs {
         let (path_spec, revision) = split_revision(&raw_spec);
         let path_spec = make_repo_relative_spec(path_spec, &invocation_prefix)?;
-        let matches = expand_rewind_spec(&path_spec, &index_entries);
-        if matches.is_empty() {
-            return Err(StreamOpsError::Invalid(format!(
-                "rewind pathspec '{raw_spec}' matched no tracked files"
-            )));
-        }
         let revision = revision.unwrap_or_else(|| "HEAD".to_owned());
         let target = context
             .repository
             .resolve_commitish(&revision)
             .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+        let target_paths = context
+            .repository
+            .list_tree(target)
+            .map_err(|error| StreamOpsError::Failed(error.to_string()))?
+            .into_iter()
+            .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        let matches = expand_rewind_spec(&path_spec, &target_paths);
+        if matches.is_empty() {
+            return Err(StreamOpsError::Invalid(format!(
+                "rewind pathspec '{raw_spec}' matched no tracked files"
+            )));
+        }
         for path in matches {
             selected.insert(path, (revision.clone(), target));
         }
@@ -636,6 +641,14 @@ fn run_rewind(
         .repository
         .head_commit()
         .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+    let head_paths = context
+        .repository
+        .list_tree(head)
+        .map_err(|error| StreamOpsError::Failed(error.to_string()))?
+        .into_iter()
+        .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
+        .map(|entry| entry.path)
+        .collect::<BTreeSet<_>>();
     let mut original = BTreeMap::new();
     for path in selected.keys() {
         let absolute = context.repo_root.join(path);
@@ -659,7 +672,9 @@ fn run_rewind(
         }
         applied.push(path.clone());
     }
-    if let Err(error) = reconcile_rewind_pending(context, pending, &selected, timestamp) {
+    if let Err(error) =
+        reconcile_rewind_pending(context, pending, &selected, &head_paths, timestamp)
+    {
         rollback_rewind(context, head, &applied, &original)?;
         return Err(error);
     }
@@ -712,11 +727,11 @@ fn make_repo_relative_spec(spec: &str, prefix: &str) -> Result<String, StreamOps
     }
 }
 
-fn expand_rewind_spec(spec: &str, entries: &[crate::git_engine::GitIndexEntry]) -> Vec<String> {
-    let mut result = entries
+fn expand_rewind_spec(spec: &str, paths: &[String]) -> Vec<String> {
+    let mut result = paths
         .iter()
-        .filter(|entry| {
-            let path = entry.path.as_str();
+        .filter(|path| {
+            let path = path.as_str();
             if spec == "." || spec.ends_with("/.") {
                 let prefix = spec.trim_end_matches("/.");
                 return prefix.is_empty() || path.starts_with(&format!("{prefix}/"));
@@ -727,7 +742,7 @@ fn expand_rewind_spec(spec: &str, entries: &[crate::git_engine::GitIndexEntry]) 
             }
             path == normalized || path.starts_with(&format!("{normalized}/"))
         })
-        .map(|entry| entry.path.clone())
+        .cloned()
         .collect::<Vec<_>>();
     result.sort();
     result.dedup();
@@ -779,6 +794,7 @@ fn reconcile_rewind_pending(
     context: &WorkspaceContext,
     mut pending: PendingState,
     selected: &BTreeMap<String, (String, Oid)>,
+    head_paths: &BTreeSet<String>,
     timestamp: &str,
 ) -> Result<(), StreamOpsError> {
     let already_open = opened_paths(&pending);
@@ -796,11 +812,18 @@ fn reconcile_rewind_pending(
         if already_open.contains(path) {
             continue;
         }
+        let file_type = classify_workspace_file(context.repo_root.join(path))
+            .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
         changelist.files.push(OpenedFile {
             workspace_path: path.clone(),
             depot_path: format!("//depot/{path}"),
-            action: "edit".to_owned(),
-            file_type: "text".to_owned(),
+            action: if head_paths.contains(path) {
+                "edit"
+            } else {
+                "add"
+            }
+            .to_owned(),
+            file_type: file_type.as_str().to_owned(),
             have_rev: "rewind".to_owned(),
             opened_at: timestamp.to_owned(),
             auto: Some(true),
@@ -825,6 +848,13 @@ fn rollback_rewind(
         let absolute = context.repo_root.join(path);
         if let Some(bytes) = original.get(path).and_then(Clone::clone) {
             fs::write(&absolute, bytes).map_err(|error| {
+                StreamOpsError::Failed(format!(
+                    "rewind rollback failed for {}: {error}",
+                    absolute.display()
+                ))
+            })?;
+        } else if absolute.exists() {
+            fs::remove_file(&absolute).map_err(|error| {
                 StreamOpsError::Failed(format!(
                     "rewind rollback failed for {}: {error}",
                     absolute.display()
@@ -868,7 +898,11 @@ fn run_clean(
         expand_clean_path(&context.repo_root, &candidate, &mut paths, &protected_roots)?;
     }
     let planned = paths.into_iter().collect::<Vec<_>>();
-    let recovery_path = clean_recovery_path(context, timestamp)?;
+    let recovery_path = if planned.is_empty() {
+        None
+    } else {
+        Some(clean_recovery_path(context, timestamp)?)
+    };
     if dry_run {
         return Ok(json!({
             "dryRun": true,
@@ -876,9 +910,19 @@ fn run_clean(
             "planned": planned,
             "removed": [],
             "recovery": recovery_path,
-            "count": 0,
+            "count": planned.len(),
         }));
     }
+    let Some(recovery_path) = recovery_path else {
+        return Ok(json!({
+            "dryRun": false,
+            "includeIgnored": include_ignored,
+            "planned": planned,
+            "removed": [],
+            "recovery": null,
+            "count": 0,
+        }));
+    };
     let mut records = Vec::new();
     for path in &planned {
         let bytes = fs::read(context.repo_root.join(path)).map_err(|error| {
@@ -1027,9 +1071,20 @@ fn clean_recovery_path(
         .map_err(|error| StreamOpsError::Failed(error.to_string()))?
         .clone()
         .unwrap_or_else(|| context.store.workspace_root().join("recovery"));
+    let safe_worktree = context
+        .worktree
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '-') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
     Ok(root
         .join("clean-recovery")
-        .join(format!("clean-{timestamp}.dpk")))
+        .join(format!("clean-{safe_worktree}-{timestamp}.dpk")))
 }
 
 fn archive_bytes(manifest: &DpkManifest, path: &str) -> Result<Vec<u8>, StreamOpsError> {
@@ -1157,6 +1212,7 @@ mod tests {
     use crate::sidecar::PendingState;
     use git2::{Oid, Repository, Signature};
     use serde_json::{json, Value};
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1192,15 +1248,18 @@ mod tests {
         }
 
         fn commit_file(&self, contents: &[u8]) -> git2::Oid {
+            self.commit_path("file.txt", contents)
+        }
+
+        fn commit_path(&self, path: &str, contents: &[u8]) -> git2::Oid {
             let repository =
                 Repository::open(&self.path).expect("open stream operations test repository");
-            fs::write(self.path.join("file.txt"), contents)
-                .expect("write stream operations commit file");
+            fs::write(self.path.join(path), contents).expect("write stream operations commit file");
             let mut index = repository
                 .index()
                 .expect("read stream operations test index");
             index
-                .add_path(Path::new("file.txt"))
+                .add_path(Path::new(path))
                 .expect("stage stream operations commit file");
             let tree_id = index
                 .write_tree()
@@ -1229,6 +1288,45 @@ mod tests {
                     &parent_refs,
                 )
                 .expect("create stream operations test commit")
+        }
+
+        fn delete_path(&self, path: &str) -> git2::Oid {
+            let repository =
+                Repository::open(&self.path).expect("open stream operations test repository");
+            fs::remove_file(self.path.join(path)).expect("remove stream operations commit file");
+            let mut index = repository
+                .index()
+                .expect("read stream operations test index");
+            index
+                .remove_path(Path::new(path))
+                .expect("stage stream operations file deletion");
+            let tree_id = index
+                .write_tree()
+                .expect("write stream operations deletion tree");
+            index
+                .write()
+                .expect("persist stream operations deletion index");
+            let tree = repository
+                .find_tree(tree_id)
+                .expect("find stream operations deletion tree");
+            let signature =
+                Signature::now("Soda Stream Operations Test", "stream-ops@example.invalid")
+                    .expect("create stream operations deletion signature");
+            let parent = repository
+                .head()
+                .expect("read stream operations deletion parent")
+                .peel_to_commit()
+                .expect("read stream operations deletion parent commit");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "stream operations deletion commit",
+                    &tree,
+                    &[&parent],
+                )
+                .expect("create stream operations deletion commit")
         }
 
         fn head(&self) -> git2::Oid {
@@ -1436,6 +1534,92 @@ mod tests {
     }
 
     #[test]
+    fn rewind_reads_target_tree_and_preserves_binary_pending_type() {
+        let fixture = TestRepository::new("rewind-target-tree");
+        let current = fixture.commit_path("payload.bin", &[0, 255, 1, 2]);
+        fs::write(fixture.path.join("payload.bin"), [3_u8, 4, 5])
+            .expect("write binary rewind worktree bytes");
+
+        let rewind = fixture
+            .operation("rewind", &[format!("payload.bin@{current}")])
+            .expect("binary rewind should succeed");
+        assert_eq!(rewind[0]["status"], "rewound");
+        assert_eq!(
+            fs::read(fixture.path.join("payload.bin")).expect("read rewound binary file"),
+            [0_u8, 255, 1, 2]
+        );
+
+        let pending_path = fixture
+            .path
+            .join(".sd")
+            .join("worktrees")
+            .join("main")
+            .join("pending.json");
+        let pending: PendingState = serde_json::from_str(
+            &fs::read_to_string(&pending_path).expect("read binary rewind pending state"),
+        )
+        .expect("parse binary rewind pending state");
+        let file = &pending.changelists["default"].files[0];
+        assert_eq!(file.action, "edit");
+        assert_eq!(file.file_type, "binary");
+    }
+
+    #[test]
+    fn rewind_matches_paths_from_the_target_tree_when_current_head_deleted_them() {
+        let fixture = TestRepository::new("rewind-target-add");
+        let base = fixture.head();
+        let deleted = fixture.delete_path("file.txt");
+        assert_ne!(base, deleted);
+        assert!(!fixture.path.join("file.txt").exists());
+
+        let rewind = fixture
+            .operation("rewind", &[format!("file.txt@{base}")])
+            .expect("rewind should restore target-only path");
+        assert_eq!(rewind[0]["status"], "rewound");
+        assert_eq!(
+            normalize_line_endings(
+                &fs::read(fixture.path.join("file.txt")).expect("read restored target-only file"),
+            ),
+            b"base\n"
+        );
+
+        let pending_path = fixture
+            .path
+            .join(".sd")
+            .join("worktrees")
+            .join("main")
+            .join("pending.json");
+        let pending: PendingState = serde_json::from_str(
+            &fs::read_to_string(&pending_path).expect("read target-only rewind pending state"),
+        )
+        .expect("parse target-only rewind pending state");
+        let file = &pending.changelists["default"].files[0];
+        assert_eq!(file.action, "add");
+        assert_eq!(file.file_type, "text");
+        assert_eq!(fixture.head(), deleted);
+    }
+
+    #[test]
+    fn rewind_rollback_restores_a_previously_missing_tracked_file() {
+        let fixture = TestRepository::new("rewind-rollback-missing");
+        let head = fixture.commit_file(b"tip\n");
+        let context = crate::workspace_init::cli_workspace(&fixture.path, "rollback")
+            .expect("initialize rewind rollback workspace");
+        fs::remove_file(fixture.path.join("file.txt")).expect("remove original tracked file");
+        context
+            .repository
+            .checkout_path_at(head, Path::new("file.txt"))
+            .expect("apply rewind target before rollback");
+
+        let mut original = BTreeMap::new();
+        original.insert("file.txt".to_owned(), None);
+        super::rollback_rewind(&context, head, &["file.txt".to_owned()], &original)
+            .expect("rollback should restore original absence");
+
+        assert!(!fixture.path.join("file.txt").exists());
+    }
+
+    #[test]
     fn clean_preview_lists_files_and_archives_bytes_before_deletion() {
         let fixture = TestRepository::new("clean");
         let _ = fixture
@@ -1457,12 +1641,25 @@ mod tests {
             .operation("clean", &strings(&["-n"]))
             .expect("clean preview should succeed");
         assert_eq!(preview["dryRun"], true);
-        assert_eq!(preview["count"], 0);
         let planned = preview["planned"]
             .as_array()
             .expect("clean preview planned files");
+        assert_eq!(preview["count"].as_u64(), Some(planned.len() as u64));
         assert!(planned.iter().any(|path| path == "scratch.txt"));
         assert!(planned.iter().any(|path| path == "nested/data.bin"));
+        let preview_recovery =
+            PathBuf::from(preview["recovery"].as_str().expect("preview recovery path"));
+        assert_eq!(
+            preview_recovery.parent(),
+            Some(profile.join("clean-recovery").as_path())
+        );
+        let preview_name = preview_recovery
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("preview recovery file name");
+        assert!(preview_name.starts_with("clean-main-"));
+        assert!(preview_name.ends_with(".dpk"));
+        assert!(!preview_recovery.exists());
         assert!(fixture.path.join("scratch.txt").is_file());
         assert!(fixture.path.join("nested").join("data.bin").is_file());
 
@@ -1504,6 +1701,26 @@ mod tests {
             binary.changed.as_deref(),
             Some([0_u8, 0xff, 1, 2, 3].as_slice())
         );
+    }
+
+    #[test]
+    fn clean_empty_plan_has_no_recovery_artifact() {
+        let fixture = TestRepository::new("clean-empty");
+        let _ = fixture
+            .stream(&strings(&["list"]))
+            .expect("initialize empty clean workspace");
+        let profile = fixture.set_profile_dir();
+
+        let cleaned = fixture
+            .operation("clean", &[])
+            .expect("empty clean should succeed");
+
+        assert_eq!(cleaned["dryRun"], false);
+        assert_eq!(cleaned["planned"], json!([]));
+        assert_eq!(cleaned["removed"], json!([]));
+        assert_eq!(cleaned["count"], 0);
+        assert!(cleaned["recovery"].is_null());
+        assert!(!profile.join("clean-recovery").exists());
     }
 
     #[test]
