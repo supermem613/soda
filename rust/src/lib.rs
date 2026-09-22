@@ -9228,6 +9228,185 @@ mod tests {
         );
     }
 
+    #[test]
+    fn dpk_pack_materialize_apply_command_round_trip() {
+        let source_repository = TestRepository::new();
+        let source_root = source_repository.path.as_path();
+        let destination_repository = TestRepository::new();
+        let destination_root = destination_repository.path.as_path();
+        let source_git = Repository::open(source_root).required("open DPK source repository");
+        let have_rev = source_git
+            .head()
+            .required("read DPK source HEAD")
+            .target()
+            .required("DPK source HEAD has a target")
+            .to_string();
+        let changed_text = b"feature text\n";
+        let binary_bytes = [0_u8, 255, 1];
+
+        assert_success(&render_at(source_root, ["change", "feature"]), "change");
+        assert_success(&render_at(destination_root, ["change", "target"]), "change");
+
+        let source_context =
+            crate::workspace_init::cli_workspace(source_root, "seed").required("open DPK source");
+        source_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open DPK source text file");
+        fs::write(source_root.join("src/main.rs"), changed_text).required("write DPK source text");
+
+        let binary_path = source_root.join("assets/blob.bin");
+        fs::create_dir_all(
+            binary_path
+                .parent()
+                .required("DPK source binary parent directory"),
+        )
+        .required("create DPK source binary directory");
+        fs::write(&binary_path, binary_bytes).required("write DPK source binary");
+        source_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "assets/blob.bin".to_owned(),
+                    depot_path: "//depot/assets/blob.bin".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "binary".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open DPK source binary file");
+
+        let text_materialized = assert_success(
+            &render_at(source_root, ["materialize", "src/main.rs", "-c", "feature"]),
+            "materialize",
+        );
+        assert_eq!(text_materialized["data"][0]["schemaVersion"], 2);
+        assert_eq!(text_materialized["data"][0]["type"], "text");
+        assert_eq!(text_materialized["data"][0]["binary"], false);
+        assert_eq!(text_materialized["data"][0]["base"], "a\nb\nc\n");
+        assert_eq!(text_materialized["data"][0]["post"], "feature text\n");
+        assert_eq!(text_materialized["data"][0]["baseSize"], 6);
+        assert_eq!(text_materialized["data"][0]["postSize"], changed_text.len());
+        assert!(text_materialized["data"][0]["baseSha256"]
+            .as_str()
+            .is_some());
+        assert!(text_materialized["data"][0]["postSha256"]
+            .as_str()
+            .is_some());
+
+        let binary_materialized = assert_success(
+            &render_at(
+                source_root,
+                ["materialize", "assets/blob.bin", "-c", "feature"],
+            ),
+            "materialize",
+        );
+        assert_eq!(binary_materialized["data"][0]["schemaVersion"], 2);
+        assert_eq!(binary_materialized["data"][0]["type"], "binary");
+        assert_eq!(binary_materialized["data"][0]["binary"], true);
+        assert_eq!(binary_materialized["data"][0]["base"], Value::Null);
+        assert_eq!(binary_materialized["data"][0]["post"], Value::Null);
+        assert_eq!(binary_materialized["data"][0]["postSize"], 3);
+        assert!(binary_materialized["data"][0]["postSha256"]
+            .as_str()
+            .is_some());
+
+        let artifact_path = source_root.join("artifact.dpk");
+        let artifact_arg = artifact_path.to_string_lossy().into_owned();
+        assert_success(
+            &render_at(
+                source_root,
+                ["pack", "feature", "-o", artifact_arg.as_str()],
+            ),
+            "pack",
+        );
+        let destination_artifact = destination_root.join("artifact.dpk");
+        fs::copy(&artifact_path, &destination_artifact).required("copy DPK artifact");
+
+        let destination_text_path = destination_root.join("src/main.rs");
+        let destination_binary_path = destination_root.join("assets/blob.bin");
+        let destination_text_before =
+            fs::read(&destination_text_path).required("read destination text before dry-run");
+        let destination_binary_before = fs::read(&destination_binary_path).ok();
+        let dry_run = assert_success(
+            &render_at(
+                destination_root,
+                ["apply", "artifact.dpk", "-n", "-c", "target"],
+            ),
+            "apply",
+        );
+        assert_eq!(dry_run["data"][0]["dryRun"], true);
+        assert_eq!(dry_run["data"][0]["fileCount"], 2);
+        assert_eq!(
+            dry_run["data"][0]["paths"],
+            json!(["assets/blob.bin", "src/main.rs"])
+        );
+        assert_eq!(
+            fs::read(&destination_text_path).required("read destination text after dry-run"),
+            destination_text_before
+        );
+        assert_eq!(
+            fs::read(&destination_binary_path).ok(),
+            destination_binary_before
+        );
+
+        let applied = assert_success(
+            &render_at(destination_root, ["apply", "artifact.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert_eq!(applied["data"][0]["fileCount"], 2);
+        assert_eq!(
+            applied["data"][0]["paths"],
+            json!(["assets/blob.bin", "src/main.rs"])
+        );
+        assert_eq!(
+            fs::read(&destination_text_path).required("read applied destination text"),
+            changed_text
+        );
+        assert_eq!(
+            fs::read(&destination_binary_path).required("read applied destination binary"),
+            binary_bytes
+        );
+
+        let opened = assert_success(
+            &render_at(destination_root, ["opened", "-c", "target"]),
+            "opened",
+        );
+        assert_eq!(
+            opened["data"]["changelists"][0]["files"],
+            json!([
+                {
+                    "path": "assets/blob.bin",
+                    "rev": "1",
+                    "action": "add",
+                    "type": "binary",
+                },
+                {
+                    "path": "src/main.rs",
+                    "rev": "head",
+                    "action": "edit",
+                    "type": "text",
+                },
+            ])
+        );
+    }
+
     fn extract_timing_ms(output: &str) -> &str {
         let timing_ms = output
             .split_once("\"timingMs\":")
