@@ -26,6 +26,16 @@ impl CheckoutFormPolicy {
             }),
         }
     }
+
+    pub fn clean(&self, bytes: &[u8]) -> Result<Vec<u8>, CheckoutFormError> {
+        match self {
+            Self::Preserve => Ok(bytes.to_vec()),
+            Self::Lf | Self::Crlf => Ok(to_lf(bytes)),
+            Self::UnsupportedFilter { filter } => Err(CheckoutFormError::UnsupportedFilter {
+                filter: filter.clone(),
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -124,6 +134,19 @@ mod tests {
         assert_eq!(
             convert_checkout_form(input, &CheckoutFormPolicy::Crlf),
             Ok(b"first\r\nsecond\r\nthird\r\0".to_vec())
+        );
+    }
+
+    #[test]
+    fn clean_preserves_binary_bytes_and_normalizes_text_line_endings() {
+        let binary = [0, b'\r', b'\n', 255];
+        assert_eq!(
+            CheckoutFormPolicy::Preserve.clean(&binary),
+            Ok(binary.to_vec())
+        );
+        assert_eq!(
+            CheckoutFormPolicy::Crlf.clean(b"one\r\ntwo\r\n"),
+            Ok(b"one\ntwo\n".to_vec())
         );
     }
 

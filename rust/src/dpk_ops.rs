@@ -1,0 +1,1347 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use git2::{ObjectType, Oid};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::dpk::{
+    read_archive, write_archive, DpkAction, DpkArchive, DpkFileType, DpkManifest, DpkRecord,
+};
+use crate::git_engine::{rel_repo_path, GitFileMode};
+use crate::path_policy::resolve_filesystem_artifact_path;
+use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
+use crate::workspace::{
+    classify_workspace_file, find_opened_file, normalize_workspace_path, validate_changelist_name,
+    WorkspaceFileType, DEFAULT_CHANGELIST,
+};
+use crate::workspace_init::{cli_workspace, read_repo_meta, WorkspaceContext};
+use crate::workspace_store::WorkspaceStoreError;
+
+#[derive(Debug)]
+pub enum DpkOpsError {
+    Invalid(String),
+    Failed(String),
+}
+
+impl fmt::Display for DpkOpsError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) | Self::Failed(message) => formatter.write_str(message),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PackOptions {
+    changelist: Option<String>,
+    output: Option<PathBuf>,
+    inspect: Option<PathBuf>,
+    verify: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+struct ApplyOptions {
+    archive: PathBuf,
+    force: bool,
+    dry_run: bool,
+    changelist: Option<String>,
+    description: Option<String>,
+}
+
+#[derive(Debug)]
+struct MaterializeOptions {
+    operand: String,
+    changelist: Option<String>,
+    record: Option<u32>,
+}
+
+#[derive(Debug)]
+struct ApplyStep {
+    rel_path: String,
+    absolute_path: PathBuf,
+    action: DpkAction,
+    file_type: DpkFileType,
+    content: Option<Vec<u8>>,
+}
+
+pub fn run(command: &str, args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
+    match command {
+        "pack" => run_pack(args, repo_root),
+        "apply" => run_apply(args, repo_root),
+        "materialize" => run_materialize(args, repo_root),
+        _ => Err(DpkOpsError::Invalid(format!(
+            "unsupported DPK command '{command}'"
+        ))),
+    }
+}
+
+fn run_pack(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
+    let options = parse_pack_options(args)?;
+    if options.inspect.is_some() || options.verify.is_some() {
+        if options.inspect.is_some() && options.verify.is_some()
+            || options.changelist.is_some()
+            || options.output.is_some()
+        {
+            return Err(DpkOpsError::Invalid(
+                "Usage: pack -i <file.dpk> | pack -v <file.dpk>".to_owned(),
+            ));
+        }
+        return inspect_or_verify_pack(&options, repo_root);
+    }
+
+    let timestamp = timestamp_now()?;
+    let context = workspace_context(repo_root, &timestamp)?;
+    let pending = context
+        .store
+        .read(timestamp.clone())
+        .map_err(store_failed)?;
+    let changelist = select_pack_changelist(&pending, options.changelist.as_deref())?;
+    let changelist_state = pending
+        .changelists
+        .get(&changelist)
+        .ok_or_else(|| DpkOpsError::Invalid(format!("changelist {changelist} is unknown")))?;
+
+    let mut records = changelist_state
+        .files
+        .iter()
+        .map(|file| pack_record(&context, &pending, &changelist, file))
+        .collect::<Result<Vec<_>, _>>()?;
+    if records.is_empty() {
+        return Err(DpkOpsError::Invalid(format!(
+            "changelist {changelist} has no opened files"
+        )));
+    }
+    records.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
+    for (sequence, record) in records.iter_mut().enumerate() {
+        record.seqno = u32::try_from(sequence).map_err(|_| {
+            DpkOpsError::Invalid("changelist contains more than 100 files".to_owned())
+        })?;
+    }
+
+    let description = changelist_state.description.clone();
+    let mut manifest = DpkManifest::new(
+        "soda-native",
+        "soda",
+        "native",
+        0,
+        description.lines().map(str::to_owned).collect(),
+        records.clone(),
+    );
+    manifest.provenance = pack_provenance(&context);
+    let output = options.output.unwrap_or_else(|| {
+        resolve_filesystem_artifact_path(repo_root, Path::new(&format!("{changelist}.dpk")))
+    });
+    write_archive(&output, &manifest).map_err(|error| DpkOpsError::Failed(error.to_string()))?;
+
+    Ok(json!([{
+        "kind": "pack",
+        "cl": changelist,
+        "file": output.to_string_lossy(),
+        "fileCount": records.len(),
+        "paths": records.iter().map(|record| depot_to_repo_path(&record.depot_path).unwrap_or_default()).collect::<Vec<_>>()
+    }]))
+}
+
+fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
+    let options = parse_apply_options(args, repo_root)?;
+    let archive = read_archive(&options.archive).map_err(|error| {
+        DpkOpsError::Invalid(format!(
+            "invalid .dpk archive {}: {error}",
+            options.archive.display()
+        ))
+    })?;
+    let timestamp = timestamp_now()?;
+    let context = workspace_context(repo_root, &timestamp)?;
+    let pending = context
+        .store
+        .read(timestamp.clone())
+        .map_err(store_failed)?;
+    let target_cl = select_apply_changelist(&pending, options.changelist.as_deref(), &context)?;
+    let plan = preflight_apply(&context, &pending, &archive, options.force)?;
+
+    if options.dry_run {
+        return Ok(json!([{
+            "dryRun": true,
+            "cl": target_cl,
+            "changelist": target_cl,
+            "fileCount": plan.len(),
+            "paths": plan.iter().map(|step| step.rel_path.clone()).collect::<Vec<_>>(),
+            "plan": plan.iter().map(|step| json!({
+                "path": step.rel_path,
+                "action": step.action.as_str(),
+                "type": step.file_type.as_str()
+            })).collect::<Vec<_>>(),
+            "provenance": archive.manifest.provenance
+        }]));
+    }
+
+    let description = options
+        .description
+        .or_else(|| {
+            (!archive.manifest.descriptions.is_empty())
+                .then(|| archive.manifest.descriptions.join("\n"))
+        })
+        .unwrap_or_else(|| format!("Apply of {}", options.archive.display()));
+    let mut backups = Vec::new();
+    let mutation = context.store.with_pending_lock(&timestamp, |state| {
+        for step in &plan {
+            if pending_owner(state, &context.repo_root, &step.rel_path).is_some() {
+                return Err(DpkOpsError::Invalid(format!(
+                    "{} is already opened in a changelist",
+                    step.rel_path
+                ))
+                .into_store_error());
+            }
+        }
+        for step in &plan {
+            let previous = match fs::read(&step.absolute_path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(WorkspaceStoreError::Filesystem {
+                        path: step.absolute_path.clone(),
+                        source: error,
+                    });
+                }
+            };
+            backups.push((step.absolute_path.clone(), previous));
+            if let Err(error) = apply_step(step) {
+                restore_backups(&backups).map_err(|restore| WorkspaceStoreError::Filesystem {
+                    path: restore.0,
+                    source: restore.1,
+                })?;
+                return Err(error);
+            }
+        }
+
+        let now = timestamp.clone();
+        let changelist = state
+            .changelists
+            .entry(target_cl.clone())
+            .or_insert_with(|| PendingChangelist {
+                description: description.clone(),
+                files: Vec::new(),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                blocks: None,
+            });
+        for step in &plan {
+            changelist.files.push(OpenedFile {
+                workspace_path: step.rel_path.clone(),
+                depot_path: format!("//depot/{}", step.rel_path),
+                action: step.action.as_str().to_owned(),
+                file_type: step.file_type.as_str().to_owned(),
+                have_rev: if matches!(step.action, DpkAction::Add) {
+                    "0".to_owned()
+                } else {
+                    "head".to_owned()
+                },
+                opened_at: now.clone(),
+                auto: None,
+            });
+        }
+        changelist.updated_at = now;
+        Ok(())
+    });
+
+    if let Err(error) = mutation {
+        if let Err((path, source)) = restore_backups(&backups) {
+            return Err(DpkOpsError::Failed(format!(
+                "{error}; rollback of {} failed: {source}",
+                path.display()
+            )));
+        }
+        return Err(store_failed(error));
+    }
+
+    Ok(json!([{
+        "cl": target_cl,
+        "changelist": target_cl,
+        "fileCount": plan.len(),
+        "paths": plan.iter().map(|step| step.rel_path.clone()).collect::<Vec<_>>(),
+        "provenance": archive.manifest.provenance
+    }]))
+}
+
+fn run_materialize(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
+    let options = parse_materialize_options(args)?;
+    let operand_path = resolve_filesystem_artifact_path(repo_root, Path::new(&options.operand));
+    if operand_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        == Some("dpk")
+        && operand_path.is_file()
+    {
+        let archive = read_archive(&operand_path).map_err(|error| {
+            DpkOpsError::Invalid(format!(
+                "invalid .dpk archive {}: {error}",
+                operand_path.display()
+            ))
+        })?;
+        return materialize_record(&archive, options.record);
+    }
+
+    let timestamp = timestamp_now()?;
+    let context = workspace_context(repo_root, &timestamp)?;
+    let pending = context.store.read(timestamp).map_err(store_failed)?;
+    let changelist = options.changelist.as_deref().unwrap_or(DEFAULT_CHANGELIST);
+    let changelist_state = pending
+        .changelists
+        .get(changelist)
+        .ok_or_else(|| DpkOpsError::Invalid(format!("changelist {changelist} is unknown")))?;
+    let requested = repo_relative_path(repo_root, &options.operand)?;
+    let file = changelist_state
+        .files
+        .iter()
+        .find(|file| {
+            repo_relative_path(repo_root, &file.workspace_path)
+                .map(|path| path == requested)
+                .unwrap_or(false)
+        })
+        .ok_or_else(|| {
+            if find_opened_file(&pending, &requested).is_some() {
+                DpkOpsError::Invalid(format!("{requested} is not opened in change {changelist}"))
+            } else {
+                DpkOpsError::Invalid(format!("{requested} is not opened"))
+            }
+        })?;
+    let record = materialize_pending_record(&context, &pending, file, &requested, changelist)?;
+    Ok(json!([record]))
+}
+
+fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
+    let mut options = PackOptions {
+        changelist: None,
+        output: None,
+        inspect: None,
+        verify: None,
+    };
+    let mut positional = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-o" | "--output" => {
+                index += 1;
+                options.output = Some(PathBuf::from(option_value(args, index, "-o")?));
+            }
+            "-i" | "--inspect" => {
+                index += 1;
+                options.inspect = Some(PathBuf::from(option_value(args, index, "-i")?));
+            }
+            "-v" | "--verify" => {
+                index += 1;
+                options.verify = Some(PathBuf::from(option_value(args, index, "-v")?));
+            }
+            "--" => positional.extend(args[index + 1..].iter().cloned()),
+            value if value.starts_with('-') => {
+                return Err(DpkOpsError::Invalid(format!("unknown pack option {value}")));
+            }
+            value => positional.push(value.to_owned()),
+        }
+        if args[index] == "--" {
+            break;
+        }
+        index += 1;
+    }
+    if positional.len() > 1 {
+        return Err(DpkOpsError::Invalid(
+            "Usage: pack [<changelist>] [-o <file.dpk>]".to_owned(),
+        ));
+    }
+    options.changelist = positional.into_iter().next();
+    Ok(options)
+}
+
+fn parse_apply_options(args: &[String], repo_root: &Path) -> Result<ApplyOptions, DpkOpsError> {
+    let mut archive = None;
+    let mut force = false;
+    let mut dry_run = false;
+    let mut changelist = None;
+    let mut description = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-f" | "--force" => force = true,
+            "-n" | "--dry-run" => dry_run = true,
+            "-c" | "--changelist" => {
+                index += 1;
+                changelist = Some(option_value(args, index, "-c")?.to_owned());
+            }
+            "-d" | "--description" => {
+                index += 1;
+                description = Some(option_value(args, index, "-d")?.to_owned());
+            }
+            "--" => {
+                if index + 1 < args.len() {
+                    archive = Some(args[index + 1].clone());
+                }
+                break;
+            }
+            value if value.starts_with('-') => {
+                return Err(DpkOpsError::Invalid(format!(
+                    "unknown apply option {value}"
+                )));
+            }
+            value => {
+                if archive.replace(value.to_owned()).is_some() {
+                    return Err(DpkOpsError::Invalid(
+                        "Usage: apply <file.dpk> [-f] [-c <cl>] [-n]".to_owned(),
+                    ));
+                }
+            }
+        }
+        index += 1;
+    }
+    if !dry_run && description.is_some() {
+        return Err(DpkOpsError::Invalid("-d <text> requires -n".to_owned()));
+    }
+    let archive = archive.ok_or_else(|| {
+        DpkOpsError::Invalid("Usage: apply <file.dpk> [-f] [-c <cl>] [-n]".to_owned())
+    })?;
+    let path = resolve_filesystem_artifact_path(repo_root, Path::new(&archive));
+    if !path.is_file() {
+        return Err(DpkOpsError::Invalid(format!(
+            "{} does not exist",
+            path.display()
+        )));
+    }
+    Ok(ApplyOptions {
+        archive: path,
+        force,
+        dry_run,
+        changelist,
+        description,
+    })
+}
+
+fn parse_materialize_options(args: &[String]) -> Result<MaterializeOptions, DpkOpsError> {
+    let mut operand = None;
+    let mut changelist = None;
+    let mut record = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-c" | "--changelist" => {
+                index += 1;
+                changelist = Some(option_value(args, index, "-c")?.to_owned());
+            }
+            "-r" | "--record" => {
+                index += 1;
+                let value = option_value(args, index, "-r")?;
+                record = Some(value.parse().map_err(|_| {
+                    DpkOpsError::Invalid("materialize record must be a decimal sequence".to_owned())
+                })?);
+            }
+            "--" => {
+                if index + 1 < args.len() {
+                    operand = Some(args[index + 1].clone());
+                }
+                break;
+            }
+            value if value.starts_with('-') => {
+                return Err(DpkOpsError::Invalid(format!(
+                    "unknown materialize option {value}"
+                )));
+            }
+            value => {
+                if operand.replace(value.to_owned()).is_some() {
+                    return Err(DpkOpsError::Invalid(
+                        "Usage: materialize <path> [-c <cl>]".to_owned(),
+                    ));
+                }
+            }
+        }
+        index += 1;
+    }
+    Ok(MaterializeOptions {
+        operand: operand.ok_or_else(|| {
+            DpkOpsError::Invalid("Usage: materialize <path> [-c <cl>]".to_owned())
+        })?,
+        changelist,
+        record,
+    })
+}
+
+fn option_value<'a>(
+    args: &'a [String],
+    index: usize,
+    option: &str,
+) -> Result<&'a str, DpkOpsError> {
+    args.get(index)
+        .map(String::as_str)
+        .filter(|value| !value.starts_with('-'))
+        .ok_or_else(|| DpkOpsError::Invalid(format!("{option} requires a value")))
+}
+
+fn inspect_or_verify_pack(options: &PackOptions, repo_root: &Path) -> Result<Value, DpkOpsError> {
+    let inspect = options.inspect.is_some();
+    let path = options
+        .inspect
+        .as_ref()
+        .or(options.verify.as_ref())
+        .expect("inspection option was checked");
+    let path = resolve_filesystem_artifact_path(repo_root, path);
+    let archive = read_archive(&path).map_err(|error| {
+        DpkOpsError::Invalid(format!("invalid .dpk archive {}: {error}", path.display()))
+    })?;
+    let entries = 1 + archive
+        .manifest
+        .records
+        .iter()
+        .map(|record| {
+            usize::from(record.orig.is_some())
+                + usize::from(record.changed.is_some())
+                + usize::from(record.diff.is_some())
+        })
+        .sum::<usize>();
+    let summary = if inspect {
+        let mut lines = vec![
+            format!("DPK inspect: {}", path.display()),
+            format!("records: {}", archive.manifest.records.len()),
+            format!("entries: {entries}"),
+        ];
+        for record in &archive.manifest.records {
+            lines.push(format!(
+                "- {} action={} type={} facets={}",
+                depot_to_repo_path(&record.depot_path)
+                    .unwrap_or_else(|_| record.depot_path.clone()),
+                record.action.as_str(),
+                record.file_type.as_str(),
+                record.ocd
+            ));
+        }
+        lines.join("\n")
+    } else {
+        format!(
+            "DPK verify: {}\\nrecords: {}\\nentries: {entries}\\nstatus: valid",
+            path.display(),
+            archive.manifest.records.len()
+        )
+    };
+    Ok(json!([{
+        "kind": if inspect { "inspect" } else { "verify" },
+        "file": path.to_string_lossy(),
+        "records": archive.manifest.records.len(),
+        "entries": entries,
+        "summary": summary,
+        "status": if inspect { Value::Null } else { json!("valid") }
+    }]))
+}
+
+fn pack_record(
+    context: &WorkspaceContext,
+    pending: &PendingState,
+    changelist: &str,
+    file: &OpenedFile,
+) -> Result<DpkRecord, DpkOpsError> {
+    let action = parse_action(&file.action)?;
+    let file_type = parse_file_type(&file.file_type)?;
+    let rel_path = repo_relative_path(&context.repo_root, &file.workspace_path)?;
+    let depot_path = validate_depot_path(&file.depot_path)?;
+    let checkout_policy = context
+        .repository
+        .checkout_form_policy(&rel_path)
+        .map_err(git_failed)?;
+    let worktree_mode = context
+        .repository
+        .read_worktree_file_mode(&rel_path)
+        .map_err(git_failed)?;
+    if !matches!(action, DpkAction::Delete) {
+        ensure_regular_mode(worktree_mode, &rel_path)?;
+    }
+    if !matches!(action, DpkAction::Add) {
+        ensure_regular_mode(
+            context
+                .repository
+                .read_head_file_mode(&rel_path)
+                .map_err(git_failed)?,
+            &rel_path,
+        )?;
+    }
+    let head_worktree = context
+        .repository
+        .read_head_worktree_form(&rel_path)
+        .map_err(git_failed)?;
+    let head_blob = context
+        .repository
+        .read_blob_at_head(&rel_path)
+        .map_err(git_failed)?;
+    let worktree = context
+        .repository
+        .read_worktree_bytes(&rel_path)
+        .map_err(git_failed)?;
+
+    let (base, changed, base_rev) = match action {
+        DpkAction::Add => {
+            if head_blob.is_some() {
+                return Err(DpkOpsError::Invalid(format!(
+                    "add target {rel_path} already exists in HEAD"
+                )));
+            }
+            let changed = require_worktree(worktree, &rel_path)?;
+            (
+                None,
+                Some(clean_facet(&checkout_policy, &changed, &rel_path)?),
+                0,
+            )
+        }
+        DpkAction::Edit => (
+            Some(require_head(head_blob, &rel_path)?),
+            Some(clean_owned_facet(
+                &checkout_policy,
+                head_worktree.as_deref(),
+                require_worktree(worktree, &rel_path)?,
+                pending,
+                &file.depot_path,
+                changelist,
+                &rel_path,
+            )?),
+            1,
+        ),
+        DpkAction::Delete => (
+            if matches!(file_type, DpkFileType::Text) {
+                Some(require_head(head_blob, &rel_path)?)
+            } else {
+                None
+            },
+            None,
+            1,
+        ),
+        DpkAction::Branch | DpkAction::Integrate => {
+            return Err(DpkOpsError::Invalid(format!(
+                "unsupported DPK action {}",
+                action.as_str()
+            )));
+        }
+    };
+    if let Some(bytes) = changed.as_deref() {
+        ensure_payload_type(&file_type, bytes, &rel_path)?;
+    }
+    if let Some(bytes) = base.as_deref() {
+        ensure_payload_type(&file_type, bytes, &rel_path)?;
+    }
+    Ok(DpkRecord::new(
+        0,
+        action,
+        file_type,
+        depot_path.clone(),
+        base_rev,
+        depot_path,
+        base,
+        changed,
+        None,
+    ))
+}
+
+fn preflight_apply(
+    context: &WorkspaceContext,
+    pending: &PendingState,
+    archive: &DpkArchive,
+    force: bool,
+) -> Result<Vec<ApplyStep>, DpkOpsError> {
+    let mut targets = BTreeSet::new();
+    let mut plan = Vec::with_capacity(archive.manifest.records.len());
+    for record in &archive.manifest.records {
+        if record.diff.is_some() {
+            return Err(DpkOpsError::Invalid(format!(
+                "{} - diff facets are not supported by apply",
+                record.depot_path
+            )));
+        }
+        let action = record.action.clone();
+        if matches!(action, DpkAction::Branch | DpkAction::Integrate) {
+            return Err(DpkOpsError::Invalid(format!(
+                "{} - action {} is not supported",
+                record.depot_path,
+                action.as_str()
+            )));
+        }
+        let file_type = record.file_type.clone();
+        let rel_path =
+            validate_depot_path(&record.depot_path).and_then(|path| depot_to_repo_path(&path))?;
+        validate_mapped_path(&record.mapped_path)?;
+        if !targets.insert(rel_path.clone()) {
+            return Err(DpkOpsError::Invalid(format!(
+                "duplicate DPK target {rel_path}"
+            )));
+        }
+        if pending_owner(pending, &context.repo_root, &rel_path).is_some() {
+            return Err(DpkOpsError::Invalid(format!(
+                "{rel_path} is already opened in a changelist"
+            )));
+        }
+        let absolute_path = context.repo_root.join(&rel_path);
+        let mode = context
+            .repository
+            .read_worktree_file_mode(&rel_path)
+            .map_err(git_failed)?;
+        let content = match action {
+            DpkAction::Add => {
+                if !matches!(mode, GitFileMode::Missing) {
+                    return Err(DpkOpsError::Invalid(format!(
+                        "{rel_path} add target already exists"
+                    )));
+                }
+                let bytes = record.changed.clone().ok_or_else(|| {
+                    DpkOpsError::Invalid(format!("{rel_path} is missing its changed facet"))
+                })?;
+                ensure_payload_type(&file_type, &bytes, &rel_path)?;
+                Some(bytes)
+            }
+            DpkAction::Edit => {
+                ensure_regular_mode(mode, &rel_path)?;
+                let bytes = record.changed.clone().ok_or_else(|| {
+                    DpkOpsError::Invalid(format!("{rel_path} is missing its changed facet"))
+                })?;
+                let original = record.orig.as_ref().ok_or_else(|| {
+                    DpkOpsError::Invalid(format!("{rel_path} is missing its original facet"))
+                })?;
+                ensure_payload_type(&file_type, &bytes, &rel_path)?;
+                ensure_current_type(&file_type, &absolute_path, &rel_path)?;
+                if !force {
+                    let current = fs::read(&absolute_path).map_err(|error| {
+                        DpkOpsError::Failed(format!("could not read {rel_path}: {error}"))
+                    })?;
+                    if current != *original {
+                        return Err(DpkOpsError::Invalid(format!(
+                            "{rel_path} base revision mismatch; use -f to override"
+                        )));
+                    }
+                }
+                Some(bytes)
+            }
+            DpkAction::Delete => {
+                if matches!(mode, GitFileMode::Missing) {
+                    return Err(DpkOpsError::Invalid(format!(
+                        "{rel_path} delete target does not exist"
+                    )));
+                }
+                ensure_regular_mode(mode, &rel_path)?;
+                ensure_current_type(&file_type, &absolute_path, &rel_path)?;
+                None
+            }
+            DpkAction::Branch | DpkAction::Integrate => unreachable!(),
+        };
+        plan.push(ApplyStep {
+            rel_path,
+            absolute_path,
+            action,
+            file_type,
+            content,
+        });
+    }
+    Ok(plan)
+}
+
+fn apply_step(step: &ApplyStep) -> Result<(), WorkspaceStoreError> {
+    match step.action {
+        DpkAction::Delete => {
+            fs::remove_file(&step.absolute_path).map_err(|source| WorkspaceStoreError::Filesystem {
+                path: step.absolute_path.clone(),
+                source,
+            })
+        }
+        DpkAction::Add | DpkAction::Edit => {
+            let content = step.content.as_ref().expect("validated changed facet");
+            if let Some(parent) = step.absolute_path.parent() {
+                fs::create_dir_all(parent).map_err(|source| WorkspaceStoreError::Filesystem {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
+            fs::write(&step.absolute_path, content).map_err(|source| {
+                WorkspaceStoreError::Filesystem {
+                    path: step.absolute_path.clone(),
+                    source,
+                }
+            })
+        }
+        DpkAction::Branch | DpkAction::Integrate => Err(WorkspaceStoreError::Reconcile(
+            "unsupported DPK action".to_owned(),
+        )),
+    }
+}
+
+fn materialize_pending_record(
+    context: &WorkspaceContext,
+    pending: &PendingState,
+    file: &OpenedFile,
+    rel_path: &str,
+    changelist: &str,
+) -> Result<Value, DpkOpsError> {
+    let action = parse_action(&file.action)?;
+    let file_type = parse_file_type(&file.file_type)?;
+    let base = if matches!(action, DpkAction::Add) {
+        None
+    } else {
+        context
+            .repository
+            .read_head_worktree_form(rel_path)
+            .map_err(git_failed)?
+    };
+    let post = if matches!(action, DpkAction::Delete) {
+        None
+    } else {
+        let mode = context
+            .repository
+            .read_worktree_file_mode(rel_path)
+            .map_err(git_failed)?;
+        ensure_regular_mode(mode, rel_path)?;
+        let worktree = context
+            .repository
+            .read_worktree_bytes(rel_path)
+            .map_err(git_failed)?
+            .ok_or_else(|| {
+                DpkOpsError::Failed(format!("{rel_path} is missing from the worktree"))
+            })?;
+        let assignments = pending
+            .chunk_ownership
+            .as_ref()
+            .and_then(|ownership| ownership.get(&file.depot_path))
+            .filter(|assignments| !assignments.is_empty());
+        Some(match (base.as_deref(), assignments) {
+            (Some(head), Some(assignments)) => crate::chunks::materialize_with_ownership(
+                head,
+                &worktree,
+                assignments,
+                changelist,
+                DEFAULT_CHANGELIST,
+            ),
+            _ => worktree,
+        })
+    };
+    let mut value = materialize_value(
+        rel_path,
+        action.clone(),
+        file_type,
+        base.clone(),
+        post.clone(),
+    )?;
+    let base_sha = if matches!(action, DpkAction::Add) {
+        None
+    } else {
+        context
+            .repository
+            .lookup_blob_at(
+                context.repository.head_commit().map_err(git_failed)?,
+                rel_path,
+            )
+            .map_err(git_failed)?
+            .map(|oid| oid.to_string())
+    };
+    let post_sha = match post.as_deref() {
+        Some(bytes) => {
+            let policy = context
+                .repository
+                .checkout_form_policy(rel_path)
+                .map_err(git_failed)?;
+            let clean = policy
+                .clean(bytes)
+                .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
+            Some(git_blob_sha(&clean)?)
+        }
+        None => None,
+    };
+    value["baseSha"] = base_sha.map_or(Value::Null, Value::String);
+    value["postSha"] = post_sha.map_or(Value::Null, Value::String);
+    Ok(value)
+}
+
+fn materialize_record(archive: &DpkArchive, requested: Option<u32>) -> Result<Value, DpkOpsError> {
+    let record = match requested {
+        Some(sequence) => archive
+            .manifest
+            .records
+            .iter()
+            .find(|record| record.seqno == sequence)
+            .ok_or_else(|| DpkOpsError::Invalid(format!("DPK record {sequence:02} is unknown")))?,
+        None if archive.manifest.records.len() == 1 => &archive.manifest.records[0],
+        None => {
+            return Err(DpkOpsError::Invalid(
+                "materialize of a DPK archive requires -r when it has multiple records".to_owned(),
+            ))
+        }
+    };
+    let base = record.orig.clone();
+    let post = record.changed.clone();
+    materialize_value(
+        &depot_to_repo_path(&record.depot_path)?,
+        record.action.clone(),
+        record.file_type.clone(),
+        base,
+        post,
+    )
+}
+
+fn materialize_value(
+    rel_path: &str,
+    action: DpkAction,
+    file_type: DpkFileType,
+    base: Option<Vec<u8>>,
+    post: Option<Vec<u8>>,
+) -> Result<Value, DpkOpsError> {
+    let binary = matches!(file_type, DpkFileType::Binary)
+        || base.as_deref().is_some_and(|bytes| !is_text(bytes))
+        || post.as_deref().is_some_and(|bytes| !is_text(bytes));
+    let base_image = image_value(base.as_deref(), binary);
+    let post_image = image_value(post.as_deref(), binary);
+    Ok(json!({
+        "path": rel_path,
+        "action": action.as_str(),
+        "type": file_type.as_str(),
+        "binary": binary,
+        "schemaVersion": 2,
+        "base": base_image,
+        "post": post_image,
+        "baseSize": base.as_ref().map(Vec::len),
+        "postSize": post.as_ref().map(Vec::len),
+        "baseSha": base.as_deref().map(git_blob_sha).transpose()?,
+        "postSha": post.as_deref().map(git_blob_sha).transpose()?,
+        "baseSha256": base.as_deref().map(sha256),
+        "postSha256": post.as_deref().map(sha256),
+    }))
+}
+
+fn image_value(bytes: Option<&[u8]>, binary: bool) -> Value {
+    match bytes {
+        None => Value::Null,
+        Some(_) if binary => Value::Null,
+        Some(bytes) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
+    }
+}
+
+fn clean_facet(
+    policy: &crate::checkout_form::CheckoutFormPolicy,
+    bytes: &[u8],
+    path: &str,
+) -> Result<Vec<u8>, DpkOpsError> {
+    policy
+        .clean(bytes)
+        .map_err(|error| DpkOpsError::Failed(format!("could not clean {path}: {error}")))
+}
+
+fn clean_owned_facet(
+    policy: &crate::checkout_form::CheckoutFormPolicy,
+    head: Option<&[u8]>,
+    worktree: Vec<u8>,
+    pending: &PendingState,
+    depot_path: &str,
+    changelist: &str,
+    rel_path: &str,
+) -> Result<Vec<u8>, DpkOpsError> {
+    let assignments = pending
+        .chunk_ownership
+        .as_ref()
+        .and_then(|ownership| ownership.get(depot_path))
+        .filter(|assignments| !assignments.is_empty());
+    let owned = match (head, assignments) {
+        (Some(head), Some(assignments)) => crate::chunks::materialize_with_ownership(
+            head,
+            &worktree,
+            assignments,
+            changelist,
+            DEFAULT_CHANGELIST,
+        ),
+        _ => worktree,
+    };
+    clean_facet(policy, &owned, rel_path)
+}
+
+fn select_pack_changelist(
+    pending: &PendingState,
+    requested: Option<&str>,
+) -> Result<String, DpkOpsError> {
+    if let Some(requested) = requested {
+        validate_changelist_name(requested)
+            .map_err(|error| DpkOpsError::Invalid(error.to_string()))?;
+        if !pending.changelists.contains_key(requested) {
+            return Err(DpkOpsError::Invalid(format!(
+                "changelist {requested} is unknown"
+            )));
+        }
+        return Ok(requested.to_owned());
+    }
+    let non_empty = pending
+        .changelists
+        .iter()
+        .filter(|(_, changelist)| !changelist.files.is_empty())
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    match non_empty.as_slice() {
+        [name] => Ok(name.clone()),
+        [] => Err(DpkOpsError::Invalid(
+            "no non-empty changelist is available".to_owned(),
+        )),
+        _ => Err(DpkOpsError::Invalid(
+            "changelist is ambiguous; specify one explicitly".to_owned(),
+        )),
+    }
+}
+
+fn select_apply_changelist(
+    pending: &PendingState,
+    requested: Option<&str>,
+    context: &WorkspaceContext,
+) -> Result<String, DpkOpsError> {
+    if let Some(requested) = requested {
+        validate_changelist_name(requested)
+            .map_err(|error| DpkOpsError::Invalid(error.to_string()))?;
+        return Ok(requested.to_owned());
+    }
+    let prefix = read_repo_meta(&context.repo_root)
+        .map_err(|error| DpkOpsError::Failed(error.to_string()))?
+        .map(|meta| meta.clone_prefix)
+        .unwrap_or_else(|| "native".to_owned());
+    let mut sequence = 1u64;
+    loop {
+        let candidate = format!("{prefix}.{sequence}");
+        if !pending.changelists.contains_key(&candidate) {
+            return Ok(candidate);
+        }
+        sequence = sequence
+            .checked_add(1)
+            .ok_or_else(|| DpkOpsError::Invalid("changelist counter exhausted".to_owned()))?;
+    }
+}
+
+fn pending_owner(pending: &PendingState, repo_root: &Path, rel_path: &str) -> Option<String> {
+    pending.changelists.iter().find_map(|(name, changelist)| {
+        changelist
+            .files
+            .iter()
+            .any(|file| {
+                repo_relative_path(repo_root, &file.workspace_path)
+                    .map(|path| path == rel_path)
+                    .unwrap_or(false)
+            })
+            .then(|| name.clone())
+    })
+}
+
+fn workspace_context(repo_root: &Path, timestamp: &str) -> Result<WorkspaceContext, DpkOpsError> {
+    cli_workspace(repo_root, timestamp.to_owned())
+        .map_err(|error| DpkOpsError::Failed(error.to_string()))
+}
+
+fn repo_relative_path(repo_root: &Path, value: &str) -> Result<String, DpkOpsError> {
+    let path = Path::new(value);
+    let relative = if path.is_absolute() {
+        rel_repo_path(path, repo_root)
+    } else {
+        value.replace('\\', "/")
+    };
+    safe_relative_path(&normalize_workspace_path(&relative))
+}
+
+fn validate_depot_path(value: &str) -> Result<String, DpkOpsError> {
+    if !value.starts_with("//depot/") {
+        return Err(DpkOpsError::Invalid(format!(
+            "{value} - depot prefix not supported; soda maps only //depot/<path>"
+        )));
+    }
+    let path = safe_relative_path(value.trim_start_matches("//depot/"))?;
+    Ok(format!("//depot/{path}"))
+}
+
+fn depot_to_repo_path(value: &str) -> Result<String, DpkOpsError> {
+    validate_depot_path(value).map(|path| path.trim_start_matches("//depot/").to_owned())
+}
+
+fn validate_mapped_path(value: &str) -> Result<(), DpkOpsError> {
+    if value.starts_with("//depot/") {
+        let _ = depot_to_repo_path(value)?;
+    } else {
+        let _ = safe_relative_path(&value.replace('\\', "/"))?;
+    }
+    Ok(())
+}
+
+fn safe_relative_path(value: &str) -> Result<String, DpkOpsError> {
+    if value.is_empty() || value == "." || value.starts_with('/') || value.contains(':') {
+        return Err(DpkOpsError::Invalid(format!(
+            "unsafe repository path {value:?}"
+        )));
+    }
+    let components = value.split('/').collect::<Vec<_>>();
+    if components
+        .iter()
+        .any(|component| component.is_empty() || *component == "." || *component == "..")
+    {
+        return Err(DpkOpsError::Invalid(format!(
+            "unsafe repository path {value:?}"
+        )));
+    }
+    Ok(components.join("/"))
+}
+
+fn parse_action(value: &str) -> Result<DpkAction, DpkOpsError> {
+    match value {
+        "edit" => Ok(DpkAction::Edit),
+        "add" => Ok(DpkAction::Add),
+        "delete" => Ok(DpkAction::Delete),
+        "branch" | "integrate" => Err(DpkOpsError::Invalid(format!(
+            "unsupported DPK action {value}"
+        ))),
+        _ => Err(DpkOpsError::Invalid(format!(
+            "unsupported DPK action {value}"
+        ))),
+    }
+}
+
+fn parse_file_type(value: &str) -> Result<DpkFileType, DpkOpsError> {
+    match value {
+        "text" => Ok(DpkFileType::Text),
+        "binary" => Ok(DpkFileType::Binary),
+        _ => Err(DpkOpsError::Invalid(format!(
+            "unsupported DPK file type {value}"
+        ))),
+    }
+}
+
+fn ensure_regular_mode(mode: GitFileMode, path: &str) -> Result<(), DpkOpsError> {
+    match mode {
+        GitFileMode::Regular | GitFileMode::Executable => Ok(()),
+        GitFileMode::Missing => Err(DpkOpsError::Invalid(format!(
+            "{path} is missing from the worktree"
+        ))),
+        GitFileMode::Symlink => Err(DpkOpsError::Invalid(format!(
+            "{path} is a symlink, which is not supported"
+        ))),
+        GitFileMode::Directory => Err(DpkOpsError::Invalid(format!(
+            "{path} is a directory, which is not supported"
+        ))),
+    }
+}
+
+fn ensure_current_type(
+    expected: &DpkFileType,
+    path: &Path,
+    rel_path: &str,
+) -> Result<(), DpkOpsError> {
+    let actual = classify_workspace_file(path)
+        .map_err(|error| DpkOpsError::Failed(format!("could not classify {rel_path}: {error}")))?;
+    let actual = match actual {
+        WorkspaceFileType::Text => DpkFileType::Text,
+        WorkspaceFileType::Binary => DpkFileType::Binary,
+        WorkspaceFileType::Symlink => {
+            return Err(DpkOpsError::Invalid(format!(
+                "{rel_path} is a symlink, which is not supported"
+            )))
+        }
+    };
+    if &actual != expected {
+        return Err(DpkOpsError::Invalid(format!(
+            "{rel_path} file type mismatch: archive is {}, target is {}",
+            expected.as_str(),
+            actual.as_str()
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_payload_type(
+    expected: &DpkFileType,
+    bytes: &[u8],
+    path: &str,
+) -> Result<(), DpkOpsError> {
+    if matches!(expected, DpkFileType::Text) && !is_text(bytes) {
+        return Err(DpkOpsError::Invalid(format!(
+            "{path} archive text facet contains binary bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn is_text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
+fn require_head(bytes: Option<Vec<u8>>, path: &str) -> Result<Vec<u8>, DpkOpsError> {
+    bytes.ok_or_else(|| DpkOpsError::Invalid(format!("{path} is missing from HEAD")))
+}
+
+fn require_worktree(bytes: Option<Vec<u8>>, path: &str) -> Result<Vec<u8>, DpkOpsError> {
+    bytes.ok_or_else(|| DpkOpsError::Invalid(format!("{path} is missing from the worktree")))
+}
+
+fn pack_provenance(context: &WorkspaceContext) -> BTreeMap<String, String> {
+    let mut provenance = BTreeMap::new();
+    provenance.insert(
+        "SourceRepoRoot".to_owned(),
+        context.repo_root.to_string_lossy().into_owned(),
+    );
+    provenance.insert("SourceWorktree".to_owned(), context.worktree.clone());
+    provenance.insert(
+        "SourceHead".to_owned(),
+        context.repository.info().head.clone().unwrap_or_default(),
+    );
+    provenance.insert(
+        "SourceRef".to_owned(),
+        context
+            .repository
+            .info()
+            .head_name
+            .clone()
+            .unwrap_or_default(),
+    );
+    provenance
+}
+
+fn restore_backups(
+    backups: &[(PathBuf, Option<Vec<u8>>)],
+) -> Result<(), (PathBuf, std::io::Error)> {
+    for (path, bytes) in backups.iter().rev() {
+        match bytes {
+            Some(bytes) => {
+                if let Err(error) = fs::write(path, bytes) {
+                    return Err((path.clone(), error));
+                }
+            }
+            None => match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err((path.clone(), error)),
+            },
+        }
+    }
+    Ok(())
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn git_blob_sha(bytes: &[u8]) -> Result<String, DpkOpsError> {
+    Oid::hash_object(ObjectType::Blob, bytes)
+        .map(|oid| oid.to_string())
+        .map_err(|error| DpkOpsError::Failed(format!("could not hash blob: {error}")))
+}
+
+fn timestamp_now() -> Result<String, DpkOpsError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().to_string())
+        .map_err(|_| DpkOpsError::Failed("system clock is before Unix epoch".to_owned()))
+}
+
+fn store_failed(error: WorkspaceStoreError) -> DpkOpsError {
+    DpkOpsError::Failed(error.to_string())
+}
+
+fn git_failed(error: crate::git_engine::GitRepositoryError) -> DpkOpsError {
+    DpkOpsError::Failed(error.to_string())
+}
+
+trait IntoStoreError {
+    fn into_store_error(self) -> WorkspaceStoreError;
+}
+
+impl IntoStoreError for DpkOpsError {
+    fn into_store_error(self) -> WorkspaceStoreError {
+        WorkspaceStoreError::Reconcile(self.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dpk::{decode_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+
+    #[test]
+    fn path_policy_rejects_traversal_and_absolute_paths() {
+        assert!(safe_relative_path("../outside").is_err());
+        assert!(safe_relative_path("nested/../../outside").is_err());
+        assert!(safe_relative_path("/absolute").is_err());
+        assert!(safe_relative_path("nested/file.txt").is_ok());
+    }
+
+    #[test]
+    fn binary_materialization_is_gated_and_hashes_are_stable() {
+        let value = materialize_value(
+            "image.bin",
+            DpkAction::Add,
+            DpkFileType::Binary,
+            None,
+            Some(vec![0, 255, 1]),
+        )
+        .expect("materialize");
+        assert_eq!(value["base"], Value::Null);
+        assert_eq!(value["post"], Value::Null);
+        assert_eq!(value["postSize"], 3);
+        assert_eq!(
+            value["postSha"],
+            git_blob_sha(&[0, 255, 1]).expect("post oid")
+        );
+        assert_eq!(value["postSha256"], sha256(&[0, 255, 1]));
+    }
+
+    #[test]
+    fn dpk_record_order_and_bytes_are_deterministic() {
+        let first = DpkRecord::new(
+            1,
+            DpkAction::Add,
+            DpkFileType::Text,
+            "//depot/b.txt",
+            0,
+            "//depot/b.txt",
+            None,
+            Some(b"b\n".to_vec()),
+            None,
+        );
+        let second = DpkRecord::new(
+            0,
+            DpkAction::Add,
+            DpkFileType::Text,
+            "//depot/a.txt",
+            0,
+            "//depot/a.txt",
+            None,
+            Some(b"a\n".to_vec()),
+            None,
+        );
+        let manifest = DpkManifest::new(
+            "soda-native",
+            "soda",
+            "native",
+            0,
+            vec!["test".to_owned()],
+            vec![first, second],
+        );
+        let encoded = crate::dpk::encode_archive(&manifest).expect("encode");
+        let decoded = decode_archive(&encoded).expect("decode");
+        assert_eq!(decoded.manifest.records[0].depot_path, "//depot/a.txt");
+        assert_eq!(decoded.manifest.records[1].depot_path, "//depot/b.txt");
+        assert_eq!(
+            crate::dpk::encode_archive(&decoded.manifest).expect("re-encode"),
+            encoded
+        );
+    }
+
+    #[test]
+    fn text_materialization_preserves_sizes_and_hashes() {
+        let value = materialize_value(
+            "file.txt",
+            DpkAction::Edit,
+            DpkFileType::Text,
+            Some(b"base\n".to_vec()),
+            Some(b"post\n".to_vec()),
+        )
+        .expect("materialize");
+        assert_eq!(value["base"], "base\n");
+        assert_eq!(value["post"], "post\n");
+        assert_eq!(value["baseSize"], 5);
+        assert_eq!(value["postSize"], 5);
+        assert_eq!(value["binary"], false);
+        assert_eq!(value["baseSha"], git_blob_sha(b"base\n").expect("base oid"));
+        assert_eq!(value["postSha"], git_blob_sha(b"post\n").expect("post oid"));
+        assert_eq!(value["baseSha256"], sha256(b"base\n"));
+        assert_eq!(value["postSha256"], sha256(b"post\n"));
+    }
+}

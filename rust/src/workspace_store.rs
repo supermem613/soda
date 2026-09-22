@@ -156,6 +156,22 @@ fn map_mutation_error(error: MutationError) -> WorkspaceStoreError {
     }
 }
 
+fn map_workspace_operation_error(error: WorkspaceStoreError) -> MutationError {
+    match error {
+        WorkspaceStoreError::Sidecar(error) => MutationError::Sidecar(error),
+        WorkspaceStoreError::Workspace(error) => MutationError::Workspace(error),
+        WorkspaceStoreError::WorkspaceRepair(error) => MutationError::WorkspaceRepair(error),
+        WorkspaceStoreError::Reconcile(error) => MutationError::Reconcile(error),
+        WorkspaceStoreError::CarryJournal => MutationError::CarryJournal,
+        WorkspaceStoreError::CarriedConflict(paths) => MutationError::CarriedConflict(paths),
+        WorkspaceStoreError::Filesystem { path, source } => {
+            MutationError::Filesystem { path, source }
+        }
+        WorkspaceStoreError::Git(error) => MutationError::Git(error),
+        other => MutationError::Reconcile(other.to_string()),
+    }
+}
+
 fn map_guarded<T>(
     result: Result<T, GuardedError<MutationError>>,
 ) -> Result<T, WorkspaceStoreError> {
@@ -379,6 +395,30 @@ impl WorkspaceStore {
             sidecar::read_pending(&self.pending_path(), default_pending_state(timestamp))
                 .map_err(WorkspaceStoreError::Sidecar)?;
         Ok(state)
+    }
+
+    pub fn with_pending_lock<T, F>(
+        &self,
+        timestamp: &str,
+        operation: F,
+    ) -> Result<T, WorkspaceStoreError>
+    where
+        F: FnOnce(&mut PendingState) -> Result<T, WorkspaceStoreError>,
+    {
+        let pending_path = self.pending_path();
+        let lock_path = self.lock_path();
+        let fallback = default_pending_state(timestamp);
+        map_guarded(locks::run_guarded(
+            lock_path,
+            locks::LockOptions::default(),
+            || {
+                let (mut state, _) = sidecar::read_pending(&pending_path, fallback)
+                    .map_err(MutationError::Sidecar)?;
+                let result = operation(&mut state).map_err(map_workspace_operation_error)?;
+                sidecar::write_pending(&pending_path, &state).map_err(MutationError::Sidecar)?;
+                Ok(result)
+            },
+        ))
     }
 
     fn mutate<T, F>(&self, timestamp: &str, operation: F) -> Result<T, WorkspaceStoreError>

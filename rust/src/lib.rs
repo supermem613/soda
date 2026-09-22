@@ -5,6 +5,7 @@ pub mod conflicts;
 pub mod describe;
 pub mod diff;
 pub mod dpk;
+pub mod dpk_ops;
 pub mod filelog;
 pub mod files;
 pub mod git_engine;
@@ -155,6 +156,9 @@ Commands:
   merge abort                           Abort and restore a stream merge
   describe <cl>                         Read native commit summary
   diff                                  Read the native worktree diff
+  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive
+  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive
+  materialize <path> [-c <cl>]            Read base and post images
   filelog <path>                        Read native file revision history
   files                                 Read tracked HEAD file paths
   history                              Read native submitted commit history
@@ -344,6 +348,9 @@ fn is_workspace_command(command: &str) -> bool {
             | "merge"
             | "describe"
             | "diff"
+            | "pack"
+            | "apply"
+            | "materialize"
             | "filelog"
             | "files"
             | "history"
@@ -432,6 +439,12 @@ fn run_workspace_command(
             crate::diff::DiffError::Invalid(message) => CliCommandError::Invalid(message),
             crate::diff::DiffError::Failed(message) => CliCommandError::Failed(message),
         }),
+        "pack" | "apply" | "materialize" => {
+            crate::dpk_ops::run(command, args, repo_root).map_err(|error| match error {
+                crate::dpk_ops::DpkOpsError::Invalid(message) => CliCommandError::Invalid(message),
+                crate::dpk_ops::DpkOpsError::Failed(message) => CliCommandError::Failed(message),
+            })
+        }
         "filelog" => crate::filelog::run(args, repo_root).map_err(|error| match error {
             crate::filelog::FilelogError::Invalid(message) => CliCommandError::Invalid(message),
             crate::filelog::FilelogError::Failed(message) => CliCommandError::Failed(message),
@@ -3471,7 +3484,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n  merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n  merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
         let expected = expected.replace(
             "Submit opened add/edit files\n  assign -c",
             "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
