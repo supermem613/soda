@@ -516,6 +516,15 @@ fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
         if file.conflict && !conflict_entries.iter().any(|entry| entry.path == file.path) {
             conflict_entries.push(CarriedConflict {
                 path: file.path.clone(),
+                current_ref: None,
+                other_ref: None,
+                base: None,
+                ours: None,
+                theirs: None,
+                base_mode: None,
+                ours_mode: None,
+                theirs_mode: None,
+                marker_bytes: None,
             });
         }
     }

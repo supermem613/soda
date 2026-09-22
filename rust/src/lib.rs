@@ -13,6 +13,7 @@ pub mod journal;
 pub mod labels;
 pub mod lifecycle;
 pub mod locks;
+pub mod merge;
 pub mod path_policy;
 pub mod print;
 pub mod resolve;
@@ -146,6 +147,9 @@ Commands:
   chunks [<path>]                       Read changed chunk ownership
   conflicts                             Read native whole-file conflicts
   resolve <file> -u|-i|-b               Resolve one native index conflict
+  merge <stream> [-f]                   Merge a local named stream
+  merge continue                        Finalize a resolved stream merge
+  merge abort                           Abort and restore a stream merge
   describe <cl>                         Read native commit summary
   diff                                  Read the native worktree diff
   filelog <path>                        Read native file revision history
@@ -329,6 +333,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "chunks"
             | "conflicts"
             | "resolve"
+            | "merge"
             | "describe"
             | "diff"
             | "filelog"
@@ -382,6 +387,10 @@ fn run_workspace_command(
         "resolve" => crate::resolve::run(args, repo_root).map_err(|error| match error {
             crate::resolve::ResolveError::Invalid(message) => CliCommandError::Invalid(message),
             crate::resolve::ResolveError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "merge" => crate::merge::run(args, repo_root).map_err(|error| match error {
+            crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
         }),
         "describe" => crate::describe::run(args, repo_root).map_err(|error| match error {
             crate::describe::DescribeError::Invalid(message) => CliCommandError::Invalid(message),
@@ -1217,6 +1226,17 @@ fn run_submit(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
 
     let context = workspace_context(repo_root)?;
     let timestamp = timestamp_now()?;
+    let merge_paths = WorkspacePaths::new(context.store.workspace_root());
+    if merge_paths
+        .merge_transaction_path(&context.worktree)
+        .exists()
+    {
+        return crate::merge::continue_from_submit(&context).map_err(|error| {
+            CliCommandError::Failed(format!("could not finalize merge during submit: {error}"))
+        });
+    }
+    crate::merge::assert_no_active_merge(&context)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let event_id = Uuid::new_v4().to_string();
     let mut submitted_commit = None;
     let submit_result = context
@@ -3399,7 +3419,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n  merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
         let expected = expected.replace(
             "Submit opened add/edit files\n  assign -c",
             "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",

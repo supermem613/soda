@@ -7,9 +7,9 @@ use std::rc::Rc;
 use crate::checkout_form::{convert_checkout_form, CheckoutFormError, CheckoutFormPolicy};
 use git2::{
     build::CheckoutBuilder, AttrCheckFlags, AttrValue, Cred, CredentialType, DiffOptions,
-    Direction, ErrorCode, FetchOptions, ObjectFormat as LibgitObjectFormat, Oid, PushOptions,
-    Reference, RemoteCallbacks, Repository, RepositoryState as LibgitRepositoryState, ResetType,
-    Signature, Sort, Status as LibgitStatus, StatusOptions, Time,
+    Direction, ErrorCode, FetchOptions, MergeOptions, ObjectFormat as LibgitObjectFormat, Oid,
+    PushOptions, Reference, RemoteCallbacks, Repository, RepositoryState as LibgitRepositoryState,
+    ResetType, Signature, Sort, Status as LibgitStatus, StatusOptions, Time,
 };
 
 pub fn repository_from_remote_url(url: Option<&str>) -> Option<String> {
@@ -230,6 +230,38 @@ pub struct GitIndexEntry {
     pub oid: Oid,
     pub mode: i32,
     pub stage: i32,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitMergeSide {
+    pub oid: Option<Oid>,
+    pub mode: Option<i32>,
+    pub bytes: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitMergeConflict {
+    pub path: String,
+    pub base: GitMergeSide,
+    pub ours: GitMergeSide,
+    pub theirs: GitMergeSide,
+    pub marker_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitMergeWrite {
+    pub path: String,
+    pub oid: Option<Oid>,
+    pub bytes: Option<Vec<u8>>,
+    pub mode: Option<i32>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitMergeResult {
+    pub partial_tree: Oid,
+    pub writes: Vec<GitMergeWrite>,
+    pub conflicts: Vec<GitMergeConflict>,
+    pub touched_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -1101,6 +1133,192 @@ impl GitRepository {
         self._repository
             .merge_base(left, right)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+    }
+
+    pub fn merge_commits(
+        &self,
+        base: Oid,
+        ours: Oid,
+        theirs: Oid,
+    ) -> Result<GitMergeResult, GitRepositoryError> {
+        let base_tree = self
+            .commit_start(base)?
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let ours_tree = self
+            .commit_start(ours)?
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let theirs_tree = self
+            .commit_start(theirs)?
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        let base_entries = self.list_tree(base)?;
+        let ours_entries = self.list_tree(ours)?;
+        let theirs_entries = self.list_tree(theirs)?;
+        let base_map = base_entries
+            .into_iter()
+            .map(|entry| (entry.path.clone(), entry))
+            .collect::<BTreeMap<_, _>>();
+        let ours_map = ours_entries
+            .into_iter()
+            .map(|entry| (entry.path.clone(), entry))
+            .collect::<BTreeMap<_, _>>();
+        let theirs_map = theirs_entries
+            .into_iter()
+            .map(|entry| (entry.path.clone(), entry))
+            .collect::<BTreeMap<_, _>>();
+        let mut touched_paths = BTreeSet::new();
+        for path in base_map
+            .keys()
+            .chain(ours_map.keys())
+            .chain(theirs_map.keys())
+        {
+            let base_identity = base_map.get(path).map(tree_entry_identity);
+            let ours_identity = ours_map.get(path).map(tree_entry_identity);
+            let theirs_identity = theirs_map.get(path).map(tree_entry_identity);
+            if base_identity != ours_identity || base_identity != theirs_identity {
+                touched_paths.insert(path.clone());
+            }
+        }
+
+        let options = MergeOptions::new();
+        let mut merge_index = self
+            ._repository
+            .merge_trees(&base_tree, &ours_tree, &theirs_tree, Some(&options))
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+
+        let conflict_specs = merge_index
+            .conflicts()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?
+            .map(|conflict| {
+                let conflict =
+                    conflict.map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                let path = conflict
+                    .our
+                    .as_ref()
+                    .or(conflict.their.as_ref())
+                    .or(conflict.ancestor.as_ref())
+                    .ok_or_else(|| {
+                        GitRepositoryError::Index(GitErrorDetails {
+                            code: "MalformedConflict".to_owned(),
+                            message: "libgit2 returned a conflict without an index path".to_owned(),
+                        })
+                    })?
+                    .path
+                    .as_slice();
+                let path = std::str::from_utf8(path)
+                    .map(str::to_owned)
+                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+                Ok((path, conflict.ancestor, conflict.our, conflict.their))
+            })
+            .collect::<Result<Vec<_>, GitRepositoryError>>()?;
+
+        let conflict_paths = conflict_specs
+            .iter()
+            .map(|(path, _, _, _)| path.clone())
+            .collect::<BTreeSet<_>>();
+        let mut conflicts = Vec::new();
+        for (path, ancestor, our, their) in &conflict_specs {
+            let base_side = merge_index_side(self, ancestor.as_ref())?;
+            let ours_side = merge_index_side(self, our.as_ref())?;
+            let theirs_side = merge_index_side(self, their.as_ref())?;
+            conflicts.push(GitMergeConflict {
+                path: path.clone(),
+                marker_bytes: merge_marker_bytes(
+                    ours_side.bytes.as_deref(),
+                    theirs_side.bytes.as_deref(),
+                ),
+                base: base_side,
+                ours: ours_side,
+                theirs: theirs_side,
+            });
+        }
+
+        let mut writes = Vec::new();
+        for entry in merge_index.iter() {
+            let path = std::str::from_utf8(&entry.path)
+                .map(str::to_owned)
+                .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+            let stage = ((entry.flags >> 12) & 0x3) as i32;
+            if stage != 0 || !touched_paths.contains(&path) || conflict_paths.contains(&path) {
+                continue;
+            }
+            writes.push(GitMergeWrite {
+                path,
+                oid: Some(entry.id),
+                bytes: Some(self.read_blob(entry.id)?),
+                mode: Some(entry.mode as i32),
+            });
+        }
+        for path in &touched_paths {
+            if writes.iter().any(|write| write.path == *path) || conflict_paths.contains(path) {
+                continue;
+            }
+            writes.push(GitMergeWrite {
+                path: path.clone(),
+                oid: None,
+                bytes: None,
+                mode: None,
+            });
+        }
+        writes.sort_by(|left, right| left.path.cmp(&right.path));
+
+        if !conflicts.is_empty() {
+            let mut partial_index = git2::Index::new()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            partial_index
+                .read_tree(&ours_tree)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            for entry in merge_index.iter() {
+                let path = std::str::from_utf8(&entry.path)
+                    .map(str::to_owned)
+                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+                let stage = ((entry.flags >> 12) & 0x3) as i32;
+                if stage == 0 {
+                    partial_index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                } else if stage == 3 && conflict_paths.contains(&path) {
+                    partial_index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+            }
+            for conflict in &conflicts {
+                if conflict.theirs.oid.is_none() {
+                    partial_index
+                        .remove_path(Path::new(&conflict.path))
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+            }
+            let partial_tree = partial_index
+                .write_tree_to(&self._repository)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            merge_index
+                .write()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            return Ok(GitMergeResult {
+                partial_tree,
+                writes,
+                conflicts,
+                touched_paths: touched_paths.into_iter().collect(),
+            });
+        }
+
+        let partial_tree = merge_index
+            .write_tree_to(&self._repository)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        merge_index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        Ok(GitMergeResult {
+            partial_tree,
+            writes,
+            conflicts,
+            touched_paths: touched_paths.into_iter().collect(),
+        })
     }
 
     pub fn is_ancestor(&self, ancestor: Oid, descendant: Oid) -> Result<bool, GitRepositoryError> {
@@ -3593,6 +3811,27 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn add_worktree_path<P: AsRef<Path>>(
+        &self,
+        path: P,
+        mode: i32,
+    ) -> Result<Oid, GitRepositoryError> {
+        let path = path.as_ref();
+        validate_repository_relative_path(path)?;
+        let bytes = self.read_worktree_bytes(path)?.ok_or_else(|| {
+            GitRepositoryError::Index(GitErrorDetails {
+                code: "MissingWorktreeFile".to_owned(),
+                message: format!("worktree file is missing: {}", path.display()),
+            })
+        })?;
+        let oid = self
+            ._repository
+            .blob(&bytes)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        self.add_cacheinfo(mode, oid, path)?;
+        Ok(oid)
+    }
+
     pub fn remove_path<P: AsRef<Path>>(&self, path: P) -> Result<(), GitRepositoryError> {
         let path = path.as_ref();
         validate_repository_relative_path(path)?;
@@ -3805,6 +4044,46 @@ fn git_tree_file_mode(mode: i32) -> Result<GitFileMode, GitRepositoryError> {
             code: "UnsupportedFileMode".to_owned(),
             message: format!("unsupported Git tree file mode: {mode:o}"),
         })),
+    }
+}
+
+fn tree_entry_identity(entry: &GitTreeEntry) -> (Oid, i32) {
+    (entry.oid, entry.mode)
+}
+
+fn merge_index_side(
+    repository: &GitRepository,
+    entry: Option<&git2::IndexEntry>,
+) -> Result<GitMergeSide, GitRepositoryError> {
+    let Some(entry) = entry else {
+        return Ok(GitMergeSide {
+            oid: None,
+            mode: None,
+            bytes: None,
+        });
+    };
+    Ok(GitMergeSide {
+        oid: Some(entry.id),
+        mode: Some(entry.mode as i32),
+        bytes: Some(repository.read_blob(entry.id)?),
+    })
+}
+
+fn merge_marker_bytes(ours: Option<&[u8]>, theirs: Option<&[u8]>) -> Vec<u8> {
+    let mut marker = b"<<<<<<< current\n".to_vec();
+    append_marker_side(&mut marker, ours);
+    marker.extend_from_slice(b"=======\n");
+    append_marker_side(&mut marker, theirs);
+    marker.extend_from_slice(b">>>>>>> incoming\n");
+    marker
+}
+
+fn append_marker_side(target: &mut Vec<u8>, side: Option<&[u8]>) {
+    if let Some(side) = side {
+        target.extend_from_slice(side);
+        if !side.ends_with(b"\n") {
+            target.push(b'\n');
+        }
     }
 }
 

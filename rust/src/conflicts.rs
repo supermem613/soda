@@ -1,27 +1,47 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::Oid;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::git_engine::GitRepository;
 use crate::sidecar::{self, SidecarError};
+use crate::workspace_init::cli_workspace;
+use crate::workspace_paths::WorkspacePaths;
 
 pub const CARRIED_CONFLICTS_VERSION: u32 = 3;
 pub const CARRY_JOURNAL_VERSION: u32 = 1;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CarriedConflictStore {
     pub version: u32,
     pub conflicts: Vec<CarriedConflict>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CarriedConflict {
     pub path: String,
+    #[serde(rename = "currentRef", skip_serializing_if = "Option::is_none")]
+    pub current_ref: Option<String>,
+    #[serde(rename = "otherRef", skip_serializing_if = "Option::is_none")]
+    pub other_ref: Option<String>,
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+    #[serde(rename = "baseMode", skip_serializing_if = "Option::is_none")]
+    pub base_mode: Option<i32>,
+    #[serde(rename = "oursMode", skip_serializing_if = "Option::is_none")]
+    pub ours_mode: Option<i32>,
+    #[serde(rename = "theirsMode", skip_serializing_if = "Option::is_none")]
+    pub theirs_mode: Option<i32>,
+    #[serde(rename = "markerBytes", skip_serializing_if = "Option::is_none")]
+    pub marker_bytes: Option<String>,
 }
+
+pub const CONFLICTS_VERSION: u32 = 3;
 
 #[derive(Debug, Deserialize)]
 pub struct CarryJournal {
@@ -41,18 +61,47 @@ pub struct CarryJournalFile {
 
 pub fn read_carried_conflicts(path: &Path) -> Result<Vec<CarriedConflict>, SidecarError> {
     let fallback = CarriedConflictStore {
-        version: CARRIED_CONFLICTS_VERSION,
+        version: CONFLICTS_VERSION,
         conflicts: Vec::new(),
     };
     let (store, _) = sidecar::read_json_strict(path, fallback)?;
-    if store.version != CARRIED_CONFLICTS_VERSION {
+    if store.version != CONFLICTS_VERSION {
         return Err(SidecarError::UnsupportedVersion {
             path: path.to_path_buf(),
-            expected: CARRIED_CONFLICTS_VERSION,
+            expected: CONFLICTS_VERSION,
             found: store.version,
         });
     }
     Ok(store.conflicts)
+}
+
+pub fn read_conflict_store(path: &Path) -> Result<(CarriedConflictStore, bool), SidecarError> {
+    let fallback = CarriedConflictStore {
+        version: CONFLICTS_VERSION,
+        conflicts: Vec::new(),
+    };
+    let (store, existed) = sidecar::read_json_strict(path, fallback)?;
+    if store.version != CONFLICTS_VERSION {
+        return Err(SidecarError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            expected: CONFLICTS_VERSION,
+            found: store.version,
+        });
+    }
+    Ok((store, existed))
+}
+
+pub fn write_conflict_store(
+    path: &Path,
+    conflicts: Vec<CarriedConflict>,
+) -> Result<(), SidecarError> {
+    sidecar::write_json_atomic(
+        path,
+        &CarriedConflictStore {
+            version: CONFLICTS_VERSION,
+            conflicts,
+        },
+    )
 }
 
 pub fn read_carry_journal(path: &Path) -> Result<Option<CarryJournal>, SidecarError> {
@@ -103,6 +152,42 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ConflictsErr
 
     let repository = GitRepository::discover(requested_root)
         .map_err(|error| ConflictsError::Failed(error.to_string()))?;
+    let repo_root = repository.info().worktree.as_ref().ok_or_else(|| {
+        ConflictsError::Failed("conflicts requires a non-bare repository".to_owned())
+    })?;
+    let workspace_root = repo_root.join(".sd");
+    if workspace_root.exists() {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| ConflictsError::Failed("system clock is before Unix epoch".to_owned()))?
+            .as_millis()
+            .to_string();
+        let context = cli_workspace(requested_root, timestamp)
+            .map_err(|error| ConflictsError::Failed(error.to_string()))?;
+        let paths = WorkspacePaths::new(context.store.workspace_root());
+        let conflict_path = paths.conflicts_path(&context.worktree);
+        let (store, existed) = read_conflict_store(&conflict_path)
+            .map_err(|error| ConflictsError::Failed(error.to_string()))?;
+        if existed {
+            return store
+                .conflicts
+                .into_iter()
+                .map(|conflict| {
+                    Ok(json!({
+                        "path": conflict.path,
+                        "cls": [],
+                        "currentRef": conflict.current_ref,
+                        "otherRef": conflict.other_ref,
+                        "base": conflict.base,
+                        "ours": conflict.ours,
+                        "theirs": conflict.theirs,
+                    }))
+                })
+                .collect::<Result<Vec<_>, ConflictsError>>()
+                .map(Value::Array);
+        }
+    }
+
     let mut entries: BTreeMap<String, [Option<Oid>; 3]> = BTreeMap::new();
     for entry in repository
         .list_index_entries()
