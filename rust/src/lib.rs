@@ -6292,6 +6292,54 @@ mod tests {
             fs::read_to_string(&trace_path).required("read submit guard trace"),
             "pre-commit\nreference-transaction:prepared\nreference-transaction:committed\n"
         );
+        let journal_records =
+            crate::journal::read_records(context.store.journal_dir(), isize::MAX).records;
+        let submit_event_id = journal_records
+            .iter()
+            .find_map(|record| match record {
+                JournalRecord::Begin {
+                    command, event_id, ..
+                } if command == "submit" => Some(event_id.clone()),
+                _ => None,
+            })
+            .required("submit begin event");
+        let submit_end = journal_records
+            .iter()
+            .find_map(|record| match record {
+                JournalRecord::End {
+                    event_id,
+                    lifecycle_hooks,
+                    ..
+                } if event_id == &submit_event_id => Some(lifecycle_hooks),
+                _ => None,
+            })
+            .and_then(|hooks| hooks.as_ref())
+            .required("submit hook journal");
+        assert_eq!(
+            submit_end
+                .iter()
+                .map(|hook| hook.hook.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "pre-commit",
+                "reference-transaction",
+                "reference-transaction"
+            ]
+        );
+        assert_eq!(
+            submit_end
+                .iter()
+                .map(|hook| hook.phase.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("guard"), Some("guard"), Some("guard")]
+        );
+        assert_eq!(
+            submit_end
+                .iter()
+                .map(|hook| hook.completion.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("success"), Some("success"), Some("success")]
+        );
 
         let head = git
             .head()
@@ -9851,6 +9899,62 @@ mod tests {
         assert!(help
             .stdout
             .contains("chunk -c <changelist> <file>:<start>-<end>"));
+    }
+
+    #[test]
+    fn runtime_journal_writes_one_begin_end_pair_for_a_workspace_command() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        cli_workspace(root, "runtime-journal-seed")
+            .required("initialize runtime journal workspace");
+
+        let output = assert_success(&render_at(root, ["status"]), "status");
+        assert!(output["data"].is_object());
+
+        let records = crate::journal::read_records(
+            crate::workspace_paths::WorkspacePaths::from_repo_root(root).journal_dir(),
+            isize::MAX,
+        )
+        .records;
+        let begin_id = records
+            .iter()
+            .find_map(|record| match record {
+                JournalRecord::Begin {
+                    command, event_id, ..
+                } if command == "status" => Some(event_id.clone()),
+                _ => None,
+            })
+            .required("status begin event");
+        let end_id = records
+            .iter()
+            .find_map(|record| match record {
+                JournalRecord::End { event_id, .. } if event_id == &begin_id => {
+                    Some(event_id.clone())
+                }
+                _ => None,
+            })
+            .required("status end event");
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| matches!(
+                    record,
+                    JournalRecord::Begin { command, .. } if command == "status"
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| matches!(
+                    record,
+                    JournalRecord::End { event_id, .. } if event_id == &begin_id
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(begin_id, end_id);
     }
 
     #[test]
