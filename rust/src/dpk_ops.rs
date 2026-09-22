@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::dpk::{
     read_archive, write_archive, DpkAction, DpkArchive, DpkFileType, DpkManifest, DpkRecord,
 };
+use crate::dpk_transform::read_diff_bundle;
 use crate::git_engine::{rel_repo_path, GitFileMode};
 use crate::path_policy::resolve_filesystem_artifact_path;
 use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
@@ -38,6 +39,7 @@ impl fmt::Display for DpkOpsError {
 #[derive(Debug)]
 struct PackOptions {
     changelist: Option<String>,
+    from_diff: Option<PathBuf>,
     output: Option<PathBuf>,
     inspect: Option<PathBuf>,
     verify: Option<PathBuf>,
@@ -84,6 +86,7 @@ fn run_pack(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
     if options.inspect.is_some() || options.verify.is_some() {
         if options.inspect.is_some() && options.verify.is_some()
             || options.changelist.is_some()
+            || options.from_diff.is_some()
             || options.output.is_some()
         {
             return Err(DpkOpsError::Invalid(
@@ -91,6 +94,10 @@ fn run_pack(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
             ));
         }
         return inspect_or_verify_pack(&options, repo_root);
+    }
+
+    if let Some(bundle) = options.from_diff.as_deref() {
+        return run_pack_from_diff(bundle, options.output.as_deref(), repo_root);
     }
 
     let timestamp = timestamp_now()?;
@@ -140,6 +147,56 @@ fn run_pack(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
     Ok(json!([{
         "kind": "pack",
         "cl": changelist,
+        "file": output.to_string_lossy(),
+        "fileCount": records.len(),
+        "paths": records.iter().map(|record| depot_to_repo_path(&record.depot_path).unwrap_or_default()).collect::<Vec<_>>()
+    }]))
+}
+
+fn run_pack_from_diff(
+    bundle_path: &Path,
+    requested_output: Option<&Path>,
+    repo_root: &Path,
+) -> Result<Value, DpkOpsError> {
+    let bundle_path = resolve_filesystem_artifact_path(repo_root, bundle_path);
+    let bundle =
+        read_diff_bundle(&bundle_path).map_err(|error| DpkOpsError::Invalid(error.to_string()))?;
+    if bundle.records.is_empty() {
+        return Err(DpkOpsError::Invalid(
+            "diff bundle contains no packable records".to_owned(),
+        ));
+    }
+
+    let timestamp = timestamp_now()?;
+    let context = workspace_context(repo_root, &timestamp)?;
+    let mut records = bundle.records;
+    for (sequence, record) in records.iter_mut().enumerate() {
+        record.seqno = u32::try_from(sequence).map_err(|_| {
+            DpkOpsError::Invalid("diff bundle contains more than 100 records".to_owned())
+        })?;
+    }
+
+    let descriptions = bundle
+        .description
+        .map(|description| description.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    let mut manifest = DpkManifest::new(
+        "soda-native",
+        "soda",
+        "native",
+        unix_timestamp_now()?,
+        descriptions,
+        records.clone(),
+    );
+    manifest.provenance = pack_provenance(&context);
+    let output = requested_output
+        .map(|path| resolve_filesystem_artifact_path(repo_root, path))
+        .unwrap_or_else(|| resolve_filesystem_artifact_path(repo_root, Path::new("diff.dpk")));
+    write_archive(&output, &manifest).map_err(|error| DpkOpsError::Failed(error.to_string()))?;
+
+    Ok(json!([{
+        "kind": "pack",
+        "fromDiff": bundle_path.to_string_lossy(),
         "file": output.to_string_lossy(),
         "fileCount": records.len(),
         "paths": records.iter().map(|record| depot_to_repo_path(&record.depot_path).unwrap_or_default()).collect::<Vec<_>>()
@@ -316,6 +373,7 @@ fn run_materialize(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsErr
 fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
     let mut options = PackOptions {
         changelist: None,
+        from_diff: None,
         output: None,
         inspect: None,
         verify: None,
@@ -327,6 +385,10 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
             "-o" | "--output" => {
                 index += 1;
                 options.output = Some(PathBuf::from(option_value(args, index, "-o")?));
+            }
+            "--from-diff" => {
+                index += 1;
+                options.from_diff = Some(PathBuf::from(option_value(args, index, "--from-diff")?));
             }
             "-i" | "--inspect" => {
                 index += 1;
@@ -349,10 +411,16 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
     }
     if positional.len() > 1 {
         return Err(DpkOpsError::Invalid(
-            "Usage: pack [<changelist>] [-o <file.dpk>]".to_owned(),
+            "Usage: pack [<changelist>] [--from-diff <bundle.json>] [-o <file.dpk>]".to_owned(),
         ));
     }
-    options.changelist = positional.into_iter().next();
+    let changelist = positional.into_iter().next();
+    if changelist.is_some() && options.from_diff.is_some() {
+        return Err(DpkOpsError::Invalid(
+            "pack accepts either a changelist or --from-diff, not both".to_owned(),
+        ));
+    }
+    options.changelist = changelist;
     Ok(options)
 }
 

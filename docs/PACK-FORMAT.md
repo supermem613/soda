@@ -125,7 +125,7 @@ On preflight failure: nothing on disk is mutated, no pending change is created, 
 
 ## Pack semantics
 
-`soda pack <change>` writes a `.dpk` package for one change:
+`soda pack <change>` writes a `.dpk` package for one change. `soda pack --from-diff <bundle.json> [-o <file.dpk>]` writes the same version-6 package from a native diff bundle without reading a pending changelist:
 
 1. Load the change.
 2. For each file in the change, classify the action and type.
@@ -137,6 +137,18 @@ On preflight failure: nothing on disk is mutated, no pending change is created, 
 5. Stream the manifest and each record's facets into the zip.
 
 soda writes archives with deflate compression for facets larger than 64 bytes and store for smaller ones.
+
+### `pack --from-diff` input
+
+The bundle may be a JSON array or an object containing a `records`, `items`, `results`, `resultSet`, or `entries` array. A single `record` object is also accepted. Records with `kind:meta` are skipped. Records with `action` equal to `add`, `edit`, or `delete` are converted; other action values are ignored.
+
+Each converted record uses `depotSpec` (or `path`) for the depot path, `mappedSpec` (or the depot path) for the mapped path, and `baseRev` (defaulting to `0` for adds and `1` otherwise). Paths without the `//depot/` prefix are normalized by adding it. `format` or `type` selects `binary`; all other values select `text`.
+
+Facet data is read from `orig` and `changed`, their `Data`, `Blob`, `Bytes`, `Content`, `Text`, `Value`, or `Base64` variants, or the same names under `payload` or `facets`. Facets may be inline UTF-8 strings, base64 strings, byte arrays, data URLs, or objects with `encoding` plus `content`/`data`/`buffer`/`value`. The required facets are `orig` and `changed` for edits, `changed` for adds, and `orig` for text deletes. Missing required facets are rejected; no converted record is silently dropped. Binary deletes carry no facet.
+
+Records retain their bundle order when `seqno` and facet names are assigned. This matches the TypeScript transform and keeps archive reconstruction stable for ordered inputs.
+
+The command writes `diff.dpk` by default when `-o` is omitted. It writes the normal version-6 manifest metadata and the same `X-Soda-sourceRepoRoot`, `X-Soda-sourceWorktree`, `X-Soda-sourceHead`, and `X-Soda-sourceRef` provenance headers as pending-changelist packs.
 
 ## Unsupported combinations
 

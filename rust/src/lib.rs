@@ -6,6 +6,7 @@ pub mod describe;
 pub mod diff;
 pub mod dpk;
 pub mod dpk_ops;
+pub mod dpk_transform;
 pub mod filelog;
 pub mod files;
 pub mod git_engine;
@@ -9413,6 +9414,68 @@ mod tests {
                     "type": "text",
                 },
             ])
+        );
+    }
+
+    #[test]
+    fn dpk_pack_from_diff_bundle_round_trip() {
+        let source_repository = TestRepository::new();
+        let source_root = source_repository.path.as_path();
+        let destination_repository = TestRepository::new();
+        let destination_root = destination_repository.path.as_path();
+        let changed = b"from diff bundle\n";
+
+        fs::write(source_root.join("src/main.rs"), changed).required("write source diff change");
+        let diff = assert_success(&render_at(source_root, ["diff"]), "diff");
+        let bundle_path = source_root.join("bundle.json");
+        fs::write(
+            &bundle_path,
+            serde_json::to_vec(&diff["data"]).required("serialize diff bundle"),
+        )
+        .required("write diff bundle");
+
+        let artifact_path = source_root.join("from-diff.dpk");
+        let artifact_arg = artifact_path.to_string_lossy().into_owned();
+        assert_success(
+            &render_at(
+                source_root,
+                [
+                    "pack",
+                    "--from-diff",
+                    "bundle.json",
+                    "-o",
+                    artifact_arg.as_str(),
+                ],
+            ),
+            "pack",
+        );
+        let packed = read_archive(&artifact_path).required("read from-diff DPK archive");
+        assert_eq!(packed.manifest.version, 6);
+        assert_eq!(packed.manifest.records.len(), 1);
+        assert!(packed.manifest.provenance.contains_key("sourceRepoRoot"));
+        assert!(packed.manifest.provenance.contains_key("sourceWorktree"));
+        assert!(packed.manifest.provenance.contains_key("sourceHead"));
+        assert!(packed.manifest.provenance.contains_key("sourceRef"));
+        let record = &packed.manifest.records[0];
+        assert_eq!(record.action, DpkAction::Edit);
+        assert_eq!(record.file_type, DpkFileType::Text);
+        assert_eq!(record.ocd, "oc_");
+        assert_eq!(record.depot_path, "//depot/src/main.rs");
+        assert_eq!(record.base_rev, 1);
+        assert_eq!(record.mapped_path, "//depot/src/main.rs");
+        assert_eq!(record.orig, Some(b"a\nb\nc\n".to_vec()));
+        assert_eq!(record.changed, Some(changed.to_vec()));
+
+        assert_success(&render_at(destination_root, ["change", "target"]), "change");
+        fs::copy(&artifact_path, destination_root.join("from-diff.dpk"))
+            .required("copy from-diff DPK archive");
+        assert_success(
+            &render_at(destination_root, ["apply", "from-diff.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert_eq!(
+            fs::read(destination_root.join("src/main.rs")).required("read applied from-diff file"),
+            changed
         );
     }
 
