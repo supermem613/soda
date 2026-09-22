@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::{DiffFormat, DiffOptions, ErrorCode, Oid, Repository};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::dpk_diff;
 use crate::git_engine::{GitDiffEntry, GitRepository};
 
 #[derive(Debug)]
@@ -27,6 +28,12 @@ impl fmt::Display for DiffError {
 impl std::error::Error for DiffError {}
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
+    if let Some(path) = parse_dpk_path(args)? {
+        return dpk_diff::render(&path, requested_root).map_err(|error| match error {
+            dpk_diff::DpkDiffError::Invalid(message) => DiffError::Invalid(message),
+            dpk_diff::DpkDiffError::Failed(message) => DiffError::Failed(message),
+        });
+    }
     if !args.is_empty() {
         return Err(DiffError::Invalid("usage: diff".to_owned()));
     }
@@ -75,6 +82,56 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
         )?);
     }
     Ok(Value::Array(records))
+}
+
+fn parse_dpk_path(args: &[String]) -> Result<Option<PathBuf>, DiffError> {
+    let mut dpk_path = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-p" | "--from-dpk" => {
+                if dpk_path.is_some() {
+                    return Err(DiffError::Invalid(
+                        "diff accepts only one DPK source".to_owned(),
+                    ));
+                }
+                index += 1;
+                let path = args
+                    .get(index)
+                    .filter(|value| !value.starts_with('-'))
+                    .ok_or_else(|| {
+                        DiffError::Invalid(format!("{} requires a DPK path", args[index - 1]))
+                    })?;
+                dpk_path = Some(PathBuf::from(path));
+            }
+            "-c" | "--changelist" | "-s" | "--stream" | "-i" | "--from" | "-t" | "--to" => {
+                if dpk_path.is_some() {
+                    return Err(DiffError::Invalid(
+                        "-p cannot be combined with other diff source selectors".to_owned(),
+                    ));
+                }
+                return Ok(None);
+            }
+            value if value.starts_with('-') => {
+                if dpk_path.is_some() {
+                    return Err(DiffError::Invalid(
+                        "-p cannot be combined with other diff source selectors".to_owned(),
+                    ));
+                }
+                return Ok(None);
+            }
+            _ => {
+                if dpk_path.is_some() {
+                    return Err(DiffError::Invalid(
+                        "-p cannot be combined with other diff source selectors".to_owned(),
+                    ));
+                }
+                return Ok(None);
+            }
+        }
+        index += 1;
+    }
+    Ok(dpk_path)
 }
 
 fn render_file(

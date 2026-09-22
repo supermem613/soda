@@ -150,6 +150,14 @@ Records retain their bundle order when `seqno` and facet names are assigned. Thi
 
 The command writes `diff.dpk` by default when `-o` is omitted. It writes the normal version-6 manifest metadata and the same `X-Soda-sourceRepoRoot`, `X-Soda-sourceWorktree`, `X-Soda-sourceHead`, and `X-Soda-sourceRef` provenance headers as pending-changelist packs.
 
+## DPK diff rendering
+
+`sd diff -p <file.dpk>` and `sd diff --from-dpk <file.dpk>` read a DPK archive as a portable, read-only diff source. The command returns a bundle whose first record has `kind:meta`, `source:dpk`, `readOnly:true`, the resolved `archive` path, the archive `version`, its joined `description`, and manifest `provenance`. The command does not initialize or read a Soda workspace.
+
+Canonical `edit`, `add`, and `delete` records with `text` or `binary` types become `kind:file` records. They include `path`, `oldPath`, `newPath`, `action`, `format`, `type`, `readOnly`, `depotSpec`, `baseRev`, `mappedSpec`, `ocd` when present, and a `passthrough` list of archive facet names. Text facets are normalized from CRLF to LF and rendered as unified hunks with `additions` and `deletions`; binary records have an empty `diff` and zero line counts. If a referenced facet entry is absent, its read-only rendering uses empty bytes.
+
+Legacy version 1, 2, and 3 records have no OCD field. The renderer infers facet presence from the archive entries. Unsupported actions and file types are returned as `kind:opaque` records with `opaqueType:record` and an `opaqueData` JSON string containing the sequence, action, type, OCD, depot and mapped specs, base revision, and facet stem. Malformed ZIP or manifest structure fails with a clear error. DPK source selection cannot be combined with other diff source selectors.
+
 ## Unsupported combinations
 
 The following produce a clear refusal:

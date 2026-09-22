@@ -5,6 +5,7 @@ pub mod conflicts;
 pub mod describe;
 pub mod diff;
 pub mod dpk;
+pub mod dpk_diff;
 pub mod dpk_ops;
 pub mod dpk_transform;
 pub mod filelog;
@@ -156,7 +157,7 @@ Commands:
   merge continue                        Finalize a resolved stream merge
   merge abort                           Abort and restore a stream merge
   describe <cl>                         Read native commit summary
-  diff                                  Read the native worktree diff
+  diff [-p <file.dpk>]                 Read the native worktree or DPK diff
   pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive
   apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive
   materialize <path> [-c <cl>]            Read base and post images
@@ -381,24 +382,30 @@ fn run_workspace_command(
     args: &[String],
     repo_root: &Path,
 ) -> Result<Value, CliCommandError> {
-    if !matches!(
-        command,
-        "merge"
-            | "unsubmit"
-            | "submit"
-            | "conflicts"
-            | "resolve"
-            | "init"
-            | "connect"
-            | "clone"
-            | "uninit"
-            | "describe"
-            | "files"
-            | "history"
-            | "labels"
-            | "print"
-            | "status"
-    ) {
+    let offline_dpk_diff = command == "diff"
+        && args
+            .iter()
+            .any(|argument| matches!(argument.as_str(), "-p" | "--from-dpk"));
+    if !offline_dpk_diff
+        && !matches!(
+            command,
+            "merge"
+                | "unsubmit"
+                | "submit"
+                | "conflicts"
+                | "resolve"
+                | "init"
+                | "connect"
+                | "clone"
+                | "uninit"
+                | "describe"
+                | "files"
+                | "history"
+                | "labels"
+                | "print"
+                | "status"
+        )
+    {
         crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     }
@@ -3487,10 +3494,14 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n  merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff                                  Read the native worktree diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n          merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff [-p <file.dpk>]                 Read the native worktree or DPK diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
         let expected = expected.replace(
             "Submit opened add/edit files\n  assign -c",
             "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
+        );
+        let expected = expected.replace(
+            "          merge abort                           Abort and restore the stream",
+            "  merge abort                           Abort and restore a stream merge",
         );
         let expected = expected.replace(
             "revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files",
@@ -3507,6 +3518,11 @@ mod tests {
         let expected = expected.replace(
             "  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
             "  pull [-r <remote>] [-n] [-f] [-e] [<branch>]\n                                         Reconcile the current stream from a remote\n  push [-r <remote>] [-n] [-t <target>] [<branch>]\n                                         Publish the current stream to a remote\n  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
+        );
+
+        let expected = expected.replace(
+            "merge continue                        Finalize a resolved stream merge\n          merge abort",
+            "merge continue                        Finalize a resolved stream merge\n  merge abort",
         );
 
         assert_eq!(

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Cursor, Read, Write as IoWrite};
@@ -146,6 +146,31 @@ impl DpkManifest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DpkArchive {
     pub manifest: DpkManifest,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DpkDiffRecord {
+    pub seqno: u32,
+    pub action: String,
+    pub file_type: String,
+    pub ocd: String,
+    pub depot_path: String,
+    pub base_rev: u32,
+    pub mapped_path: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DpkDiffArchive {
+    pub version: u8,
+    pub port: String,
+    pub user: String,
+    pub client: String,
+    pub datime: i64,
+    pub descriptions: Vec<String>,
+    pub provenance: BTreeMap<String, String>,
+    pub records: Vec<DpkDiffRecord>,
+    pub entry_names: BTreeSet<String>,
+    pub entries: BTreeMap<String, Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -360,12 +385,325 @@ pub fn read_archive(path: &Path) -> Result<DpkArchive, DpkError> {
     decode_archive(&bytes)
 }
 
+pub fn read_archive_for_diff(path: &Path) -> Result<DpkDiffArchive, DpkError> {
+    let bytes = fs::read(path).map_err(|source| DpkError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    decode_archive_for_diff(&bytes)
+}
+
+pub fn decode_archive_for_diff(bytes: &[u8]) -> Result<DpkDiffArchive, DpkError> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+    let mut entry_names = BTreeSet::new();
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index)?;
+        let name = entry.name().to_owned();
+        if !name.is_ascii() {
+            return Err(DpkError::InvalidArchive(format!(
+                "entry name {name:?} is not ASCII"
+            )));
+        }
+        if !entry_names.insert(name.clone()) {
+            return Err(DpkError::InvalidArchive(format!(
+                "duplicate archive entry {name}"
+            )));
+        }
+    }
+    if !entry_names.contains("_MANIFEST") {
+        return Err(DpkError::InvalidArchive(
+            "missing _MANIFEST entry".to_owned(),
+        ));
+    }
+    let manifest_bytes = read_archive_entry(&mut archive, "_MANIFEST")?;
+    let manifest_text = String::from_utf8(manifest_bytes)
+        .map_err(|_| DpkError::InvalidManifest("manifest is not ASCII".to_owned()))?;
+    if !manifest_text.is_ascii() {
+        return Err(DpkError::InvalidManifest(
+            "manifest is not ASCII".to_owned(),
+        ));
+    }
+    let manifest = parse_diff_manifest(&manifest_text)?;
+    let mut entries = BTreeMap::new();
+    for record in &manifest.records {
+        let stem = format!(
+            "{:02}_{}_v{}",
+            record.seqno,
+            record.depot_path.rsplit('/').next().unwrap_or_default(),
+            record.base_rev
+        );
+        for name in [
+            stem.clone(),
+            format!("{stem}_changed"),
+            format!("{stem}_diff"),
+        ] {
+            if entry_names.contains(&name) {
+                entries.insert(name.clone(), read_archive_entry(&mut archive, &name)?);
+            }
+        }
+    }
+    Ok(DpkDiffArchive {
+        version: manifest.version,
+        port: manifest.port,
+        user: manifest.user,
+        client: manifest.client,
+        datime: manifest.datime,
+        descriptions: manifest.descriptions,
+        provenance: manifest.provenance,
+        records: manifest.records,
+        entry_names,
+        entries,
+    })
+}
+
+fn read_archive_entry(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+) -> Result<Vec<u8>, DpkError> {
+    let mut entry = archive.by_name(name)?;
+    let mut contents = Vec::new();
+    entry.read_to_end(&mut contents).map_err(|error| {
+        DpkError::InvalidArchive(format!("could not read archive entry {name}: {error}"))
+    })?;
+    Ok(contents)
+}
+
 pub fn write_archive(path: &Path, manifest: &DpkManifest) -> Result<(), DpkError> {
     let bytes = encode_archive(manifest)?;
     fs::write(path, bytes).map_err(|source| DpkError::Write {
         path: path.to_path_buf(),
         source,
     })
+}
+
+struct DpkDiffManifest {
+    version: u8,
+    port: String,
+    user: String,
+    client: String,
+    datime: i64,
+    descriptions: Vec<String>,
+    provenance: BTreeMap<String, String>,
+    records: Vec<DpkDiffRecord>,
+}
+
+fn parse_diff_manifest(text: &str) -> Result<DpkDiffManifest, DpkError> {
+    let mut version = None;
+    let mut port = None;
+    let mut user = None;
+    let mut client = None;
+    let mut datime = None;
+    let mut descriptions = Vec::new();
+    let mut provenance = BTreeMap::new();
+    let mut records = Vec::new();
+    let mut sequences = BTreeMap::new();
+    let mut saw_record = false;
+
+    for raw_line in text.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        let (key, value) = line
+            .split_once(':')
+            .ok_or_else(|| DpkError::InvalidManifest(format!("line has no colon: {line}")))?;
+        if is_decimal(key) {
+            saw_record = true;
+            let parsed_version = version.ok_or_else(|| {
+                DpkError::InvalidManifest("record appears before VerSDPak".to_owned())
+            })?;
+            let record = parse_diff_record(parsed_version, key, value)?;
+            if sequences.insert(record.seqno, ()).is_some() {
+                return Err(DpkError::InvalidManifest(format!(
+                    "duplicate record sequence {}",
+                    record.seqno
+                )));
+            }
+            records.push(record);
+            continue;
+        }
+        if key.as_bytes().first().is_some_and(u8::is_ascii_digit) && key.contains('+') {
+            let fields = value.split(':').collect::<Vec<_>>();
+            if !(fields.len() == 4 || fields.len() == 5) {
+                return Err(DpkError::InvalidManifest(format!(
+                    "integration record {key} has {} fields; expected 4 or 5",
+                    fields.len()
+                )));
+            }
+            let key_parts = key.split('+').collect::<Vec<_>>();
+            if key_parts.len() != 2 || !is_decimal(key_parts[0]) || !is_decimal(key_parts[1]) {
+                return Err(DpkError::InvalidManifest(format!(
+                    "malformed integration record key {key}"
+                )));
+            }
+            for (index, field) in fields.iter().enumerate() {
+                if field.is_empty() {
+                    return Err(DpkError::InvalidManifest(format!(
+                        "integration record {key} has an empty field at {index}"
+                    )));
+                }
+            }
+            continue;
+        }
+        if saw_record {
+            return Err(DpkError::InvalidManifest(format!(
+                "header {key} appears after a record"
+            )));
+        }
+        match key {
+            "VerSDPak" => {
+                if version.is_some() {
+                    return Err(DpkError::InvalidManifest(
+                        "duplicate VerSDPak header".to_owned(),
+                    ));
+                }
+                let parsed = value.parse::<u8>().map_err(|_| {
+                    DpkError::InvalidManifest(format!("invalid VerSDPak value {value}"))
+                })?;
+                if !(1..=6).contains(&parsed) {
+                    return Err(DpkError::UnsupportedVersion(parsed));
+                }
+                version = Some(parsed);
+            }
+            "Port" => set_once(&mut port, value, "Port")?,
+            "User" => set_once(&mut user, value, "User")?,
+            "Client" => set_once(&mut client, value, "Client")?,
+            "Datime" => {
+                if datime.is_some() {
+                    return Err(DpkError::InvalidManifest(
+                        "duplicate Datime header".to_owned(),
+                    ));
+                }
+                datime = Some(value.parse::<i64>().map_err(|_| {
+                    DpkError::InvalidManifest(format!("invalid Datime value {value}"))
+                })?);
+            }
+            "Description" => descriptions.push(value.to_owned()),
+            _ if key.starts_with("X-Soda-") => {
+                let provenance_key = key.trim_start_matches("X-Soda-");
+                validate_provenance_key(provenance_key)?;
+                if provenance
+                    .insert(provenance_key.to_owned(), value.to_owned())
+                    .is_some()
+                {
+                    return Err(DpkError::InvalidManifest(format!(
+                        "duplicate provenance header {key}"
+                    )));
+                }
+            }
+            _ => return Err(DpkError::InvalidManifest(format!("unknown header {key}"))),
+        }
+    }
+
+    let version =
+        version.ok_or_else(|| DpkError::InvalidManifest("missing VerSDPak".to_owned()))?;
+    let port = port.unwrap_or_default();
+    if version >= 3 && port.is_empty() {
+        return Err(DpkError::InvalidManifest(
+            "missing required Port header".to_owned(),
+        ));
+    }
+    let datime =
+        datime.ok_or_else(|| DpkError::InvalidManifest("missing Datime header".to_owned()))?;
+    if datime <= 0 {
+        return Err(DpkError::InvalidManifest(
+            "missing or invalid Datime header".to_owned(),
+        ));
+    }
+    Ok(DpkDiffManifest {
+        version,
+        port,
+        user: user.ok_or_else(|| DpkError::InvalidManifest("missing User header".to_owned()))?,
+        client: client
+            .ok_or_else(|| DpkError::InvalidManifest("missing Client header".to_owned()))?,
+        datime,
+        descriptions,
+        provenance,
+        records,
+    })
+}
+
+fn parse_diff_record(version: u8, seq_text: &str, value: &str) -> Result<DpkDiffRecord, DpkError> {
+    if !is_decimal(seq_text) {
+        return Err(DpkError::InvalidManifest(format!(
+            "record sequence {seq_text} is not decimal"
+        )));
+    }
+    let seqno = seq_text
+        .parse::<u32>()
+        .map_err(|_| DpkError::InvalidManifest(format!("invalid record sequence {seq_text}")))?;
+    let fields = value.split(':').collect::<Vec<_>>();
+    let (action, file_type, ocd, depot_path, base_rev, mapped_path) = if version >= 6 {
+        if fields.len() != 6 {
+            return Err(DpkError::InvalidManifest(format!(
+                "version-{version} record {seqno} expects 6 fields, got {}",
+                fields.len()
+            )));
+        }
+        (
+            fields[0], fields[1], fields[2], fields[3], fields[4], fields[5],
+        )
+    } else {
+        match fields.len() {
+            4 => (fields[0], fields[1], "", fields[2], fields[3], fields[2]),
+            5 => (fields[0], fields[1], "", fields[2], fields[3], fields[4]),
+            count => {
+                return Err(DpkError::InvalidManifest(format!(
+                    "version-{version} record {seqno} expects 4 or 5 fields, got {count}"
+                )));
+            }
+        }
+    };
+    if action.is_empty() || file_type.is_empty() || depot_path.is_empty() || mapped_path.is_empty()
+    {
+        return Err(DpkError::InvalidManifest(format!(
+            "record {seqno} has an empty required field"
+        )));
+    }
+    if !depot_path.starts_with("//") {
+        return Err(DpkError::InvalidManifest(format!(
+            "record {seqno} depot path is not a depot path"
+        )));
+    }
+    if version >= 6 {
+        validate_diff_ocd(ocd, seqno)?;
+    }
+    let base_rev = base_rev.parse::<u32>().map_err(|_| {
+        DpkError::InvalidManifest(format!(
+            "record {seqno} base revision is not a decimal integer"
+        ))
+    })?;
+    Ok(DpkDiffRecord {
+        seqno,
+        action: action.to_owned(),
+        file_type: file_type.to_owned(),
+        ocd: ocd.to_owned(),
+        depot_path: depot_path.to_owned(),
+        base_rev,
+        mapped_path: mapped_path.to_owned(),
+    })
+}
+
+fn validate_diff_ocd(ocd: &str, seqno: u32) -> Result<(), DpkError> {
+    if ocd.len() != 3 {
+        return Err(DpkError::InvalidManifest(format!(
+            "record {seqno} OCD must contain exactly three characters"
+        )));
+    }
+    for (index, marker) in ocd.bytes().enumerate() {
+        let expected = match index {
+            0 => b'o',
+            1 => b'c',
+            2 => b'd',
+            _ => unreachable!("OCD length was checked"),
+        };
+        if marker != expected && !matches!(marker, b'_' | b'-' | b'~') {
+            return Err(DpkError::InvalidManifest(format!(
+                "record {seqno} OCD contains an invalid facet marker"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn write_zip_entry(
