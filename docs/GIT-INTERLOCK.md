@@ -27,6 +27,13 @@ Installing a managed dispatcher for these two would double-fire them. A managed 
 
 Hook output is captured into the command's JSON envelope as `data.hooks[]` rather than inherited, so stdout stays a single JSON document. A non-zero hook exit is a warning, not a failure: the reconcile or switch already succeeded, so the command still exits 0 and reports the exit code. Pass `-k` to skip the invocation for a single command, or set `lifecycleHooks.enabled` to `false` to disable it for the repo (see [`CONFIG.md`](./CONFIG.md)). `sd journal` records what ran on each event's `lifecycleHooks` field.
 
+The lifecycle boundary has one narrow host-process exception to the Rust
+no-child-process rule. The core-owned hook protocol may invoke the repository's
+configured hook file through Git's `sh.exe` on Windows, or the hook file
+directly on other platforms. This executor is limited to `post-merge` and
+`post-checkout`, preserves Git's argv/cwd/environment contract, captures both
+output streams, and is not a general command-runner API.
+
 ## Inspect
 
 `sd hooks status` and `sd doctor` report live `core.hooksPath` without auto-reconcile, so a stolen slot stays visible.

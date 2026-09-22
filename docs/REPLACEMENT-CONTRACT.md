@@ -127,8 +127,12 @@ configured external tools.
 The accepted design must provide an in-process Rust implementation or an
 explicitly approved host/API boundary for each integration while preserving
 arguments, environment/configuration meaning, output capture, exit/error
-behavior, and exactly-once rules. A production child-process launch is not an
-acceptable implementation of the boundary.
+behavior, and exactly-once rules. Strict TypeScript parity approves one narrow
+host-process exception for repository lifecycle hook files: the core-owned
+executor may invoke `post-merge` and `post-checkout` through Git's shell
+resolution on Windows, or directly on other platforms. This exception is not a
+general command-runner API and does not permit product-wide child-process
+fallbacks.
 
 If feasibility, security, or parity is unproven for any integration, the
 integration remains an open acceptance decision below. Until resolved, the
@@ -155,8 +159,9 @@ The current TypeScript behavior, Git CLI behavior where it is the existing
 oracle, checked-in fixtures, and [test/contracts/ledger.json](../test/contracts/ledger.json)
 are differential evidence only. The ledger's measured spawn counts are a
 baseline for the current implementation, not permission for Rust product
-spawns. Rust acceptance requires the same observable contract with zero
-production child-process dependency.
+spawns, except for the approved lifecycle-hook executor above. Rust acceptance
+requires the same observable contract with no child-process dependency outside
+that explicitly scoped exception.
 
 Acceptance requires evidence from the existing contract suites plus focused
 Rust fixtures for each gate:
@@ -202,11 +207,12 @@ and differential evidence before the affected behavior can be accepted:
    object, ref, index, worktree, filter, merge/rebase, remote, auth, interlock,
    and SHA-1 capability matrix. Until then, no engine is the accepted default.
 2. **In-process integrations:** approve the Rust/API design and security model
-   for hooks, filters, credential helpers, SSH helpers, editors, browsers, and
-   configured tools without production child processes. Prove parity for
-   arguments, configuration, output, errors, and mutation boundaries for every
-   supported integration. Unproven integrations block acceptance of their
-   commands.
+   for filters, credential helpers, SSH helpers, editors, browsers, and
+   configured tools without production child processes. The lifecycle hook
+   exception is already approved for the core-owned host executor described
+   above. Prove parity for arguments, configuration, output, errors, and
+   mutation boundaries for every supported integration. Unproven integrations
+   block acceptance of their commands.
 3. **Windows release policy:** define the MSI identity, upgrade/repair/uninstall
    behavior, winget metadata, and the deferred signing-provider decision.
    Unsigned-provider status must not be presented as signed release evidence.

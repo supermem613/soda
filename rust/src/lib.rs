@@ -12,6 +12,7 @@ pub mod filelog;
 pub mod files;
 pub mod git_engine;
 pub mod history;
+pub mod hook_protocol;
 pub mod hooks;
 pub mod interlock;
 pub mod interlock_meta;
@@ -353,11 +354,56 @@ where
             exit_code: SUCCESS_EXIT_CODE,
         },
         [command, rest @ ..] if is_workspace_command(command) => {
-            match run_workspace_command(command, rest, repo_root.as_ref()) {
-                Ok(data) => CliOutput {
-                    stdout: success_envelope(command, &data, started_at.elapsed().as_millis()),
-                    exit_code: SUCCESS_EXIT_CODE,
-                },
+            let lifecycle = match prepare_lifecycle_dispatch(command, rest, repo_root.as_ref()) {
+                Ok(lifecycle) => lifecycle,
+                Err(error) => {
+                    return CliOutput {
+                        stdout: error_envelope(
+                            command,
+                            &format!("soda: {error}"),
+                            USAGE_HINT,
+                            started_at.elapsed().as_millis(),
+                        ),
+                        exit_code: COMMAND_ERROR_EXIT_CODE,
+                    }
+                }
+            };
+            let dispatch_args = lifecycle
+                .as_ref()
+                .map(|dispatch| dispatch.dispatch_args.as_slice())
+                .unwrap_or(rest);
+            match run_workspace_command(command, dispatch_args, repo_root.as_ref()) {
+                Ok(data) => {
+                    let after_head = lifecycle
+                        .as_ref()
+                        .and_then(|_| read_repository_head(repo_root.as_ref()));
+                    match attach_lifecycle_hook(
+                        command,
+                        &data,
+                        lifecycle.as_ref(),
+                        after_head.as_deref(),
+                        repo_root.as_ref(),
+                    ) {
+                        Ok((data, hook)) => CliOutput {
+                            stdout: success_envelope_with_hook(
+                                command,
+                                &data,
+                                started_at.elapsed().as_millis(),
+                                hook.as_ref(),
+                            ),
+                            exit_code: SUCCESS_EXIT_CODE,
+                        },
+                        Err(error) => CliOutput {
+                            stdout: error_envelope(
+                                command,
+                                &format!("soda: {error}"),
+                                USAGE_HINT,
+                                started_at.elapsed().as_millis(),
+                            ),
+                            exit_code: COMMAND_ERROR_EXIT_CODE,
+                        },
+                    }
+                }
                 Err(CliCommandError::Invalid(error)) => CliOutput {
                     stdout: error_envelope(
                         command,
@@ -378,6 +424,7 @@ where
                 },
             }
         }
+
         [command, ..] => CliOutput {
             stdout: error_envelope(
                 command,
@@ -387,6 +434,138 @@ where
             ),
             exit_code: INVALID_INPUT_EXIT_CODE,
         },
+    }
+}
+
+struct LifecycleDispatch {
+    dispatch_args: Vec<String>,
+    no_hooks: bool,
+    preview: bool,
+    before_head: Option<String>,
+}
+
+fn prepare_lifecycle_dispatch(
+    command: &str,
+    args: &[String],
+    repo_root: &Path,
+) -> Result<Option<LifecycleDispatch>, String> {
+    if !matches!(command, "pull" | "sync" | "stream") {
+        return Ok(None);
+    }
+    let no_hooks = args.iter().any(|argument| argument == "-k");
+    let preview = args.iter().any(|argument| argument == "-n");
+    let dispatch_args = args
+        .iter()
+        .filter(|argument| argument.as_str() != "-k")
+        .cloned()
+        .collect();
+    Ok(Some(LifecycleDispatch {
+        dispatch_args,
+        no_hooks,
+        preview,
+        before_head: read_repository_head(repo_root),
+    }))
+}
+
+fn read_repository_head(repo_root: &Path) -> Option<String> {
+    GitRepository::discover(repo_root)
+        .ok()
+        .and_then(|repository| repository.head_commit().ok())
+        .map(|head| head.to_string())
+}
+
+fn attach_lifecycle_hook(
+    command: &str,
+    data: &Value,
+    lifecycle: Option<&LifecycleDispatch>,
+    after_head: Option<&str>,
+    repo_root: &Path,
+) -> Result<(Value, Option<crate::hook_protocol::HookResultV1>), String> {
+    let Some(lifecycle) = lifecycle else {
+        return Ok((data.clone(), None));
+    };
+    let Some(before_head) = lifecycle.before_head.as_deref() else {
+        return Ok((data.clone(), None));
+    };
+    let Some(after_head) = after_head else {
+        return Ok((data.clone(), None));
+    };
+    if before_head == after_head {
+        return Ok((data.clone(), None));
+    }
+
+    let (hook_name, argv): (&str, Vec<String>) = match command {
+        "pull" => {
+            if !data_contains_status(data, "fast-forward") && !data_contains_status(data, "merged")
+            {
+                return Ok((data.clone(), None));
+            }
+            ("post-merge", vec!["0".to_owned()])
+        }
+        "sync" => {
+            let Some(entry) = data.as_array().and_then(|items| items.first()) else {
+                return Ok((data.clone(), None));
+            };
+            let pull_status = entry
+                .get("pullStatus")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !matches!(pull_status, "fast-forward" | "merged") {
+                return Ok((data.clone(), None));
+            }
+            ("post-merge", vec!["0".to_owned()])
+        }
+        "stream" => (
+            "post-checkout",
+            vec![
+                before_head.to_owned(),
+                after_head.to_owned(),
+                "1".to_owned(),
+            ],
+        ),
+        _ => return Ok((data.clone(), None)),
+    };
+
+    if crate::hook_protocol::lifecycle_hook_path(repo_root, hook_name).is_none() {
+        return Ok((data.clone(), None));
+    }
+    let Some(result) = crate::hook_protocol::run_lifecycle_hook(
+        repo_root,
+        hook_name,
+        argv,
+        lifecycle.no_hooks,
+        lifecycle.preview,
+    ) else {
+        return Ok((data.clone(), None));
+    };
+    let hook_value = serde_json::to_value(&result)
+        .map_err(|error| format!("could not render hook result: {error}"))?;
+    Ok((attach_hook_value(data, hook_value), Some(result)))
+}
+
+fn data_contains_status(data: &Value, expected: &str) -> bool {
+    data.as_array()
+        .and_then(|items| items.first())
+        .and_then(|entry| entry.get("status"))
+        .and_then(Value::as_str)
+        == Some(expected)
+}
+
+fn attach_hook_value(data: &Value, hook: Value) -> Value {
+    if let Some(items) = data.as_array() {
+        let mut object = serde_json::Map::new();
+        object.insert("hooks".to_owned(), Value::Array(vec![hook]));
+        object.insert("length".to_owned(), json!(items.len()));
+        for (index, item) in items.iter().enumerate() {
+            object.insert(index.to_string(), item.clone());
+        }
+        Value::Object(object)
+    } else if let Some(object) = data.as_object() {
+        let mut object = object.clone();
+        object.insert("hooks".to_owned(), Value::Array(vec![hook]));
+        Value::Object(object)
+    } else {
+        json!({ "hooks": [hook] })
     }
 }
 
@@ -3107,6 +3286,32 @@ fn success_envelope(command: &str, data: &Value, timing_ms: u128) -> String {
         SCHEMA_VERSION,
         timing_ms,
         data
+    )
+}
+
+fn success_envelope_with_hook(
+    command: &str,
+    data: &Value,
+    timing_ms: u128,
+    hook: Option<&crate::hook_protocol::HookResultV1>,
+) -> String {
+    let Some(hook) = hook else {
+        return success_envelope(command, data, timing_ms);
+    };
+    let mut payload = json!({
+        "ok": true,
+        "command": command,
+        "schemaVersion": SCHEMA_VERSION,
+        "timingMs": timing_ms,
+        "data": data,
+        "status": "ok",
+    });
+    if hook.ran && hook.exit_code != 0 {
+        payload["warning"] = json!(format!("{} hook exited {}", hook.hook, hook.exit_code));
+    }
+    format!(
+        "{}\n",
+        serde_json::to_string(&payload).expect("hook success envelope must serialize"),
     )
 }
 
