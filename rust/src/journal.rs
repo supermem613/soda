@@ -115,14 +115,40 @@ pub struct ErrorMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct LifecycleHooks {
+pub struct JournalLifecycleHook {
+    pub hook: String,
+    pub ran: bool,
+    #[serde(rename = "exitCode")]
+    pub exit_code: i32,
+    #[serde(rename = "durationMs")]
+    pub duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pre: Option<String>,
+    pub skipped: Option<String>,
+    #[serde(rename = "protocolVersion", skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub post: Option<String>,
+    pub executor: Option<String>,
+    #[serde(rename = "executorVersion", skip_serializing_if = "Option::is_none")]
+    pub executor_version: Option<String>,
+    #[serde(rename = "hookDigest", skip_serializing_if = "Option::is_none")]
+    pub hook_digest: Option<String>,
+    #[serde(rename = "invocationId", skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
+
+pub type LifecycleHooks = Vec<JournalLifecycleHook>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JournalLimits {

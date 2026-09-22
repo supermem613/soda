@@ -24,7 +24,10 @@ Each captured command writes a begin and end record. The journal stores:
 - recovery metadata for snapshot-backed undo/redo
 - `lifecycleHooks`, the repo lifecycle hooks `sd` ran at the command's verb
   boundary, each with its `hook` name, whether it `ran`, its `exitCode`, its
-  `durationMs`, and a `skipped` reason when it did not run
+  `durationMs`, and a `skipped` reason when it did not run. Native Rust
+  records may also include the hook protocol version, executor identity and
+  version, hook content digest, invocation ID, phase, completion state,
+  captured output, warning, and error fields.
 
 `lifecycleHooks` is a dedicated end-record field rather than something parsed
 back out of the stdout preview. The preview is capped, so it cannot be relied on

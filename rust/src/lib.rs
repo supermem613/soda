@@ -3355,8 +3355,8 @@ mod tests {
     };
     use crate::dpk::{read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
     use crate::journal::{
-        append_record, ErrorMetadata, JournalRecord, JournalStatus, LifecycleHooks,
-        RecoveryMetadata, UndoMetadata,
+        append_record, ErrorMetadata, JournalLifecycleHook, JournalRecord, JournalStatus,
+        LifecycleHooks, RecoveryMetadata, UndoMetadata,
     };
     use crate::locks::{LockError, LockReleaseError};
     use crate::sidecar::{
@@ -9310,11 +9310,24 @@ mod tests {
                 r#"{"detail":{"path":"src/main.rs","action":"reverted"}}"#.to_owned(),
             ),
             recovery: None,
-            lifecycle_hooks: Some(LifecycleHooks {
-                pre: Some("ok".to_owned()),
-                post: Some("ok".to_owned()),
+            lifecycle_hooks: Some(LifecycleHooks::from([JournalLifecycleHook {
+                hook: "post-merge".to_owned(),
+                ran: true,
+                exit_code: 0,
+                duration_ms: 3,
+                skipped: None,
+                protocol_version: Some(1),
+                executor: Some("approvedHost".to_owned()),
+                executor_version: Some("1".to_owned()),
+                hook_digest: Some("sha256:test".to_owned()),
+                invocation_id: Some("invocation-journal".to_owned()),
+                phase: Some("lifecycle".to_owned()),
+                completion: Some("success".to_owned()),
+                output_preview: Some("ok".to_owned()),
+                warning: None,
+                error: None,
                 extra: BTreeMap::new(),
-            }),
+            }])),
             undo: None,
         });
         append(JournalRecord::Begin {
@@ -9423,7 +9436,14 @@ mod tests {
             "reverted"
         );
         assert_eq!(list["data"]["operations"][1]["undoable"], true);
-        assert_eq!(list["data"]["operations"][1]["lifecycleHooks"]["pre"], "ok");
+        assert_eq!(
+            list["data"]["operations"][1]["lifecycleHooks"][0]["hook"],
+            "post-merge"
+        );
+        assert_eq!(
+            list["data"]["operations"][1]["lifecycleHooks"][0]["completion"],
+            "success"
+        );
 
         let detail = assert_success(&render_at(root, ["journal", ok_event]), "journal");
         assert_eq!(detail["data"]["eventId"], ok_event);

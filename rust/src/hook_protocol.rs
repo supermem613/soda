@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub const HOOK_PROTOCOL_VERSION: u8 = 1;
+pub const HOOK_EXECUTOR_VERSION: &str = "1";
 pub const DEFAULT_HOOK_CAPTURE_LIMIT: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +142,8 @@ pub struct HookResultV1 {
     pub executor: HookExecutorKind,
     pub phase: HookPhase,
     pub hook: String,
+    #[serde(rename = "hookDigest", skip_serializing_if = "Option::is_none")]
+    pub hook_digest: Option<String>,
     pub ran: bool,
     pub exit_code: i32,
     pub duration_ms: u64,
@@ -150,6 +154,10 @@ pub struct HookResultV1 {
 }
 
 impl HookResultV1 {
+    fn hook_digest(request: &HookRequestV1) -> Option<String> {
+        digest_hook(&request.plan.hook_path).ok()
+    }
+
     fn skipped(request: &HookRequestV1, reason: &str) -> Self {
         Self {
             protocol_version: HOOK_PROTOCOL_VERSION,
@@ -157,6 +165,7 @@ impl HookResultV1 {
             executor: request.executor,
             phase: request.plan.phase,
             hook: request.plan.hook_name.clone(),
+            hook_digest: Self::hook_digest(request),
             ran: false,
             exit_code: 0,
             duration_ms: 0,
@@ -174,6 +183,7 @@ impl HookResultV1 {
             executor: request.executor,
             phase: request.plan.phase,
             hook: request.plan.hook_name.clone(),
+            hook_digest: Self::hook_digest(request),
             ran: false,
             exit_code: 0,
             duration_ms: 0,
@@ -191,6 +201,7 @@ impl HookResultV1 {
             executor: request.executor,
             phase: request.plan.phase,
             hook: request.plan.hook_name.clone(),
+            hook_digest: Self::hook_digest(request),
             ran: true,
             exit_code: 1,
             duration_ms: 0,
@@ -258,6 +269,10 @@ fn execute_approved_host(request: &HookRequestV1) -> HookResultV1 {
         );
     }
 
+    let hook_digest = match digest_hook(&plan.hook_path) {
+        Ok(digest) => digest,
+        Err(error) => return HookResultV1::failed_to_start(request, error),
+    };
     let mut command = match build_host_command(plan) {
         Ok(command) => command,
         Err(error) => return HookResultV1::failed_to_start(request, error),
@@ -390,6 +405,7 @@ fn execute_approved_host(request: &HookRequestV1) -> HookResultV1 {
         executor: request.executor,
         phase: plan.phase,
         hook: plan.hook_name.clone(),
+        hook_digest: Some(hook_digest),
         ran: true,
         exit_code,
         duration_ms,
@@ -397,6 +413,54 @@ fn execute_approved_host(request: &HookRequestV1) -> HookResultV1 {
         outcome,
         error,
         skipped: None,
+    }
+}
+
+impl HookResultV1 {
+    pub fn journal_entry(&self) -> crate::journal::JournalLifecycleHook {
+        crate::journal::JournalLifecycleHook {
+            hook: self.hook.clone(),
+            ran: self.ran,
+            exit_code: self.exit_code,
+            duration_ms: self.duration_ms,
+            skipped: self.skipped.clone(),
+            protocol_version: Some(self.protocol_version),
+            executor: Some(
+                match self.executor {
+                    HookExecutorKind::Native => "native",
+                    HookExecutorKind::ApprovedHost => "approvedHost",
+                    HookExecutorKind::Unsupported => "unsupported",
+                }
+                .to_owned(),
+            ),
+            executor_version: Some(HOOK_EXECUTOR_VERSION.to_owned()),
+            hook_digest: self.hook_digest.clone(),
+            invocation_id: Some(self.invocation_id.clone()),
+            phase: Some(
+                match self.phase {
+                    HookPhase::Guard => "guard",
+                    HookPhase::Lifecycle => "lifecycle",
+                }
+                .to_owned(),
+            ),
+            completion: Some(
+                match self.outcome {
+                    HookOutcome::Success => "success",
+                    HookOutcome::Failed => "failed",
+                    HookOutcome::SpawnError => "spawnError",
+                    HookOutcome::CaptureLimit => "captureLimit",
+                    HookOutcome::Timeout => "timeout",
+                    HookOutcome::Skipped => "skipped",
+                    HookOutcome::Unsupported => "unsupported",
+                }
+                .to_owned(),
+            ),
+            output_preview: (!self.output_preview.is_empty()).then(|| self.output_preview.clone()),
+            warning: (self.ran && self.exit_code != 0)
+                .then(|| format!("{} hook exited {}", self.hook, self.exit_code)),
+            error: self.error.clone(),
+            extra: BTreeMap::new(),
+        }
     }
 }
 
@@ -594,6 +658,19 @@ fn combine_output(stdout: &[u8], stderr: &[u8]) -> String {
         .join("\n")
 }
 
+fn digest_hook(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path)
+        .map_err(|error| format!("could not read hook for digest {}: {error}", path.display()))?;
+    let digest = Sha256::digest(bytes);
+    Ok(format!(
+        "sha256:{}",
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,10 +723,23 @@ mod tests {
         assert_eq!(result.executor, HookExecutorKind::ApprovedHost);
         assert_eq!(result.phase, HookPhase::Lifecycle);
         assert_eq!(result.hook, "post-checkout");
+        assert!(result
+            .hook_digest
+            .as_deref()
+            .is_some_and(|digest| digest.starts_with("sha256:")));
         assert!(result.ran);
         assert_eq!(result.exit_code, 0);
         assert_eq!(result.outcome, HookOutcome::Success);
         assert!(result.output_preview.contains("3|old|new|1\nstdin payload"));
+        let journal = result.journal_entry();
+        assert_eq!(journal.executor.as_deref(), Some("approvedHost"));
+        assert_eq!(journal.phase.as_deref(), Some("lifecycle"));
+        assert_eq!(journal.completion.as_deref(), Some("success"));
+        assert_eq!(
+            journal.invocation_id.as_deref(),
+            Some("invocation-contract")
+        );
+        assert_eq!(journal.hook_digest, result.hook_digest);
 
         fs::remove_dir_all(root).expect("remove hook protocol test directory");
     }
