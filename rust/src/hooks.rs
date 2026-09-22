@@ -159,4 +159,46 @@ pub(crate) mod tests {
 
         fs::remove_dir_all(root).required("remove hooks status test directory");
     }
+
+    pub(crate) fn hooks_status_reports_contention_until_next_workspace_command() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .required("system clock is before Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("soda-hooks-contention-{unique}"));
+        fs::create_dir_all(&root).required("create hooks contention test directory");
+        Repository::init(&root).required("initialize hooks contention test repository");
+        let init = crate::render_at(&root, ["init"]);
+        assert_eq!(init.exit_code, crate::SUCCESS_EXIT_CODE);
+
+        Repository::open(&root)
+            .required("open hooks contention repository")
+            .config()
+            .required("open hooks contention config")
+            .set_str("core.hooksPath", "custom-hooks")
+            .required("steal hooks path");
+
+        let output = crate::render_at(&root, ["hooks", "status"]);
+        assert_eq!(output.exit_code, crate::SUCCESS_EXIT_CODE);
+        let value: Value =
+            serde_json::from_str(&output.stdout).required("parse hooks contention response");
+        assert_eq!(value["data"]["healthy"], false);
+        assert_eq!(value["data"]["integrated"], false);
+        assert_eq!(value["data"]["protected"], false);
+        assert_eq!(value["data"]["contention"], true);
+        assert_eq!(value["data"]["summary"], "hooks-path-contention");
+        assert_eq!(value["data"]["status"], "user-owned-hooks-path");
+
+        let repaired = crate::render_at(&root, ["change", "feature"]);
+        assert_eq!(repaired.exit_code, crate::SUCCESS_EXIT_CODE);
+        let restored = crate::render_at(&root, ["hooks", "status"]);
+        assert_eq!(restored.exit_code, crate::SUCCESS_EXIT_CODE);
+        let restored_value: Value =
+            serde_json::from_str(&restored.stdout).required("parse restored hooks response");
+        assert_eq!(restored_value["data"]["healthy"], true);
+        assert_eq!(restored_value["data"]["integrated"], true);
+        assert_eq!(restored_value["data"]["summary"], "integrated/protected");
+
+        fs::remove_dir_all(root).required("remove hooks contention test directory");
+    }
 }

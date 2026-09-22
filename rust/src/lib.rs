@@ -74,6 +74,13 @@ fn lifecycle_interlock_install_and_uninit_restores_prior_hooks_path() {
 fn hooks_status_reports_managed_state() {
     crate::hooks::tests::hooks_status_reports_managed_state();
 }
+
+#[cfg(test)]
+#[test]
+fn hooks_status_reports_contention_until_next_workspace_command() {
+    crate::hooks::tests::hooks_status_reports_contention_until_next_workspace_command();
+}
+
 pub use git_engine::{
     rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
     GitSignature, ObjectFormat, RepositoryInfo, RepositoryState,

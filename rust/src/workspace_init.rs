@@ -540,6 +540,9 @@ fn cli_workspace_impl(
             .reconcile(&repository, &timestamp)
             .map_err(|error| WorkspaceInitError::Reconcile(error.to_string()))?;
     }
+    crate::interlock::install_git_interlock(&repo_root).map_err(|error| {
+        WorkspaceInitError::Reconcile(format!("could not repair git interlock: {error}"))
+    })?;
     Ok(WorkspaceContext {
         repository,
         repo_root,
