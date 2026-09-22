@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{json, Value};
 
@@ -82,7 +82,7 @@ fn hooks_status_data(inspection: &GitInterlockInspection) -> Value {
         "action": "status",
         "repoRoot": inspection.repo_root,
         "hooksDir": inspection.hooks_dir,
-        "configuredHooksPath": inspection.configured_hooks_path.as_ref().map(normalized_path),
+        "configuredHooksPath": inspection.configured_hooks_path.as_deref().map(normalized_path),
         "isManaged": inspection.is_managed,
         "installed": inspection.installed,
         "healthy": inspection.healthy,
@@ -119,7 +119,7 @@ fn developer_status_data(
     })
 }
 
-fn normalized_path(path: &PathBuf) -> String {
+fn normalized_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
