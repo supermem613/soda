@@ -49,6 +49,8 @@ Field definitions:
 - `base` — base revision number as a positive integer (text), or `0` for adds.
 - `mappedspec` — client-side path. soda emits the depot path verbatim (no client view rewriting). Apply ignores it on incoming packs.
 
+DPK records carry content and file type, but no executable-mode field. Pack and apply therefore preserve the existing destination mode for an edit and do not promise mode transfer for a newly created path.
+
 ### Integration adjunct records (version 4 and later)
 
 Lines of the form `<seqno>+<intno>:<how>:[<undo>:]<donorspec>:<srev>:<erev>` follow the main record they extend. soda does not write these and refuses to apply packs that contain them.

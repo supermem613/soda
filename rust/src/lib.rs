@@ -9417,6 +9417,99 @@ mod tests {
     }
 
     #[test]
+    fn dpk_pack_accepts_executable_tracked_edit_without_mode_metadata() {
+        let source_repository = TestRepository::new();
+        source_repository.commit_main_file_mode(0o100755, b"a\nb\nc\n");
+        let source_root = source_repository.path.as_path();
+        let destination_repository = TestRepository::new();
+        destination_repository.commit_main_file_mode(0o100755, b"a\nb\nc\n");
+        let destination_root = destination_repository.path.as_path();
+
+        let tree_mode = |root: &Path| -> i32 {
+            let repository = Repository::open(root).required("open executable mode repository");
+            let head = repository
+                .head()
+                .required("read executable mode HEAD")
+                .target()
+                .required("executable mode HEAD has a target");
+            let mode = repository
+                .find_commit(head)
+                .required("find executable mode HEAD")
+                .tree()
+                .required("read executable mode tree")
+                .get_path(Path::new("src/main.rs"))
+                .required("read executable mode tree entry")
+                .filemode();
+            mode
+        };
+        let destination_mode_before = tree_mode(destination_root);
+        assert_eq!(tree_mode(source_root), 0o100755);
+        assert_eq!(destination_mode_before, 0o100755);
+
+        let source_git = Repository::open(source_root).required("open executable DPK source");
+        let have_rev = source_git
+            .head()
+            .required("read executable DPK source HEAD")
+            .target()
+            .required("executable DPK source HEAD has a target")
+            .to_string();
+        assert_success(&render_at(source_root, ["change", "feature"]), "change");
+        assert_success(&render_at(destination_root, ["change", "target"]), "change");
+
+        let source_context =
+            crate::workspace_init::cli_workspace(source_root, "seed").required("open DPK source");
+        source_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open executable DPK source file");
+        fs::write(source_root.join("src/main.rs"), b"executable feature\n")
+            .required("write executable DPK source");
+
+        let artifact_path = source_root.join("executable.dpk");
+        let artifact_arg = artifact_path.to_string_lossy().into_owned();
+        assert_success(
+            &render_at(
+                source_root,
+                ["pack", "feature", "-o", artifact_arg.as_str()],
+            ),
+            "pack",
+        );
+        let packed = read_archive(&artifact_path).required("read executable DPK archive");
+        assert_eq!(packed.manifest.records.len(), 1);
+        assert_eq!(packed.manifest.records[0].action, DpkAction::Edit);
+        assert_eq!(packed.manifest.records[0].file_type, DpkFileType::Text);
+        assert_eq!(packed.manifest.records[0].ocd, "oc_");
+
+        fs::copy(&artifact_path, destination_root.join("executable.dpk"))
+            .required("copy executable DPK archive");
+        assert_success(
+            &render_at(
+                destination_root,
+                ["apply", "executable.dpk", "-c", "target"],
+            ),
+            "apply",
+        );
+        assert_eq!(
+            fs::read(destination_root.join("src/main.rs"))
+                .required("read executable DPK destination"),
+            b"executable feature\n"
+        );
+        assert_eq!(tree_mode(destination_root), destination_mode_before);
+    }
+
+    #[test]
     fn dpk_apply_delete_and_rollback() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
