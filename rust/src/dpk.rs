@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::io::{self, Cursor, Read, Write as IoWrite};
+use std::io::{self, BufReader, Cursor, Read, Seek, Write as IoWrite};
 use std::path::{Path, PathBuf};
 
 use zip::write::SimpleFileOptions;
@@ -386,18 +386,35 @@ pub fn read_archive(path: &Path) -> Result<DpkArchive, DpkError> {
 }
 
 pub fn read_archive_for_diff(path: &Path) -> Result<DpkDiffArchive, DpkError> {
-    let bytes = fs::read(path).map_err(|source| DpkError::Read {
+    let file = fs::File::open(path).map_err(|source| DpkError::Read {
         path: path.to_path_buf(),
         source,
     })?;
-    decode_archive_for_diff(&bytes)
+    read_archive_for_diff_with_reader(path, BufReader::new(file))
 }
 
 pub fn decode_archive_for_diff(bytes: &[u8]) -> Result<DpkDiffArchive, DpkError> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+    decode_archive_for_diff_reader(Cursor::new(bytes), None)
+}
+
+fn read_archive_for_diff_with_reader<R: Read + Seek>(
+    path: &Path,
+    reader: R,
+) -> Result<DpkDiffArchive, DpkError> {
+    decode_archive_for_diff_reader(reader, Some(path))
+}
+
+fn decode_archive_for_diff_reader<R: Read + Seek>(
+    reader: R,
+    read_path: Option<&Path>,
+) -> Result<DpkDiffArchive, DpkError> {
+    let mut archive = ZipArchive::new(SourceTrackingReader(reader))
+        .map_err(|error| map_zip_error(error, read_path))?;
     let mut entry_names = BTreeSet::new();
     for index in 0..archive.len() {
-        let entry = archive.by_index(index)?;
+        let entry = archive
+            .by_index(index)
+            .map_err(|error| map_zip_error(error, read_path))?;
         let name = entry.name().to_owned();
         if !name.is_ascii() {
             return Err(DpkError::InvalidArchive(format!(
@@ -415,7 +432,7 @@ pub fn decode_archive_for_diff(bytes: &[u8]) -> Result<DpkDiffArchive, DpkError>
             "missing _MANIFEST entry".to_owned(),
         ));
     }
-    let manifest_bytes = read_archive_entry(&mut archive, "_MANIFEST")?;
+    let manifest_bytes = read_archive_entry(&mut archive, "_MANIFEST", read_path)?;
     let manifest_text = String::from_utf8(manifest_bytes)
         .map_err(|_| DpkError::InvalidManifest("manifest is not ASCII".to_owned()))?;
     if !manifest_text.is_ascii() {
@@ -432,13 +449,24 @@ pub fn decode_archive_for_diff(bytes: &[u8]) -> Result<DpkDiffArchive, DpkError>
             record.depot_path.rsplit('/').next().unwrap_or_default(),
             record.base_rev
         );
-        for name in [
+        for (facet_index, name) in [
             stem.clone(),
             format!("{stem}_changed"),
             format!("{stem}_diff"),
-        ] {
-            if entry_names.contains(&name) {
-                entries.insert(name.clone(), read_archive_entry(&mut archive, &name)?);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = if manifest.version >= 6 {
+                facet_present(&record.ocd, facet_index).unwrap_or(false)
+            } else {
+                entry_names.contains(&name)
+            };
+            if selected && entry_names.contains(&name) {
+                entries.insert(
+                    name.clone(),
+                    read_archive_entry(&mut archive, &name, read_path)?,
+                );
             }
         }
     }
@@ -456,16 +484,121 @@ pub fn decode_archive_for_diff(bytes: &[u8]) -> Result<DpkDiffArchive, DpkError>
     })
 }
 
-fn read_archive_entry(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+pub(crate) fn facet_present(ocd: &str, index: usize) -> Option<bool> {
+    if ocd.is_empty() {
+        return None;
+    }
+    let expected = match index {
+        0 => b'o',
+        1 => b'c',
+        2 => b'd',
+        _ => return None,
+    };
+    Some(ocd.as_bytes().get(index).copied() == Some(expected))
+}
+
+fn read_archive_entry<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     name: &str,
+    read_path: Option<&Path>,
 ) -> Result<Vec<u8>, DpkError> {
-    let mut entry = archive.by_name(name)?;
+    let mut entry = archive
+        .by_name(name)
+        .map_err(|error| map_zip_error(error, read_path))?;
     let mut contents = Vec::new();
-    entry.read_to_end(&mut contents).map_err(|error| {
-        DpkError::InvalidArchive(format!("could not read archive entry {name}: {error}"))
-    })?;
+    entry
+        .read_to_end(&mut contents)
+        .map_err(|error| map_archive_entry_read_error(name, error, read_path))?;
     Ok(contents)
+}
+
+#[derive(Debug)]
+struct SourceReadError(io::Error);
+
+impl fmt::Display for SourceReadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for SourceReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.get_ref().map(|source| source as _)
+    }
+}
+
+struct SourceTrackingReader<R>(R);
+
+impl<R> Read for SourceTrackingReader<R>
+where
+    R: Read,
+{
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0
+            .read(buffer)
+            .map_err(|source| io::Error::new(source.kind(), SourceReadError(source)))
+    }
+}
+
+impl<R> Seek for SourceTrackingReader<R>
+where
+    R: Seek,
+{
+    fn seek(&mut self, position: std::io::SeekFrom) -> io::Result<u64> {
+        self.0
+            .seek(position)
+            .map_err(|source| io::Error::new(source.kind(), SourceReadError(source)))
+    }
+}
+
+fn map_zip_error(error: zip::result::ZipError, read_path: Option<&Path>) -> DpkError {
+    let Some(path) = read_path else {
+        return DpkError::Zip(error);
+    };
+    match error {
+        zip::result::ZipError::Io(source) => match take_source_read_error(source) {
+            Ok(source) => DpkError::Read {
+                path: path.to_path_buf(),
+                source,
+            },
+            Err(source) => DpkError::Zip(zip::result::ZipError::Io(source)),
+        },
+        error => DpkError::Zip(error),
+    }
+}
+
+fn map_archive_entry_read_error(
+    name: &str,
+    error: io::Error,
+    read_path: Option<&Path>,
+) -> DpkError {
+    let message = error.to_string();
+    if let Some(path) = read_path {
+        if let Ok(source) = take_source_read_error(error) {
+            return DpkError::Read {
+                path: path.to_path_buf(),
+                source,
+            };
+        }
+    }
+    DpkError::InvalidArchive(format!("could not read archive entry {name}: {message}"))
+}
+
+fn take_source_read_error(error: io::Error) -> Result<io::Error, io::Error> {
+    let is_source_error = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<SourceReadError>())
+        .is_some();
+    if !is_source_error {
+        return Err(error);
+    }
+    match error
+        .into_inner()
+        .and_then(|source| source.downcast::<SourceReadError>().ok())
+    {
+        Some(source) => Ok(source.0),
+        None => Err(io::Error::other("source read error wrapper was lost")),
+    }
 }
 
 pub fn write_archive(path: &Path, manifest: &DpkManifest) -> Result<(), DpkError> {
@@ -1178,7 +1311,10 @@ mod tests {
     use super::*;
     use crate::test_support::{Required, RequiredErr};
     use std::fs;
+    use std::io::{Read, Seek, SeekFrom};
+    use std::ops::Range;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::{cell::RefCell, rc::Rc};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -1233,6 +1369,84 @@ mod tests {
             .finish()
             .required("archive should finish")
             .into_inner()
+    }
+
+    struct NoWholeReader {
+        inner: Cursor<Vec<u8>>,
+    }
+
+    impl Read for NoWholeReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.inner.read(buffer)
+        }
+
+        fn read_to_end(&mut self, _buffer: &mut Vec<u8>) -> io::Result<usize> {
+            Err(io::Error::other(
+                "whole-reader materialization is forbidden in this test",
+            ))
+        }
+    }
+
+    impl Seek for NoWholeReader {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(position)
+        }
+    }
+
+    struct FailingReader;
+
+    impl Read for FailingReader {
+        fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("forced archive read failure"))
+        }
+    }
+
+    impl Seek for FailingReader {
+        fn seek(&mut self, _position: SeekFrom) -> io::Result<u64> {
+            Err(io::Error::other("forced archive seek failure"))
+        }
+    }
+
+    #[derive(Clone)]
+    struct ReadTrace(Rc<RefCell<Vec<Range<u64>>>>);
+
+    struct RecordingReader {
+        inner: Cursor<Vec<u8>>,
+        trace: ReadTrace,
+    }
+
+    impl Read for RecordingReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let start = self.inner.position();
+            let read = self.inner.read(buffer)?;
+            if read != 0 {
+                self.trace.0.borrow_mut().push(start..start + read as u64);
+            }
+            Ok(read)
+        }
+    }
+
+    impl Seek for RecordingReader {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(position)
+        }
+    }
+
+    fn overlaps(reads: &[Range<u64>], target: Range<u64>) -> bool {
+        reads
+            .iter()
+            .any(|read| read.start < target.end && target.start < read.end)
+    }
+
+    fn pseudo_random_bytes(length: usize, mut state: u32) -> Vec<u8> {
+        (0..length)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect()
     }
 
     #[test]
@@ -1492,6 +1706,129 @@ mod tests {
             );
             assert_eq!(record.changed.as_deref(), Some(changed.as_bytes()));
         }
+    }
+
+    #[test]
+    fn file_backed_diff_read_retains_large_referenced_facet_only() {
+        let root = temp_root("large-diff");
+        fs::create_dir_all(&root).required("test root should be created");
+        let path = root.join("large.dpk");
+        const BUFFERED_READER_CHUNK: usize = 8 * 1024;
+        let referenced: Vec<u8> = (0..(BUFFERED_READER_CHUNK + 1))
+            .map(|index| ((index * 19 + 7) % 256) as u8)
+            .collect();
+        let unreferenced = b"unreferenced facet\n"
+            .repeat(BUFFERED_READER_CHUNK / "unreferenced facet\n".len() + 1);
+        let manifest =
+            "VerSDPak:6\nPort:p:1\nUser:u\nClient:c\nDatime:1\n00:add:binary:_c_://depot/large.bin:0://client/large.bin\n";
+        let bytes = raw_archive_with_entries(
+            manifest,
+            &[
+                ("00_large.bin_v0", b"undeclared orig facet"),
+                ("00_large.bin_v0_changed", &referenced),
+                ("00_large.bin_v0_diff", b"undeclared diff facet"),
+                ("unreferenced.bin", &unreferenced),
+            ],
+        );
+        fs::write(&path, bytes).required("large archive should write");
+
+        let decoded = read_archive_for_diff(&path).required("large archive should read");
+        assert_eq!(decoded.records.len(), 1);
+        assert_eq!(
+            decoded.entries.get("00_large.bin_v0_changed"),
+            Some(&referenced)
+        );
+        assert!(!decoded.entries.contains_key("00_large.bin_v0"));
+        assert!(!decoded.entries.contains_key("00_large.bin_v0_diff"));
+        assert!(decoded.entry_names.contains("unreferenced.bin"));
+        assert!(!decoded.entries.contains_key("unreferenced.bin"));
+
+        fs::remove_dir_all(root).required("test root should be removed");
+    }
+
+    #[test]
+    fn diff_decoder_uses_seekable_reader_without_materializing_whole_input() {
+        let manifest =
+            "VerSDPak:6\nPort:p:1\nUser:u\nClient:c\nDatime:1\n00:add:text:_c_://depot/a.txt:0://client/a.txt\n";
+        let archive =
+            raw_archive_with_entries(manifest, &[(("00_a.txt_v0_changed"), b"new\n".as_slice())]);
+        let path = PathBuf::from("reader-backed.dpk");
+        let decoded = read_archive_for_diff_with_reader(
+            &path,
+            NoWholeReader {
+                inner: Cursor::new(archive),
+            },
+        )
+        .required("reader-backed archive should decode");
+        assert_eq!(decoded.entries["00_a.txt_v0_changed"], b"new\n");
+    }
+
+    #[test]
+    fn file_backed_archive_reader_errors_remain_path_aware_reads() {
+        let path = PathBuf::from("reader-failure.dpk");
+        let error = read_archive_for_diff_with_reader(&path, FailingReader)
+            .required_err("forced reader failure should fail");
+        match error {
+            DpkError::Read {
+                path: error_path,
+                source,
+            } => {
+                assert_eq!(error_path, path);
+                assert_eq!(source.kind(), io::ErrorKind::Other);
+            }
+            other => panic!("reader failure changed classification: {other}"),
+        }
+    }
+
+    #[test]
+    fn diff_decoder_does_not_read_undeclared_facet_bytes() {
+        let manifest =
+            "VerSDPak:6\nPort:p:1\nUser:u\nClient:c\nDatime:1\n00:add:text:_c_://depot/a.txt:0://client/a.txt\n";
+        let selected_name = "00_a.txt_v0_changed";
+        let unselected_name = "00_a.txt_v0";
+        let unselected_contents = b"undeclared facet\n".repeat(1024);
+        let leading_padding = pseudo_random_bytes(128 * 1024, 0x1234_5678);
+        let trailing_padding = pseudo_random_bytes(128 * 1024, 0x9abc_def0);
+        let archive = raw_archive_with_entries(
+            manifest,
+            &[
+                (selected_name, b"new\n".as_slice()),
+                ("leading-padding.bin", leading_padding.as_slice()),
+                (unselected_name, unselected_contents.as_slice()),
+                ("trailing-padding.bin", trailing_padding.as_slice()),
+            ],
+        );
+        let mut metadata =
+            ZipArchive::new(Cursor::new(archive.clone())).required("metadata zip should open");
+        let selected_range = {
+            let selected = metadata
+                .by_name(selected_name)
+                .required("selected facet should exist");
+            selected.data_start()..selected.data_start() + selected.compressed_size()
+        };
+        let unselected_range = {
+            let unselected = metadata
+                .by_name(unselected_name)
+                .required("unselected facet should exist");
+            unselected.data_start()..unselected.data_start() + unselected.compressed_size()
+        };
+
+        let trace = ReadTrace(Rc::new(RefCell::new(Vec::new())));
+        let decoded = read_archive_for_diff_with_reader(
+            Path::new("range-traced.dpk"),
+            RecordingReader {
+                inner: Cursor::new(archive),
+                trace: trace.clone(),
+            },
+        )
+        .required("range-traced archive should decode");
+        assert_eq!(decoded.entries[selected_name], b"new\n");
+        let reads = trace.0.borrow();
+        assert!(overlaps(&reads, selected_range));
+        assert!(
+            !overlaps(&reads, unselected_range.clone()),
+            "reads={reads:?}, unselected={unselected_range:?}"
+        );
     }
 
     #[test]

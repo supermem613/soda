@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::dpk::{read_archive_for_diff, DpkDiffArchive, DpkDiffRecord};
+use crate::dpk::{facet_present, read_archive_for_diff, DpkDiffArchive, DpkDiffRecord};
 use crate::path_policy::resolve_filesystem_artifact_path;
 
 #[cfg(test)]
@@ -162,21 +162,6 @@ fn render_record(archive: &DpkDiffArchive, record: &DpkDiffRecord) -> Value {
         ),
     );
     Value::Object(fields)
-}
-
-fn facet_present(ocd: &str, index: usize) -> Option<bool> {
-    if ocd.is_empty() {
-        return None;
-    }
-    Some(
-        ocd.as_bytes().get(index).copied()
-            == Some(match index {
-                0 => b'o',
-                1 => b'c',
-                2 => b'd',
-                _ => 0,
-            }),
-    )
 }
 
 fn facet_stem(record: &DpkDiffRecord) -> String {

@@ -1,5 +1,6 @@
 use std::fmt;
 use std::fs;
+use std::io::BufReader;
 use std::path::Path;
 
 use serde_json::{Map, Value};
@@ -27,17 +28,23 @@ pub struct DiffBundle {
 }
 
 pub fn read_diff_bundle(path: &Path) -> Result<DiffBundle, DpkTransformError> {
-    let contents = fs::read_to_string(path).map_err(|error| {
+    let file = fs::File::open(path).map_err(|error| {
         DpkTransformError::Read(format!(
             "cannot open diff bundle {}: {error}",
             path.display()
         ))
     })?;
-    let value: Value = serde_json::from_str(&contents).map_err(|error| {
-        DpkTransformError::Invalid(format!(
-            "cannot parse diff bundle {}: {error}",
-            path.display()
-        ))
+    let value: Value = serde_json::from_reader(BufReader::new(file)).map_err(|error| {
+        let message = if error.is_io() {
+            format!("cannot open diff bundle {}: {error}", path.display())
+        } else {
+            format!("cannot parse diff bundle {}: {error}", path.display())
+        };
+        if error.is_io() {
+            DpkTransformError::Read(message)
+        } else {
+            DpkTransformError::Invalid(message)
+        }
     })?;
     transform_diff_bundle(&value)
 }
@@ -407,4 +414,112 @@ fn describe_bundle(bundle: &Value) -> Option<String> {
                 .filter(|description| !description.is_empty())
                 .map(ToOwned::to_owned)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{Required, RequiredErr};
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "soda-rs-diff-bundle-{name}-{}-{id}.json",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn large_file_backed_bundle_preserves_order_and_exact_facet_bytes() {
+        // Cross the standard buffered-reader chunk boundary. These assertions
+        // prove payload preservation, not a bounded-memory guarantee.
+        const BUFFERED_READER_CHUNK: usize = 8 * 1024;
+        let text =
+            "large text facet\n".repeat(BUFFERED_READER_CHUNK / "large text facet\n".len() + 1);
+        let binary: Vec<u8> = (0..(BUFFERED_READER_CHUNK + 1))
+            .map(|index| ((index * 37 + 11) % 256) as u8)
+            .collect();
+        let binary_value = Value::Array(binary.iter().copied().map(Value::from).collect());
+        let bundle = serde_json::json!({
+            "records": [
+                {
+                    "action": "add",
+                    "format": "binary",
+                    "depotSpec": "src/large.bin",
+                    "mappedSpec": "src/large.bin",
+                    "changed": binary_value,
+                },
+                {
+                    "action": "edit",
+                    "format": "text",
+                    "depotSpec": "src/large.txt",
+                    "mappedSpec": "src/large.txt",
+                    "baseRev": 7,
+                    "orig": "before\n",
+                    "changed": text,
+                },
+            ],
+        });
+        let path = temp_path("large");
+        fs::write(
+            &path,
+            serde_json::to_vec(&bundle).required("large bundle should serialize"),
+        )
+        .required("large bundle should write");
+
+        let decoded = read_diff_bundle(&path).required("large bundle should parse");
+        assert_eq!(
+            decoded
+                .records
+                .iter()
+                .map(|record| record.depot_path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["//depot/src/large.bin", "//depot/src/large.txt"]
+        );
+        assert_eq!(decoded.records[0].file_type, DpkFileType::Binary);
+        assert_eq!(
+            decoded.records[0].changed.as_deref(),
+            Some(binary.as_slice())
+        );
+        assert_eq!(decoded.records[1].file_type, DpkFileType::Text);
+        assert_eq!(decoded.records[1].changed.as_deref(), Some(text.as_bytes()));
+        assert_eq!(
+            decoded.records[1].orig.as_deref(),
+            Some(b"before\n".as_slice())
+        );
+
+        fs::remove_file(path).required("large bundle should be removed");
+    }
+
+    #[test]
+    fn malformed_large_json_reports_an_explicit_parse_error() {
+        let payload = serde_json::json!({
+            "records": [{
+                "action": "add",
+                "depotSpec": "src/large.txt",
+                "changed": "x".repeat(8 * 1024 + 1),
+            }],
+        });
+        let mut contents =
+            serde_json::to_vec(&payload).required("malformed bundle should serialize");
+        contents.pop();
+        let path = temp_path("malformed");
+        fs::write(&path, contents).required("malformed bundle should write");
+
+        let error = read_diff_bundle(&path).required_err("malformed bundle must fail");
+        match error {
+            DpkTransformError::Invalid(message) => {
+                assert!(message.starts_with("cannot parse diff bundle "));
+            }
+            DpkTransformError::Read(message) => {
+                panic!("malformed JSON was reported as a read failure: {message}");
+            }
+        }
+
+        fs::remove_file(path).required("malformed bundle should be removed");
+    }
 }
