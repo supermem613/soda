@@ -38,6 +38,8 @@ pub mod stream;
 pub mod stream_ops;
 pub mod undo;
 pub mod unsubmit;
+mod update;
+mod update_process;
 pub mod workspace;
 pub mod workspace_init;
 pub mod workspace_ops;
@@ -278,6 +280,7 @@ Commands:
   push [-r <remote>] [-n] [-t <target>] [<branch>]
                                          Publish the current stream to a remote
   sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream
+  update                                 Run `sd sync`, then build Soda
   rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision
   clean [-n] [-x]                         Archive and remove untracked files
 ";
@@ -745,6 +748,7 @@ fn is_workspace_command(command: &str) -> bool {
             | "pull"
             | "push"
             | "sync"
+            | "update"
             | "rewind"
             | "clean"
     )
@@ -780,6 +784,7 @@ fn run_workspace_command(
                 | "labels"
                 | "print"
                 | "status"
+                | "update"
         )
     {
         crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
@@ -846,6 +851,10 @@ fn run_workspace_command(
             crate::hooks::HooksCommandError::Failed(message) => CliCommandError::Failed(message),
         }),
         "journal" => run_journal(args, repo_root),
+        "update" => crate::update::run(args, repo_root).map_err(|error| match error {
+            crate::update::UpdateError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::update::UpdateError::Failed(message) => CliCommandError::Failed(message),
+        }),
         "init" | "connect" | "clone" | "uninit" => crate::lifecycle::run(command, args, repo_root)
             .map_err(|error| match error {
                 crate::lifecycle::LifecycleError::Invalid(message) => {
@@ -3823,6 +3832,14 @@ mod tests {
         value
     }
 
+    #[test]
+    fn update_command_rejects_arguments_before_repository_discovery() {
+        let output = render_at(Path::new("not-a-repository"), ["update", "unexpected"]);
+
+        assert_invalid(&output, "update");
+        assert_eq!(json_output(&output)["error"], "soda: usage: sd update");
+    }
+
     fn write_submit_guard_hook(root: &Path, name: &str, body: String) {
         let hooks_dir = root.join(".git").join("hooks");
         fs::create_dir_all(&hooks_dir).required("create submit guard hooks directory");
@@ -4096,6 +4113,10 @@ mod tests {
         let expected = expected.replace(
             "  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
             "  pull [-r <remote>] [-n] [-f] [-e] [<branch>]\n                                         Reconcile the current stream from a remote\n  push [-r <remote>] [-n] [-t <target>] [<branch>]\n                                         Publish the current stream to a remote\n  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
+        );
+        let expected = expected.replace(
+            "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind",
+            "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  update                                 Run `sd sync`, then build Soda\n  rewind",
         );
 
         let expected = expected.replace(

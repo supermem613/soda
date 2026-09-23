@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::process::ExitCode;
 
 use syn::spanned::Spanned;
@@ -21,6 +22,8 @@ struct LintVisitor {
     process_api_aliases: HashSet<String>,
     environment_module_aliases: HashSet<String>,
     environment_function_aliases: HashSet<String>,
+    allow_process_spawn: bool,
+    allow_configured_credential_helper: bool,
     in_input_type: bool,
     in_borrowed_type: bool,
 }
@@ -46,6 +49,15 @@ impl<'ast> Visit<'ast> for LintVisitor {
     }
 
     fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
+        if !self.allow_configured_credential_helper
+            && use_tree_contains_name(&node.tree, "CredentialHelper")
+        {
+            self.diagnostics.push(diagnostic(
+                "credential-helper-scope",
+                "keep configured Git credential helper use in the HTTPS auth provider",
+                node.span(),
+            ));
+        }
         collect_serde_json_value_aliases(
             &node.tree,
             &mut Vec::new(),
@@ -83,6 +95,19 @@ impl<'ast> Visit<'ast> for LintVisitor {
     }
 
     fn visit_type_path(&mut self, node: &'ast syn::TypePath) {
+        if !self.allow_configured_credential_helper
+            && node
+                .path
+                .segments
+                .iter()
+                .any(|segment| segment.ident == "CredentialHelper")
+        {
+            self.diagnostics.push(diagnostic(
+                "credential-helper-scope",
+                "keep configured Git credential helper use in the HTTPS auth provider",
+                node.span(),
+            ));
+        }
         let mut segments = node.path.segments.iter().rev();
         let value = segments.next().map(|segment| segment.ident.to_string());
         let module = segments.next().map(|segment| segment.ident.to_string());
@@ -102,7 +127,7 @@ impl<'ast> Visit<'ast> for LintVisitor {
                 node.span(),
             ));
         }
-        if is_process_api_path(&node.path, &self.process_api_aliases) {
+        if !self.allow_process_spawn && is_process_api_path(&node.path, &self.process_api_aliases) {
             self.diagnostics.push(diagnostic(
                 "no-process-spawn",
                 "keep child-process execution out of the Rust product boundary",
@@ -113,7 +138,20 @@ impl<'ast> Visit<'ast> for LintVisitor {
     }
 
     fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
-        if is_process_api_path(&node.path, &self.process_api_aliases) {
+        if !self.allow_configured_credential_helper
+            && node
+                .path
+                .segments
+                .iter()
+                .any(|segment| segment.ident == "CredentialHelper")
+        {
+            self.diagnostics.push(diagnostic(
+                "credential-helper-scope",
+                "keep configured Git credential helper use in the HTTPS auth provider",
+                node.span(),
+            ));
+        }
+        if !self.allow_process_spawn && is_process_api_path(&node.path, &self.process_api_aliases) {
             self.diagnostics.push(diagnostic(
                 "no-process-spawn",
                 "keep child-process execution out of the Rust product boundary",
@@ -159,6 +197,13 @@ impl<'ast> Visit<'ast> for LintVisitor {
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        if !self.allow_configured_credential_helper && node.method == "credential_helper" {
+            self.diagnostics.push(diagnostic(
+                "credential-helper-scope",
+                "keep configured Git credential helper use in the HTTPS auth provider",
+                node.span(),
+            ));
+        }
         if matches!(node.method.to_string().as_str(), "unwrap" | "expect") {
             self.diagnostics.push(diagnostic(
                 "no-unchecked-failure",
@@ -197,6 +242,19 @@ fn collect_serde_json_value_aliases(
             }
         }
         syn::UseTree::Glob(_) => {}
+    }
+}
+
+fn use_tree_contains_name(tree: &syn::UseTree, name: &str) -> bool {
+    match tree {
+        syn::UseTree::Path(path) => use_tree_contains_name(&path.tree, name),
+        syn::UseTree::Name(import) => import.ident == name,
+        syn::UseTree::Rename(import) => import.ident == name,
+        syn::UseTree::Group(group) => group
+            .items
+            .iter()
+            .any(|item| use_tree_contains_name(item, name)),
+        syn::UseTree::Glob(_) => false,
     }
 }
 
@@ -326,9 +384,32 @@ fn is_environment_function_path(
         || (segments.len() == 3 && segments[0] == "std" && segments[1] == "env")
 }
 
+#[cfg(test)]
 fn lint_source(source: &str) -> Result<Vec<Diagnostic>, String> {
+    lint_source_with_policy(source, false, false)
+}
+
+fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, String> {
+    let update_process_path = Path::new("rust").join("src").join("update_process.rs");
+    let git_engine_path = Path::new("rust").join("src").join("git_engine.rs");
+    lint_source_with_policy(
+        source,
+        path.ends_with(update_process_path),
+        path.ends_with(git_engine_path),
+    )
+}
+
+fn lint_source_with_policy(
+    source: &str,
+    allow_process_spawn: bool,
+    allow_configured_credential_helper: bool,
+) -> Result<Vec<Diagnostic>, String> {
     let syntax = syn::parse_file(source).map_err(|error| format!("parse error: {error}"))?;
-    let mut visitor = LintVisitor::default();
+    let mut visitor = LintVisitor {
+        allow_process_spawn,
+        allow_configured_credential_helper,
+        ..LintVisitor::default()
+    };
     visitor.visit_file(&syntax);
     Ok(visitor.diagnostics)
 }
@@ -359,7 +440,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        let diagnostics = match lint_source(&source) {
+        let diagnostics = match lint_source_at_path(Path::new(&path), &source) {
             Ok(diagnostics) => diagnostics,
             Err(error) => {
                 eprintln!("{path}: {error}");
@@ -384,7 +465,8 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::lint_source;
+    use super::{lint_source, lint_source_at_path};
+    use std::path::Path;
 
     #[test]
     fn production_output_bad_fixture_is_rejected() {
@@ -469,6 +551,46 @@ mod tests {
             "../../../fixtures/anti-slop/architecture/process-spawn/good.rs"
         ))
         .expect("good fixture parses");
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn configured_credential_helper_is_rejected_outside_git_engine() {
+        let diagnostics = lint_source(
+            r#"
+            use git2::CredentialHelper as Helper;
+            fn credentials() {
+                let _ = Helper::new("https://example.invalid/repo.git");
+            }
+            "#,
+        )
+        .expect("credential helper source parses");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "credential-helper-scope"));
+    }
+
+    #[test]
+    fn configured_credential_helper_is_allowed_in_git_engine() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/src/git_engine.rs"),
+            r#"
+            fn credentials() {
+                let _ = git2::CredentialHelper::new("https://example.invalid/repo.git");
+            }
+            "#,
+        )
+        .expect("credential helper source parses");
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn dedicated_update_process_source_passes_the_process_exception() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/src/update_process.rs"),
+            include_str!("../../../src/update_process.rs"),
+        )
+        .expect("update process source parses");
         assert!(diagnostics.is_empty());
     }
 

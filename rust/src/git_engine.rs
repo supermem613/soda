@@ -1403,7 +1403,9 @@ impl GitRepository {
         remote_name: &str,
         refspecs: &[&str],
     ) -> Result<Option<Oid>, GitRepositoryError> {
-        self.fetch_remote_authenticated(remote_name, refspecs, None)
+        let provider =
+            self.configured_credential_provider_for_remote(remote_name, Direction::Fetch)?;
+        self.fetch_remote_authenticated(remote_name, refspecs, provider)
     }
 
     pub fn fetch_remote_authenticated(
@@ -1438,7 +1440,9 @@ impl GitRepository {
         remote_name: &str,
         refspecs: &[&str],
     ) -> Result<(), GitRepositoryError> {
-        self.push_remote_authenticated(remote_name, refspecs, None)
+        let provider =
+            self.configured_credential_provider_for_remote(remote_name, Direction::Push)?;
+        self.push_remote_authenticated(remote_name, refspecs, provider)
     }
 
     pub fn push_remote_authenticated(
@@ -1456,6 +1460,38 @@ impl GitRepository {
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
         push_remote_with_provider(&mut remote, refspecs, provider)
+    }
+
+    fn configured_credential_provider_for_remote(
+        &self,
+        remote_name: &str,
+        direction: Direction,
+    ) -> Result<Option<GitCredentialProvider>, GitRepositoryError> {
+        if remote_name.is_empty() {
+            return Err(empty_remote_name_error());
+        }
+
+        let remote = self
+            ._repository
+            .find_remote(remote_name)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        let remote_url = match direction {
+            Direction::Fetch => remote.url().map(Some),
+            Direction::Push => remote.pushurl().and_then(|push_url| match push_url {
+                Some(url) => Ok(Some(url)),
+                None => remote.url().map(Some),
+            }),
+        }
+        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        if !remote_url.map(is_https_remote_url).unwrap_or(false) {
+            return Ok(None);
+        }
+
+        let config = self
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        Ok(Some(git_config_credential_provider(config)))
     }
 
     pub fn prune_remote(&self, remote_name: &str) -> Result<(), GitRepositoryError> {
@@ -4419,6 +4455,43 @@ fn authentication_callbacks(
     callbacks
 }
 
+fn is_https_remote_url(url: &str) -> bool {
+    match url.split_once("://") {
+        Some((scheme, _)) => scheme.eq_ignore_ascii_case("https"),
+        None => false,
+    }
+}
+
+fn git_config_credential_provider(config: git2::Config) -> GitCredentialProvider {
+    GitCredentialProvider::new(move |url, username, allowed_types| {
+        if !is_https_remote_url(url) {
+            return Err(GitAuthenticationError::Provider);
+        }
+
+        if allowed_types.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
+            let mut helper = git2::CredentialHelper::new(url);
+            helper.config(&config).username(username);
+            if let Some((username, password)) = helper.execute() {
+                return Ok(GitCredential::UsernamePassword { username, password });
+            }
+        }
+
+        if allowed_types.contains(git2::CredentialType::DEFAULT) {
+            return Ok(GitCredential::Default);
+        }
+
+        if allowed_types.contains(git2::CredentialType::USERNAME) {
+            if let Some(username) = username {
+                return Ok(GitCredential::Username {
+                    username: username.to_owned(),
+                });
+            }
+        }
+
+        Err(GitAuthenticationError::Provider)
+    })
+}
+
 fn map_authentication_result(
     result: Result<(), git2::Error>,
     failure: Rc<RefCell<Option<GitErrorDetails>>>,
@@ -5650,6 +5723,30 @@ mod tests {
     }
 
     #[test]
+    fn https_remote_reaches_the_network_transport() {
+        let listener =
+            std::net::TcpListener::bind(("127.0.0.1", 0)).required("reserve a local HTTPS port");
+        let port = listener
+            .local_addr()
+            .required("read reserved HTTPS port")
+            .port();
+        drop(listener);
+
+        let mut remote = git2::Remote::create_detached(
+            format!("https://127.0.0.1:{port}/repo.git").into_bytes(),
+        )
+        .required("create detached HTTPS remote");
+        let error = remote
+            .connect(git2::Direction::Fetch)
+            .required_err("connect to closed local HTTPS endpoint");
+
+        assert!(matches!(
+            error.class(),
+            git2::ErrorClass::Net | git2::ErrorClass::Os
+        ));
+    }
+
+    #[test]
     fn fetch_remote_rejects_missing_remote_through_typed_remote_error() {
         let (test_repository, repository) = committed_test_repository("fetch-missing-remote");
         let discovered = GitRepository::discover(test_repository.path()).required("discover");
@@ -6004,6 +6101,88 @@ mod tests {
             GitRepositoryError::Authentication(details)
                 if details.code == "CredentialProvider"
         ));
+    }
+
+    #[test]
+    fn configured_https_provider_uses_git_helper_and_rejects_http_credentials() {
+        let test_repository = TestRepository::new("credential-helper-config");
+        let config_path = test_repository.path().join("credential-helper.config");
+        fs::write(&config_path, b"").required("create isolated Git credential config");
+        let credentials_path = test_repository.path().join("credentials");
+        fs::write(
+            &credentials_path,
+            b"https://helper-user:helper-secret@example.invalid\n",
+        )
+        .required("write isolated Git credential store");
+        let mut config =
+            git2::Config::open(&config_path).required("open isolated Git credential helper config");
+        config
+            .set_str(
+                "credential.helper",
+                &format!("store --file={}", credentials_path.display()),
+            )
+            .required("configure isolated Git credential helper");
+        let mut provider = super::git_config_credential_provider(config);
+
+        let http_error = provider
+            .provide(
+                "http://example.invalid/owner/repository.git",
+                None,
+                git2::CredentialType::USER_PASS_PLAINTEXT,
+            )
+            .required_err("HTTP must not use the HTTPS credential helper");
+        assert!(matches!(
+            http_error,
+            GitRepositoryError::Authentication(ref details)
+                if details.code == "CredentialProvider"
+        ));
+
+        let credential = provider
+            .provide(
+                "https://example.invalid/owner/repository.git",
+                None,
+                git2::CredentialType::USER_PASS_PLAINTEXT,
+            )
+            .required("read credentials from the configured Git helper");
+        assert_eq!(
+            credential,
+            GitCredential::UsernamePassword {
+                username: "helper-user".to_owned(),
+                password: "helper-secret".to_owned(),
+            }
+        );
+        assert!(!format!("{credential:?}").contains("helper-secret"));
+    }
+
+    #[test]
+    fn configured_credential_provider_uses_https_fetch_and_push_urls() {
+        let test_repository = TestRepository::new("credential-helper-remote-urls");
+        let repository =
+            Repository::init(test_repository.path()).required("initialize helper test repository");
+        repository
+            .remote("origin", "https://fetch.example.invalid/repository.git")
+            .required("configure HTTPS fetch URL");
+        let mut config = repository.config().required("read helper test config");
+        config
+            .set_str(
+                "remote.origin.pushurl",
+                "https://push.example.invalid/repository.git",
+            )
+            .required("configure HTTPS push URL");
+        drop(config);
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        assert!(discovered
+            .configured_credential_provider_for_remote("origin", git2::Direction::Fetch)
+            .required("resolve HTTPS fetch credentials")
+            .is_some());
+        assert!(discovered
+            .configured_credential_provider_for_remote("origin", git2::Direction::Push)
+            .required("resolve HTTPS push credentials")
+            .is_some());
+
+        drop(discovered);
+        drop(repository);
     }
 
     #[test]

@@ -41,6 +41,18 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check $sou
 - The architecture rules reject child-process APIs and environment-variable
   configuration access in product and test code. CLI argument parsing through
   `std::env::args` remains allowed.
+- `git2::CredentialHelper::execute` is the only indirect helper-process
+  exception. It may run only from the HTTPS remote-auth provider in
+  `src/git_engine.rs`, only for HTTPS username/password challenges, and only
+  through the repository's configured Git credential helpers. The callback
+  does not log credentials or helper output. This does not permit direct process
+  APIs or arbitrary commands.
+- The only direct child-process API exception is the dedicated
+  `src/update_process.rs`
+  runner for `sd update`. It may launch the current `sd sync` command and the
+  fixed `npm run build` command in the main Soda repository checkout. The
+  semantic checker allows direct process APIs only at that exact source path;
+  other product and test code remains restricted.
 - CI applies the semantic checker to every Rust source file under `rust/src`,
   including test modules. The standalone checker source under `rust/tools` is
   covered by its own fmt, Clippy, and test gates.
