@@ -1,6 +1,7 @@
 pub mod annotate;
 pub mod checkout_form;
 pub mod chunks;
+pub mod config;
 pub mod conflicts;
 pub mod describe;
 pub mod diff;
@@ -81,6 +82,12 @@ fn hooks_status_reports_managed_state() {
 #[test]
 fn hooks_status_reports_contention_until_next_workspace_command() {
     crate::hooks::tests::hooks_status_reports_contention_until_next_workspace_command();
+}
+
+#[cfg(test)]
+#[test]
+fn config_service_contract() {
+    crate::config::tests::config_service_contract();
 }
 
 pub use git_engine::{
