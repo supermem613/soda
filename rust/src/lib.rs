@@ -90,6 +90,12 @@ fn config_service_contract() {
     crate::config::tests::config_service_contract();
 }
 
+#[cfg(test)]
+#[test]
+fn config_cli_contract() {
+    crate::config::tests::config_cli_contract();
+}
+
 pub use git_engine::{
     rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
     GitSignature, ObjectFormat, RepositoryInfo, RepositoryState,
@@ -288,6 +294,7 @@ Commands:
                                          Publish the current stream to a remote
   sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream
   update                                 Run `sd sync`, then build Soda
+  config [list|get|set|unset|path|migrate] Manage soda configuration
   rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision
   clean [-n] [-x]                         Archive and remove untracked files
 ";
@@ -390,6 +397,9 @@ where
                 stdout: VERSION_TEXT.to_owned(),
                 exit_code: SUCCESS_EXIT_CODE,
             },
+            [command, rest @ ..] if command == "config" => {
+                run_config_command(rest, repo_root.as_ref(), started_at)
+            }
             [command, rest @ ..] if is_workspace_command(command) => {
                 let lifecycle = match prepare_lifecycle_dispatch(command, rest, repo_root.as_ref())
                 {
@@ -484,6 +494,33 @@ where
         runtime_journal.finish(&output, &hook_journal);
     }
     output
+}
+
+fn run_config_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
+    match crate::config::run_cli(repo_root, args) {
+        Ok(data) => CliOutput {
+            stdout: success_envelope("config", &data, started_at.elapsed().as_millis()),
+            exit_code: SUCCESS_EXIT_CODE,
+        },
+        Err(crate::config::ConfigCommandError::Invalid { message, hint }) => CliOutput {
+            stdout: error_envelope(
+                "config",
+                &format!("soda: {message}"),
+                &hint,
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: INVALID_INPUT_EXIT_CODE,
+        },
+        Err(crate::config::ConfigCommandError::Failed(message)) => CliOutput {
+            stdout: error_envelope(
+                "config",
+                &format!("soda: {message}"),
+                USAGE_HINT,
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: COMMAND_ERROR_EXIT_CODE,
+        },
+    }
 }
 
 struct LifecycleDispatch {
@@ -4123,7 +4160,7 @@ mod tests {
         );
         let expected = expected.replace(
             "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind",
-            "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  update                                 Run `sd sync`, then build Soda\n  rewind",
+            "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  update                                 Run `sd sync`, then build Soda\n  config [list|get|set|unset|path|migrate] Manage soda configuration\n  rewind",
         );
 
         let expected = expected.replace(

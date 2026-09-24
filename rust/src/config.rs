@@ -1,11 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-use serde_json::Value;
+use gix_config::AsBStr;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::git_engine::GitRepository;
+use crate::locks::{self, GuardedError};
+use crate::sidecar::write_json_atomic;
 
 pub const CONFIG_VERSION: u64 = 1;
 
@@ -82,6 +87,7 @@ pub enum ConfigSource {
     Default,
     Profile,
     Workspace,
+    Git,
     Cli,
 }
 
@@ -105,6 +111,17 @@ pub enum ConfigError {
     UnsupportedVersion {
         path: PathBuf,
         found: u64,
+    },
+    InvalidField {
+        path: PathBuf,
+        key: &'static str,
+        message: &'static str,
+    },
+    Git(String),
+    Lock(String),
+    Write {
+        path: PathBuf,
+        message: String,
     },
 }
 
@@ -143,6 +160,21 @@ impl fmt::Display for ConfigError {
                 "config {} has unsupported version {found}",
                 path.display()
             ),
+            Self::InvalidField { path, key, message } => {
+                write!(
+                    formatter,
+                    "config {} field \"{key}\" {message}",
+                    path.display()
+                )
+            }
+            Self::Git(message) | Self::Lock(message) => formatter.write_str(message),
+            Self::Write { path, message } => {
+                write!(
+                    formatter,
+                    "could not write config {}: {message}",
+                    path.display()
+                )
+            }
         }
     }
 }
@@ -155,12 +187,16 @@ impl std::error::Error for ConfigError {
             Self::HomeDirectoryUnavailable
             | Self::MissingVersion { .. }
             | Self::InvalidVersion { .. }
-            | Self::UnsupportedVersion { .. } => None,
+            | Self::UnsupportedVersion { .. }
+            | Self::InvalidField { .. }
+            | Self::Git(_)
+            | Self::Lock(_)
+            | Self::Write { .. } => None,
         }
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigFile {
     pub version: u64,
@@ -180,7 +216,7 @@ pub struct ConfigFile {
     pub lifecycle_hooks: Option<LifecycleHooksConfig>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepoDefaultConfig {
     #[serde(rename = "match")]
@@ -188,7 +224,7 @@ pub struct RepoDefaultConfig {
     pub values: RepoDefaultValues,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepoDefaultValues {
     #[serde(default, rename = "sidequest.root")]
@@ -199,7 +235,7 @@ pub struct RepoDefaultValues {
     pub sidequest_sparse: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserConfig {
     #[serde(default)]
@@ -208,21 +244,21 @@ pub struct UserConfig {
     pub email: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackConfig {
     #[serde(default)]
     pub client: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GritsConfig {
     #[serde(default)]
     pub enabled: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SidequestConfig {
     #[serde(default)]
@@ -237,7 +273,7 @@ pub struct SidequestConfig {
     pub finish_check: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct JournalConfig {
     #[serde(default, rename = "ringMaxBytes")]
@@ -250,7 +286,7 @@ pub struct JournalConfig {
     pub undo: Option<UndoConfig>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UndoConfig {
     #[serde(default, rename = "maxEntries")]
@@ -261,7 +297,7 @@ pub struct UndoConfig {
     pub min_entries: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LifecycleHooksConfig {
     #[serde(default)]
@@ -301,6 +337,55 @@ impl ConfigFile {
     }
 }
 
+impl UserConfig {
+    fn is_empty(&self) -> bool {
+        self.name.is_none() && self.email.is_none()
+    }
+}
+
+impl PackConfig {
+    fn is_empty(&self) -> bool {
+        self.client.is_none()
+    }
+}
+
+impl GritsConfig {
+    fn is_empty(&self) -> bool {
+        self.enabled.is_none()
+    }
+}
+
+impl SidequestConfig {
+    fn is_empty(&self) -> bool {
+        self.enabled.is_none()
+            && self.root.is_none()
+            && self.setup.is_none()
+            && self.sparse.is_none()
+            && self.finish_check.is_none()
+    }
+}
+
+impl JournalConfig {
+    fn is_empty(&self) -> bool {
+        self.ring_max_bytes.is_none()
+            && self.segment_max_bytes.is_none()
+            && self.output_preview_cap_bytes.is_none()
+            && self.undo.as_ref().is_none_or(UndoConfig::is_empty)
+    }
+}
+
+impl UndoConfig {
+    fn is_empty(&self) -> bool {
+        self.max_entries.is_none() && self.max_bytes.is_none() && self.min_entries.is_none()
+    }
+}
+
+impl LifecycleHooksConfig {
+    fn is_empty(&self) -> bool {
+        self.enabled.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedConfig {
     pub key: ConfigKey,
@@ -324,6 +409,9 @@ pub fn workspace_config_path(workspace_root: impl AsRef<Path>) -> PathBuf {
 pub struct ConfigResolver {
     home_dir: PathBuf,
     workspace_root: Option<PathBuf>,
+    git_root: Option<PathBuf>,
+    git_system_path: Option<PathBuf>,
+    git_global_path: Option<PathBuf>,
     cli_overrides: BTreeMap<ConfigKey, String>,
 }
 
@@ -336,8 +424,26 @@ impl ConfigResolver {
         Self {
             home_dir: home_dir.into(),
             workspace_root,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
             cli_overrides,
         }
+    }
+
+    pub fn with_git_root(mut self, git_root: Option<PathBuf>) -> Self {
+        self.git_root = git_root;
+        self
+    }
+
+    fn with_git_config_paths(
+        mut self,
+        system_path: Option<PathBuf>,
+        global_path: Option<PathBuf>,
+    ) -> Self {
+        self.git_system_path = system_path;
+        self.git_global_path = global_path;
+        self
     }
 
     pub fn from_platform(
@@ -422,6 +528,15 @@ impl ConfigResolver {
             }
         }
 
+        if let Some((value, source_path)) = self.git_value(key)? {
+            return Ok(Some(ResolvedConfig {
+                key,
+                value,
+                source: ConfigSource::Git,
+                source_path: Some(source_path),
+            }));
+        }
+
         Ok(default_value(key).map(|value| ResolvedConfig {
             key,
             value: value.to_owned(),
@@ -439,43 +554,522 @@ impl ConfigResolver {
     }
 
     fn read_config(&self, path: &Path) -> Result<Option<ConfigFile>, ConfigError> {
-        let contents = match fs::read_to_string(path) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => {
-                return Err(ConfigError::Read {
-                    path: path.to_owned(),
-                    source,
-                });
-            }
-        };
+        read_config_file(path)
+    }
 
-        let raw: Value = serde_json::from_str(&contents).map_err(|source| ConfigError::Parse {
-            path: path.to_owned(),
-            source,
-        })?;
-        let version = raw
-            .get("version")
-            .ok_or_else(|| ConfigError::MissingVersion {
-                path: path.to_owned(),
-            })?
-            .as_u64()
-            .ok_or_else(|| ConfigError::InvalidVersion {
-                path: path.to_owned(),
-            })?;
-        if version != CONFIG_VERSION {
-            return Err(ConfigError::UnsupportedVersion {
-                path: path.to_owned(),
-                found: version,
-            });
+    fn git_value(&self, key: ConfigKey) -> Result<Option<(String, PathBuf)>, ConfigError> {
+        let Some(git_root) = self.git_root.as_deref() else {
+            return Ok(None);
+        };
+        let git_key = match key {
+            ConfigKey::UserName => "user.name",
+            ConfigKey::UserEmail => "user.email",
+            ConfigKey::PackClient => "soda.client",
+            _ => return Ok(None),
+        };
+        let repository = GitRepository::discover(git_root)
+            .map_err(|error| ConfigError::Git(error.to_string()))?;
+        let git_dir = repository.info().git_dir.clone();
+        let mut source_paths = Vec::new();
+        let system_path = self.git_system_path.clone().or_else(|| {
+            let mut no_environment = |_name: &str| None;
+            gix_config::Source::System.storage_location(&mut no_environment)
+        });
+        if let Some(path) = system_path.filter(|path| path.is_file()) {
+            let metadata = gix_config::file::Metadata::from(gix_config::Source::System).at(path);
+            source_paths.push(metadata);
         }
-        serde_json::from_value(raw)
-            .map(Some)
-            .map_err(|source| ConfigError::Parse {
+        let global_path = self
+            .git_global_path
+            .clone()
+            .unwrap_or_else(|| self.home_dir.join(".gitconfig"));
+        if global_path.is_file() {
+            let metadata =
+                gix_config::file::Metadata::from(gix_config::Source::User).at(global_path);
+            source_paths.push(metadata);
+        }
+        let local_path = git_dir.join("config");
+        if local_path.is_file() {
+            let metadata =
+                gix_config::file::Metadata::from(gix_config::Source::Local).at(local_path);
+            source_paths.push(metadata);
+        }
+        let mut seen_sources = BTreeSet::new();
+        source_paths.retain(|metadata| {
+            metadata
+                .path
+                .as_ref()
+                .is_some_and(|path| seen_sources.insert(path.clone()))
+        });
+        if source_paths.is_empty() {
+            return Ok(None);
+        }
+        let mut include_options =
+            gix_config::file::includes::Options::follow_without_conditional(Some(&self.home_dir))
+                .strict();
+        let mut conditional = include_options.conditional;
+        conditional.git_dir = Some(git_dir.as_path());
+        include_options.conditional = conditional;
+        let eligible_remote_urls =
+            collect_eligible_remote_urls(&source_paths, &self.home_dir, include_options)?;
+        let config = load_git_config_with_includes(
+            &source_paths,
+            &self.home_dir,
+            &eligible_remote_urls,
+            include_options,
+        )?;
+        let Ok((value, section)) = config.raw_value_with_section(git_key) else {
+            return Ok(None);
+        };
+        let Some(source_path) = section.meta().path.clone() else {
+            return Err(ConfigError::Git(format!(
+                "Git config value {git_key} has no source path"
+            )));
+        };
+        let value = String::from_utf8_lossy(value.as_ref()).into_owned();
+        if value.trim().is_empty() {
+            return Ok(None);
+        }
+        Ok(Some((value, source_path)))
+    }
+}
+
+fn read_config_file(path: &Path) -> Result<Option<ConfigFile>, ConfigError> {
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(ConfigError::Read {
                 path: path.to_owned(),
                 source,
-            })
+            });
+        }
+    };
+    let raw: Value = serde_json::from_str(&contents).map_err(|source| ConfigError::Parse {
+        path: path.to_owned(),
+        source,
+    })?;
+    let version = raw
+        .get("version")
+        .ok_or_else(|| ConfigError::MissingVersion {
+            path: path.to_owned(),
+        })?
+        .as_u64()
+        .ok_or_else(|| ConfigError::InvalidVersion {
+            path: path.to_owned(),
+        })?;
+    if version != CONFIG_VERSION {
+        return Err(ConfigError::UnsupportedVersion {
+            path: path.to_owned(),
+            found: version,
+        });
     }
+    let config = serde_json::from_value(raw).map_err(|source| ConfigError::Parse {
+        path: path.to_owned(),
+        source,
+    })?;
+    validate_config_file(&config, path)?;
+    Ok(Some(config))
+}
+
+#[derive(Clone)]
+struct GitIncludeEdge {
+    condition: Option<String>,
+    hasconfig_condition: Option<String>,
+    source_path: Option<PathBuf>,
+    metadata: gix_config::file::Metadata,
+}
+
+struct GitRemoteUrl {
+    subsection: Vec<u8>,
+    value: Vec<u8>,
+}
+
+fn collect_eligible_remote_urls(
+    source_paths: &[gix_config::file::Metadata],
+    home_dir: &Path,
+    options: gix_config::file::includes::Options<'_>,
+) -> Result<Vec<GitRemoteUrl>, ConfigError> {
+    let mut remote_urls = Vec::new();
+    for metadata in source_paths {
+        collect_eligible_remote_urls_from_file(metadata, 0, home_dir, options, &mut remote_urls)?;
+    }
+    Ok(remote_urls)
+}
+
+fn collect_eligible_remote_urls_from_file(
+    metadata: &gix_config::file::Metadata,
+    depth: u8,
+    home_dir: &Path,
+    options: gix_config::file::includes::Options<'_>,
+    remote_urls: &mut Vec<GitRemoteUrl>,
+) -> Result<(), ConfigError> {
+    if depth == options.max_depth {
+        if options.err_on_max_depth_exceeded {
+            return Err(git_include_depth_error(options.max_depth));
+        }
+        return Ok(());
+    }
+    let Some(path) = metadata.path.as_deref() else {
+        return Ok(());
+    };
+    if !path.is_file() {
+        return Ok(());
+    }
+    let Some(config) = git_config_file(metadata)? else {
+        return Ok(());
+    };
+    remote_urls.extend(git_remote_urls(&config));
+    for section in config.sections() {
+        for edge in git_include_paths_for_section(section, home_dir)? {
+            if edge.hasconfig_condition.is_some()
+                || !git_include_is_enabled(&edge, remote_urls, options)?
+            {
+                continue;
+            }
+            if edge.metadata.path.as_deref().is_some_and(Path::is_file) {
+                collect_eligible_remote_urls_from_file(
+                    &edge.metadata,
+                    depth + 1,
+                    home_dir,
+                    options,
+                    remote_urls,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn load_git_config_with_includes(
+    source_paths: &[gix_config::file::Metadata],
+    home_dir: &Path,
+    eligible_remote_urls: &[GitRemoteUrl],
+    options: gix_config::file::includes::Options<'_>,
+) -> Result<gix_config::File, ConfigError> {
+    let mut config = gix_config::File::default();
+    for metadata in source_paths {
+        append_git_config_file(
+            &mut config,
+            metadata,
+            false,
+            0,
+            home_dir,
+            eligible_remote_urls,
+            options,
+        )?;
+    }
+    Ok(config)
+}
+
+fn append_git_config_file(
+    target: &mut gix_config::File,
+    metadata: &gix_config::file::Metadata,
+    reached_through_hasconfig: bool,
+    depth: u8,
+    home_dir: &Path,
+    eligible_remote_urls: &[GitRemoteUrl],
+    options: gix_config::file::includes::Options<'_>,
+) -> Result<(), ConfigError> {
+    if depth == options.max_depth {
+        if options.err_on_max_depth_exceeded {
+            return Err(git_include_depth_error(options.max_depth));
+        }
+        return Ok(());
+    }
+    let Some(path) = metadata.path.as_deref() else {
+        return Ok(());
+    };
+    if !path.is_file() {
+        return Ok(());
+    }
+    let Some(config) = git_config_file(metadata)? else {
+        return Ok(());
+    };
+    if reached_through_hasconfig && git_file_has_remote_url(&config) {
+        return Err(ConfigError::Git(format!(
+            "remote URL entries in hasconfig-included Git config are not supported: {}",
+            path.display()
+        )));
+    }
+    for section in config.sections() {
+        let include_edges = git_include_paths_for_section(section, home_dir)?;
+        target.push_section(section.to_owned()).map_err(|error| {
+            ConfigError::Git(format!("could not append Git config section: {error}"))
+        })?;
+        for edge in include_edges {
+            if !git_include_is_enabled(&edge, eligible_remote_urls, options)? {
+                continue;
+            }
+            if edge.metadata.path.as_deref().is_some_and(Path::is_file) {
+                append_git_config_file(
+                    target,
+                    &edge.metadata,
+                    reached_through_hasconfig || edge.hasconfig_condition.is_some(),
+                    depth + 1,
+                    home_dir,
+                    eligible_remote_urls,
+                    options,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn git_include_depth_error(max_depth: u8) -> ConfigError {
+    ConfigError::Git(format!(
+        "could not read Git config: {}",
+        gix_config::file::includes::Error::IncludeDepthExceeded { max_depth }
+    ))
+}
+
+fn git_include_paths_for_section(
+    section: gix_config::file::SectionRef<'_>,
+    home_dir: &Path,
+) -> Result<Vec<GitIncludeEdge>, ConfigError> {
+    let section_name = String::from_utf8_lossy(section.header().name().as_ref());
+    let source_path = section.meta().path.clone();
+    let (condition, hasconfig_condition) = if section_name.eq_ignore_ascii_case("include")
+        && section.header().subsection_name().is_none()
+    {
+        (None, None)
+    } else if section_name.eq_ignore_ascii_case("includeIf") {
+        let Some(condition) = section.header().subsection_name() else {
+            return Ok(Vec::new());
+        };
+        let condition = String::from_utf8_lossy(condition.as_ref()).into_owned();
+        let hasconfig_condition =
+            hasconfig_condition(&condition, source_path.as_deref())?.map(str::to_owned);
+        (Some(condition), hasconfig_condition)
+    } else {
+        return Ok(Vec::new());
+    };
+    let mut includes = Vec::new();
+    for include_path in section.body().values("path") {
+        let include_path = gix_config::Path::from(include_path)
+            .interpolate(gix_config::path::interpolate::Context {
+                git_install_dir: None,
+                home_dir: Some(home_dir),
+                home_for_user: Some(gix_config::path::interpolate::home_for_user),
+            })
+            .map_err(|error| {
+                let source = source_path
+                    .as_deref()
+                    .map_or_else(|| "<unknown>".to_owned(), |path| path.display().to_string());
+                ConfigError::Git(format!(
+                    "could not interpolate Git include path in {source}: {error}"
+                ))
+            })?;
+        let include_path = if include_path.is_absolute() {
+            include_path
+        } else {
+            source_path
+                .as_deref()
+                .and_then(Path::parent)
+                .unwrap_or_else(|| Path::new("."))
+                .join(include_path)
+        };
+        let mut metadata = section.meta().clone();
+        metadata.path = Some(include_path);
+        metadata.level += 1;
+        includes.push(GitIncludeEdge {
+            condition: condition.clone(),
+            hasconfig_condition: hasconfig_condition.clone(),
+            source_path: source_path.clone(),
+            metadata,
+        });
+    }
+    Ok(includes)
+}
+
+fn hasconfig_condition<'a>(
+    condition: &'a str,
+    source_path: Option<&Path>,
+) -> Result<Option<&'a str>, ConfigError> {
+    let Some(rest) = condition.strip_prefix("hasconfig:") else {
+        return Ok(None);
+    };
+    let malformed = rest
+        .split_once(':')
+        .is_none_or(|(key_pattern, value_pattern)| {
+            key_pattern.trim().is_empty() || value_pattern.trim().is_empty()
+        });
+    if malformed {
+        let source =
+            source_path.map_or_else(|| "<unknown>".to_owned(), |path| path.display().to_string());
+        return Err(ConfigError::Git(format!(
+            "malformed hasconfig include condition in {source}: {condition}"
+        )));
+    }
+    Ok(Some(condition))
+}
+
+fn git_include_is_enabled(
+    edge: &GitIncludeEdge,
+    eligible_remote_urls: &[GitRemoteUrl],
+    options: gix_config::file::includes::Options<'_>,
+) -> Result<bool, ConfigError> {
+    if let Some(condition) = edge.hasconfig_condition.as_deref() {
+        return Ok(git_hasconfig_condition_matches(
+            eligible_remote_urls,
+            condition,
+        ));
+    }
+    let Some(condition) = edge.condition.as_deref() else {
+        return Ok(true);
+    };
+    let Some((kind, pattern)) = condition.split_once(':') else {
+        return Ok(false);
+    };
+    match kind {
+        "gitdir" => gitdir_condition_matches(pattern, edge.source_path.as_deref(), options, false),
+        "gitdir/i" => gitdir_condition_matches(pattern, edge.source_path.as_deref(), options, true),
+        _ => Ok(false),
+    }
+}
+
+fn gitdir_condition_matches(
+    condition_path: &str,
+    source_path: Option<&Path>,
+    options: gix_config::file::includes::Options<'_>,
+    ignore_case: bool,
+) -> Result<bool, ConfigError> {
+    let git_dir = options.conditional.git_dir.ok_or_else(|| {
+        ConfigError::Git(
+            "could not read Git config: git directory is required for gitdir includes".to_owned(),
+        )
+    })?;
+    let mut pattern = gix_config::Path::from(condition_path)
+        .interpolate(options.interpolate)
+        .map_err(|error| {
+            ConfigError::Git(format!(
+                "could not interpolate Git include condition {condition_path}: {error}"
+            ))
+        })?
+        .to_string_lossy()
+        .replace('\\', "/");
+    if let Some(relative) = pattern.strip_prefix("./") {
+        let Some(parent) = source_path.and_then(Path::parent) else {
+            if options.err_on_missing_config_path {
+                return Err(ConfigError::Git(
+                    "could not resolve relative gitdir include without a config path".to_owned(),
+                ));
+            }
+            return Ok(false);
+        };
+        pattern = parent.join(relative).to_string_lossy().replace('\\', "/");
+    } else if !Path::new(&pattern).is_absolute() && !pattern.starts_with('/') {
+        pattern.insert_str(0, "**/");
+    }
+    if pattern.ends_with('/') {
+        pattern.push_str("**");
+    }
+    let mut mode = gix_glob::wildmatch::Mode::NO_MATCH_SLASH_LITERAL;
+    if ignore_case {
+        mode |= gix_glob::wildmatch::Mode::IGNORE_CASE;
+    }
+    let git_dir_text = git_dir.to_string_lossy().replace('\\', "/");
+    if git_glob_matches(pattern.as_bytes(), git_dir_text.as_bytes(), mode) {
+        return Ok(true);
+    }
+    let real_git_dir = gix_path::realpath(git_dir)
+        .map_err(|error| ConfigError::Git(format!("could not resolve Git directory: {error}")))?;
+    let real_git_dir_text = real_git_dir.to_string_lossy().replace('\\', "/");
+    Ok(git_glob_matches(
+        pattern.as_bytes(),
+        real_git_dir_text.as_bytes(),
+        mode,
+    ))
+}
+
+fn git_hasconfig_condition_matches(remote_urls: &[GitRemoteUrl], condition: &str) -> bool {
+    let Some(rest) = condition.strip_prefix("hasconfig:") else {
+        return false;
+    };
+    let Some((key_pattern, value_pattern)) = rest.split_once(':') else {
+        return false;
+    };
+    let mut key_parts = key_pattern.split('.');
+    let (Some(section_pattern), Some(subsection_pattern), Some(key_name), None) = (
+        key_parts.next(),
+        key_parts.next(),
+        key_parts.next(),
+        key_parts.next(),
+    ) else {
+        return false;
+    };
+    if !key_name.eq_ignore_ascii_case("url")
+        || !git_glob_matches(
+            section_pattern.as_bytes(),
+            b"remote",
+            gix_glob::wildmatch::Mode::IGNORE_CASE,
+        )
+    {
+        return false;
+    }
+    remote_urls.iter().any(|remote| {
+        git_glob_matches(
+            subsection_pattern.as_bytes(),
+            &remote.subsection,
+            gix_glob::wildmatch::Mode::empty(),
+        ) && git_glob_matches(
+            value_pattern.as_bytes(),
+            &remote.value,
+            gix_glob::wildmatch::Mode::NO_MATCH_SLASH_LITERAL,
+        )
+    })
+}
+
+fn git_glob_matches(pattern: &[u8], value: &[u8], mode: gix_glob::wildmatch::Mode) -> bool {
+    gix_glob::wildmatch(pattern.as_bstr(), value.as_bstr(), mode)
+}
+
+fn git_remote_subsection(section: &gix_config::file::SectionRef<'_>) -> Option<Vec<u8>> {
+    let section_name = String::from_utf8_lossy(section.header().name().as_ref());
+    if section_name.eq_ignore_ascii_case("remote") {
+        return section.header().subsection_name().map(|name| name.to_vec());
+    }
+    section_name
+        .split_once('.')
+        .filter(|(prefix, suffix)| prefix.eq_ignore_ascii_case("remote") && !suffix.is_empty())
+        .map(|(_, suffix)| suffix.as_bytes().to_vec())
+}
+
+fn git_remote_urls(config: &gix_config::File) -> Vec<GitRemoteUrl> {
+    let mut urls = Vec::new();
+    for section in config.sections() {
+        let Some(subsection) = git_remote_subsection(&section) else {
+            continue;
+        };
+        urls.extend(
+            section
+                .body()
+                .values("url")
+                .into_iter()
+                .map(|value| GitRemoteUrl {
+                    subsection: subsection.clone(),
+                    value: value.to_vec(),
+                }),
+        );
+    }
+    urls
+}
+
+fn git_file_has_remote_url(config: &gix_config::File) -> bool {
+    config.sections().any(|section| {
+        git_remote_subsection(&section).is_some() && !section.body().values("url").is_empty()
+    })
+}
+
+fn git_config_file(
+    metadata: &gix_config::file::Metadata,
+) -> Result<Option<gix_config::File>, ConfigError> {
+    gix_config::File::from_paths_metadata(
+        std::iter::once(metadata.clone()),
+        gix_config::file::init::Options::default(),
+    )
+    .map_err(|error| ConfigError::Git(format!("could not read Git config: {error}")))
 }
 
 fn default_value(key: ConfigKey) -> Option<&'static str> {
@@ -499,10 +1093,824 @@ fn default_value(key: ConfigKey) -> Option<&'static str> {
     }
 }
 
+fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigError> {
+    let fields = [
+        (
+            ConfigKey::UserName,
+            config.user.as_ref().and_then(|value| value.name.as_deref()),
+        ),
+        (
+            ConfigKey::UserEmail,
+            config
+                .user
+                .as_ref()
+                .and_then(|value| value.email.as_deref()),
+        ),
+        (
+            ConfigKey::PackClient,
+            config
+                .pack
+                .as_ref()
+                .and_then(|value| value.client.as_deref()),
+        ),
+        (
+            ConfigKey::GritsEnabled,
+            config
+                .grits
+                .as_ref()
+                .and_then(|value| value.enabled.as_deref()),
+        ),
+        (
+            ConfigKey::SidequestEnabled,
+            config
+                .sidequest
+                .as_ref()
+                .and_then(|value| value.enabled.as_deref()),
+        ),
+        (
+            ConfigKey::SidequestRoot,
+            config
+                .sidequest
+                .as_ref()
+                .and_then(|value| value.root.as_deref()),
+        ),
+        (
+            ConfigKey::SidequestSetup,
+            config
+                .sidequest
+                .as_ref()
+                .and_then(|value| value.setup.as_deref()),
+        ),
+        (
+            ConfigKey::SidequestSparse,
+            config
+                .sidequest
+                .as_ref()
+                .and_then(|value| value.sparse.as_deref()),
+        ),
+        (
+            ConfigKey::SidequestFinishCheck,
+            config
+                .sidequest
+                .as_ref()
+                .and_then(|value| value.finish_check.as_deref()),
+        ),
+        (
+            ConfigKey::JournalRingMaxBytes,
+            config
+                .journal
+                .as_ref()
+                .and_then(|value| value.ring_max_bytes.as_deref()),
+        ),
+        (
+            ConfigKey::JournalSegmentMaxBytes,
+            config
+                .journal
+                .as_ref()
+                .and_then(|value| value.segment_max_bytes.as_deref()),
+        ),
+        (
+            ConfigKey::JournalOutputPreviewCapBytes,
+            config
+                .journal
+                .as_ref()
+                .and_then(|value| value.output_preview_cap_bytes.as_deref()),
+        ),
+        (
+            ConfigKey::JournalUndoMaxEntries,
+            config
+                .journal
+                .as_ref()
+                .and_then(|value| value.undo.as_ref())
+                .and_then(|value| value.max_entries.as_deref()),
+        ),
+        (
+            ConfigKey::JournalUndoMaxBytes,
+            config
+                .journal
+                .as_ref()
+                .and_then(|value| value.undo.as_ref())
+                .and_then(|value| value.max_bytes.as_deref()),
+        ),
+        (
+            ConfigKey::JournalUndoMinEntries,
+            config
+                .journal
+                .as_ref()
+                .and_then(|value| value.undo.as_ref())
+                .and_then(|value| value.min_entries.as_deref()),
+        ),
+        (
+            ConfigKey::LifecycleHooksEnabled,
+            config
+                .lifecycle_hooks
+                .as_ref()
+                .and_then(|value| value.enabled.as_deref()),
+        ),
+    ];
+    for (key, value) in fields {
+        if let Some(value) = value {
+            if value.trim().is_empty() {
+                return Err(ConfigError::InvalidField {
+                    path: path.to_owned(),
+                    key: key.as_str(),
+                    message: "must not be empty.",
+                });
+            }
+            if matches!(key, ConfigKey::GritsEnabled | ConfigKey::SidequestEnabled)
+                && value != "true"
+                && value != "false"
+            {
+                return Err(ConfigError::InvalidField {
+                    path: path.to_owned(),
+                    key: key.as_str(),
+                    message: "must be true or false.",
+                });
+            }
+        }
+    }
+    if let Some(repo_defaults) = config.repo_defaults.as_ref() {
+        for entry in repo_defaults {
+            if entry.match_pattern.trim().is_empty() {
+                return Err(ConfigError::InvalidField {
+                    path: path.to_owned(),
+                    key: "repoDefaults.match",
+                    message: "must not be empty.",
+                });
+            }
+            if entry.values.sidequest_root.is_none()
+                && entry.values.sidequest_setup.is_none()
+                && entry.values.sidequest_sparse.is_none()
+            {
+                return Err(ConfigError::InvalidField {
+                    path: path.to_owned(),
+                    key: "repoDefaults.values",
+                    message: "must contain at least one value.",
+                });
+            }
+            for value in [
+                entry.values.sidequest_root.as_deref(),
+                entry.values.sidequest_setup.as_deref(),
+                entry.values.sidequest_sparse.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if value.trim().is_empty() {
+                    return Err(ConfigError::InvalidField {
+                        path: path.to_owned(),
+                        key: "repoDefaults.values",
+                        message: "must not contain empty values.",
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub enum ConfigCommandError {
+    Invalid { message: String, hint: String },
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ConfigScopeArg {
+    Profile,
+    Workspace,
+}
+
+struct ParsedConfigArgs {
+    operation: String,
+    operands: Vec<String>,
+    scope: Option<ConfigScopeArg>,
+    show_origin: bool,
+}
+
+struct ConfigPaths {
+    home_dir: PathBuf,
+    workspace_root: Option<PathBuf>,
+    git_root: Option<PathBuf>,
+    git_system_path: Option<PathBuf>,
+    git_global_path: Option<PathBuf>,
+}
+
+pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<Value, ConfigCommandError> {
+    let parsed = parse_args(args)?;
+    let needs_workspace = parsed.operation == "migrate"
+        || parsed.scope == Some(ConfigScopeArg::Workspace)
+        || (parsed.scope.is_none() && parsed.operation != "path");
+    let workspace_root = if needs_workspace {
+        Some(
+            GitRepository::discover(repo_root)
+                .map_err(|error| ConfigCommandError::Failed(error.to_string()))?
+                .info()
+                .worktree
+                .clone()
+                .ok_or_else(|| {
+                    ConfigCommandError::Failed(
+                        "workspace config requires a repository worktree".to_owned(),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    run_parsed(
+        parsed,
+        ConfigPaths {
+            home_dir: platform_home_dir()
+                .map_err(|error| ConfigCommandError::Failed(error.to_string()))?,
+            git_root: workspace_root.clone(),
+            workspace_root,
+            git_system_path: None,
+            git_global_path: None,
+        },
+    )
+}
+
+#[cfg(test)]
+fn run_with_paths(paths: ConfigPaths, args: &[String]) -> Result<Value, ConfigCommandError> {
+    run_parsed(parse_args(args)?, paths)
+}
+
+fn run_parsed(parsed: ParsedConfigArgs, paths: ConfigPaths) -> Result<Value, ConfigCommandError> {
+    let resolver = ConfigResolver::new(paths.home_dir, paths.workspace_root, BTreeMap::new())
+        .with_git_root(paths.git_root)
+        .with_git_config_paths(paths.git_system_path, paths.git_global_path);
+    let scope = parsed.scope;
+    match parsed.operation.as_str() {
+        "list" => {
+            if !parsed.operands.is_empty() {
+                return Err(invalid_usage("Usage: config list [-p|-e] [-g]"));
+            }
+            let entries = match scope {
+                Some(scope) => list_scope(&resolver, scope, parsed.show_origin)?,
+                None => resolver
+                    .resolve_all()
+                    .map_err(config_failure)?
+                    .into_iter()
+                    .map(|entry| entry_json(entry, parsed.show_origin))
+                    .collect(),
+            };
+            Ok(Value::Array(entries))
+        }
+        "get" => {
+            if parsed.operands.len() != 1 {
+                return Err(invalid_usage("Usage: config get <key> [-p|-e] [-g]"));
+            }
+            let key = parse_key(&parsed.operands[0])?;
+            let entry = match scope {
+                Some(scope) => get_scope(&resolver, scope, key)?,
+                None => resolver.resolve(key).map_err(config_failure)?,
+            }
+            .ok_or_else(|| ConfigCommandError::Failed(format!("config key {key} is not set.")))?;
+            Ok(Value::Array(vec![entry_json(entry, parsed.show_origin)]))
+        }
+        "set" => {
+            if parsed.operands.len() != 2 {
+                return Err(invalid_usage("Usage: config set <key> <value> [-p|-e]"));
+            }
+            let scope = scope.unwrap_or(ConfigScopeArg::Workspace);
+            let key = parse_key(&parsed.operands[0])?;
+            validate_set(scope, key, &parsed.operands[1])?;
+            let path = scope_path(&resolver, scope)?;
+            mutate_config(&path, |config| {
+                set_config_value(config, key, &parsed.operands[1]);
+                Ok(())
+            })?;
+            Ok(Value::Array(vec![entry_json(
+                ResolvedConfig {
+                    key,
+                    value: parsed.operands[1].clone(),
+                    source: scope.source(),
+                    source_path: Some(path),
+                },
+                true,
+            )]))
+        }
+        "unset" => {
+            if parsed.operands.len() != 1 {
+                return Err(invalid_usage("Usage: config unset <key> [-p|-e]"));
+            }
+            let scope = scope.unwrap_or(ConfigScopeArg::Workspace);
+            let key = parse_key(&parsed.operands[0])?;
+            if key == ConfigKey::GritsEnabled && scope != ConfigScopeArg::Profile {
+                return Err(invalid(
+                    "config key grits.enabled is profile-only.",
+                    "Pass -p to update ~/.sd/config.json.",
+                ));
+            }
+            let path = scope_path(&resolver, scope)?;
+            mutate_config(&path, |config| {
+                unset_config_value(config, key);
+                Ok(())
+            })?;
+            Ok(Value::Array(vec![json!({
+                "key": key.as_str(),
+                "scope": scope.as_str(),
+                "sourcePath": path.to_string_lossy(),
+                "action": "unset",
+            })]))
+        }
+        "path" => {
+            if !parsed.operands.is_empty() {
+                return Err(invalid_usage("Usage: config path [-p|-e]"));
+            }
+            let scopes = match scope {
+                Some(scope) => vec![scope],
+                None => vec![ConfigScopeArg::Profile],
+            };
+            let entries = scopes
+                .into_iter()
+                .map(|scope| {
+                    let path = scope_path(&resolver, scope)?;
+                    Ok(json!({
+                        "scope": scope.as_str(),
+                        "path": path.to_string_lossy(),
+                        "exists": path.exists(),
+                    }))
+                })
+                .collect::<Result<Vec<_>, ConfigCommandError>>()?;
+            Ok(Value::Array(entries))
+        }
+        "migrate" => {
+            if !parsed.operands.is_empty() {
+                return Err(invalid_usage("Usage: config migrate [-p|-e]"));
+            }
+            let scope = scope.unwrap_or(ConfigScopeArg::Workspace);
+            let imports = [
+                ConfigKey::UserName,
+                ConfigKey::UserEmail,
+                ConfigKey::PackClient,
+            ]
+            .into_iter()
+            .filter_map(|key| match resolver.git_value(key) {
+                Ok(Some((value, _))) => Some(Ok((key, value))),
+                Ok(None) => None,
+                Err(error) => Some(Err(config_failure(error))),
+            })
+            .collect::<Result<Vec<_>, ConfigCommandError>>()?;
+            let path = scope_path(&resolver, scope)?;
+            mutate_config(&path, |config| {
+                for (key, value) in &imports {
+                    set_config_value(config, *key, value);
+                }
+                Ok(())
+            })?;
+            if imports.is_empty() {
+                return Ok(Value::Array(vec![json!({
+                    "scope": scope.as_str(),
+                    "action": "migrate",
+                    "migrated": 0,
+                })]));
+            }
+            Ok(Value::Array(
+                imports
+                    .into_iter()
+                    .map(|(key, value)| {
+                        json!({
+                            "key": key.as_str(),
+                            "value": value,
+                            "scope": scope.as_str(),
+                            "sourceType": scope.as_str(),
+                            "sourcePath": path.to_string_lossy(),
+                        })
+                    })
+                    .collect(),
+            ))
+        }
+        operation => Err(invalid(
+            &format!("unknown config operation \"{operation}\"."),
+            "Use one of: get, set, unset, list, path, migrate.",
+        )),
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<ParsedConfigArgs, ConfigCommandError> {
+    let mut operation = None;
+    let mut operands = Vec::new();
+    let mut scope = None;
+    let mut show_origin = false;
+
+    for argument in args {
+        match argument.as_str() {
+            "-p" => {
+                if scope == Some(ConfigScopeArg::Workspace) {
+                    return Err(invalid("choose only one config scope.", ""));
+                }
+                scope = Some(ConfigScopeArg::Profile);
+            }
+            "-e" => {
+                if scope == Some(ConfigScopeArg::Profile) {
+                    return Err(invalid("choose only one config scope.", ""));
+                }
+                scope = Some(ConfigScopeArg::Workspace);
+            }
+            "-g" => show_origin = true,
+            argument if argument.starts_with('-') => {
+                return Err(invalid(
+                    &format!("unknown config option \"{argument}\"."),
+                    "Run 'sd --help' for usage.",
+                ));
+            }
+            argument if operation.is_none() => operation = Some(argument.to_owned()),
+            argument => operands.push(argument.to_owned()),
+        }
+    }
+
+    Ok(ParsedConfigArgs {
+        operation: operation.unwrap_or_else(|| "list".to_owned()),
+        operands,
+        scope,
+        show_origin,
+    })
+}
+
+fn parse_key(raw: &str) -> Result<ConfigKey, ConfigCommandError> {
+    ConfigKey::ALL
+        .into_iter()
+        .find(|key| key.as_str() == raw)
+        .ok_or_else(|| {
+            invalid(
+                &format!("unknown config key \"{raw}\"."),
+                &format!(
+                    "Known keys: {}.",
+                    ConfigKey::ALL
+                        .into_iter()
+                        .map(|key| key.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+        })
+}
+
+fn validate_set(
+    scope: ConfigScopeArg,
+    key: ConfigKey,
+    value: &str,
+) -> Result<(), ConfigCommandError> {
+    if value.trim().is_empty() {
+        return Err(invalid(&format!("config key {key} cannot be empty."), ""));
+    }
+    if key == ConfigKey::GritsEnabled && scope != ConfigScopeArg::Profile {
+        return Err(invalid(
+            "config key grits.enabled is profile-only.",
+            "Pass -p to update ~/.sd/config.json.",
+        ));
+    }
+    if matches!(key, ConfigKey::GritsEnabled | ConfigKey::SidequestEnabled)
+        && value != "true"
+        && value != "false"
+    {
+        return Err(invalid(
+            &format!("config key {key} must be true or false."),
+            "",
+        ));
+    }
+    Ok(())
+}
+
+fn list_scope(
+    resolver: &ConfigResolver,
+    scope: ConfigScopeArg,
+    show_origin: bool,
+) -> Result<Vec<Value>, ConfigCommandError> {
+    let path = scope_path(resolver, scope)?;
+    let config = resolver
+        .read_config(&path)
+        .map_err(config_failure)?
+        .unwrap_or(ConfigFile {
+            version: CONFIG_VERSION,
+            repo_defaults: None,
+            user: None,
+            pack: None,
+            grits: None,
+            sidequest: None,
+            journal: None,
+            lifecycle_hooks: None,
+        });
+    Ok(ConfigKey::ALL
+        .into_iter()
+        .filter(|key| !(scope == ConfigScopeArg::Workspace && *key == ConfigKey::GritsEnabled))
+        .filter_map(|key| {
+            config.value(key).map(|value| {
+                entry_json(
+                    ResolvedConfig {
+                        key,
+                        value: value.to_owned(),
+                        source: scope.source(),
+                        source_path: Some(path.clone()),
+                    },
+                    show_origin,
+                )
+            })
+        })
+        .collect())
+}
+
+fn get_scope(
+    resolver: &ConfigResolver,
+    scope: ConfigScopeArg,
+    key: ConfigKey,
+) -> Result<Option<ResolvedConfig>, ConfigCommandError> {
+    if scope == ConfigScopeArg::Workspace && key == ConfigKey::GritsEnabled {
+        return Ok(None);
+    }
+    let path = scope_path(resolver, scope)?;
+    Ok(resolver
+        .read_config(&path)
+        .map_err(config_failure)?
+        .and_then(|config| {
+            config.value(key).map(|value| ResolvedConfig {
+                key,
+                value: value.to_owned(),
+                source: scope.source(),
+                source_path: Some(path),
+            })
+        }))
+}
+
+fn entry_json(entry: ResolvedConfig, show_origin: bool) -> Value {
+    let mut result = serde_json::Map::new();
+    result.insert("key".to_owned(), json!(entry.key.as_str()));
+    result.insert("value".to_owned(), json!(entry.value));
+    if show_origin {
+        result.insert("scope".to_owned(), json!(entry.source.as_str()));
+        result.insert("sourceType".to_owned(), json!(entry.source.as_str()));
+        result.insert(
+            "sourcePath".to_owned(),
+            json!(entry.source_path.unwrap_or_default().to_string_lossy()),
+        );
+    }
+    Value::Object(result)
+}
+
+impl ConfigScopeArg {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Profile => "profile",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    fn source(self) -> ConfigSource {
+        match self {
+            Self::Profile => ConfigSource::Profile,
+            Self::Workspace => ConfigSource::Workspace,
+        }
+    }
+}
+
+impl ConfigSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Profile => "profile",
+            Self::Workspace => "workspace",
+            Self::Git => "git",
+            Self::Cli => "cli",
+        }
+    }
+}
+
+fn scope_path(
+    resolver: &ConfigResolver,
+    scope: ConfigScopeArg,
+) -> Result<PathBuf, ConfigCommandError> {
+    match scope {
+        ConfigScopeArg::Profile => Ok(resolver.profile_path()),
+        ConfigScopeArg::Workspace => resolver.workspace_path().ok_or_else(|| {
+            ConfigCommandError::Failed(
+                "workspace config requires a git repository. Run from inside a repo, or pass -p for user-level config."
+                    .to_owned(),
+            )
+        }),
+    }
+}
+
+fn mutate_config<F>(path: &Path, mutation: F) -> Result<(), ConfigCommandError>
+where
+    F: FnOnce(&mut ConfigFile) -> Result<(), ConfigError>,
+{
+    let lock_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let result = locks::run_guarded(lock_dir, locks::LockOptions::default(), || {
+        let mut config = read_config_file(path)?.unwrap_or_else(|| ConfigFile {
+            version: CONFIG_VERSION,
+            ..ConfigFile::default()
+        });
+        mutation(&mut config)?;
+        write_json_atomic(path, &config).map_err(|error| ConfigError::Write {
+            path: path.to_owned(),
+            message: error.to_string(),
+        })
+    });
+    match result {
+        Ok(()) => Ok(()),
+        Err(GuardedError::Acquire(error)) => Err(ConfigCommandError::Failed(error.to_string())),
+        Err(GuardedError::Release(error)) => Err(ConfigCommandError::Failed(error.to_string())),
+        Err(GuardedError::Operation(error)) => Err(config_failure(error)),
+        Err(GuardedError::Compromised(error)) => Err(ConfigCommandError::Failed(error.to_string())),
+    }
+}
+
+fn set_config_value(config: &mut ConfigFile, key: ConfigKey, value: &str) {
+    match key {
+        ConfigKey::UserName => {
+            config.user.get_or_insert_with(UserConfig::default).name = Some(value.to_owned())
+        }
+        ConfigKey::UserEmail => {
+            config.user.get_or_insert_with(UserConfig::default).email = Some(value.to_owned())
+        }
+        ConfigKey::PackClient => {
+            config.pack.get_or_insert_with(PackConfig::default).client = Some(value.to_owned())
+        }
+        ConfigKey::GritsEnabled => {
+            config
+                .grits
+                .get_or_insert_with(GritsConfig::default)
+                .enabled = Some(value.to_owned())
+        }
+        ConfigKey::SidequestEnabled => {
+            config
+                .sidequest
+                .get_or_insert_with(SidequestConfig::default)
+                .enabled = Some(value.to_owned())
+        }
+        ConfigKey::SidequestRoot => {
+            config
+                .sidequest
+                .get_or_insert_with(SidequestConfig::default)
+                .root = Some(value.to_owned())
+        }
+        ConfigKey::SidequestSetup => {
+            config
+                .sidequest
+                .get_or_insert_with(SidequestConfig::default)
+                .setup = Some(value.to_owned())
+        }
+        ConfigKey::SidequestSparse => {
+            config
+                .sidequest
+                .get_or_insert_with(SidequestConfig::default)
+                .sparse = Some(value.to_owned())
+        }
+        ConfigKey::SidequestFinishCheck => {
+            config
+                .sidequest
+                .get_or_insert_with(SidequestConfig::default)
+                .finish_check = Some(value.to_owned())
+        }
+        ConfigKey::JournalRingMaxBytes => {
+            config
+                .journal
+                .get_or_insert_with(JournalConfig::default)
+                .ring_max_bytes = Some(value.to_owned())
+        }
+        ConfigKey::JournalSegmentMaxBytes => {
+            config
+                .journal
+                .get_or_insert_with(JournalConfig::default)
+                .segment_max_bytes = Some(value.to_owned())
+        }
+        ConfigKey::JournalOutputPreviewCapBytes => {
+            config
+                .journal
+                .get_or_insert_with(JournalConfig::default)
+                .output_preview_cap_bytes = Some(value.to_owned())
+        }
+        ConfigKey::JournalUndoMaxEntries => {
+            config
+                .journal
+                .get_or_insert_with(JournalConfig::default)
+                .undo
+                .get_or_insert_with(UndoConfig::default)
+                .max_entries = Some(value.to_owned())
+        }
+        ConfigKey::JournalUndoMaxBytes => {
+            config
+                .journal
+                .get_or_insert_with(JournalConfig::default)
+                .undo
+                .get_or_insert_with(UndoConfig::default)
+                .max_bytes = Some(value.to_owned())
+        }
+        ConfigKey::JournalUndoMinEntries => {
+            config
+                .journal
+                .get_or_insert_with(JournalConfig::default)
+                .undo
+                .get_or_insert_with(UndoConfig::default)
+                .min_entries = Some(value.to_owned())
+        }
+        ConfigKey::LifecycleHooksEnabled => {
+            config
+                .lifecycle_hooks
+                .get_or_insert_with(LifecycleHooksConfig::default)
+                .enabled = Some(value.to_owned())
+        }
+    }
+}
+
+fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
+    match key {
+        ConfigKey::UserName => config.user.as_mut().map(|value| value.name = None),
+        ConfigKey::UserEmail => config.user.as_mut().map(|value| value.email = None),
+        ConfigKey::PackClient => config.pack.as_mut().map(|value| value.client = None),
+        ConfigKey::GritsEnabled => config.grits.as_mut().map(|value| value.enabled = None),
+        ConfigKey::SidequestEnabled => config.sidequest.as_mut().map(|value| value.enabled = None),
+        ConfigKey::SidequestRoot => config.sidequest.as_mut().map(|value| value.root = None),
+        ConfigKey::SidequestSetup => config.sidequest.as_mut().map(|value| value.setup = None),
+        ConfigKey::SidequestSparse => config.sidequest.as_mut().map(|value| value.sparse = None),
+        ConfigKey::SidequestFinishCheck => config
+            .sidequest
+            .as_mut()
+            .map(|value| value.finish_check = None),
+        ConfigKey::JournalRingMaxBytes => config
+            .journal
+            .as_mut()
+            .map(|value| value.ring_max_bytes = None),
+        ConfigKey::JournalSegmentMaxBytes => config
+            .journal
+            .as_mut()
+            .map(|value| value.segment_max_bytes = None),
+        ConfigKey::JournalOutputPreviewCapBytes => config
+            .journal
+            .as_mut()
+            .map(|value| value.output_preview_cap_bytes = None),
+        ConfigKey::JournalUndoMaxEntries => config
+            .journal
+            .as_mut()
+            .and_then(|value| value.undo.as_mut())
+            .map(|value| value.max_entries = None),
+        ConfigKey::JournalUndoMaxBytes => config
+            .journal
+            .as_mut()
+            .and_then(|value| value.undo.as_mut())
+            .map(|value| value.max_bytes = None),
+        ConfigKey::JournalUndoMinEntries => config
+            .journal
+            .as_mut()
+            .and_then(|value| value.undo.as_mut())
+            .map(|value| value.min_entries = None),
+        ConfigKey::LifecycleHooksEnabled => config
+            .lifecycle_hooks
+            .as_mut()
+            .map(|value| value.enabled = None),
+    };
+    if config.user.as_ref().is_some_and(UserConfig::is_empty) {
+        config.user = None;
+    }
+    if config.pack.as_ref().is_some_and(PackConfig::is_empty) {
+        config.pack = None;
+    }
+    if config.grits.as_ref().is_some_and(GritsConfig::is_empty) {
+        config.grits = None;
+    }
+    if config
+        .sidequest
+        .as_ref()
+        .is_some_and(SidequestConfig::is_empty)
+    {
+        config.sidequest = None;
+    }
+    if config.journal.as_ref().is_some_and(JournalConfig::is_empty) {
+        config.journal = None;
+    }
+    if config
+        .lifecycle_hooks
+        .as_ref()
+        .is_some_and(LifecycleHooksConfig::is_empty)
+    {
+        config.lifecycle_hooks = None;
+    }
+}
+
+fn invalid(message: &str, hint: &str) -> ConfigCommandError {
+    ConfigCommandError::Invalid {
+        message: message.to_owned(),
+        hint: hint.to_owned(),
+    }
+}
+
+fn invalid_usage(message: &str) -> ConfigCommandError {
+    invalid(message, "Run 'sd --help' for usage.")
+}
+
+fn config_failure(error: ConfigError) -> ConfigCommandError {
+    ConfigCommandError::Failed(error.to_string())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{ConfigError, ConfigKey, ConfigResolver, ConfigSource};
+    use super::{
+        profile_config_path, run_with_paths, workspace_config_path, ConfigCommandError,
+        ConfigError, ConfigKey, ConfigPaths, ConfigResolver, ConfigSource,
+    };
     use crate::test_support::{Required, RequiredErr};
+    use serde_json::Value;
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -647,5 +2055,503 @@ pub(crate) mod tests {
         assert_unsupported_version(error, &invalid_workspace_path, 3);
 
         fs::remove_dir_all(root).required("remove config test directory");
+    }
+
+    pub(crate) fn config_cli_contract() {
+        let root = fixture_root();
+        let home_dir = root.join("home");
+        let workspace_root = root.join("repo");
+        fs::create_dir_all(&workspace_root).required("create config CLI workspace");
+        let repository =
+            git2::Repository::init(&workspace_root).required("initialize config CLI repository");
+        let git_dir = workspace_root.join(".git");
+        let git_dir_for_include = git_dir.to_string_lossy().replace('\\', "/");
+        let system_git_path = root.join("system.gitconfig");
+        let system_parent_path = root.join("system-parent.gitconfig");
+        let system_conditional_path = root.join("system-conditional.gitconfig");
+        let global_git_path = home_dir.join(".gitconfig");
+        let global_parent_path = root.join("global-parent.gitconfig");
+        let global_hasconfig_path = root.join("global-hasconfig.gitconfig");
+        let global_hasconfig_nested_path = root.join("global-hasconfig-nested.gitconfig");
+        let global_ordinary_remote_path = root.join("global-ordinary-remote.gitconfig");
+        let local_git_path = git_dir.join("config");
+        let local_parent_path = root.join("local-parent.gitconfig");
+        let local_nested_path = root.join("local-nested.gitconfig");
+        let local_conditional_path = root.join("local-conditional.gitconfig");
+        write_config(
+            &system_git_path,
+            &format!(
+                "[soda]\n    client = SYSTEM-CLIENT\n[include]\n    path = {}\n[includeIf \"gitdir/i:{git_dir_for_include}/\"]\n    path = {}\n",
+                system_parent_path.to_string_lossy().replace('\\', "/"),
+                system_conditional_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        write_config(
+            &system_parent_path,
+            "[soda]\n    client = SYSTEM-INCLUDED\n",
+        );
+        write_config(
+            &system_conditional_path,
+            "[soda]\n    client = SYSTEM-CONDITIONAL\n",
+        );
+        write_config(
+            &global_git_path,
+            &format!(
+                "[soda]\n    client = GLOBAL-CLIENT\n[remote \"origin\"]\n    url = https://example.test/repo\n[include]\n    path = {}\n[includeIf \"hasconfig:remote.*.url:https://example.test/*\"]\n    path = {}\n",
+                global_parent_path.to_string_lossy().replace('\\', "/"),
+                global_hasconfig_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        write_config(
+            &global_parent_path,
+            "[soda]\n    client = GLOBAL-INCLUDED\n",
+        );
+        write_config(
+            &global_hasconfig_path,
+            "[soda]\n    client = GLOBAL-HASCONFIG\n",
+        );
+        let local_config = format!(
+            "[soda]\n    client = LOCAL-DIRECT\n[user]\n    email = local-direct@example.com\n[include]\n    path = {}\n[includeIf \"gitdir/i:{git_dir_for_include}/\"]\n    path = {}\n",
+            local_parent_path.to_string_lossy().replace('\\', "/"),
+            local_conditional_path.to_string_lossy().replace('\\', "/")
+        );
+        write_config(&local_git_path, &local_config);
+        write_config(
+            &local_parent_path,
+            &format!(
+                "[soda]\n    client = LOCAL-INCLUDED-1\n[soda]\n    client = LOCAL-INCLUDED-2\n[include]\n    path = {}\n",
+                local_nested_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        write_config(&local_nested_path, "[soda]\n    client = LOCAL-NESTED\n");
+        write_config(
+            &local_conditional_path,
+            "[user]\n    email = conditional@example.com\n",
+        );
+        write_config(
+            &home_dir.join(".sd").join("config.json"),
+            r#"{
+                "version": 1,
+                "repoDefaults": [{
+                    "match": "example/*",
+                    "values": {"sidequest.root": "profile-root"}
+                }],
+                "lifecycleHooks": {"enabled": "true"}
+            }"#,
+        );
+
+        let paths = || ConfigPaths {
+            home_dir: home_dir.clone(),
+            workspace_root: Some(workspace_root.clone()),
+            git_root: Some(workspace_root.clone()),
+            git_system_path: Some(system_git_path.clone()),
+            git_global_path: Some(global_git_path.clone()),
+        };
+        let run = |args: &[&str]| {
+            run_with_paths(
+                paths(),
+                &args
+                    .iter()
+                    .map(|argument| (*argument).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        let initial = run(&["list"]).required("effective config list");
+        assert!(initial
+            .as_array()
+            .required("effective config records")
+            .iter()
+            .any(|entry| entry["key"] == "lifecycleHooks.enabled"));
+
+        let local_origin = run(&["get", "pack.client", "-g"]).required("get local Git origin");
+        assert_eq!(local_origin[0]["value"], "LOCAL-NESTED");
+        assert_eq!(local_origin[0]["sourceType"], "git");
+        assert_eq!(
+            local_origin[0]["sourcePath"],
+            local_nested_path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .as_str()
+        );
+        let included_origin = run(&["get", "user.email", "-g"]).required("get included Git origin");
+        assert_eq!(included_origin[0]["value"], "conditional@example.com");
+        assert_eq!(
+            included_origin[0]["sourcePath"],
+            local_conditional_path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .as_str()
+        );
+        let without_origin = run(&["get", "pack.client"]).required("get Git value without origin");
+        assert!(without_origin[0]["sourcePath"].is_null());
+
+        write_config(
+            &local_git_path,
+            "[user]\n    email = local-direct@example.com\n",
+        );
+        let global_origin = run(&["get", "pack.client", "-g"]).required("get global Git origin");
+        assert_eq!(global_origin[0]["value"], "GLOBAL-HASCONFIG");
+        assert_eq!(
+            global_origin[0]["sourcePath"],
+            global_hasconfig_path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .as_str()
+        );
+        write_config(
+            &global_git_path,
+            "[remote \"origin\"]\n    url = https://example.test/repo\n",
+        );
+        let system_origin = run(&["get", "pack.client", "-g"]).required("get system Git origin");
+        assert_eq!(system_origin[0]["value"], "SYSTEM-CONDITIONAL");
+        assert_eq!(
+            system_origin[0]["sourcePath"],
+            system_conditional_path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .as_str()
+        );
+        write_config(&global_git_path, &format!(
+            "[soda]\n    client = GLOBAL-CLIENT\n[remote \"origin\"]\n    url = https://example.test/repo\n[include]\n    path = {}\n[includeIf \"hasconfig:remote.*.url:https://example.test/*\"]\n    path = {}\n",
+            global_parent_path.to_string_lossy().replace('\\', "/"),
+            global_hasconfig_path.to_string_lossy().replace('\\', "/")
+        ));
+        write_config(&local_git_path, &local_config);
+        write_config(
+            &global_git_path,
+            "[includeIf \"hasconfig:remote.*.url\"]\n    path = malformed.gitconfig\n",
+        );
+        let malformed =
+            run(&["get", "pack.client", "-g"]).required_err("reject malformed hasconfig include");
+        assert!(matches!(
+            malformed,
+            ConfigCommandError::Failed(message) if message.contains("malformed hasconfig include")
+        ));
+        write_config(
+            &global_git_path,
+            &format!(
+                "[soda]\n    client = GLOBAL-CLIENT\n[remote \"origin\"]\n    url = https://example.test/repo\n[include]\n    path = {}\n[includeIf \"hasconfig:remote.*.url:https://example.test/*\"]\n    path = {}\n",
+                global_parent_path.to_string_lossy().replace('\\', "/"),
+                global_hasconfig_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        write_config(
+            &global_hasconfig_path,
+            "[REMOTE.included]\n    URL = https://included.example/repo\n",
+        );
+        let forbidden_remote = run(&["get", "pack.client", "-g"])
+            .required_err("reject remote URL in hasconfig-included file");
+        assert!(matches!(
+            forbidden_remote,
+            ConfigCommandError::Failed(message)
+                if message.contains("remote URL") && message.contains("hasconfig")
+        ));
+        write_config(
+            &global_hasconfig_path,
+            &format!(
+                "[includeIf \"hasconfig:remote.*.url:https://example.test/*\"]\n    path = \"{}\"\n",
+                global_hasconfig_nested_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        write_config(
+            &global_hasconfig_nested_path,
+            "[rEmOtE.nested]\n    uRl = https://nested.example/repo\n",
+        );
+        let nested_forbidden_remote = run(&["get", "pack.client", "-g"])
+            .required_err("reject nested remote URL in hasconfig-included file");
+        assert!(matches!(
+            nested_forbidden_remote,
+            ConfigCommandError::Failed(message)
+                if message.contains("remote URL") && message.contains("hasconfig")
+        ));
+        write_config(
+            &global_git_path,
+            &format!(
+                "[remote \"origin\"]\n    url = https://example.test/repo\n[includeif \"hasconfig:remote.*.url:https://example.test/*\"]\n    path = \"{}\"\n",
+                global_hasconfig_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        write_config(
+            &global_hasconfig_path,
+            "[REMOTE.included]\n    URL = https://included.example/repo\n",
+        );
+        let case_variant_forbidden = run(&["get", "pack.client", "-g"])
+            .required_err("reject remote URL in case-variant hasconfig include");
+        assert!(matches!(
+            case_variant_forbidden,
+            ConfigCommandError::Failed(message)
+                if message.contains("remote URL") && message.contains("hasconfig")
+        ));
+        write_config(
+            &local_git_path,
+            "[user]\n    email = local-direct@example.com\n",
+        );
+        write_config(&system_git_path, "");
+        write_config(
+            &global_git_path,
+            &format!(
+                "[remote \"origin\"]\n    url = https://example.test/repo\n[includeIf \"HasConfig:remote.*.url:https://example.test/*\"]\n    path = \"{}\"\n",
+                global_hasconfig_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        let differently_cased_condition = run(&["get", "pack.client", "-g"])
+            .required("ignore differently cased hasconfig condition");
+        assert_eq!(differently_cased_condition[0]["value"], "SODA-CLIENT");
+        assert_eq!(differently_cased_condition[0]["sourcePath"], "");
+        write_config(
+            &global_git_path,
+            &format!(
+                "[soda]\n    client = GLOBAL-CLIENT\n[remote \"origin\"]\n    url = https://example.test/repo\n[includeIf \"hasconfig:remote.*.url:https://example.test/*\"]\n    path = {}\n",
+                global_hasconfig_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        write_config(
+            &global_hasconfig_path,
+            "[soda]\n    client = GLOBAL-HASCONFIG\n",
+        );
+        write_config(
+            &global_git_path,
+            &format!(
+                "[soda]\n    client = GLOBAL-ORDINARY\n[include]\n    path = \"{}\"\n",
+                global_ordinary_remote_path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            ),
+        );
+        write_config(
+            &global_ordinary_remote_path,
+            "[soda]\n    client = GLOBAL-ORDINARY\n[remote \"ordinary\"]\n    url = https://ordinary.example/repo\n",
+        );
+        let ordinary_remote =
+            run(&["get", "pack.client", "-g"]).required("accept remote URL in ordinary include");
+        assert_eq!(ordinary_remote[0]["value"], "GLOBAL-ORDINARY");
+        assert_eq!(
+            ordinary_remote[0]["sourcePath"],
+            global_ordinary_remote_path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .as_str()
+        );
+        write_config(
+            &global_hasconfig_path,
+            "[soda]\n    client = LOOKAHEAD-HASCONFIG\n",
+        );
+        write_config(
+            &global_ordinary_remote_path,
+            "[remote \"later\"]\n    url = https://later.example/repo\n",
+        );
+        write_config(
+            &global_git_path,
+            &format!(
+                "[includeIf \"hasconfig:remote.*.url:https://later.example/*\"]\n    path = {}\n[include]\n    path = {}\n",
+                global_hasconfig_path.to_string_lossy().replace('\\', "/"),
+                global_ordinary_remote_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        let hasconfig_lookahead = run(&["get", "pack.client", "-g"])
+            .required("resolve hasconfig using a later ordinary include");
+        assert_eq!(hasconfig_lookahead[0]["value"], "LOOKAHEAD-HASCONFIG");
+        assert_eq!(
+            hasconfig_lookahead[0]["sourcePath"],
+            global_hasconfig_path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .as_str()
+        );
+        write_config(
+            &global_hasconfig_path,
+            "[soda]\n    client = LATER-SOURCE-HASCONFIG\n",
+        );
+        write_config(
+            &global_git_path,
+            &format!(
+                "[includeIf \"hasconfig:remote.*.url:https://source-later.example/*\"]\n    path = {}\n",
+                global_hasconfig_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        write_config(
+            &local_git_path,
+            "[remote \"later-source\"]\n    url = https://source-later.example/repo\n",
+        );
+        let hasconfig_later_source = run(&["get", "pack.client", "-g"])
+            .required("resolve hasconfig using a later Git config source");
+        assert_eq!(hasconfig_later_source[0]["value"], "LATER-SOURCE-HASCONFIG");
+        assert_eq!(
+            hasconfig_later_source[0]["sourcePath"],
+            global_hasconfig_path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .as_str()
+        );
+        write_config(
+            &local_git_path,
+            "[user]\n    email = local-direct@example.com\n",
+        );
+        write_config(
+            &global_git_path,
+            &format!(
+                "[soda]\n    client = GLOBAL-CLIENT\n[remote \"origin\"]\n    url = https://example.test/repo\n[include]\n    path = {}\n[includeIf \"hasconfig:remote.*.url:https://example.test/*\"]\n    path = {}\n",
+                global_parent_path.to_string_lossy().replace('\\', "/"),
+                global_hasconfig_path.to_string_lossy().replace('\\', "/")
+            ),
+        );
+        write_config(
+            &global_hasconfig_path,
+            "[soda]\n    client = GLOBAL-HASCONFIG\n",
+        );
+
+        let set_workspace =
+            run(&["set", "pack.client", "WORKSPACE-CLIENT"]).required("set workspace config");
+        assert_eq!(set_workspace[0]["scope"], "workspace");
+        let origin = run(&["get", "pack.client", "-g"]).required("get config origin");
+        assert_eq!(origin[0]["value"], "WORKSPACE-CLIENT");
+        assert_eq!(origin[0]["sourceType"], "workspace");
+        assert_eq!(
+            origin[0]["sourcePath"],
+            workspace_config_path(&workspace_root)
+                .to_string_lossy()
+                .as_ref()
+        );
+
+        run(&["set", "user.name", "Profile User", "-p"]).required("set profile user");
+        run(&["set", "user.name", "Workspace User"]).required("set workspace user");
+        let effective = run(&["get", "user.name", "-g"]).required("get effective user");
+        assert_eq!(effective[0]["value"], "Workspace User");
+        assert_eq!(effective[0]["scope"], "workspace");
+        let profile = run(&["get", "user.name", "-p", "-g"]).required("get profile user");
+        assert_eq!(profile[0]["value"], "Profile User");
+
+        let grits = run(&["get", "grits.enabled"]).required("get default grits");
+        assert_eq!(grits[0]["value"], "false");
+        let grits_error =
+            run(&["set", "grits.enabled", "true"]).required_err("reject workspace grits");
+        match grits_error {
+            ConfigCommandError::Invalid { message, .. } => {
+                assert!(message.contains("grits.enabled is profile-only"));
+            }
+            other => panic!("expected profile-only error, got {other:?}"),
+        }
+        let invalid_bool =
+            run(&["set", "sidequest.enabled", "off"]).required_err("reject invalid boolean");
+        match invalid_bool {
+            ConfigCommandError::Invalid { message, .. } => {
+                assert!(message.contains("must be true or false"));
+            }
+            other => panic!("expected boolean error, got {other:?}"),
+        }
+        let empty = run(&["set", "user.email", ""]).required_err("reject empty value");
+        match empty {
+            ConfigCommandError::Invalid { message, .. } => {
+                assert!(message.contains("cannot be empty"));
+            }
+            other => panic!("expected empty-value error, got {other:?}"),
+        }
+
+        let unknown_key = run(&["get", "unknown.key"]).required_err("reject unknown key");
+        assert!(matches!(unknown_key, ConfigCommandError::Invalid { .. }));
+        let unknown_operation = run(&["unknown"]).required_err("reject unknown operation");
+        assert!(matches!(
+            unknown_operation,
+            ConfigCommandError::Invalid { .. }
+        ));
+        let arity = run(&["get"]).required_err("reject incorrect arity");
+        assert!(matches!(arity, ConfigCommandError::Invalid { .. }));
+
+        let paths_output = run(&["path"]).required("read config path");
+        assert_eq!(paths_output.as_array().required("path records").len(), 1);
+        assert!(paths_output[0]["exists"].as_bool().unwrap_or(false));
+        let workspace_path = run(&["path", "-e"]).required("read workspace config path");
+        assert_eq!(workspace_path[0]["scope"], "workspace");
+
+        write_config(
+            &local_git_path,
+            "[user]\n    name = Git User\n    email = git@example.com\n[soda]\n    client = GIT-CLIENT\n",
+        );
+
+        let migrated = run(&["migrate", "-p"]).required("migrate git config");
+        assert_eq!(migrated.as_array().required("migration records").len(), 3);
+        let profile_json: Value = serde_json::from_str(
+            &fs::read_to_string(profile_config_path(&home_dir)).required("read migrated profile"),
+        )
+        .required("parse migrated profile");
+        assert_eq!(profile_json["user"]["name"], "Git User");
+        assert_eq!(profile_json["user"]["email"], "git@example.com");
+        assert_eq!(profile_json["pack"]["client"], "GIT-CLIENT");
+        assert_eq!(
+            profile_json["repoDefaults"][0]["values"]["sidequest.root"],
+            "profile-root"
+        );
+        assert_eq!(profile_json["lifecycleHooks"]["enabled"], "true");
+
+        run(&["unset", "pack.client", "-p"]).required("unset profile client");
+        let after_unset: Value = serde_json::from_str(
+            &fs::read_to_string(profile_config_path(&home_dir)).required("read unset profile"),
+        )
+        .required("parse unset profile");
+        assert!(after_unset["pack"].is_null());
+        assert_eq!(after_unset["user"]["name"], "Git User");
+
+        let rendered = crate::render_at(&workspace_root, ["config", "get", "pack.client", "-g"]);
+        assert_eq!(rendered.exit_code, 0);
+        let rendered_json: Value =
+            serde_json::from_str(&rendered.stdout).required("parse config render envelope");
+        assert_eq!(rendered_json["ok"], true);
+        assert_eq!(rendered_json["command"], "config");
+        assert_eq!(rendered_json["data"][0]["value"], "WORKSPACE-CLIENT");
+        assert_eq!(rendered_json["data"][0]["sourceType"], "workspace");
+
+        let empty_values_root = root.join("empty-values");
+        let empty_values_path = empty_values_root
+            .join("home")
+            .join(".sd")
+            .join("config.json");
+        write_config(
+            &empty_values_path,
+            r#"{"version": 1, "repoDefaults": [{"match": "example/*", "values": {}}]}"#,
+        );
+        let empty_values = run_with_paths(
+            ConfigPaths {
+                home_dir: empty_values_root.join("home"),
+                workspace_root: None,
+                git_root: None,
+                git_system_path: None,
+                git_global_path: None,
+            },
+            &["get".to_owned(), "user.name".to_owned()],
+        )
+        .required_err("reject empty repo defaults values");
+        assert!(matches!(
+            empty_values,
+            ConfigCommandError::Failed(message) if message.contains("repoDefaults.values")
+        ));
+
+        let invalid_root = root.join("invalid");
+        write_config(
+            &invalid_root.join("home").join(".sd").join("config.json"),
+            r#"{"version": 2}"#,
+        );
+        write_config(
+            &invalid_root.join("repo").join(".sd").join("config.json"),
+            r#"{"version": 1, "user": {"name": "shadowed"}}"#,
+        );
+        let invalid = run_with_paths(
+            ConfigPaths {
+                home_dir: invalid_root.join("home"),
+                workspace_root: Some(invalid_root.join("repo")),
+                git_root: None,
+                git_system_path: None,
+                git_global_path: None,
+            },
+            &["get".to_owned(), "user.name".to_owned()],
+        )
+        .required_err("reject shadowed invalid profile");
+        assert!(matches!(
+            invalid,
+            ConfigCommandError::Failed(message) if message.contains("unsupported version 2")
+        ));
+
+        drop(repository);
+        fs::remove_dir_all(root).required("remove config CLI test directory");
     }
 }

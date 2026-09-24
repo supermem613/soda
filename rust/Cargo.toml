@@ -13,6 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 dirs = "7"
+gix-config = { version = "=0.60.0", features = ["sha1"] }
+gix-glob = "=0.27.1"
+gix-path = "=0.12.6"
 git2 = { version = "0.21", features = ["unstable", "https"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
