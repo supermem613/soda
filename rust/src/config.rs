@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use gix_config::AsBStr;
+use serde::de::{Error as DeError, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -635,17 +636,42 @@ impl ConfigResolver {
 }
 
 fn read_config_file(path: &Path) -> Result<Option<ConfigFile>, ConfigError> {
-    let contents = match fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(ConfigError::Read {
-                path: path.to_owned(),
-                source,
-            });
-        }
+    let Some(contents) = read_config_contents(path)? else {
+        return Ok(None);
     };
-    let raw: Value = serde_json::from_str(&contents).map_err(|source| ConfigError::Parse {
+    let config = parse_config_file(&contents, path)?;
+    validate_config_file(&config, path)?;
+    Ok(Some(config))
+}
+
+fn read_config_file_with_order(
+    path: &Path,
+) -> Result<Option<(ConfigFile, OrderedConfigFile)>, ConfigError> {
+    let Some(contents) = read_config_contents(path)? else {
+        return Ok(None);
+    };
+    let config = parse_config_file(&contents, path)?;
+    validate_config_file(&config, path)?;
+    let ordered = serde_json::from_str(&contents).map_err(|source| ConfigError::Parse {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(Some((config, ordered)))
+}
+
+fn read_config_contents(path: &Path) -> Result<Option<String>, ConfigError> {
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+fn parse_config_file(contents: &str, path: &Path) -> Result<ConfigFile, ConfigError> {
+    let raw: Value = serde_json::from_str(contents).map_err(|source| ConfigError::Parse {
         path: path.to_owned(),
         source,
     })?;
@@ -668,8 +694,235 @@ fn read_config_file(path: &Path) -> Result<Option<ConfigFile>, ConfigError> {
         path: path.to_owned(),
         source,
     })?;
-    validate_config_file(&config, path)?;
-    Ok(Some(config))
+    Ok(config)
+}
+
+#[derive(Debug)]
+struct OrderedConfigFile {
+    repo_defaults: Option<Vec<OrderedRepoDefaultConfig>>,
+}
+
+#[derive(Debug)]
+enum DeferredJson {
+    String(String),
+    Array(Vec<Self>),
+    Object(Vec<(String, Self)>),
+    Other,
+}
+
+impl<'de> Deserialize<'de> for DeferredJson {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct DeferredJsonVisitor;
+
+        impl<'de> Visitor<'de> for DeferredJsonVisitor {
+            type Value = DeferredJson;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("any JSON value")
+            }
+
+            fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E>
+            where
+                E: DeError,
+            {
+                Ok(DeferredJson::Other)
+            }
+
+            fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E>
+            where
+                E: DeError,
+            {
+                Ok(DeferredJson::Other)
+            }
+
+            fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E>
+            where
+                E: DeError,
+            {
+                Ok(DeferredJson::Other)
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: DeError,
+            {
+                Ok(DeferredJson::Other)
+            }
+
+            fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut values = Vec::new();
+                while let Some(value) = sequence.next_element()? {
+                    values.push(value);
+                }
+                Ok(DeferredJson::Array(values))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: DeError,
+            {
+                Ok(DeferredJson::String(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: DeError,
+            {
+                Ok(DeferredJson::String(value))
+            }
+
+            fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E>
+            where
+                E: DeError,
+            {
+                Ok(DeferredJson::Other)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: DeError,
+            {
+                Ok(DeferredJson::Other)
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut values = Vec::new();
+                while let Some((key, value)) = map.next_entry()? {
+                    values.push((key, value));
+                }
+                Ok(DeferredJson::Object(values))
+            }
+        }
+
+        deserializer.deserialize_any(DeferredJsonVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for OrderedConfigFile {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct OrderedConfigFileVisitor;
+
+        impl<'de> Visitor<'de> for OrderedConfigFileVisitor {
+            type Value = OrderedConfigFile;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a config object")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                let mut repo_defaults = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "repoDefaults" => {
+                            repo_defaults = Some(map.next_value::<DeferredJson>()?);
+                        }
+                        _ => {
+                            let _: IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                let repo_defaults = repo_defaults.map(parse_ordered_repo_defaults).transpose()?;
+                Ok(OrderedConfigFile { repo_defaults })
+            }
+        }
+
+        deserializer.deserialize_map(OrderedConfigFileVisitor)
+    }
+}
+
+#[derive(Debug)]
+struct OrderedRepoDefaultConfig {
+    match_pattern: String,
+    values: OrderedRepoDefaultValues,
+}
+
+#[derive(Debug)]
+struct OrderedRepoDefaultValues(Vec<(String, String)>);
+
+fn parse_ordered_repo_defaults<E>(value: DeferredJson) -> Result<Vec<OrderedRepoDefaultConfig>, E>
+where
+    E: DeError,
+{
+    let DeferredJson::Array(entries) = value else {
+        return Err(E::custom("expected a repo defaults array"));
+    };
+    entries
+        .into_iter()
+        .map(parse_ordered_repo_default)
+        .collect()
+}
+
+fn parse_ordered_repo_default<E>(value: DeferredJson) -> Result<OrderedRepoDefaultConfig, E>
+where
+    E: DeError,
+{
+    let DeferredJson::Object(members) = value else {
+        return Err(E::custom("expected a repo default object"));
+    };
+    let mut match_pattern = None;
+    let mut values = None;
+    for (key, value) in members {
+        match key.as_str() {
+            "match" => match_pattern = Some(value),
+            "values" => values = Some(value),
+            _ => {}
+        }
+    }
+    let match_pattern = match_pattern.ok_or_else(|| E::missing_field("match"))?;
+    let values = values.ok_or_else(|| E::missing_field("values"))?;
+    Ok(OrderedRepoDefaultConfig {
+        match_pattern: deferred_string(match_pattern)?,
+        values: parse_ordered_repo_default_values(values)?,
+    })
+}
+
+fn parse_ordered_repo_default_values<E>(value: DeferredJson) -> Result<OrderedRepoDefaultValues, E>
+where
+    E: DeError,
+{
+    let DeferredJson::Object(members) = value else {
+        return Err(E::custom("expected an object of repo default values"));
+    };
+    let mut values = Vec::new();
+    for (key, value) in members {
+        if let Some(index) = values.iter().position(|(existing, _)| existing == &key) {
+            values[index].1 = value;
+        } else {
+            values.push((key, value));
+        }
+    }
+    let values = values
+        .into_iter()
+        .map(|(key, value)| deferred_string(value).map(|value| (key, value)))
+        .collect::<Result<Vec<_>, E>>()?;
+    Ok(OrderedRepoDefaultValues(values))
+}
+
+fn deferred_string<E>(value: DeferredJson) -> Result<String, E>
+where
+    E: DeError,
+{
+    match value {
+        DeferredJson::String(value) => Ok(value),
+        DeferredJson::Array(_) | DeferredJson::Object(_) | DeferredJson::Other => {
+            Err(E::custom("expected a string"))
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1481,6 +1734,31 @@ fn run_parsed(parsed: ParsedConfigArgs, paths: ConfigPaths) -> Result<Value, Con
                     .collect(),
             ))
         }
+        "repo-defaults" => {
+            let subcommand = parsed
+                .operands
+                .first()
+                .map(String::as_str)
+                .unwrap_or("list");
+            if subcommand != "apply" && scope != Some(ConfigScopeArg::Profile) {
+                return Err(invalid(
+                    "soda: repo defaults are stored in profile config.",
+                    "Use -p with `sd config repo-defaults`.",
+                ));
+            }
+            match subcommand {
+                "list" => {
+                    if parsed.operands.len() != 1 {
+                        return Err(invalid_usage("Usage: config repo-defaults list -p"));
+                    }
+                    Ok(Value::Array(list_repo_defaults(&resolver)?))
+                }
+                operation => Err(invalid(
+                    &format!("soda: unknown repo-defaults operation \"{operation}\"."),
+                    "Use one of: list, set, unset, remove, apply.",
+                )),
+            }
+        }
         operation => Err(invalid(
             &format!("unknown config operation \"{operation}\"."),
             "Use one of: get, set, unset, list, path, migrate.",
@@ -1631,6 +1909,37 @@ fn get_scope(
                 source_path: Some(path),
             })
         }))
+}
+
+fn list_repo_defaults(resolver: &ConfigResolver) -> Result<Vec<Value>, ConfigCommandError> {
+    let path = scope_path(resolver, ConfigScopeArg::Profile)?;
+    let Some((config, ordered)) = read_config_file_with_order(&path).map_err(config_failure)?
+    else {
+        return Ok(Vec::new());
+    };
+    if config.repo_defaults.is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(ordered
+        .repo_defaults
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|entry| {
+            let match_pattern = entry.match_pattern;
+            entry.values.0.into_iter().map({
+                let source_path = path.to_string_lossy().to_string();
+                move |(key, value)| {
+                    json!({
+                        "match": match_pattern,
+                        "key": key,
+                        "value": value,
+                        "scope": "profile",
+                        "sourcePath": source_path,
+                    })
+                }
+            })
+        })
+        .collect())
 }
 
 fn entry_json(entry: ResolvedConfig, show_origin: bool) -> Value {
@@ -1905,12 +2214,19 @@ fn config_failure(error: ConfigError) -> ConfigCommandError {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[path = "../../repo_defaults_contract_tests.rs"]
+    pub(crate) mod repo_defaults_contract_tests;
+    #[path = "../../repo_defaults_json_parse_contract_tests.rs"]
+    pub(crate) mod repo_defaults_json_parse_contract_tests;
+    #[path = "../../repo_defaults_json_parse_overwritten_member_contract_tests.rs"]
+    pub(crate) mod repo_defaults_json_parse_overwritten_member_contract_tests;
+
     use super::{
         profile_config_path, run_with_paths, workspace_config_path, ConfigCommandError,
         ConfigError, ConfigKey, ConfigPaths, ConfigResolver, ConfigSource,
     };
     use crate::test_support::{Required, RequiredErr};
-    use serde_json::Value;
+    use serde_json::{json, Value};
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1938,6 +2254,158 @@ pub(crate) mod tests {
             }
             other => panic!("expected unsupported version, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn repo_defaults_list_preserves_source_order() {
+        let root = fixture_root();
+        let home_dir = root.join("home");
+        let profile_path = home_dir.join(".sd").join("config.json");
+        write_config(
+            &profile_path,
+            r#"{
+                "version": 1,
+                "repoDefaults": [
+                    {
+                        "match": "example/*",
+                        "values": {
+                            "sidequest.sparse": "profile-sparse",
+                            "sidequest.root": "profile-root",
+                            "sidequest.setup": "profile-setup"
+                        }
+                    },
+                    {
+                        "match": "other/*",
+                        "values": {
+                            "sidequest.setup": "other-setup",
+                            "sidequest.root": "other-root"
+                        }
+                    }
+                ]
+            }"#,
+        );
+
+        let records = run_with_paths(
+            ConfigPaths {
+                home_dir,
+                workspace_root: None,
+                git_root: None,
+                git_system_path: None,
+                git_global_path: None,
+            },
+            &[
+                "repo-defaults".to_owned(),
+                "list".to_owned(),
+                "-p".to_owned(),
+            ],
+        )
+        .required("repo defaults list");
+
+        assert_eq!(
+            records,
+            json!([
+                {
+                    "match": "example/*",
+                    "key": "sidequest.sparse",
+                    "value": "profile-sparse",
+                    "scope": "profile",
+                    "sourcePath": profile_path.to_string_lossy().to_string(),
+                },
+                {
+                    "match": "example/*",
+                    "key": "sidequest.root",
+                    "value": "profile-root",
+                    "scope": "profile",
+                    "sourcePath": profile_path.to_string_lossy().to_string(),
+                },
+                {
+                    "match": "example/*",
+                    "key": "sidequest.setup",
+                    "value": "profile-setup",
+                    "scope": "profile",
+                    "sourcePath": profile_path.to_string_lossy().to_string(),
+                },
+                {
+                    "match": "other/*",
+                    "key": "sidequest.setup",
+                    "value": "other-setup",
+                    "scope": "profile",
+                    "sourcePath": profile_path.to_string_lossy().to_string(),
+                },
+                {
+                    "match": "other/*",
+                    "key": "sidequest.root",
+                    "value": "other-root",
+                    "scope": "profile",
+                    "sourcePath": profile_path.to_string_lossy().to_string(),
+                },
+            ])
+        );
+
+        fs::remove_dir_all(root).required("remove repo defaults source order directory");
+    }
+
+    #[test]
+    fn repo_defaults_list_requires_explicit_subcommand() {
+        let root = fixture_root();
+        let home_dir = root.join("home");
+        write_config(
+            &home_dir.join(".sd").join("config.json"),
+            r#"{"version": 1}"#,
+        );
+
+        let error = run_with_paths(
+            ConfigPaths {
+                home_dir,
+                workspace_root: None,
+                git_root: None,
+                git_system_path: None,
+                git_global_path: None,
+            },
+            &["repo-defaults".to_owned(), "-p".to_owned()],
+        )
+        .required_err("repo defaults explicit list subcommand");
+
+        match error {
+            ConfigCommandError::Invalid { message, .. } => {
+                assert_eq!(message, "Usage: config repo-defaults list -p");
+            }
+            other => panic!("expected explicit list usage error, got {other:?}"),
+        }
+
+        fs::remove_dir_all(root).required("remove repo defaults explicit list directory");
+    }
+
+    #[test]
+    fn repo_defaults_list_requires_profile_scope() {
+        let root = fixture_root();
+        let home_dir = root.join("home");
+        write_config(
+            &home_dir.join(".sd").join("config.json"),
+            r#"{"version": 1}"#,
+        );
+
+        let error = run_with_paths(
+            ConfigPaths {
+                home_dir,
+                workspace_root: None,
+                git_root: None,
+                git_system_path: None,
+                git_global_path: None,
+            },
+            &["repo-defaults".to_owned(), "list".to_owned()],
+        )
+        .required_err("repo defaults profile scope");
+
+        match error {
+            ConfigCommandError::Invalid { message, hint } => {
+                assert_eq!(message, "soda: repo defaults are stored in profile config.");
+                assert_eq!(hint, "Use -p with `sd config repo-defaults`.");
+            }
+            other => panic!("expected profile-only error, got {other:?}"),
+        }
+
+        fs::remove_dir_all(root).required("remove repo defaults profile scope directory");
     }
 
     pub(crate) fn config_service_contract() {

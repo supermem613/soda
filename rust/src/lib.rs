@@ -96,6 +96,12 @@ fn config_cli_contract() {
     crate::config::tests::config_cli_contract();
 }
 
+#[cfg(test)]
+#[test]
+fn repo_defaults_contract() {
+    crate::config::tests::repo_defaults_contract_tests::repo_defaults_contract();
+}
+
 pub use git_engine::{
     rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
     GitSignature, ObjectFormat, RepositoryInfo, RepositoryState,
@@ -349,7 +355,7 @@ where
                 stdout: error_envelope(
                     "sd",
                     &format!("soda: could not discover the current repository: {error}"),
-                    USAGE_HINT,
+                    Some(USAGE_HINT),
                     started_at.elapsed().as_millis(),
                 ),
                 exit_code: COMMAND_ERROR_EXIT_CODE,
@@ -384,7 +390,7 @@ where
                 stdout: error_envelope(
                     "sd",
                     "soda: a command is required",
-                    USAGE_HINT,
+                    Some(USAGE_HINT),
                     started_at.elapsed().as_millis(),
                 ),
                 exit_code: INVALID_INPUT_EXIT_CODE,
@@ -409,7 +415,7 @@ where
                             stdout: error_envelope(
                                 command,
                                 &format!("soda: {error}"),
-                                USAGE_HINT,
+                                Some(USAGE_HINT),
                                 started_at.elapsed().as_millis(),
                             ),
                             exit_code: COMMAND_ERROR_EXIT_CODE,
@@ -451,7 +457,7 @@ where
                                 stdout: error_envelope(
                                     command,
                                     &format!("soda: {error}"),
-                                    USAGE_HINT,
+                                    Some(USAGE_HINT),
                                     started_at.elapsed().as_millis(),
                                 ),
                                 exit_code: COMMAND_ERROR_EXIT_CODE,
@@ -462,7 +468,7 @@ where
                         stdout: error_envelope(
                             command,
                             &format!("soda: {error}"),
-                            USAGE_HINT,
+                            Some(USAGE_HINT),
                             started_at.elapsed().as_millis(),
                         ),
                         exit_code: INVALID_INPUT_EXIT_CODE,
@@ -471,7 +477,7 @@ where
                         stdout: error_envelope(
                             command,
                             &format!("soda: {error}"),
-                            USAGE_HINT,
+                            Some(USAGE_HINT),
                             started_at.elapsed().as_millis(),
                         ),
                         exit_code: COMMAND_ERROR_EXIT_CODE,
@@ -483,7 +489,7 @@ where
                 stdout: error_envelope(
                     command,
                     &format!("soda: unsupported command '{command}'"),
-                    USAGE_HINT,
+                    Some(USAGE_HINT),
                     started_at.elapsed().as_millis(),
                 ),
                 exit_code: INVALID_INPUT_EXIT_CODE,
@@ -502,20 +508,32 @@ fn run_config_command(args: &[String], repo_root: &Path, started_at: Instant) ->
             stdout: success_envelope("config", &data, started_at.elapsed().as_millis()),
             exit_code: SUCCESS_EXIT_CODE,
         },
-        Err(crate::config::ConfigCommandError::Invalid { message, hint }) => CliOutput {
-            stdout: error_envelope(
-                "config",
-                &format!("soda: {message}"),
-                &hint,
-                started_at.elapsed().as_millis(),
-            ),
-            exit_code: INVALID_INPUT_EXIT_CODE,
-        },
+        Err(crate::config::ConfigCommandError::Invalid { message, hint }) => {
+            let (error, hint) = if message.starts_with("Usage:") {
+                (message, None)
+            } else {
+                let error = if message.starts_with("soda:") {
+                    message
+                } else {
+                    format!("soda: {message}")
+                };
+                (error, Some(hint))
+            };
+            CliOutput {
+                stdout: error_envelope(
+                    "config",
+                    &error,
+                    hint.as_deref(),
+                    started_at.elapsed().as_millis(),
+                ),
+                exit_code: INVALID_INPUT_EXIT_CODE,
+            }
+        }
         Err(crate::config::ConfigCommandError::Failed(message)) => CliOutput {
             stdout: error_envelope(
                 "config",
                 &format!("soda: {message}"),
-                USAGE_HINT,
+                Some(USAGE_HINT),
                 started_at.elapsed().as_millis(),
             ),
             exit_code: COMMAND_ERROR_EXIT_CODE,
@@ -3613,14 +3631,16 @@ fn success_envelope_with_hook(
     )
 }
 
-fn error_envelope(command: &str, error: &str, hint: &str, timing_ms: u128) -> String {
+fn error_envelope(command: &str, error: &str, hint: Option<&str>, timing_ms: u128) -> String {
+    let hint = hint
+        .map(|hint| format!(",\"hint\":\"{}\"", escape_json(hint)))
+        .unwrap_or_default();
     format!(
-        "{{\"ok\":false,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"error\":\"{}\",\"hint\":\"{}\"}}\n",
+        "{{\"ok\":false,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"error\":\"{}\"{hint}}}\n",
         escape_json(command),
         SCHEMA_VERSION,
         timing_ms,
         escape_json(error),
-        escape_json(hint),
     )
 }
 
@@ -3646,6 +3666,9 @@ fn escape_json(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[path = "../config_error_envelope_contract_tests.rs"]
+    mod config_error_envelope_contract_tests;
+
     use super::{
         attach_lifecycle_hook, classify, map_submit_lock_error, read_repository_head, render,
         render_at, workspace_context, Classification, CliOutput, GitRepository, LifecycleDispatch,

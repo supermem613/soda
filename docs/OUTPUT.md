@@ -41,8 +41,9 @@ Field rules:
 - `timingMs` — integer command execution time. See §3. Appended last before
   `data` so a snapshot diff of `data` stays stable.
 - `data` — the payload, present only on success. One of the three shapes in §5.
-- `error` / `hint` — present only on error. `error` is the user-facing message,
-  `hint` the next-step suggestion. Both are strings.
+- `error` / `hint` — present only on error. `error` is the user-facing message.
+  `hint` is an optional next-step suggestion string and is omitted when the
+  formatter has no hint.
 - `missingParameter` / `schema` / `help` — optional usage-error fields that may
   appear on invalid non-help usage envelopes to describe the missing arg or
   point a caller at the relevant schema/help surface. These are not part of the
