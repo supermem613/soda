@@ -6,7 +6,8 @@ import { diffHunks } from "../git/diff.js";
 import { depotToRepoRel } from "../runtime.js";
 import { decodeManifest, facetNames, facetStem, type PackRecord } from "../pack/manifest.js";
 import { readArchive, type DpkEntry } from "../pack/zip.js";
-import type { JsonObject } from "../domain/json.js";
+import { resolveContentReferences, type DiffBundleStore, type DiffBundleStoreEntry } from "./bundleStore.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
 import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
 
 export interface DiffBundleTransformResult {
@@ -25,6 +26,14 @@ export function transformDiffBundleToDpk(bundlePath: string): DiffBundleTransfor
   const rawRecords = extractBundleRecords(parsed);
   const records: PackRecord[] = [];
   const entries: DpkEntry[] = [];
+  let bundleStore: DiffBundleStore | undefined;
+
+  for (const rawRecord of rawRecords) {
+    const fields = toFieldMap(rawRecord);
+    if (fields.kind === "meta") {
+      bundleStore = readBundleStore(fields.bundleStore) ?? bundleStore;
+    }
+  }
 
   let seq = 0;
   for (const rawRecord of rawRecords) {
@@ -33,23 +42,35 @@ export function transformDiffBundleToDpk(bundlePath: string): DiffBundleTransfor
     if (kind === "meta") {
       continue;
     }
+    if (kind !== undefined && kind !== "file") {
+      throw new SodaError({ sdMessage: `soda: diff bundle row has unsupported kind "${kind}".` });
+    }
     const action = normalizeAction(fields.action);
     if (!action) {
-      continue;
+      throw new SodaError({ sdMessage: "soda: diff bundle row is not a file record." });
     }
 
-    const type = normalizeType(fields.format ?? fields.type);
-    const ocd = normalizeOcd(fields.ocd, action, type);
-    const depotSpec = normalizeDepotSpec(fields.depotSpec ?? fields.path);
-    const baseRev = normalizeBaseRev(fields.baseRev, action);
-    const mappedSpec = normalizeDepotSpec(fields.mappedSpec ?? depotSpec);
+    const resolvedFields = resolveContentReferences(fields, bundleStore);
+    const type = normalizeType(resolvedFields.format ?? resolvedFields.type);
+    const ocd = normalizeOcd(resolvedFields.ocd, action, type);
+    const depotSpec = normalizeDepotSpec(resolvedFields.depotSpec ?? resolvedFields.path);
+    const baseRev = normalizeBaseRev(resolvedFields.baseRev, action);
+    const mappedSpec = normalizeDepotSpec(resolvedFields.mappedSpec ?? depotSpec);
 
-    const orig = readFacetData(fields, "orig");
-    const changed = readFacetData(fields, "changed");
+    const orig = readFacetData(resolvedFields, "orig");
+    const changed = readFacetData(resolvedFields, "changed");
     const hasOrig = ocd.charAt(0) === "o" ? orig !== null : true;
     const hasChanged = ocd.charAt(1) === "c" ? changed !== null : true;
     if (!hasOrig || !hasChanged) {
-      continue;
+      const missing: string[] = [];
+      if (!hasOrig) {
+        missing.push("orig");
+      }
+      if (!hasChanged) {
+        missing.push("changed");
+      }
+      const rowPath = isRuntimeString(resolvedFields.path) ? resolvedFields.path : depotSpec || "unknown";
+      throw new SodaError({ sdMessage: `soda: diff bundle file ${rowPath} is missing resolvable ${missing.join(" and ")} content.` });
     }
 
     const record: PackRecord = {
@@ -195,7 +216,7 @@ function extractBundleRecords<TUnparsed>(bundle: TUnparsed): unknown[] {
   }
   if (bundle && isObjectOrNull(bundle)) {
     const container = /* SAFETY: asserted as JsonObject. */ bundle as JsonObject;
-    for (const key of ["records", "items", "results", "resultSet", "entries"]) {
+    for (const key of ["data", "records", "items", "results", "resultSet", "entries"]) {
       const value = container[key];
       if (Array.isArray(value)) {
         return value;
@@ -239,7 +260,7 @@ function normalizeType<TUnparsed>(type: TUnparsed): PackRecord["type"] {
 }
 
 function normalizeOcd<TUnparsed>(ocd: TUnparsed, action: PackRecord["action"], type: PackRecord["type"]): string {
-  if (isRuntimeString(ocd) && ocd.length >= 2) {
+  if (isRuntimeString(ocd) && ocd.length === 3) {
     return ocd;
   }
   switch (action) {
@@ -375,10 +396,46 @@ function decodeFacetValue<TUnparsed>(value: TUnparsed): Buffer | null {
       return Buffer.from(container.value, "utf8");
     }
     if (isRuntimeString(container.content)) {
-      return Buffer.from(container.content, "utf8");
+      return Buffer.from(container.content, container.encoding === "base64" ? "base64" : "utf8");
     }
   }
   return null;
+}
+
+function readBundleStore(value: JsonValue | undefined): DiffBundleStore | undefined {
+  if (!value || Array.isArray(value) || !isObjectOrNull(value)) {
+    return undefined;
+  }
+  const rawEntries = (/* SAFETY: asserted as JsonObject. */ value as JsonObject).entries;
+  if (!rawEntries || Array.isArray(rawEntries) || !isObjectOrNull(rawEntries)) {
+    return undefined;
+  }
+  const entries: Record<string, DiffBundleStoreEntry> = {};
+  for (const [key, rawEntry] of Object.entries(rawEntries)) {
+    if (!rawEntry || Array.isArray(rawEntry) || !isObjectOrNull(rawEntry)) {
+      continue;
+    }
+    const entry = /* SAFETY: asserted as JsonObject. */ rawEntry as JsonObject;
+    if (
+      (entry.kind !== "inline" && entry.kind !== "opaque") ||
+      (entry.encoding !== "utf8" && entry.encoding !== "base64") ||
+      !isRuntimeString(entry.content) ||
+      !isRuntimeString(entry.path) ||
+      !isRuntimeString(entry.sha256) ||
+      !isRuntimeNumber(entry.size)
+    ) {
+      continue;
+    }
+    entries[key] = {
+      kind: entry.kind,
+      content: entry.content,
+      path: entry.path,
+      encoding: entry.encoding,
+      sha256: entry.sha256,
+      size: entry.size,
+    };
+  }
+  return { entries };
 }
 
 function describeFacetPresence(archive: Map<string, Buffer>, record: PackRecord): string {
