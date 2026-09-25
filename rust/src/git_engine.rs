@@ -4434,6 +4434,49 @@ fn diff_oid(oid: Oid) -> Option<Oid> {
     (oid != Oid::ZERO_SHA1).then_some(oid)
 }
 
+#[cfg(test)]
+struct TestHttpsCertificatePin {
+    certificate_der: Vec<u8>,
+    host: String,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HTTPS_CERTIFICATE_PIN: RefCell<Option<TestHttpsCertificatePin>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestHttpsCertificatePinGuard {
+    previous: Option<TestHttpsCertificatePin>,
+}
+
+#[cfg(test)]
+impl TestHttpsCertificatePinGuard {
+    pub(crate) fn new(host: &str, certificate_der: &[u8]) -> Self {
+        let previous = TEST_HTTPS_CERTIFICATE_PIN.with(|pin| {
+            pin.replace(Some(TestHttpsCertificatePin {
+                certificate_der: certificate_der.to_vec(),
+                host: host.to_owned(),
+            }))
+        });
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestHttpsCertificatePinGuard {
+    fn drop(&mut self) {
+        TEST_HTTPS_CERTIFICATE_PIN.with(|pin| {
+            pin.replace(self.previous.take());
+        });
+    }
+}
+
+#[cfg(test)]
+fn test_https_certificate_pin_is_active() -> bool {
+    TEST_HTTPS_CERTIFICATE_PIN.with(|pin| pin.borrow().is_some())
+}
+
 fn authentication_callbacks(
     provider: GitCredentialProvider,
     failure: Rc<RefCell<Option<GitErrorDetails>>>,
@@ -4452,6 +4495,24 @@ fn authentication_callbacks(
             }
         }
     });
+    #[cfg(test)]
+    if test_https_certificate_pin_is_active() {
+        callbacks.certificate_check(|certificate, host| {
+            let matches_pin = TEST_HTTPS_CERTIFICATE_PIN.with(|pin| {
+                pin.borrow().as_ref().is_some_and(|pin| {
+                    pin.host == host
+                        && certificate.as_x509().is_some_and(|certificate| {
+                            certificate.data() == pin.certificate_der.as_slice()
+                        })
+                })
+            });
+            if matches_pin {
+                Ok(git2::CertificateCheckStatus::CertificateOk)
+            } else {
+                Err(git2::Error::from_str("test HTTPS certificate pin mismatch"))
+            }
+        });
+    }
     callbacks
 }
 

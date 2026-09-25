@@ -38,7 +38,7 @@ enum Operation {
     Sync,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct PullOptions {
     remote: Option<String>,
     preview: bool,
@@ -1065,13 +1065,20 @@ fn timestamp_now() -> Result<String, RemoteSyncError> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::Write;
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
 
     use git2::{Oid, Repository, Signature};
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
     use serde_json::Value;
+    use tiny_http::{Header, Method, Response, Server, SslConfig};
     use uuid::Uuid;
 
     use super::{parse_pull, parse_push, parse_sync};
+
+    const HTTPS_TEST_HOST: &str = "127.0.0.1";
 
     struct TempRepository(PathBuf);
 
@@ -1158,6 +1165,406 @@ mod tests {
             .and_then(|record| record.get("status"))
             .and_then(Value::as_str)
             .expect("remote sync status")
+    }
+
+    #[derive(Clone, Debug, Default)]
+    struct RequestCounts {
+        accepted_requests: usize,
+        responded_requests: usize,
+        upload_advertisement: usize,
+        upload_pack: usize,
+        receive_advertisement: usize,
+        receive_pack: usize,
+        tls_requests: usize,
+    }
+
+    struct HttpsGitServer {
+        server: Arc<Server>,
+        counts: Arc<Mutex<RequestCounts>>,
+        url: String,
+        certificate_der: Vec<u8>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl HttpsGitServer {
+        fn new(bare_path: &Path) -> Self {
+            let mut ca_params = CertificateParams::default();
+            ca_params
+                .distinguished_name
+                .push(DnType::CommonName, "Soda HTTPS test CA");
+            ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let ca_key_pair = KeyPair::generate().expect("generate test TLS CA key");
+            let ca_certificate = ca_params
+                .self_signed(&ca_key_pair)
+                .expect("generate test TLS CA certificate");
+            let server_params = CertificateParams::new(vec![HTTPS_TEST_HOST.to_owned()])
+                .expect("configure test TLS server certificate");
+            let server_key_pair = KeyPair::generate().expect("generate test TLS server key");
+            let server_certificate = server_params
+                .signed_by(&server_key_pair, &ca_certificate, &ca_key_pair)
+                .expect("sign test TLS server certificate");
+            let certificate_der = server_certificate.der().as_ref().to_vec();
+            let server = Arc::new(
+                Server::https(
+                    "127.0.0.1:0",
+                    SslConfig {
+                        certificate: server_certificate.pem().into_bytes(),
+                        private_key: server_key_pair.serialize_pem().into_bytes(),
+                    },
+                )
+                .expect("start test HTTPS server"),
+            );
+            let url = format!("https://{}/remote.git", server.server_addr());
+            let counts = Arc::new(Mutex::new(RequestCounts::default()));
+            let worker = Arc::clone(&server);
+            let worker_bare_path = bare_path.to_owned();
+            let worker_counts = Arc::clone(&counts);
+            let thread = thread::spawn(move || {
+                for mut request in worker.incoming_requests() {
+                    worker_counts
+                        .lock()
+                        .expect("lock accepted HTTPS request count")
+                        .accepted_requests += 1;
+                    assert!(
+                        request.secure(),
+                        "HTTPS fixture received non-secure request"
+                    );
+                    let mut body = Vec::new();
+                    request
+                        .as_reader()
+                        .read_to_end(&mut body)
+                        .expect("read HTTPS request body");
+                    let path_and_query = request.url().to_owned();
+                    let (path, query) = path_and_query
+                        .split_once('?')
+                        .map_or((path_and_query.as_str(), ""), |parts| parts);
+                    worker_counts
+                        .lock()
+                        .expect("lock HTTPS request counts")
+                        .tls_requests += 1;
+                    let repository =
+                        Repository::open_bare(&worker_bare_path).expect("open HTTPS bare remote");
+                    let mut counts = worker_counts
+                        .lock()
+                        .expect("lock HTTPS request counts for route");
+                    let response = match (request.method(), path, query) {
+                        (Method::Get, "/remote.git/info/refs", "service=git-upload-pack") => {
+                            counts.upload_advertisement += 1;
+                            drop(counts);
+                            Response::from_data(advertisement(&repository, "git-upload-pack"))
+                                .with_header(content_type(
+                                    "application/x-git-upload-pack-advertisement",
+                                ))
+                        }
+                        (Method::Post, "/remote.git/git-upload-pack", "") => {
+                            counts.upload_pack += 1;
+                            drop(counts);
+                            Response::from_data(upload_pack(&repository, &body))
+                                .with_header(content_type("application/x-git-upload-pack-result"))
+                        }
+                        (Method::Get, "/remote.git/info/refs", "service=git-receive-pack") => {
+                            counts.receive_advertisement += 1;
+                            drop(counts);
+                            Response::from_data(advertisement(&repository, "git-receive-pack"))
+                                .with_header(content_type(
+                                    "application/x-git-receive-pack-advertisement",
+                                ))
+                        }
+                        (Method::Post, "/remote.git/git-receive-pack", "") => {
+                            counts.receive_pack += 1;
+                            drop(counts);
+                            Response::from_data(receive_pack(&repository, &body))
+                                .with_header(content_type("application/x-git-receive-pack-result"))
+                        }
+                        _ => {
+                            drop(counts);
+                            Response::from_data(Vec::new()).with_status_code(404)
+                        }
+                    };
+                    request
+                        .respond(response)
+                        .expect("respond to HTTPS Git request");
+                    worker_counts
+                        .lock()
+                        .expect("lock HTTPS response count")
+                        .responded_requests += 1;
+                }
+            });
+            Self {
+                server,
+                counts,
+                url,
+                certificate_der,
+                thread: Some(thread),
+            }
+        }
+
+        fn assert_sync_published(&self) {
+            let counts = self.counts.lock().expect("lock final HTTPS request counts");
+            assert!(counts.upload_advertisement > 0);
+            assert!(counts.receive_advertisement > 0);
+            assert!(counts.receive_pack > 0);
+            assert_eq!(
+                counts.tls_requests,
+                counts.upload_advertisement
+                    + counts.upload_pack
+                    + counts.receive_advertisement
+                    + counts.receive_pack
+            );
+        }
+
+        fn stop(mut self) {
+            self.server.unblock();
+            self.thread
+                .take()
+                .expect("test HTTPS server thread")
+                .join()
+                .expect("join test HTTPS server thread");
+        }
+
+        fn stop_with_counts(mut self) -> RequestCounts {
+            self.server.unblock();
+            self.thread
+                .take()
+                .expect("test HTTPS server thread")
+                .join()
+                .expect("join test HTTPS server thread");
+            self.counts
+                .lock()
+                .expect("lock final HTTPS request counts")
+                .to_owned()
+        }
+    }
+
+    impl Drop for HttpsGitServer {
+        fn drop(&mut self) {
+            self.server.unblock();
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn content_type(value: &str) -> Header {
+        Header::from_bytes("Content-Type", value).expect("create HTTPS Git content type")
+    }
+
+    fn pkt_line(value: &[u8]) -> Vec<u8> {
+        let length = value.len() + 4;
+        assert!(length <= 0xfff0, "test Git packet line is too large");
+        let mut line = format!("{length:04x}").into_bytes();
+        line.extend_from_slice(value);
+        line
+    }
+
+    fn advertisement(repository: &Repository, service: &str) -> Vec<u8> {
+        let target = repository
+            .find_reference("refs/heads/main")
+            .expect("read HTTPS advertised main")
+            .target()
+            .expect("HTTPS advertised main target");
+        let capabilities = if service == "git-upload-pack" {
+            "multi_ack_detailed no-done thin-pack side-band-64k ofs-delta"
+        } else {
+            "report-status"
+        };
+        let mut response = pkt_line(format!("# service={service}\n").as_bytes());
+        response.extend_from_slice(b"0000");
+        response.extend_from_slice(&pkt_line(
+            format!("{target} refs/heads/main\0{capabilities}\n").as_bytes(),
+        ));
+        response.extend_from_slice(b"0000");
+        response
+    }
+
+    fn upload_pack(repository: &Repository, request: &[u8]) -> Vec<u8> {
+        assert!(request.windows(5).any(|window| window == b"want "));
+        let target = repository
+            .find_reference("refs/heads/main")
+            .expect("read HTTPS upload target")
+            .target()
+            .expect("HTTPS upload target");
+        let commit = repository
+            .find_commit(target)
+            .expect("read HTTPS upload commit");
+        let mut builder = repository
+            .packbuilder()
+            .expect("create HTTPS upload pack builder");
+        builder
+            .insert_commit(commit.id())
+            .expect("insert HTTPS upload commit");
+        let mut pack = git2::Buf::new();
+        builder
+            .write_buf(&mut pack)
+            .expect("write HTTPS upload pack");
+        let pack: &[u8] = pack.as_ref();
+        let mut response = pkt_line(b"NAK\n");
+        for chunk in pack.chunks(65_515) {
+            let mut sideband = Vec::with_capacity(chunk.len() + 1);
+            sideband.push(1);
+            sideband.extend_from_slice(chunk);
+            response.extend_from_slice(&pkt_line(&sideband));
+        }
+        response.extend_from_slice(b"0000");
+        response
+    }
+
+    fn receive_pack(repository: &Repository, request: &[u8]) -> Vec<u8> {
+        let (command, pack) = receive_command_and_pack(request);
+        let mut fields = command.splitn(3, ' ');
+        let old = Oid::from_str(fields.next().expect("HTTPS receive old object"))
+            .expect("parse HTTPS receive old object");
+        let new = Oid::from_str(fields.next().expect("HTTPS receive new object"))
+            .expect("parse HTTPS receive new object");
+        let reference = fields
+            .next()
+            .expect("HTTPS receive reference")
+            .split('\0')
+            .next()
+            .expect("HTTPS receive reference name");
+        assert_eq!(reference, "refs/heads/main");
+        assert_eq!(
+            repository
+                .find_reference(reference)
+                .expect("read HTTPS receive old reference")
+                .target()
+                .expect("HTTPS receive old reference target"),
+            old
+        );
+        assert!(pack.starts_with(b"PACK"), "HTTPS receive pack is required");
+        index_pack(repository, pack);
+        repository
+            .reference(reference, new, true, "HTTPS receive-pack update")
+            .expect("update HTTPS remote ref after pack");
+
+        let mut response = pkt_line(b"unpack ok\n");
+        response.extend_from_slice(&pkt_line(format!("ok {reference}\n").as_bytes()));
+        response.extend_from_slice(b"0000");
+        response
+    }
+
+    fn receive_command_and_pack(request: &[u8]) -> (&str, &[u8]) {
+        let mut offset = 0;
+        let mut command = None;
+        loop {
+            let packet_length = u16::from_str_radix(
+                std::str::from_utf8(
+                    request
+                        .get(offset..offset + 4)
+                        .expect("HTTPS receive packet length"),
+                )
+                .expect("HTTPS receive packet length text"),
+                16,
+            )
+            .expect("parse HTTPS receive packet length") as usize;
+            offset += 4;
+            if packet_length == 0 {
+                break;
+            }
+            let payload_length = packet_length - 4;
+            let payload = request
+                .get(offset..offset + payload_length)
+                .expect("HTTPS receive packet payload");
+            offset += payload_length;
+            if command.is_none() {
+                command = Some(
+                    std::str::from_utf8(payload)
+                        .expect("HTTPS receive command text")
+                        .trim_end_matches('\n'),
+                );
+            }
+        }
+        (
+            command.expect("HTTPS receive command"),
+            request.get(offset..).expect("HTTPS receive pack"),
+        )
+    }
+
+    fn index_pack(repository: &Repository, pack: &[u8]) {
+        let pack_path = repository.path().join("objects").join("pack");
+        let odb = repository.odb().expect("open HTTPS remote object database");
+        let mut indexer =
+            git2::Indexer::new(Some(&odb), &pack_path, 0, true).expect("create HTTPS pack indexer");
+        indexer.write_all(pack).expect("ingest HTTPS receive pack");
+        indexer.commit().expect("commit HTTPS receive pack");
+    }
+
+    #[test]
+    fn native_sync_uses_https_transport_end_to_end() {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let seed_path = temporary.path().join("seed");
+        let client_path = temporary.path().join("client");
+        let bare = Repository::init_bare(&bare_path).expect("initialize HTTPS bare remote");
+        let seed = init_repository(&seed_path);
+        seed.remote(
+            "origin",
+            bare_path.to_str().expect("HTTPS seed remote path"),
+        )
+        .expect("configure HTTPS seed origin");
+        commit_file(&seed, "README.md", "base\n", "base");
+        push_branch(&seed, "main");
+        bare.set_head("refs/heads/main")
+            .expect("set HTTPS bare HEAD");
+
+        Repository::clone(
+            bare_path.to_str().expect("HTTPS clone source path"),
+            &client_path,
+        )
+        .expect("clone HTTPS test client");
+        let client = Repository::open(&client_path).expect("open HTTPS test client");
+        let server = HttpsGitServer::new(&bare_path);
+        client
+            .remote_set_url("origin", &server.url)
+            .expect("set HTTPS client origin");
+        client
+            .config()
+            .expect("open HTTPS client TLS config")
+            .set_bool("http.sslVerify", true)
+            .expect("enable TLS verification in test repository");
+        crate::workspace_init::initialize(&client_path, "https-sync-test")
+            .expect("initialize HTTPS sync workspace");
+        commit_file(&client, "local.txt", "local\n", "local ahead");
+
+        let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            &server.certificate_der,
+        );
+        let result = match super::run("sync", &[], &client_path) {
+            Ok(result) => result,
+            Err(error) => {
+                let counts = server.stop_with_counts();
+                panic!("HTTPS sync: {error}; fixture request counts: {counts:?}");
+            }
+        };
+        assert_eq!(status(&result), "synced");
+        assert_eq!(
+            result[0]
+                .get("pullStatus")
+                .and_then(Value::as_str)
+                .expect("HTTPS pull status"),
+            "ahead"
+        );
+        assert_eq!(
+            result[0]
+                .get("pushStatus")
+                .and_then(Value::as_str)
+                .expect("HTTPS push status"),
+            "published"
+        );
+        assert_eq!(
+            bare.find_reference("refs/heads/main")
+                .expect("read HTTPS remote main")
+                .target()
+                .expect("HTTPS remote main target"),
+            client
+                .head()
+                .expect("read HTTPS client HEAD")
+                .target()
+                .expect("HTTPS client HEAD target")
+        );
+        server.assert_sync_published();
+        server.stop();
     }
 
     #[test]
