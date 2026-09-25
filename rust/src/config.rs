@@ -201,19 +201,27 @@ impl std::error::Error for ConfigError {
 #[serde(deny_unknown_fields)]
 pub struct ConfigFile {
     pub version: u64,
-    #[serde(default, rename = "repoDefaults")]
+    #[serde(
+        default,
+        rename = "repoDefaults",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub repo_defaults: Option<Vec<RepoDefaultConfig>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<UserConfig>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack: Option<PackConfig>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grits: Option<GritsConfig>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidequest: Option<SidequestConfig>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<JournalConfig>,
-    #[serde(default, rename = "lifecycleHooks")]
+    #[serde(
+        default,
+        rename = "lifecycleHooks",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub lifecycle_hooks: Option<LifecycleHooksConfig>,
 }
 
@@ -228,11 +236,23 @@ pub struct RepoDefaultConfig {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepoDefaultValues {
-    #[serde(default, rename = "sidequest.root")]
+    #[serde(
+        default,
+        rename = "sidequest.root",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub sidequest_root: Option<String>,
-    #[serde(default, rename = "sidequest.setup")]
+    #[serde(
+        default,
+        rename = "sidequest.setup",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub sidequest_setup: Option<String>,
-    #[serde(default, rename = "sidequest.sparse")]
+    #[serde(
+        default,
+        rename = "sidequest.sparse",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub sidequest_sparse: Option<String>,
 }
 
@@ -1753,6 +1773,117 @@ fn run_parsed(parsed: ParsedConfigArgs, paths: ConfigPaths) -> Result<Value, Con
                     }
                     Ok(Value::Array(list_repo_defaults(&resolver)?))
                 }
+                "set" => {
+                    if parsed.operands.len() != 4 {
+                        return Err(invalid_usage(
+                            "Usage: config repo-defaults set -p <match> <key> <value>",
+                        ));
+                    }
+                    let match_pattern = &parsed.operands[1];
+                    let key = parse_repo_default_key(&parsed.operands[2])?;
+                    let value = &parsed.operands[3];
+                    if match_pattern.trim().is_empty() {
+                        return Err(invalid("soda: repo default match cannot be empty.", ""));
+                    }
+                    if value.trim().is_empty() {
+                        return Err(invalid(
+                            &format!("soda: repo default {} cannot be empty.", key.as_str()),
+                            "",
+                        ));
+                    }
+                    let path = scope_path(&resolver, ConfigScopeArg::Profile)?;
+                    mutate_config(&path, |config| {
+                        let entries = config.repo_defaults.get_or_insert_with(Vec::new);
+                        let entry = entries
+                            .iter_mut()
+                            .find(|entry| entry.match_pattern == *match_pattern);
+                        if let Some(entry) = entry {
+                            set_repo_default_value(&mut entry.values, key, value);
+                        } else {
+                            let mut values = RepoDefaultValues::default();
+                            set_repo_default_value(&mut values, key, value);
+                            entries.push(RepoDefaultConfig {
+                                match_pattern: match_pattern.to_owned(),
+                                values,
+                            });
+                        }
+                        Ok(())
+                    })?;
+                    Ok(Value::Array(vec![json!({
+                        "match": match_pattern,
+                        "key": key.as_str(),
+                        "value": value,
+                        "scope": "profile",
+                        "sourcePath": path.to_string_lossy(),
+                    })]))
+                }
+                "unset" => {
+                    if parsed.operands.len() != 3 {
+                        return Err(invalid_usage(
+                            "Usage: config repo-defaults unset -p <match> <key>",
+                        ));
+                    }
+                    let match_pattern = &parsed.operands[1];
+                    let key = parse_repo_default_key(&parsed.operands[2])?;
+                    let path = scope_path(&resolver, ConfigScopeArg::Profile)?;
+                    mutate_config(&path, |config| {
+                        let remove_repo_defaults = if let Some(entries) =
+                            config.repo_defaults.as_mut()
+                        {
+                            if let Some(entry) = entries
+                                .iter_mut()
+                                .find(|entry| entry.match_pattern == *match_pattern)
+                            {
+                                unset_repo_default_value(&mut entry.values, key);
+                            }
+                            entries.retain(|entry| !repo_default_values_are_empty(&entry.values));
+                            entries.is_empty()
+                        } else {
+                            false
+                        };
+                        if remove_repo_defaults {
+                            config.repo_defaults = None;
+                        }
+                        Ok(())
+                    })?;
+                    Ok(Value::Array(vec![json!({
+                        "match": match_pattern,
+                        "key": key.as_str(),
+                        "value": "",
+                        "scope": "profile",
+                        "sourcePath": path.to_string_lossy(),
+                    })]))
+                }
+                "remove" => {
+                    if parsed.operands.len() != 2 {
+                        return Err(invalid_usage(
+                            "Usage: config repo-defaults remove -p <match>",
+                        ));
+                    }
+                    let match_pattern = &parsed.operands[1];
+                    let path = scope_path(&resolver, ConfigScopeArg::Profile)?;
+                    mutate_config(&path, |config| {
+                        let remove_repo_defaults = if let Some(entries) =
+                            config.repo_defaults.as_mut()
+                        {
+                            entries.retain(|entry| entry.match_pattern != *match_pattern);
+                            entries.retain(|entry| !repo_default_values_are_empty(&entry.values));
+                            entries.is_empty()
+                        } else {
+                            false
+                        };
+                        if remove_repo_defaults {
+                            config.repo_defaults = None;
+                        }
+                        Ok(())
+                    })?;
+                    Ok(Value::Array(vec![json!({
+                        "match": match_pattern,
+                        "action": "removed",
+                        "scope": "profile",
+                        "sourcePath": path.to_string_lossy(),
+                    })]))
+                }
                 operation => Err(invalid(
                     &format!("soda: unknown repo-defaults operation \"{operation}\"."),
                     "Use one of: list, set, unset, remove, apply.",
@@ -1940,6 +2071,42 @@ fn list_repo_defaults(resolver: &ConfigResolver) -> Result<Vec<Value>, ConfigCom
             })
         })
         .collect())
+}
+
+fn parse_repo_default_key(raw: &str) -> Result<ConfigKey, ConfigCommandError> {
+    match raw {
+        "sidequest.root" => Ok(ConfigKey::SidequestRoot),
+        "sidequest.setup" => Ok(ConfigKey::SidequestSetup),
+        "sidequest.sparse" => Ok(ConfigKey::SidequestSparse),
+        _ => Err(invalid(
+            &format!("soda: repo defaults cannot set \"{raw}\"."),
+            "Allowed repo default keys: sidequest.root, sidequest.setup, sidequest.sparse.",
+        )),
+    }
+}
+
+fn set_repo_default_value(values: &mut RepoDefaultValues, key: ConfigKey, value: &str) {
+    match key {
+        ConfigKey::SidequestRoot => values.sidequest_root = Some(value.to_owned()),
+        ConfigKey::SidequestSetup => values.sidequest_setup = Some(value.to_owned()),
+        ConfigKey::SidequestSparse => values.sidequest_sparse = Some(value.to_owned()),
+        _ => unreachable!("repo-default key parser only returns supported keys"),
+    }
+}
+
+fn unset_repo_default_value(values: &mut RepoDefaultValues, key: ConfigKey) {
+    match key {
+        ConfigKey::SidequestRoot => values.sidequest_root = None,
+        ConfigKey::SidequestSetup => values.sidequest_setup = None,
+        ConfigKey::SidequestSparse => values.sidequest_sparse = None,
+        _ => unreachable!("repo-default key parser only returns supported keys"),
+    }
+}
+
+fn repo_default_values_are_empty(values: &RepoDefaultValues) -> bool {
+    values.sidequest_root.is_none()
+        && values.sidequest_setup.is_none()
+        && values.sidequest_sparse.is_none()
 }
 
 fn entry_json(entry: ResolvedConfig, show_origin: bool) -> Value {
@@ -2216,6 +2383,8 @@ fn config_failure(error: ConfigError) -> ConfigCommandError {
 pub(crate) mod tests {
     #[path = "../../repo_defaults_contract_tests.rs"]
     pub(crate) mod repo_defaults_contract_tests;
+    #[path = "../../repo_defaults_crud_contract_tests.rs"]
+    pub(crate) mod repo_defaults_crud_contract_tests;
     #[path = "../../repo_defaults_json_parse_contract_tests.rs"]
     pub(crate) mod repo_defaults_json_parse_contract_tests;
     #[path = "../../repo_defaults_json_parse_overwritten_member_contract_tests.rs"]

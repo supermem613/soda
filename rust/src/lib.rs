@@ -102,6 +102,79 @@ fn repo_defaults_contract() {
     crate::config::tests::repo_defaults_contract_tests::repo_defaults_contract();
 }
 
+#[cfg(test)]
+#[test]
+fn repo_defaults_set_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::repo_defaults_set_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_invalid_key_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::repo_defaults_invalid_key_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_set_usage_envelope_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_set_usage_envelope_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_unset_usage_envelope_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_unset_usage_envelope_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_remove_usage_envelope_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_remove_usage_envelope_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_empty_match_error_envelope_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_empty_match_error_envelope_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_empty_value_error_envelope_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_empty_value_error_envelope_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_unset_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::repo_defaults_unset_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_unset_removes_empty_entry_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_unset_removes_empty_entry_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_remove_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::repo_defaults_remove_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_remove_drops_empty_array_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_remove_drops_empty_array_contract();
+}
+
 pub use git_engine::{
     rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
     GitSignature, ObjectFormat, RepositoryInfo, RepositoryState,
@@ -517,7 +590,7 @@ fn run_config_command(args: &[String], repo_root: &Path, started_at: Instant) ->
                 } else {
                     format!("soda: {message}")
                 };
-                (error, Some(hint))
+                (error, (!hint.is_empty()).then_some(hint))
             };
             CliOutput {
                 stdout: error_envelope(
