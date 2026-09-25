@@ -309,6 +309,13 @@ change auto-tracks into the `default` changelist.
 | `sd unsubmit` | Takes back the current unpublished local submit (v1): moves the active attached branch or named stream to HEAD's sole parent and reopens the removed add/edit/delete tree delta in one fresh CL. It refuses dirty state, roots, merges, published tips, and publication-proof failures. |
 | `sd unsubmit -a [-n]` | Takes back an unpublished range (v2). Range mode refreshes the authoritative upstream and derives its merge base with HEAD, so local commits can be taken back even when the upstream has advanced. It accepts no positional base or long alias, supports merge-containing ranges, proves every removed commit is unpublished, and preserves the aggregate base-to-tip tree delta. The exact preview form is `sd unsubmit -a -n`; `-n` requires `-a`. An empty delta creates no changelist. |
 
+Unsubmit preview is read-only. Its JSON may include `previewBlockers` when the
+same preconditions would stop the real history rewrite. A preview with no
+`previewBlockers` only confirms that soda can calculate the candidate; it does
+not authorize mutation. Index-only staged data is preserved and is reported as
+a blocker rather than being cleared. The rule is explicit: actual unsubmit
+remains blocked while that data is present.
+
 ### Streams & the daily loop
 
 | Command | What it does |

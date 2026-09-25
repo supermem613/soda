@@ -256,6 +256,13 @@ sd revert -c <cl> -a
 If `sd recovery scan` reports an incomplete unsubmit transaction, inspect its
 recovery ref and run `sd unsubmit` again to resume the recorded operation.
 
+`sd unsubmit -a -n` is read-only. Read `previewBlockers` in its JSON result as
+the list of conditions that still prevent the real rewrite; a successful
+preview does not authorize actual mutation. If the blocker is index-only
+staged data, preserve it and do not claim that recovery proceeds by clearing
+staged content. In that state, sidequest recovery and sidequest refresh remain
+blocked, and actual unsubmit remains blocked.
+
 ## Stream binding for pull and push
 
 `sd pull`, `sd push`, and `sd sync` operate on the current soda stream. The
