@@ -1302,6 +1302,7 @@ mod tests {
         fn assert_sync_published(&self) {
             let counts = self.counts.lock().expect("lock final HTTPS request counts");
             assert!(counts.upload_advertisement > 0);
+            assert!(counts.upload_pack > 0);
             assert!(counts.receive_advertisement > 0);
             assert!(counts.receive_pack > 0);
             assert_eq!(
@@ -1513,15 +1514,22 @@ mod tests {
         )
         .expect("clone HTTPS test client");
         let client = Repository::open(&client_path).expect("open HTTPS test client");
+        let remote_commit = commit_file(&seed, "remote.txt", "remote\n", "remote ahead");
+        push_branch(&seed, "main");
         let server = HttpsGitServer::new(&bare_path);
         client
             .remote_set_url("origin", &server.url)
             .expect("set HTTPS client origin");
-        client
-            .config()
-            .expect("open HTTPS client TLS config")
+        let mut client_config = client.config().expect("open HTTPS client config");
+        client_config
             .set_bool("http.sslVerify", true)
             .expect("enable TLS verification in test repository");
+        client_config
+            .set_str("user.name", "Soda Phase 12")
+            .expect("set HTTPS client merge user name");
+        client_config
+            .set_str("user.email", "phase12@example.test")
+            .expect("set HTTPS client merge user email");
         crate::workspace_init::initialize(&client_path, "https-sync-test")
             .expect("initialize HTTPS sync workspace");
         commit_file(&client, "local.txt", "local\n", "local ahead");
@@ -1543,7 +1551,7 @@ mod tests {
                 .get("pullStatus")
                 .and_then(Value::as_str)
                 .expect("HTTPS pull status"),
-            "ahead"
+            "merged"
         );
         assert_eq!(
             result[0]
@@ -1562,6 +1570,13 @@ mod tests {
                 .expect("read HTTPS client HEAD")
                 .target()
                 .expect("HTTPS client HEAD target")
+        );
+        assert_eq!(
+            client
+                .find_commit(remote_commit)
+                .expect("read fetched HTTPS remote-only commit")
+                .id(),
+            remote_commit
         );
         server.assert_sync_published();
         server.stop();
