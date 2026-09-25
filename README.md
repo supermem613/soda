@@ -167,6 +167,8 @@ replay it later — without ever rewriting git history. The `.dpk` format is
 documented in [`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md), and the bundle
 contract is documented in [`docs/DIFF.md`](./docs/DIFF.md).
 
+For read-only tooling, `sd pack -p` accepts the full read-only Soda diff result envelope. Packing resolves that envelope only for archive output; the input remains unchanged.
+
 ### Your repo stays plain git, with a managed raw-Git guard
 
 Everything `soda` needs that git cannot express lives in a single gitignored
