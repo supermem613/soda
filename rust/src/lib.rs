@@ -33,6 +33,7 @@ pub mod report;
 pub mod resolution_cache;
 pub mod resolve;
 pub mod schema;
+pub mod sidequest_fold;
 pub mod sidequest_lifecycle;
 pub mod sidequest_query;
 pub mod sidequest_registry;

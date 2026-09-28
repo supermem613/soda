@@ -54,19 +54,8 @@ pub fn run(
     repo_root: &Path,
     home_dir: &Path,
 ) -> Result<Value, SidequestStartError> {
-    let name = match args {
-        [verb, name] if verb == "start" => name,
-        [verb] if verb == "start" => {
-            return Err(SidequestStartError::Invalid(
-                "usage: sidequest start <name>".to_owned(),
-            ))
-        }
-        _ => {
-            return Err(SidequestStartError::Invalid(
-                "usage: sidequest start <name>".to_owned(),
-            ))
-        }
-    };
+    let options = parse_args(args)?;
+    let name = &options.name;
     validate_changelist_name(name)
         .map_err(|error| SidequestStartError::Invalid(error.to_string()))?;
     if name == DEFAULT_STREAM {
@@ -81,7 +70,7 @@ pub fn run(
     let origin_worktree = worktree_name(&repository)?;
     let origin_stream = read_origin_stream(repo_root, &origin_worktree)?;
 
-    if stream_exists(repo_root, name)? {
+    if options.from_stream.is_none() && stream_exists(repo_root, name)? {
         return Err(SidequestStartError::Invalid(format!(
             "stream {name} already exists"
         )));
@@ -93,6 +82,7 @@ pub fn run(
             "a sidequest named {name} already exists"
         )));
     }
+    validate_sparse_paths(repo_root, &options.sparse_paths)?;
 
     let worktree_path = sidequests_root(home_dir).join(name);
     if fs::symlink_metadata(&worktree_path).is_ok() {
@@ -106,16 +96,101 @@ pub fn run(
         detail: error.to_string(),
     })?;
 
-    let base_sha = register_sidequest_stream(repo_root, name, &timestamp)
-        .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
+    let mut created_stream_ref = false;
+    let (base_sha, stream, origin_stream, origin_ref, state, metadata) =
+        if let Some(from_stream) = options.from_stream.as_deref() {
+            let inherited = read_stream(repo_root, from_stream)?;
+            let remote_branch = inherited
+                .get("remoteBranch")
+                .and_then(Value::as_str)
+                .filter(|branch| !branch.is_empty());
+            if remote_branch.is_none() {
+                return Err(SidequestStartError::Invalid(format!(
+                    "stream {from_stream} is not PR-backed"
+                )));
+            }
+            let source_ref = match stream_source_ref(&inherited) {
+                Some(source_ref) => source_ref,
+                None => {
+                    return Err(SidequestStartError::Invalid(format!(
+                        "stream {from_stream} is not PR-backed"
+                    )))
+                }
+            };
+            let reference = repository
+                .resolve_reference(&format!("refs/sd/streams/{from_stream}"))
+                .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
+            let target = reference.target.ok_or_else(|| {
+                SidequestStartError::Stream(format!(
+                    "stream {from_stream} does not point directly to a commit"
+                ))
+            })?;
+            let mut inherited_metadata = options.metadata.clone();
+            inherited_metadata.insert("pr.sourceRef".to_owned(), source_ref);
+            (
+                target.to_string(),
+                from_stream.to_owned(),
+                from_stream.to_owned(),
+                format!("refs/sd/streams/{from_stream}"),
+                "published".to_owned(),
+                if inherited_metadata.is_empty() {
+                    None
+                } else {
+                    Some(inherited_metadata)
+                },
+            )
+        } else {
+            let base_sha = register_sidequest_stream(repo_root, name, &timestamp)
+                .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
+            created_stream_ref = true;
+            (
+                base_sha,
+                name.to_owned(),
+                origin_stream.clone(),
+                origin_ref(&repository, &origin_stream),
+                "active".to_owned(),
+                if options.metadata.is_empty() {
+                    None
+                } else {
+                    Some(options.metadata.clone())
+                },
+            )
+        };
     let target = Oid::from_str(&base_sha).map_err(|error| {
         SidequestStartError::Stream(format!(
-            "stream {name} returned an invalid tip {base_sha}: {error}"
+            "stream {stream} returned an invalid tip {base_sha}: {error}"
         ))
     })?;
     repository
         .worktree_add_detached(&worktree_path, target)
         .map_err(|error| SidequestStartError::Repository(error.to_string()))?;
+
+    if !options.sparse_paths.is_empty() {
+        let sparse_result = configure_sparse_worktree(&worktree_path, &options.sparse_paths);
+        if let Err(error) = sparse_result {
+            let worktree_cleanup = repository.worktree_remove_force(&worktree_path);
+            let stream_cleanup = if created_stream_ref {
+                repository.delete_reference(&format!("refs/sd/streams/{stream}"), Some(target))
+            } else {
+                Ok(())
+            };
+            return match (worktree_cleanup, stream_cleanup) {
+                (Ok(()), Ok(())) => Err(error),
+                (Err(worktree_error), Ok(())) => Err(SidequestStartError::Repository(format!(
+                    "{error}; could not remove failed sparse worktree: {worktree_error}"
+                ))),
+                (Ok(()), Err(stream_error)) => Err(SidequestStartError::Repository(format!(
+                    "{error}; could not delete failed stream reference: {stream_error}"
+                ))),
+                (Err(worktree_error), Err(stream_error)) => {
+                    Err(SidequestStartError::Repository(format!(
+                        "{error}; could not remove failed sparse worktree: {worktree_error}; \
+                         could not delete failed stream reference: {stream_error}"
+                    )))
+                }
+            };
+        }
+    }
 
     let repo_identity = ensure_repo_identity(repo_root)
         .map_err(|error| SidequestStartError::Repository(error.to_string()))?
@@ -127,17 +202,19 @@ pub fn run(
         origin_wt_name: origin_worktree,
         repo_root: repo_root.to_string_lossy().into_owned(),
         repo_identity: Some(repo_identity),
-        stream: name.to_owned(),
+        stream,
         origin_stream: origin_stream.clone(),
-        origin_ref: origin_ref(&repository, &origin_stream),
+        origin_ref,
         base_sha: base_sha.clone(),
         owner: None,
-        state: "active".to_owned(),
+        state,
         created_at: timestamp,
         merged_commit: None,
         setup: None,
-        metadata: None,
+        metadata,
     };
+    let result_stream = entry.stream.clone();
+    let result_state = entry.state.clone();
     mutate_global_sidequests(home_dir, |registry| {
         registry.sidequests.insert(name.to_owned(), entry);
     })
@@ -146,10 +223,184 @@ pub fn run(
     Ok(json!([{
         "name": name,
         "path": worktree_path.to_string_lossy(),
-        "stream": name,
-        "state": "active",
+        "stream": result_stream,
+        "state": result_state,
         "baseSha": base_sha,
     }]))
+}
+
+struct StartOptions {
+    name: String,
+    metadata: BTreeMap<String, String>,
+    sparse_paths: Vec<String>,
+    from_stream: Option<String>,
+}
+
+fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
+    if args.len() < 2 || args[0] != "start" {
+        return Err(SidequestStartError::Invalid(
+            "usage: sidequest start <name>".to_owned(),
+        ));
+    }
+    let name = args[1].clone();
+    let mut metadata = BTreeMap::new();
+    let mut sparse_paths = Vec::new();
+    let mut from_stream = None;
+    let mut index = 2;
+    while index < args.len() {
+        let option = &args[index];
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| SidequestStartError::Invalid(format!("{option} requires a value")))?;
+        match option.as_str() {
+            "-m" => {
+                let (key, value) = value.split_once('=').ok_or_else(|| {
+                    SidequestStartError::Invalid("metadata must use key=value".to_owned())
+                })?;
+                if key.is_empty() {
+                    return Err(SidequestStartError::Invalid(
+                        "metadata key must not be empty".to_owned(),
+                    ));
+                }
+                metadata.insert(key.to_owned(), value.to_owned());
+            }
+            "-z" => {
+                if value.is_empty() {
+                    return Err(SidequestStartError::Invalid(
+                        "sparse path must not contain an empty segment".to_owned(),
+                    ));
+                }
+                sparse_paths.push(value.to_owned());
+            }
+            "--from-stream" => {
+                if from_stream.replace(value.to_owned()).is_some() {
+                    return Err(SidequestStartError::Invalid(
+                        "--from-stream may be specified only once".to_owned(),
+                    ));
+                }
+            }
+            _ => {
+                return Err(SidequestStartError::Invalid(format!(
+                    "unknown start option {option}"
+                )))
+            }
+        }
+        index += 2;
+    }
+    Ok(StartOptions {
+        name,
+        metadata,
+        sparse_paths,
+        from_stream,
+    })
+}
+
+fn configure_sparse_worktree(
+    worktree_path: &Path,
+    sparse_paths: &[String],
+) -> Result<(), SidequestStartError> {
+    let sparse_repository = GitRepository::discover(worktree_path)
+        .map_err(|error| SidequestStartError::Repository(error.to_string()))?;
+    sparse_repository
+        .sparse_checkout_init_cone()
+        .map_err(|error| SidequestStartError::Repository(error.to_string()))?;
+    let paths: Vec<&str> = sparse_paths.iter().map(String::as_str).collect();
+    sparse_repository
+        .sparse_checkout_set_cone(&paths)
+        .map_err(|error| SidequestStartError::Repository(error.to_string()))
+}
+
+fn validate_sparse_paths(
+    repo_root: &Path,
+    sparse_paths: &[String],
+) -> Result<(), SidequestStartError> {
+    for sparse_path in sparse_paths {
+        if sparse_path.is_empty()
+            || sparse_path
+                .split(['/', '\\'])
+                .any(|segment| segment.is_empty())
+        {
+            return Err(SidequestStartError::Invalid(
+                "sparse path must not contain an empty segment".to_owned(),
+            ));
+        }
+
+        let mut candidate = repo_root.to_path_buf();
+        for component in Path::new(sparse_path).components() {
+            match component {
+                std::path::Component::Prefix(_)
+                | std::path::Component::RootDir
+                | std::path::Component::ParentDir => {
+                    if matches!(component, std::path::Component::ParentDir) {
+                        if !candidate.pop() || !candidate.starts_with(repo_root) {
+                            return Err(SidequestStartError::Invalid(format!(
+                                "sparse path escapes the repository: {sparse_path}"
+                            )));
+                        }
+                    } else {
+                        return Err(SidequestStartError::Invalid(format!(
+                            "sparse path must be relative to the repository: {sparse_path}"
+                        )));
+                    }
+                }
+                std::path::Component::CurDir => {}
+                std::path::Component::Normal(segment) => {
+                    candidate.push(segment);
+                    match fs::symlink_metadata(&candidate) {
+                        Ok(metadata) if metadata.file_type().is_symlink() => {
+                            return Err(SidequestStartError::Invalid(format!(
+                                "sparse path must not use a symlink: {sparse_path}"
+                            )));
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => {
+                            return Err(SidequestStartError::Io {
+                                path: candidate,
+                                detail: error.to_string(),
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_stream(repo_root: &Path, name: &str) -> Result<Value, SidequestStartError> {
+    let path = repo_root.join(".sd").join("streams.json");
+    let contents = fs::read_to_string(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            SidequestStartError::Invalid(format!("no such stream {name}"))
+        } else {
+            SidequestStartError::Io {
+                path: path.clone(),
+                detail: error.to_string(),
+            }
+        }
+    })?;
+    let state: StreamStateView = serde_json::from_str(&contents).map_err(|error| {
+        SidequestStartError::Invalid(format!(
+            "could not parse stream state {}: {error}",
+            path.display()
+        ))
+    })?;
+    state
+        .streams
+        .get(name)
+        .cloned()
+        .ok_or_else(|| SidequestStartError::Invalid(format!("no such stream {name}")))
+}
+
+fn stream_source_ref(stream: &Value) -> Option<String> {
+    stream
+        .get("pr")
+        .and_then(Value::as_object)
+        .and_then(|pr| pr.get("sourceRef"))
+        .and_then(Value::as_str)
+        .filter(|source_ref| !source_ref.is_empty())
+        .map(str::to_owned)
 }
 
 fn stream_exists(repo_root: &Path, name: &str) -> Result<bool, SidequestStartError> {
@@ -295,6 +546,39 @@ mod tests {
                 head: commit.to_string(),
             }
         }
+
+        fn commit_files(&self, files: &[(&str, &str)]) {
+            let repository = Repository::open(&self.repo).expect("open repository");
+            for (path, contents) in files {
+                let file_path = self.repo.join(path);
+                if let Some(parent) = file_path.parent() {
+                    fs::create_dir_all(parent).expect("file parent");
+                }
+                fs::write(file_path, contents).expect("file");
+            }
+            let mut index = repository.index().expect("index");
+            index
+                .add_all(["*"].iter(), IndexAddOption::DEFAULT, None)
+                .expect("index files");
+            let tree_id = index.write_tree().expect("tree");
+            let tree = repository.find_tree(tree_id).expect("tree object");
+            let parent = repository
+                .head()
+                .expect("head")
+                .peel_to_commit()
+                .expect("parent");
+            let signature = Signature::now("Soda Test", "soda-test@example.invalid").expect("sig");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "add files",
+                    &tree,
+                    &[&parent],
+                )
+                .expect("commit");
+        }
     }
 
     impl Drop for Fixture {
@@ -397,5 +681,148 @@ mod tests {
         assert!(missing_error
             .to_string()
             .contains("usage: sidequest start <name>"));
+    }
+
+    #[test]
+    fn start_records_repeatable_metadata_and_rejects_empty_metadata_keys() {
+        let fixture = Fixture::new("metadata");
+        let mut start_args = args("metadata");
+        start_args.extend([
+            "-m".to_owned(),
+            "run.host=claude".to_owned(),
+            "-m".to_owned(),
+            "run.sessionRef=abc".to_owned(),
+        ]);
+        run(&start_args, &fixture.repo, &fixture.home).expect("start with metadata");
+
+        let registry = read_global_sidequests(&fixture.home).expect("registry");
+        let metadata = registry.sidequests["metadata"]
+            .metadata
+            .as_ref()
+            .expect("metadata");
+        assert_eq!(metadata["run.host"], "claude");
+        assert_eq!(metadata["run.sessionRef"], "abc");
+
+        let mut invalid_args = args("invalid-metadata");
+        invalid_args.extend(["-m".to_owned(), "=value".to_owned()]);
+        let error = run(&invalid_args, &fixture.repo, &fixture.home).expect_err("empty key");
+        assert!(error.to_string().contains("metadata key must not be empty"));
+    }
+
+    #[test]
+    fn start_creates_a_sparse_worktree_for_each_requested_path() {
+        let fixture = Fixture::new("sparse");
+        fixture.commit_files(&[
+            ("src/main.rs", "fn main() {}\n"),
+            ("docs/guide.md", "guide\n"),
+        ]);
+        let mut start_args = args("sparse");
+        start_args.extend(["-z".to_owned(), "src".to_owned()]);
+
+        run(&start_args, &fixture.repo, &fixture.home).expect("sparse start");
+
+        let worktree = fixture.home.join(".sd").join("sidequests").join("sparse");
+        let checked_out = fs::read_to_string(worktree.join("src").join("main.rs"))
+            .expect("sparse file")
+            .replace("\r\n", "\n");
+        assert_eq!(checked_out, "fn main() {}\n");
+        assert!(!worktree.join("docs").join("guide.md").exists());
+    }
+
+    #[test]
+    fn start_rejects_sparse_symlinks_before_registering_the_sidequest() {
+        let fixture = Fixture::new("symlink");
+        let target = fixture.repo.parent().expect("fixture root").join("outside");
+        fs::create_dir_all(&target).expect("outside directory");
+        let link = fixture.repo.join("linked");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&target, &link);
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_dir(&target, &link);
+        if let Err(error) = created {
+            if error.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("directory symlink: {error}");
+        }
+
+        let mut start_args = args("symlink");
+        start_args.extend(["-z".to_owned(), "linked".to_owned()]);
+        let error = run(&start_args, &fixture.repo, &fixture.home).expect_err("symlink");
+        assert!(error.to_string().contains("symlink"));
+        let registry = read_global_sidequests(&fixture.home).expect("registry");
+        assert!(!registry.sidequests.contains_key("symlink"));
+    }
+
+    #[test]
+    fn start_from_stream_marks_the_sidequest_published_without_moving_head() {
+        let fixture = Fixture::new("from-stream");
+        let repository = Repository::open(&fixture.repo).expect("open repository");
+        repository
+            .reference(
+                "refs/sd/streams/review",
+                Oid::from_str(&fixture.head).expect("head oid"),
+                true,
+                "test review stream",
+            )
+            .expect("review ref");
+        ensure_repo_identity(&fixture.repo).expect("repo identity");
+        fs::write(
+            fixture.repo.join(".sd").join("streams.json"),
+            serde_json::to_vec_pretty(&json!({
+                "schemaVersion": 4,
+                "streams": {
+                    "default": {
+                        "name": "default",
+                        "createdAt": "2026-09-27T00:00:00Z"
+                    },
+                    "review": {
+                        "name": "review",
+                        "createdAt": "2026-09-27T00:00:00Z",
+                        "remoteBranch": "review",
+                        "pr": {
+                            "sourceRef": "refs/heads/review"
+                        }
+                    }
+                },
+                "current": {
+                    "main": "default"
+                }
+            }))
+            .expect("stream json"),
+        )
+        .expect("stream state");
+        let before = GitRepository::discover(&fixture.repo)
+            .expect("discover")
+            .info()
+            .head
+            .clone();
+
+        let mut start_args = args("published");
+        start_args.extend([
+            "--from-stream".to_owned(),
+            "review".to_owned(),
+            "-m".to_owned(),
+            "run.host=claude".to_owned(),
+        ]);
+        let result = run(&start_args, &fixture.repo, &fixture.home).expect("published start");
+        let after = GitRepository::discover(&fixture.repo)
+            .expect("discover")
+            .info()
+            .head
+            .clone();
+
+        assert_eq!(before, after);
+        assert_eq!(result[0]["stream"], "review");
+        assert_eq!(result[0]["state"], "published");
+        let registry = read_global_sidequests(&fixture.home).expect("registry");
+        let entry = &registry.sidequests["published"];
+        assert_eq!(entry.stream, "review");
+        assert_eq!(entry.origin_stream, "review");
+        assert_eq!(entry.origin_ref, "refs/sd/streams/review");
+        assert_eq!(
+            entry.metadata.as_ref().expect("metadata")["pr.sourceRef"],
+            "refs/heads/review"
+        );
     }
 }

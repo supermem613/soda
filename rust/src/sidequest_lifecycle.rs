@@ -15,16 +15,13 @@ pub enum SidequestLifecycleError {
     Missing(String),
     Store(SidequestStoreError),
     Git(GitRepositoryError),
-    NotAvailable(String),
     Io { path: PathBuf, detail: String },
 }
 
 impl fmt::Display for SidequestLifecycleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidInput(message) | Self::Missing(message) | Self::NotAvailable(message) => {
-                formatter.write_str(message)
-            }
+            Self::InvalidInput(message) | Self::Missing(message) => formatter.write_str(message),
             Self::Store(error) => error.fmt(formatter),
             Self::Git(error) => error.fmt(formatter),
             Self::Io { path, detail } => write!(formatter, "{detail}: {}", path.display()),
@@ -37,9 +34,7 @@ impl std::error::Error for SidequestLifecycleError {
         match self {
             Self::Store(error) => Some(error),
             Self::Git(error) => Some(error),
-            Self::InvalidInput(_) | Self::Missing(_) | Self::NotAvailable(_) | Self::Io { .. } => {
-                None
-            }
+            Self::InvalidInput(_) | Self::Missing(_) | Self::Io { .. } => None,
         }
     }
 }
@@ -61,7 +56,6 @@ pub fn run(
     repo_root: Option<&Path>,
     home_dir: &Path,
 ) -> Result<Value, SidequestLifecycleError> {
-    let _ = repo_root;
     let verb = args.first().ok_or_else(|| {
         SidequestLifecycleError::InvalidInput("sidequest verb is required".to_owned())
     })?;
@@ -71,10 +65,7 @@ pub fn run(
         "reclaim" => reclaim(home_dir),
         "recover" => recover(args, home_dir),
         "close" => close(args, home_dir),
-        "refresh" => refresh(args, home_dir),
-        "finish" => Err(SidequestLifecycleError::NotAvailable(
-            "sidequest finish is not available in the Rust implementation".to_owned(),
-        )),
+        "refresh" | "finish" => fold(args, repo_root, home_dir),
         other => Err(SidequestLifecycleError::InvalidInput(format!(
             "unknown sidequest lifecycle verb: {other}"
         ))),
@@ -171,15 +162,31 @@ fn close(args: &[String], home_dir: &Path) -> Result<Value, SidequestLifecycleEr
     Ok(json!({ "name": name, "status": "orphaned" }))
 }
 
-fn refresh(args: &[String], home_dir: &Path) -> Result<Value, SidequestLifecycleError> {
-    let name = required_name(args, "refresh")?;
-    let registry = read_global_sidequests(home_dir)?;
-    if !registry.sidequests.contains_key(&name) {
-        return Err(no_such_sidequest(&name));
-    }
-    Err(SidequestLifecycleError::NotAvailable(
-        "sidequest refresh is not available in the Rust implementation".to_owned(),
-    ))
+fn fold(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestLifecycleError> {
+    crate::sidequest_fold::run(args, repo_root, home_dir).map_err(|error| match error {
+        crate::sidequest_fold::SidequestFoldError::InvalidInput(message) => {
+            SidequestLifecycleError::InvalidInput(message)
+        }
+        crate::sidequest_fold::SidequestFoldError::Missing(message) => {
+            SidequestLifecycleError::Missing(message)
+        }
+        crate::sidequest_fold::SidequestFoldError::Store(error) => {
+            SidequestLifecycleError::Store(error)
+        }
+        crate::sidequest_fold::SidequestFoldError::Git(error) => {
+            SidequestLifecycleError::Git(error)
+        }
+        crate::sidequest_fold::SidequestFoldError::Io { path, detail } => {
+            SidequestLifecycleError::Io { path, detail }
+        }
+        crate::sidequest_fold::SidequestFoldError::Clock(message) => {
+            SidequestLifecycleError::InvalidInput(message)
+        }
+    })
 }
 
 fn required_name(args: &[String], verb: &str) -> Result<String, SidequestLifecycleError> {
@@ -336,11 +343,11 @@ mod tests {
     }
 
     #[test]
-    fn finish_reports_not_available() {
+    fn finish_reports_a_missing_sidequest() {
         let home = temp_home("finish");
 
         let error = run(&args(&["finish", "alpha"]), None, &home).expect_err("finish error");
 
-        assert!(error.to_string().contains("not available"));
+        assert!(error.to_string().contains("no such sidequest"));
     }
 }
