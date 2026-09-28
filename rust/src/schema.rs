@@ -1,0 +1,151 @@
+use serde_json::Value;
+
+const CATALOG_JSON: &str = include_str!("schema_catalog.json");
+
+#[derive(Debug)]
+pub enum SchemaError {
+    Invalid(String),
+}
+
+pub fn run(args: &[String], cli_version: &str, timing_ms: u128) -> Result<String, SchemaError> {
+    let mut summary = false;
+    let mut prefix = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "-s" | "--summary" => summary = true,
+            flag if flag.starts_with('-') => {
+                return Err(SchemaError::Invalid(format!(
+                    "unknown schema flag '{flag}'. usage: sd schema [path...] [-s]"
+                )));
+            }
+            part => prefix.push(part.to_owned()),
+        }
+    }
+
+    let catalog = catalog()?;
+    let commands = filter_commands(catalog, &prefix)?;
+    let schema_version = required_field(catalog, "schemaVersion")?;
+    let timing = Value::from(u64::try_from(timing_ms).unwrap_or(u64::MAX));
+    let body = if summary {
+        ordered_object(&[
+            ("schemaVersion", schema_version),
+            ("cliVersion", Value::String(cli_version.to_owned())),
+            ("commandCount", Value::from(commands.len())),
+            ("commandPaths", command_paths(&commands)?),
+            ("timingMs", timing),
+        ])
+    } else {
+        ordered_object(&[
+            ("schemaVersion", schema_version),
+            ("cliVersion", Value::String(cli_version.to_owned())),
+            ("envelope", required_field(catalog, "envelope")?),
+            ("globalFlags", required_field(catalog, "globalFlags")?),
+            ("commands", Value::Array(commands)),
+            ("errorCodes", required_field(catalog, "errorCodes")?),
+            ("exitCodes", required_field(catalog, "exitCodes")?),
+            ("timingMs", timing),
+        ])
+    };
+    Ok(format!("{body}\n"))
+}
+
+fn catalog() -> Result<&'static Value, SchemaError> {
+    use std::sync::OnceLock;
+    static CATALOG: OnceLock<Result<Value, String>> = OnceLock::new();
+    match CATALOG
+        .get_or_init(|| serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string()))
+    {
+        Ok(value) => Ok(value),
+        Err(error) => Err(SchemaError::Invalid(format!(
+            "schema catalog is invalid: {error}"
+        ))),
+    }
+}
+
+fn filter_commands(catalog: &Value, prefix: &[String]) -> Result<Vec<Value>, SchemaError> {
+    let commands = required_field(catalog, "commands")?
+        .as_array()
+        .cloned()
+        .ok_or_else(|| {
+            SchemaError::Invalid("schema catalog commands must be an array".to_owned())
+        })?;
+    Ok(commands
+        .into_iter()
+        .filter(|command| path_matches(command, prefix))
+        .collect())
+}
+
+fn path_matches(command: &Value, prefix: &[String]) -> bool {
+    let Some(path) = command.get("path").and_then(Value::as_array) else {
+        return false;
+    };
+    prefix
+        .iter()
+        .enumerate()
+        .all(|(index, part)| path.get(index).and_then(Value::as_str) == Some(part.as_str()))
+}
+
+fn command_paths(commands: &[Value]) -> Result<Value, SchemaError> {
+    let mut paths = Vec::with_capacity(commands.len());
+    for command in commands {
+        let path = command.get("path").cloned().ok_or_else(|| {
+            SchemaError::Invalid("schema catalog command is missing path".to_owned())
+        })?;
+        paths.push(path);
+    }
+    Ok(Value::Array(paths))
+}
+
+fn required_field(catalog: &Value, key: &str) -> Result<Value, SchemaError> {
+    catalog
+        .get(key)
+        .cloned()
+        .ok_or_else(|| SchemaError::Invalid(format!("schema catalog is missing '{key}'")))
+}
+
+fn ordered_object(fields: &[(&str, Value)]) -> String {
+    // serde_json::Map sorts keys. Write the fields in contract order so timingMs stays last.
+    let mut body = String::from("{");
+    for (index, (key, value)) in fields.iter().enumerate() {
+        if index > 0 {
+            body.push(',');
+        }
+        body.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_owned()));
+        body.push(':');
+        body.push_str(&serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned()));
+    }
+    body.push('}');
+    body
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::run;
+    use serde_json::Value;
+
+    pub(crate) fn schema_summary_lists_catalog_paths() {
+        let stdout = run(&["-s".to_owned()], "0.1.0", 7).expect("schema summary");
+        assert!(stdout.ends_with("\n"));
+        assert!(stdout.trim_end().ends_with("\"timingMs\":7}"));
+        let value: Value = serde_json::from_str(&stdout).expect("parse schema summary");
+        assert_eq!(value["schemaVersion"], 2);
+        assert_eq!(value["cliVersion"], "0.1.0");
+        assert!(value["commandCount"].as_u64().unwrap_or(0) > 0);
+        assert!(value["commandPaths"].as_array().is_some());
+        assert!(value.get("commands").is_none());
+    }
+
+    pub(crate) fn schema_path_filter_returns_matching_commands() {
+        let stdout = run(&["doctor".to_owned(), "--summary".to_owned()], "0.1.0", 1)
+            .expect("schema doctor summary");
+        let value: Value = serde_json::from_str(&stdout).expect("parse filtered schema");
+        assert_eq!(value["commandCount"], 1);
+        assert_eq!(value["commandPaths"][0][0], "doctor");
+    }
+
+    pub(crate) fn schema_unknown_flag_is_invalid() {
+        let error = run(&["--nope".to_owned()], "0.1.0", 1).expect_err("unknown flag");
+        let crate::schema::SchemaError::Invalid(message) = error;
+        assert!(message.contains("unknown schema flag"));
+    }
+}

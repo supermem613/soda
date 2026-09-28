@@ -7,3 +7,5 @@ test-results/
 *.tgz
 *.log
 /report.*.json
+rust/target/
+rust/tools/soda-lints/target/

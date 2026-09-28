@@ -1,0 +1,11368 @@
+pub mod annotate;
+pub mod checkout_form;
+pub mod chunks;
+pub mod config;
+pub mod conflicts;
+pub mod describe;
+pub mod diff;
+pub mod doctor;
+pub mod dpk;
+pub mod dpk_diff;
+pub mod dpk_ops;
+pub mod dpk_transform;
+pub mod filelog;
+pub mod files;
+pub mod git_engine;
+pub mod history;
+pub mod hook_protocol;
+pub mod hooks;
+pub mod interlock;
+pub mod interlock_meta;
+pub mod journal;
+pub mod labels;
+pub mod lifecycle;
+pub mod locks;
+pub mod merge;
+pub mod path_policy;
+pub mod print;
+pub mod reconcile;
+pub mod recovery;
+pub mod remote_sync;
+pub mod repair;
+pub mod report;
+pub mod resolution_cache;
+pub mod resolve;
+pub mod restore;
+pub mod schema;
+pub mod shelf;
+pub mod shelf_manifest;
+pub mod shelf_restore;
+pub mod sidecar;
+pub mod sidequest_fold;
+pub mod sidequest_lifecycle;
+pub mod sidequest_query;
+pub mod sidequest_registry;
+pub mod sidequest_start;
+pub mod snapshot;
+pub mod status;
+pub mod stream;
+pub mod stream_ops;
+pub mod undo;
+pub mod unsubmit;
+mod update;
+mod update_process;
+pub mod workspace;
+pub mod workspace_init;
+pub mod workspace_ops;
+pub mod workspace_paths;
+pub mod workspace_repair;
+pub mod workspace_store;
+
+#[cfg(test)]
+#[test]
+fn inspect_git_interlock_reports_healthy_managed_hooks() {
+    crate::interlock::tests::inspect_git_interlock_reports_healthy_managed_hooks();
+}
+
+#[cfg(test)]
+#[test]
+fn inspect_git_interlock_reports_and_repairs_drift() {
+    crate::interlock::tests::inspect_git_interlock_reports_and_repairs_drift();
+}
+
+#[cfg(test)]
+#[test]
+fn developer_git_interlock_bypass_is_explicit_and_reversible() {
+    crate::interlock::tests::developer_git_interlock_bypass_is_explicit_and_reversible();
+}
+
+#[cfg(test)]
+#[test]
+fn lifecycle_interlock_install_and_uninit_restores_prior_hooks_path() {
+    crate::lifecycle::tests::lifecycle_interlock_install_and_uninit_restores_prior_hooks_path();
+}
+
+#[cfg(test)]
+#[test]
+fn hooks_status_reports_managed_state() {
+    crate::hooks::tests::hooks_status_reports_managed_state();
+}
+
+#[cfg(test)]
+#[test]
+fn hooks_status_reports_contention_until_next_workspace_command() {
+    crate::hooks::tests::hooks_status_reports_contention_until_next_workspace_command();
+}
+
+#[cfg(test)]
+#[test]
+fn dev_perf_toggle_uses_json_marker() {
+    crate::hooks::tests::dev_perf_toggle_uses_json_marker();
+}
+
+#[cfg(test)]
+#[test]
+fn schema_summary_lists_catalog_paths() {
+    crate::schema::tests::schema_summary_lists_catalog_paths();
+}
+
+#[cfg(test)]
+#[test]
+fn schema_path_filter_returns_matching_commands() {
+    crate::schema::tests::schema_path_filter_returns_matching_commands();
+}
+
+#[cfg(test)]
+#[test]
+fn schema_unknown_flag_is_invalid() {
+    crate::schema::tests::schema_unknown_flag_is_invalid();
+}
+
+#[cfg(test)]
+#[test]
+fn config_service_contract() {
+    crate::config::tests::config_service_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn config_cli_contract() {
+    crate::config::tests::config_cli_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_contract() {
+    crate::config::tests::repo_defaults_contract_tests::repo_defaults_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_set_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::repo_defaults_set_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_invalid_key_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::repo_defaults_invalid_key_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_set_usage_envelope_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_set_usage_envelope_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_unset_usage_envelope_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_unset_usage_envelope_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_remove_usage_envelope_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_remove_usage_envelope_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_empty_match_error_envelope_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_empty_match_error_envelope_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_empty_value_error_envelope_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_empty_value_error_envelope_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_unset_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::repo_defaults_unset_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_unset_removes_empty_entry_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_unset_removes_empty_entry_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_remove_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::repo_defaults_remove_contract();
+}
+
+#[cfg(test)]
+#[test]
+fn repo_defaults_remove_drops_empty_array_contract() {
+    crate::config::tests::repo_defaults_crud_contract_tests::
+        repo_defaults_remove_drops_empty_array_contract();
+}
+
+pub use git_engine::{
+    rel_repo_path, repository_from_remote_url, GitErrorDetails, GitRepository, GitRepositoryError,
+    GitSignature, ObjectFormat, RepositoryInfo, RepositoryState,
+};
+
+pub const VERSION: &str = "0.1.0";
+pub const SCHEMA_VERSION: u8 = 2;
+pub const SUCCESS_EXIT_CODE: u8 = 0;
+pub const INVALID_INPUT_EXIT_CODE: u8 = 2;
+pub const COMMAND_ERROR_EXIT_CODE: u8 = 1;
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use crate::chunks::ChunkView;
+use crate::dpk::DpkAction;
+use crate::journal::{append_record, JournalLifecycleHook, JournalRecord, JournalStatus};
+use crate::restore::{restore_history_transaction_with_options, SnapshotRestoreInput};
+use crate::shelf::{ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, ShelfMetadata};
+use crate::shelf_manifest::ShelfManifestEntry;
+use crate::sidecar::PendingState;
+use crate::snapshot::{
+    capture_snapshot, capture_snapshot_scoped, read_scoped_sidequests, SnapshotCaptureInput,
+};
+use crate::undo::{
+    begin_history_restore_with_drift, history_restore_journal_path, prepare_history_restore,
+    read_history, read_snapshot_manifest, read_undo_retention,
+    record_successful_mutation_with_retention, recover_history_restore,
+    recover_redo_retaining_stashes_with_lock, redo_retention_journal_path, snapshot_path,
+    validate_event_id, HistoryDirection, SnapshotLabel, UndoOperation, UndoSnapshotRef, UndoStatus,
+};
+use crate::workspace::{
+    classify_workspace_file, find_opened_file, normalize_workspace_path, validate_changelist_name,
+    WorkspaceFileType, DEFAULT_CHANGELIST,
+};
+use crate::workspace_init::{cli_workspace, read_repo_meta, WorkspaceContext};
+use crate::workspace_ops::{ChunkAssignmentRequest, WorkspaceOpError};
+use crate::workspace_paths::WorkspacePaths;
+use crate::workspace_store::WorkspaceStoreError;
+use uuid::Uuid;
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::fmt::Debug;
+
+    pub trait Required<T> {
+        fn required(self, message: &str) -> T;
+    }
+
+    impl<T, E: Debug> Required<T> for Result<T, E> {
+        fn required(self, message: &str) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("{message}: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Required<T> for Option<T> {
+        fn required(self, message: &str) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("{message}"),
+            }
+        }
+    }
+
+    pub trait RequiredErr<E> {
+        fn required_err(self, message: &str) -> E;
+    }
+
+    impl<T: Debug, E> RequiredErr<E> for Result<T, E> {
+        fn required_err(self, message: &str) -> E {
+            match self {
+                Ok(value) => panic!("{message}: unexpected Ok({value:?})"),
+                Err(error) => error,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn interlock_meta_round_trip() {
+    use crate::interlock_meta::{read_interlock_meta, write_interlock_meta, InterlockMetadata};
+    use crate::test_support::Required;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let counter = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let root = PathBuf::from("target")
+        .join("interlock-meta-tests")
+        .join(format!("round-trip-{counter}"));
+    let path = root.join("git-hooks-meta.json");
+    let metadata = InterlockMetadata {
+        prior_hooks_path: Some(PathBuf::from("custom-hooks")),
+        resolved_managed_path: PathBuf::from(r"C:\workspace\.sd\git-hooks"),
+        repository_root: PathBuf::from(r"C:\workspace"),
+        scope: "local".to_owned(),
+        generation: 7,
+        captured_at: "2026-09-22T18:30:40.164Z".to_owned(),
+        current_configured_path: Some(PathBuf::from(r"C:\workspace\.sd\git-hooks")),
+        restoration_token: "restore-token-7".to_owned(),
+    };
+
+    write_interlock_meta(&path, &metadata).required("write interlock metadata");
+    let restored = read_interlock_meta(&path).required("read interlock metadata");
+
+    assert_eq!(restored, metadata);
+    let json = std::fs::read_to_string(&path).required("read metadata JSON");
+    assert!(json.contains("\"priorHooksPath\""));
+    assert!(json.contains("\"resolvedManagedPath\""));
+    assert!(json.contains("\"repositoryRoot\""));
+    assert!(json.contains("\"capturedAt\""));
+    assert!(json.contains("\"currentConfiguredPath\""));
+    assert!(json.contains("\"restorationToken\""));
+
+    std::fs::remove_dir_all(root).required("remove metadata test directory");
+}
+
+const HELP_TEXT: &str = "\
+sd v0.1.0 (soda-rs)
+
+Usage: sd <command> [options]
+
+Options:
+  -h, --help  Show this help text
+  -V          Show the version
+
+Commands:
+  change <name>                         Create a named changelist
+  reword -c <changelist> -d <description>
+                                         Update a pending changelist description
+  revert [-f] [-a] [-c <changelist>] <path-or-change>...
+                                         Revert opened files or a submitted change
+  undo <eventId> [-n]                     Undo a specific operation by event ID
+  redo <eventId> [-n]                     Redo a specific operation by event ID
+  submit [-c <changelist>] [-d <description>]
+                                         Submit opened add/edit files
+  unsubmit                               Move the unpublished branch tip back and reopen its changes
+  assign -c <changelist> <path>         Move an opened file to a changelist
+  annotate <path>                       Read native HEAD line attribution
+  chunk -c <changelist> <file>:<start>-<end>
+                                         Assign changed chunks to a changelist
+  chunk -d <file>:<start>-<end>         Return changed chunks to default
+  chunks [<path>]                       Read changed chunk ownership
+  conflicts                             Read native whole-file conflicts
+  resolve <file> -u|-i|-b               Resolve one native index conflict
+  merge <stream> [-f]                   Merge a local named stream
+  merge continue                        Finalize a resolved stream merge
+  merge abort                           Abort and restore a stream merge
+  describe <cl>                         Read native commit summary
+  diff [-p <file.dpk>]                 Read the native worktree or DPK diff
+  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive
+  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive
+  materialize <path> [-c <cl>]            Read base and post images
+  filelog <path>                        Read native file revision history
+  files                                 Read tracked HEAD file paths
+  history                              Read native submitted commit history
+  label <name>                          Create, annotate, or delete a label
+  labels [pattern]                      Read native git tag names matching pattern
+  opened [-c <changelist>]              Read opened files
+  print <path>                          Read native HEAD file text
+  reopen -c <changelist> <path>         Move an opened file to a changelist
+  shelf save [cl]                       Save a pending changelist as a shelf
+  shelf list                            List saved shelves
+  shelf show [id]                       Show a saved shelf
+  shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f]
+                                         Restore a saved shelf
+  shelf delete <id>                     Delete a saved shelf
+  init [path]                           Initialize or adopt a repository workspace
+  connect [repository-or-url]           Connect a repository to Soda
+  clone <repository-or-url> [destination]
+                                         Clone a repository and initialize Soda
+  uninit                                Remove this repository's .sd workspace
+  status                                 Read repository and workspace status
+  hooks status                          Report live managed-hooks state
+  dev git-interlock disable -d <reason> Disable raw git interlock hooks locally
+  dev git-interlock enable              Enable raw git interlock hooks locally
+  dev git-interlock status              Report local git interlock bypass state
+  dev perf <on|off|status>              Toggle or report the sticky perf marker
+  stream [list]                          List named streams
+  stream create <name>                   Create and enter a detached named stream
+  stream switch <name>                   Switch between the default and named streams
+  stream delete <name>                   Delete a named stream
+  stream bind <remote>/<branch>          Bind the current stream to a remote branch
+  stream unbind                           Clear or restore the current stream binding
+  stream compact [-n] [-d <text>] [-b <rev>] [-t <bytes>]
+                                         Collapse unpushed history onto a verified base
+  pull [-r <remote>] [-n] [-f] [-e] [<branch>]
+                                         Reconcile the current stream from a remote
+  push [-r <remote>] [-n] [-t <target>] [<branch>]
+                                         Publish the current stream to a remote
+  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream
+  update                                 Run `sd sync`, then build Soda
+  config [list|get|set|unset|path|migrate] Manage soda configuration
+  schema [path...] [-s]                 Emit the machine-readable command catalog
+  doctor [fix]                          Check repository health
+  report <create|inspect>               Create or inspect a diagnostic bundle
+  recovery [scan|export|import|fix]     Inspect or repair stale checkout state
+  repair [-n] [-p]                      Repair the default stream from upstream
+  sidequest <verb> [name]               Manage sidequest worktrees
+  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision
+  clean [-n] [-x]                         Archive and remove untracked files
+";
+const VERSION_TEXT: &str = "sd v0.1.0\n";
+const USAGE_HINT: &str = "Run 'sd --help' for usage.";
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum Classification {
+    Help,
+    Version,
+    MissingCommand,
+    UnsupportedCommand(String),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct CliOutput {
+    pub stdout: String,
+    pub exit_code: u8,
+}
+
+pub fn classify<I, S>(args: I) -> Classification
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+    match args.as_slice() {
+        [] => Classification::MissingCommand,
+        [arg] if arg == "-h" || arg == "--help" => Classification::Help,
+        [arg] if arg == "-V" => Classification::Version,
+        [arg, ..] => Classification::UnsupportedCommand(arg.clone()),
+    }
+}
+
+pub fn render<I, S>(args: I) -> CliOutput
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+    let started_at = Instant::now();
+    let repo_root = match std::env::current_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            return CliOutput {
+                stdout: error_envelope(
+                    "sd",
+                    &format!("soda: could not discover the current repository: {error}"),
+                    Some(USAGE_HINT),
+                    started_at.elapsed().as_millis(),
+                ),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            };
+        }
+    };
+    render_at(repo_root, args)
+}
+
+pub fn render_at<P, I, S>(repo_root: P, args: I) -> CliOutput
+where
+    P: AsRef<Path>,
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+    let started_at = Instant::now();
+    let mut hook_journal = Vec::new();
+    let mut runtime_journal = if args.first().is_some_and(|command| {
+        is_workspace_command(command) && !matches!(command.as_str(), "journal" | "uninit")
+    }) {
+        RuntimeJournalCapture::start(repo_root.as_ref(), &args, started_at)
+    } else {
+        None
+    };
+    let output = (|| -> CliOutput {
+        match args.as_slice() {
+            [] => CliOutput {
+                stdout: error_envelope(
+                    "sd",
+                    "soda: a command is required",
+                    Some(USAGE_HINT),
+                    started_at.elapsed().as_millis(),
+                ),
+                exit_code: INVALID_INPUT_EXIT_CODE,
+            },
+            [arg] if arg == "-h" || arg == "--help" => CliOutput {
+                stdout: HELP_TEXT.to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            },
+            [arg] if arg == "-V" => CliOutput {
+                stdout: VERSION_TEXT.to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            },
+            [command, rest @ ..] if command == "schema" => {
+                match crate::schema::run(rest, VERSION, started_at.elapsed().as_millis()) {
+                    Ok(stdout) => CliOutput {
+                        stdout,
+                        exit_code: SUCCESS_EXIT_CODE,
+                    },
+                    Err(crate::schema::SchemaError::Invalid(message)) => CliOutput {
+                        stdout: error_envelope(
+                            "schema",
+                            &format!("soda: {message}"),
+                            Some(USAGE_HINT),
+                            started_at.elapsed().as_millis(),
+                        ),
+                        exit_code: INVALID_INPUT_EXIT_CODE,
+                    },
+                }
+            }
+            [command, rest @ ..] if command == "config" => {
+                run_config_command(rest, repo_root.as_ref(), started_at)
+            }
+            [command, rest @ ..] if command == "doctor" => {
+                run_doctor_command(rest, repo_root.as_ref(), started_at)
+            }
+            [command, rest @ ..] if command == "sidequest" => {
+                run_sidequest_command(rest, repo_root.as_ref(), started_at)
+            }
+            [command, rest @ ..] if is_workspace_command(command) => {
+                let lifecycle = match prepare_lifecycle_dispatch(command, rest, repo_root.as_ref())
+                {
+                    Ok(lifecycle) => lifecycle,
+                    Err(error) => {
+                        return CliOutput {
+                            stdout: error_envelope(
+                                command,
+                                &format!("soda: {error}"),
+                                Some(USAGE_HINT),
+                                started_at.elapsed().as_millis(),
+                            ),
+                            exit_code: COMMAND_ERROR_EXIT_CODE,
+                        }
+                    }
+                };
+                let dispatch_args = lifecycle
+                    .as_ref()
+                    .map(|dispatch| dispatch.dispatch_args.as_slice())
+                    .unwrap_or(rest);
+                match run_workspace_command(
+                    command,
+                    dispatch_args,
+                    repo_root.as_ref(),
+                    &mut hook_journal,
+                ) {
+                    Ok(data) => {
+                        let after_head = lifecycle
+                            .as_ref()
+                            .and_then(|_| read_repository_head(repo_root.as_ref()));
+                        match attach_lifecycle_hook(
+                            command,
+                            &data,
+                            lifecycle.as_ref(),
+                            after_head.as_deref(),
+                            repo_root.as_ref(),
+                            &mut hook_journal,
+                        ) {
+                            Ok((data, hook)) => CliOutput {
+                                stdout: success_envelope_with_hook(
+                                    command,
+                                    &data,
+                                    started_at.elapsed().as_millis(),
+                                    hook.as_ref(),
+                                ),
+                                exit_code: SUCCESS_EXIT_CODE,
+                            },
+                            Err(error) => CliOutput {
+                                stdout: error_envelope(
+                                    command,
+                                    &format!("soda: {error}"),
+                                    Some(USAGE_HINT),
+                                    started_at.elapsed().as_millis(),
+                                ),
+                                exit_code: COMMAND_ERROR_EXIT_CODE,
+                            },
+                        }
+                    }
+                    Err(CliCommandError::Invalid(error)) => CliOutput {
+                        stdout: error_envelope(
+                            command,
+                            &format!("soda: {error}"),
+                            Some(USAGE_HINT),
+                            started_at.elapsed().as_millis(),
+                        ),
+                        exit_code: INVALID_INPUT_EXIT_CODE,
+                    },
+                    Err(CliCommandError::Failed(error)) => CliOutput {
+                        stdout: error_envelope(
+                            command,
+                            &format!("soda: {error}"),
+                            Some(USAGE_HINT),
+                            started_at.elapsed().as_millis(),
+                        ),
+                        exit_code: COMMAND_ERROR_EXIT_CODE,
+                    },
+                }
+            }
+
+            [command, ..] => CliOutput {
+                stdout: error_envelope(
+                    command,
+                    &format!("soda: unsupported command '{command}'"),
+                    Some(USAGE_HINT),
+                    started_at.elapsed().as_millis(),
+                ),
+                exit_code: INVALID_INPUT_EXIT_CODE,
+            },
+        }
+    })();
+    if let Some(runtime_journal) = runtime_journal.take() {
+        runtime_journal.finish(&output, &hook_journal);
+    }
+    output
+}
+
+fn without_soda_prefix(message: String) -> String {
+    message
+        .strip_prefix("soda: ")
+        .unwrap_or(message.as_str())
+        .to_owned()
+}
+
+fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
+    let home_dir = match crate::config::platform_home_dir() {
+        Ok(home_dir) => home_dir,
+        Err(error) => {
+            return CliOutput {
+                stdout: error_envelope(
+                    "sidequest",
+                    &format!("soda: {error}"),
+                    Some(USAGE_HINT),
+                    started_at.elapsed().as_millis(),
+                ),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            }
+        }
+    };
+    let verb = args.first().map(String::as_str).unwrap_or("");
+    let result = match verb {
+        "list" | "path" | "metadata" | "status" | "diagnose" | "history" | "inspect" => {
+            crate::sidequest_query::run(args, Some(repo_root), &home_dir).map_err(|error| {
+                let invalid = matches!(
+                    error,
+                    crate::sidequest_query::SidequestQueryError::Invalid(_)
+                );
+                (invalid, error.to_string())
+            })
+        }
+        "start" => crate::sidequest_start::run(args, repo_root, &home_dir).map_err(|error| {
+            let invalid = matches!(
+                error,
+                crate::sidequest_start::SidequestStartError::Invalid(_)
+            );
+            (invalid, error.to_string())
+        }),
+        "abandon" | "reclaim" | "recover" | "close" | "refresh" | "finish" => {
+            crate::sidequest_lifecycle::run(args, Some(repo_root), &home_dir).map_err(|error| {
+                let invalid = matches!(
+                    error,
+                    crate::sidequest_lifecycle::SidequestLifecycleError::InvalidInput(_)
+                );
+                (invalid, error.to_string())
+            })
+        }
+        "" => Err((true, "missing sidequest verb".to_owned())),
+        other => Err((true, format!("unknown sidequest verb {other}"))),
+    };
+    match result {
+        Ok(data) => CliOutput {
+            stdout: success_envelope("sidequest", &data, started_at.elapsed().as_millis()),
+            exit_code: SUCCESS_EXIT_CODE,
+        },
+        Err((true, message)) => CliOutput {
+            stdout: error_envelope(
+                "sidequest",
+                &format!("soda: {message}"),
+                Some(USAGE_HINT),
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: INVALID_INPUT_EXIT_CODE,
+        },
+        Err((false, message)) => CliOutput {
+            stdout: error_envelope(
+                "sidequest",
+                &format!("soda: {message}"),
+                Some(USAGE_HINT),
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: COMMAND_ERROR_EXIT_CODE,
+        },
+    }
+}
+
+fn run_doctor_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
+    match crate::doctor::run(args, repo_root) {
+        Ok(result) => CliOutput {
+            stdout: success_envelope("doctor", &result.data, started_at.elapsed().as_millis()),
+            exit_code: if result.failed { 1 } else { SUCCESS_EXIT_CODE },
+        },
+        Err(crate::doctor::DoctorError::Invalid(message)) => CliOutput {
+            stdout: error_envelope(
+                "doctor",
+                &format!("soda: {message}"),
+                Some(USAGE_HINT),
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: INVALID_INPUT_EXIT_CODE,
+        },
+        Err(crate::doctor::DoctorError::Failed(message)) => CliOutput {
+            stdout: error_envelope(
+                "doctor",
+                &format!("soda: {message}"),
+                Some(USAGE_HINT),
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: COMMAND_ERROR_EXIT_CODE,
+        },
+    }
+}
+
+fn run_config_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
+    match crate::config::run_cli(repo_root, args) {
+        Ok(data) => CliOutput {
+            stdout: success_envelope("config", &data, started_at.elapsed().as_millis()),
+            exit_code: SUCCESS_EXIT_CODE,
+        },
+        Err(crate::config::ConfigCommandError::Invalid { message, hint }) => {
+            let (error, hint) = if message.starts_with("Usage:") {
+                (message, None)
+            } else {
+                let error = if message.starts_with("soda:") {
+                    message
+                } else {
+                    format!("soda: {message}")
+                };
+                (error, (!hint.is_empty()).then_some(hint))
+            };
+            CliOutput {
+                stdout: error_envelope(
+                    "config",
+                    &error,
+                    hint.as_deref(),
+                    started_at.elapsed().as_millis(),
+                ),
+                exit_code: INVALID_INPUT_EXIT_CODE,
+            }
+        }
+        Err(crate::config::ConfigCommandError::Failed(message)) => CliOutput {
+            stdout: error_envelope(
+                "config",
+                &format!("soda: {message}"),
+                Some(USAGE_HINT),
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: COMMAND_ERROR_EXIT_CODE,
+        },
+    }
+}
+
+struct LifecycleDispatch {
+    dispatch_args: Vec<String>,
+    no_hooks: bool,
+    preview: bool,
+    before_head: Option<String>,
+}
+
+fn prepare_lifecycle_dispatch(
+    command: &str,
+    args: &[String],
+    repo_root: &Path,
+) -> Result<Option<LifecycleDispatch>, String> {
+    if !matches!(command, "pull" | "sync" | "stream") {
+        return Ok(None);
+    }
+    let no_hooks = args.iter().any(|argument| argument == "-k");
+    let preview = args.iter().any(|argument| argument == "-n");
+    let dispatch_args = args
+        .iter()
+        .filter(|argument| argument.as_str() != "-k")
+        .cloned()
+        .collect();
+    Ok(Some(LifecycleDispatch {
+        dispatch_args,
+        no_hooks,
+        preview,
+        before_head: read_repository_head(repo_root),
+    }))
+}
+
+fn read_repository_head(repo_root: &Path) -> Option<String> {
+    GitRepository::discover(repo_root)
+        .ok()
+        .and_then(|repository| repository.head_commit().ok())
+        .map(|head| head.to_string())
+}
+
+fn attach_lifecycle_hook(
+    command: &str,
+    data: &Value,
+    lifecycle: Option<&LifecycleDispatch>,
+    after_head: Option<&str>,
+    repo_root: &Path,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> Result<(Value, Option<crate::hook_protocol::HookResultV1>), String> {
+    let Some(lifecycle) = lifecycle else {
+        return Ok((data.clone(), None));
+    };
+    let Some(before_head) = lifecycle.before_head.as_deref() else {
+        return Ok((data.clone(), None));
+    };
+    let Some(after_head) = after_head else {
+        return Ok((data.clone(), None));
+    };
+    if before_head == after_head {
+        return Ok((data.clone(), None));
+    }
+
+    let (hook_name, argv): (&str, Vec<String>) = match command {
+        "pull" => {
+            if !data_contains_status(data, "fast-forward") && !data_contains_status(data, "merged")
+            {
+                return Ok((data.clone(), None));
+            }
+            ("post-merge", vec!["0".to_owned()])
+        }
+        "sync" => {
+            let Some(entry) = data.as_array().and_then(|items| items.first()) else {
+                return Ok((data.clone(), None));
+            };
+            let pull_status = entry
+                .get("pullStatus")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !matches!(pull_status, "fast-forward" | "merged") {
+                return Ok((data.clone(), None));
+            }
+            ("post-merge", vec!["0".to_owned()])
+        }
+        "stream" => (
+            "post-checkout",
+            vec![
+                before_head.to_owned(),
+                after_head.to_owned(),
+                "1".to_owned(),
+            ],
+        ),
+        _ => return Ok((data.clone(), None)),
+    };
+
+    if crate::hook_protocol::lifecycle_hook_path(repo_root, hook_name).is_none() {
+        return Ok((data.clone(), None));
+    }
+    let Some(result) = crate::hook_protocol::run_lifecycle_hook(
+        repo_root,
+        hook_name,
+        argv,
+        lifecycle.no_hooks,
+        lifecycle.preview,
+    ) else {
+        return Ok((data.clone(), None));
+    };
+    hook_journal.push(result.journal_entry());
+    let hook_value = serde_json::to_value(&result)
+        .map_err(|error| format!("could not render hook result: {error}"))?;
+    Ok((attach_hook_value(data, hook_value), Some(result)))
+}
+
+fn data_contains_status(data: &Value, expected: &str) -> bool {
+    data.as_array()
+        .and_then(|items| items.first())
+        .and_then(|entry| entry.get("status"))
+        .and_then(Value::as_str)
+        == Some(expected)
+}
+
+fn attach_hook_value(data: &Value, hook: Value) -> Value {
+    if let Some(items) = data.as_array() {
+        let mut object = serde_json::Map::new();
+        object.insert("hooks".to_owned(), Value::Array(vec![hook]));
+        object.insert("length".to_owned(), json!(items.len()));
+        for (index, item) in items.iter().enumerate() {
+            object.insert(index.to_string(), item.clone());
+        }
+        Value::Object(object)
+    } else if let Some(object) = data.as_object() {
+        let mut object = object.clone();
+        object.insert("hooks".to_owned(), Value::Array(vec![hook]));
+        Value::Object(object)
+    } else {
+        json!({ "hooks": [hook] })
+    }
+}
+
+#[derive(Debug)]
+enum CliCommandError {
+    Invalid(String),
+    Failed(String),
+}
+
+struct RuntimeJournalCapture {
+    journal_dir: PathBuf,
+    event_id: String,
+    started_at: Instant,
+    started_ts: String,
+}
+
+impl RuntimeJournalCapture {
+    fn start(repo_root: &Path, args: &[String], started_at: Instant) -> Option<Self> {
+        let paths = WorkspacePaths::from_repo_root(repo_root);
+        if !paths.meta_path().is_file() {
+            return None;
+        }
+        let started_ts = timestamp_now().ok()?;
+        let event_id = Uuid::new_v4().to_string();
+        let cwd = std::env::current_dir()
+            .unwrap_or_else(|_| repo_root.to_path_buf())
+            .to_string_lossy()
+            .into_owned();
+        let record = JournalRecord::Begin {
+            v: 1,
+            event_id: event_id.clone(),
+            ts: started_ts.clone(),
+            command: args.first().cloned().unwrap_or_default(),
+            argv: args.to_vec(),
+            cwd,
+            worktree: None,
+            pid: std::process::id(),
+            sd_version: Some(VERSION.to_owned()),
+            recovery: None,
+            undo: None,
+        };
+        let _ = append_record(
+            paths.journal_dir(),
+            &record,
+            crate::journal::JournalLimits::default(),
+        );
+        Some(Self {
+            journal_dir: paths.journal_dir(),
+            event_id,
+            started_at,
+            started_ts,
+        })
+    }
+
+    fn finish(self, output: &CliOutput, hook_journal: &[JournalLifecycleHook]) {
+        let status = if output.exit_code == SUCCESS_EXIT_CODE {
+            JournalStatus::Ok
+        } else {
+            JournalStatus::Error
+        };
+        let end_ts = timestamp_now().unwrap_or_else(|_| self.started_ts.clone());
+        let error_message = if output.exit_code == SUCCESS_EXIT_CODE {
+            None
+        } else {
+            serde_json::from_str::<Value>(&output.stdout)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+        };
+        let record = JournalRecord::End {
+            v: 1,
+            event_id: self.event_id,
+            ts: end_ts,
+            status,
+            exit_code: Some(i32::from(output.exit_code)),
+            duration_ms: self.started_at.elapsed().as_millis() as u64,
+            error_message,
+            error: None,
+            output_preview: (!output.stdout.is_empty()).then(|| output.stdout.clone()),
+            recovery: None,
+            lifecycle_hooks: (!hook_journal.is_empty()).then(|| hook_journal.to_vec()),
+            undo: None,
+        };
+        let _ = append_record(
+            self.journal_dir,
+            &record,
+            crate::journal::JournalLimits::default(),
+        );
+    }
+}
+
+fn is_workspace_command(command: &str) -> bool {
+    matches!(
+        command,
+        "change"
+            | "reword"
+            | "revert"
+            | "undo"
+            | "redo"
+            | "submit"
+            | "unsubmit"
+            | "assign"
+            | "annotate"
+            | "chunk"
+            | "chunks"
+            | "conflicts"
+            | "resolve"
+            | "merge"
+            | "describe"
+            | "diff"
+            | "pack"
+            | "apply"
+            | "materialize"
+            | "filelog"
+            | "files"
+            | "history"
+            | "hooks"
+            | "dev"
+            | "journal"
+            | "init"
+            | "connect"
+            | "clone"
+            | "uninit"
+            | "label"
+            | "labels"
+            | "opened"
+            | "print"
+            | "reopen"
+            | "shelf"
+            | "status"
+            | "stream"
+            | "pull"
+            | "push"
+            | "sync"
+            | "update"
+            | "rewind"
+            | "clean"
+            | "report"
+            | "recovery"
+            | "repair"
+    )
+}
+
+fn run_workspace_command(
+    command: &str,
+    args: &[String],
+    repo_root: &Path,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> Result<Value, CliCommandError> {
+    let offline_dpk_diff = command == "diff"
+        && args
+            .iter()
+            .any(|argument| matches!(argument.as_str(), "-p" | "--from-dpk"));
+    if !offline_dpk_diff
+        && !matches!(
+            command,
+            "merge"
+                | "unsubmit"
+                | "submit"
+                | "conflicts"
+                | "resolve"
+                | "init"
+                | "connect"
+                | "clone"
+                | "uninit"
+                | "describe"
+                | "files"
+                | "history"
+                | "hooks"
+                | "dev"
+                | "report"
+                | "recovery"
+                | "repair"
+                | "labels"
+                | "print"
+                | "status"
+                | "update"
+        )
+    {
+        crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
+    match command {
+        "change" => run_change(args, repo_root),
+        "reword" => run_reword(args, repo_root),
+        "revert" => run_revert(args, repo_root),
+        "undo" => run_history_move(args, repo_root, HistoryDirection::Undo),
+        "redo" => run_history_move(args, repo_root, HistoryDirection::Redo),
+        "submit" => run_submit(args, repo_root, hook_journal),
+        "unsubmit" => crate::unsubmit::run(args, repo_root).map_err(|error| match error {
+            crate::unsubmit::UnsubmitError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::unsubmit::UnsubmitError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "assign" => run_assign(args, repo_root),
+        "annotate" => crate::annotate::run(args, repo_root).map_err(|error| match error {
+            crate::annotate::AnnotateError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::annotate::AnnotateError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "chunk" => run_chunk(args, repo_root),
+        "chunks" => run_chunks(args, repo_root),
+        "conflicts" => crate::conflicts::run(args, repo_root).map_err(|error| match error {
+            crate::conflicts::ConflictsError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::conflicts::ConflictsError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "resolve" => crate::resolve::run(args, repo_root).map_err(|error| match error {
+            crate::resolve::ResolveError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::resolve::ResolveError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "merge" => crate::merge::run(args, repo_root).map_err(|error| match error {
+            crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "describe" => crate::describe::run(args, repo_root).map_err(|error| match error {
+            crate::describe::DescribeError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::describe::DescribeError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "diff" => crate::diff::run(args, repo_root).map_err(|error| match error {
+            crate::diff::DiffError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::diff::DiffError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "pack" | "apply" | "materialize" => {
+            crate::dpk_ops::run(command, args, repo_root).map_err(|error| match error {
+                crate::dpk_ops::DpkOpsError::Invalid(message) => CliCommandError::Invalid(message),
+                crate::dpk_ops::DpkOpsError::Failed(message) => CliCommandError::Failed(message),
+            })
+        }
+        "filelog" => crate::filelog::run(args, repo_root).map_err(|error| match error {
+            crate::filelog::FilelogError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::filelog::FilelogError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "history" => crate::history::run(args, repo_root).map_err(|error| match error {
+            crate::history::HistoryError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::history::HistoryError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "hooks" => crate::hooks::run_hooks(args, repo_root).map_err(|error| match error {
+            crate::hooks::HooksCommandError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::hooks::HooksCommandError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "report" => crate::report::run(args, repo_root).map_err(|error| match error {
+            crate::report::ReportError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::report::ReportError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "recovery" => crate::recovery::run(args, repo_root).map_err(|error| match error {
+            crate::recovery::RecoveryError::Invalid(message) => {
+                CliCommandError::Invalid(without_soda_prefix(message))
+            }
+            crate::recovery::RecoveryError::Failed(message) => {
+                CliCommandError::Failed(without_soda_prefix(message))
+            }
+        }),
+        "repair" => crate::repair::run(args, repo_root).map_err(|error| match error {
+            crate::repair::RepairError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::repair::RepairError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "dev" => crate::hooks::run_dev(args, repo_root).map_err(|error| match error {
+            crate::hooks::HooksCommandError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::hooks::HooksCommandError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "journal" => run_journal(args, repo_root),
+        "update" => crate::update::run(args, repo_root).map_err(|error| match error {
+            crate::update::UpdateError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::update::UpdateError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "init" | "connect" | "clone" | "uninit" => crate::lifecycle::run(command, args, repo_root)
+            .map_err(|error| match error {
+                crate::lifecycle::LifecycleError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::lifecycle::LifecycleError::Failed(message) => {
+                    CliCommandError::Failed(message)
+                }
+            }),
+        "label" => crate::labels::run_label(args, repo_root).map_err(|error| match error {
+            crate::labels::LabelsError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::labels::LabelsError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "files" => crate::files::run(args, repo_root).map_err(|error| match error {
+            crate::files::FilesError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::files::FilesError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "labels" => crate::labels::run(args, repo_root).map_err(|error| match error {
+            crate::labels::LabelsError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::labels::LabelsError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "opened" => run_opened(args, repo_root),
+        "print" => crate::print::run(args, repo_root).map_err(|error| match error {
+            crate::print::PrintError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::print::PrintError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "reopen" => run_reopen(args, repo_root),
+        "shelf" => run_shelf(args, repo_root),
+        "status" => crate::status::run(args, repo_root).map_err(|error| match error {
+            crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "stream" => crate::stream_ops::run_stream(args, repo_root).map_err(|error| match error {
+            crate::stream_ops::StreamOpsError::Invalid(message) => {
+                CliCommandError::Invalid(message)
+            }
+            crate::stream_ops::StreamOpsError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "pull" | "push" | "sync" => {
+            crate::remote_sync::run_with_hook_journal(command, args, repo_root, hook_journal)
+                .map_err(|error| match error {
+                    crate::remote_sync::RemoteSyncError::Invalid(message) => {
+                        CliCommandError::Invalid(message)
+                    }
+                    crate::remote_sync::RemoteSyncError::Failed(message) => {
+                        CliCommandError::Failed(message)
+                    }
+                })
+        }
+        "rewind" | "clean" => {
+            crate::stream_ops::run(command, args, repo_root).map_err(|error| match error {
+                crate::stream_ops::StreamOpsError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::stream_ops::StreamOpsError::Failed(message) => {
+                    CliCommandError::Failed(message)
+                }
+            })
+        }
+        _ => Err(CliCommandError::Invalid(format!(
+            "unsupported command '{command}'"
+        ))),
+    }
+}
+
+fn workspace_context(repo_root: &Path) -> Result<WorkspaceContext, CliCommandError> {
+    let timestamp = timestamp_now()?;
+    let context = cli_workspace(repo_root, timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let history_path = context.store.undo_history_path();
+    let journal_path = history_restore_journal_path(&history_path);
+    if journal_path.exists() {
+        recover_history_restore(&history_path, context.store.undo_lock_path()).map_err(
+            |error| CliCommandError::Failed(format!("undo history recovery failed: {error}")),
+        )?;
+    }
+    let redo_journal_path = redo_retention_journal_path(&history_path);
+    if redo_journal_path.exists() {
+        recover_redo_retaining_stashes_with_lock(
+            &history_path,
+            context.store.undo_lock_path(),
+            context.store.undo_snapshot_root(),
+        )
+        .map_err(|error| {
+            CliCommandError::Failed(format!("redo retention recovery failed: {error}"))
+        })?;
+    }
+    Ok(context)
+}
+
+fn timestamp_now() -> Result<String, CliCommandError> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| CliCommandError::Failed("system clock is before Unix epoch".to_owned()))?;
+    Ok(elapsed.as_millis().to_string())
+}
+
+fn repo_relative_argument(repo_root: &Path, argument: &str) -> Result<String, CliCommandError> {
+    if argument.trim().is_empty() {
+        return Err(CliCommandError::Invalid(
+            "file path must not be empty".to_owned(),
+        ));
+    }
+    let path = Path::new(argument);
+    let relative = if path.is_absolute() {
+        rel_repo_path(path, repo_root)
+    } else {
+        argument.replace('\\', "/")
+    };
+    let normalized = normalize_workspace_path(&relative);
+    if normalized.is_empty()
+        || normalized == "."
+        || normalized.split('/').any(|component| component == "..")
+    {
+        return Err(CliCommandError::Invalid(format!(
+            "path '{argument}' must stay inside the repository"
+        )));
+    }
+    Ok(normalized)
+}
+
+fn state_relative_path(repo_root: &Path, workspace_path: &str) -> String {
+    let path = Path::new(workspace_path);
+    let relative = if path.is_absolute() {
+        rel_repo_path(path, repo_root)
+    } else {
+        workspace_path.replace('\\', "/")
+    };
+    normalize_workspace_path(&relative)
+}
+
+fn prepare_pending_for_history_restore(
+    pending: &PendingState,
+    repo_root: &Path,
+    source_worktree_paths: &[String],
+    target_worktree_paths: &[String],
+) -> PendingState {
+    let mut pending_for_restore = pending.clone();
+    for changelist in pending_for_restore.changelists.values_mut() {
+        for file in &mut changelist.files {
+            let path = state_relative_path(repo_root, &file.workspace_path);
+            let was_in_source = source_worktree_paths.iter().any(|source| source == &path);
+            let is_in_target = target_worktree_paths.iter().any(|target| target == &path);
+            if file.action == "add" && was_in_source && !is_in_target {
+                file.action = "delete".to_owned();
+            }
+        }
+    }
+    pending_for_restore
+}
+
+fn opened_entry(
+    state: &PendingState,
+    repo_root: &Path,
+    requested_path: &str,
+) -> Option<(String, String, String)> {
+    state.changelists.iter().find_map(|(changelist, value)| {
+        value.files.iter().find_map(|file| {
+            (state_relative_path(repo_root, &file.workspace_path) == requested_path).then(|| {
+                (
+                    changelist.clone(),
+                    file.workspace_path.clone(),
+                    file.depot_path.clone(),
+                )
+            })
+        })
+    })
+}
+
+fn run_change(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let name = match args {
+        [name] => name.as_str(),
+        [command, name] if command == "delete" => {
+            let context = workspace_context(repo_root)?;
+            let timestamp = timestamp_now()?;
+            context
+                .store
+                .delete_changelist(name, &timestamp)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            return Ok(json!([{ "cl": name, "action": "deleted" }]));
+        }
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: change <name> | change delete <cl>".to_owned(),
+            ));
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    let state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let action = if state.changelists.contains_key(name) {
+        "exists"
+    } else {
+        context
+            .store
+            .create_changelist(name, "", &timestamp)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        "created"
+    };
+    Ok(json!([{ "cl": name, "action": action }]))
+}
+
+fn run_reword(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let [changelist_flag, name, description_flag, description] = args else {
+        return Err(CliCommandError::Invalid(
+            "usage: reword -c <changelist> -d <description>".to_owned(),
+        ));
+    };
+    if changelist_flag != "-c" || description_flag != "-d" {
+        return Err(CliCommandError::Invalid(
+            "usage: reword -c <changelist> -d <description>".to_owned(),
+        ));
+    }
+
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    match context
+        .store
+        .reword_changelist(name, description, &timestamp)
+    {
+        Ok(()) => Ok(json!([{ "cl": name, "description": description }])),
+        Err(WorkspaceStoreError::Workspace(WorkspaceOpError::MissingChangelist(_))) => {
+            Err(CliCommandError::Failed(format!("Change {name} unknown.")))
+        }
+        Err(error) => Err(CliCommandError::Failed(error.to_string())),
+    }
+}
+
+fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let mut all = false;
+    let mut force = false;
+    let mut changelist = None;
+    let mut paths = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-a" => all = true,
+            "-c" => {
+                index += 1;
+                let Some(name) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(
+                        "usage: revert [-f] [-a] [-c <changelist>] <path-or-change>...".to_owned(),
+                    ));
+                };
+                changelist = Some(name.as_str());
+            }
+            "-f" => force = true,
+
+            argument if argument.starts_with('-') => {
+                return Err(CliCommandError::Invalid(
+                    "usage: revert [-f] [-a] [-c <changelist>] <path-or-change>...".to_owned(),
+                ));
+            }
+            path => paths.push(repo_relative_argument(repo_root, path)?),
+        }
+        index += 1;
+    }
+    if all && !paths.is_empty() {
+        return Err(CliCommandError::Invalid(
+            "-a and file arguments are mutually exclusive".to_owned(),
+        ));
+    }
+    if !all && paths.is_empty() {
+        return Err(CliCommandError::Invalid(
+            "revert requires -a or at least one file path".to_owned(),
+        ));
+    }
+    if force && (all || changelist.is_some() || paths.len() != 1) {
+        return Err(CliCommandError::Invalid(
+            "-f is only valid when reverting one submitted change".to_owned(),
+        ));
+    }
+
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    if !all && changelist.is_none() && paths.len() == 1 {
+        let candidate = &paths[0];
+        let state = context
+            .store
+            .read(timestamp.clone())
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        let opened = find_opened_file(&state, candidate).is_some();
+        if state.changelists.contains_key(candidate) {
+            return Err(CliCommandError::Failed(format!(
+                "cannot revert pending changelist '{candidate}' as a submitted change"
+            )));
+        }
+        match context.repository.resolve_commitish(candidate) {
+            Ok(commit) => {
+                if opened {
+                    return Err(CliCommandError::Invalid(format!(
+                        "target '{candidate}' is ambiguous: it is both an opened file and a submitted change"
+                    )));
+                }
+                let metadata = read_repo_meta(&context.repo_root)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                    .ok_or_else(|| {
+                        CliCommandError::Failed(
+                            "repository metadata is missing; initialize the workspace first"
+                                .to_owned(),
+                        )
+                    })?;
+                let result = context
+                    .store
+                    .revert_submitted_change(
+                        &context.repo_root,
+                        &context.repository,
+                        &metadata.clone_prefix,
+                        commit,
+                        force,
+                        &timestamp,
+                    )
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                return Ok(json!([{
+                    "action": "reverted",
+                    "cl": result.changelist,
+                    "revertOf": result.target,
+                    "paths": result.paths,
+                }]));
+            }
+            Err(error) if looks_like_revision(candidate) => {
+                return Err(CliCommandError::Failed(error.to_string()));
+            }
+            Err(_) if force => {
+                return Err(CliCommandError::Invalid(
+                    "-f is only valid when reverting one submitted change".to_owned(),
+                ));
+            }
+            Err(_) => {}
+        }
+    }
+    let event_id = Uuid::new_v4().to_string();
+    let before_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let planned_targets =
+        crate::workspace_ops::select_revert_targets(&before_state, &paths, changelist, all)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut target_paths = planned_targets
+        .iter()
+        .map(|target| normalize_workspace_path(&target.file.workspace_path))
+        .collect::<Vec<_>>();
+    target_paths.sort();
+    target_paths.dedup();
+    let before = capture_revert_snapshot(
+        &context,
+        &event_id,
+        SnapshotLabel::Before,
+        &timestamp,
+        &before_state,
+        &target_paths,
+    )?;
+    let targets = match context.store.revert_opened_files(
+        &context.repo_root,
+        &paths,
+        changelist,
+        all,
+        &timestamp,
+    ) {
+        Ok(targets) => targets,
+        Err(error) => {
+            cleanup_history_snapshot(Path::new(&before.file)).map_err(CliCommandError::Failed)?;
+            return Err(CliCommandError::Failed(error.to_string()));
+        }
+    };
+    let after_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let after = capture_revert_snapshot(
+        &context,
+        &event_id,
+        SnapshotLabel::After,
+        &timestamp,
+        &after_state,
+        &target_paths,
+    )?;
+    if targets.is_empty() {
+        cleanup_history_snapshot(Path::new(&before.file)).map_err(CliCommandError::Failed)?;
+        cleanup_history_snapshot(Path::new(&after.file)).map_err(CliCommandError::Failed)?;
+    } else {
+        let retention = read_undo_retention(context.store.workspace_root())
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        record_successful_mutation_with_retention(
+            context.store.undo_history_path(),
+            context.store.undo_lock_path(),
+            context.store.undo_snapshot_root(),
+            UndoOperation {
+                event_id,
+                command: "revert".to_owned(),
+                argv: args.to_vec(),
+                worktree: context.worktree.clone(),
+                status: UndoStatus::Ok,
+                recorded_at: timestamp.clone(),
+                before,
+                after,
+                worktree_extra: Some(json!(target_paths)),
+                stash: None,
+            },
+            &timestamp,
+            retention,
+        )
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
+    let records = targets
+        .into_iter()
+        .map(|target| {
+            json!({
+                "path": state_relative_path(repo_root, &target.file.workspace_path),
+                "action": "reverted",
+                "cl": target.changelist,
+                "was": target.file.action,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!(records))
+}
+
+fn parse_history_move_args(
+    args: &[String],
+    direction: HistoryDirection,
+) -> Result<(String, bool), CliCommandError> {
+    let command = match direction {
+        HistoryDirection::Undo => "undo",
+        HistoryDirection::Redo => "redo",
+    };
+    let usage = format!("usage: {command} <eventId> [-n]");
+    let mut event_id = None;
+    let mut dry_run = false;
+    for argument in args {
+        match argument.as_str() {
+            "-n" if !dry_run => dry_run = true,
+            "-n" => return Err(CliCommandError::Invalid(usage)),
+            argument if argument.starts_with('-') => {
+                return Err(CliCommandError::Invalid(usage));
+            }
+            argument if event_id.is_none() => event_id = Some(argument.to_owned()),
+            _ => return Err(CliCommandError::Invalid(usage)),
+        }
+    }
+    event_id
+        .filter(|event_id| !event_id.is_empty())
+        .map(|event_id| (event_id, dry_run))
+        .ok_or(CliCommandError::Invalid(usage))
+}
+
+fn capture_history_snapshot(
+    context: &WorkspaceContext,
+    pending: &PendingState,
+    snapshot_dir: &Path,
+    recorded_at: &str,
+    worktree_paths: Option<&[String]>,
+) -> Result<UndoSnapshotRef, String> {
+    let repository_info = context.repository.info();
+    let sidequests_json = match context
+        .profile_dir
+        .as_ref()
+        .map_err(|error| error.to_string())?
+    {
+        Some(profile_dir) => {
+            let sidequests_path = profile_dir.join("sidequests.json");
+            read_scoped_sidequests(&sidequests_path, &context.repo_root)
+                .map_err(|error| error.to_string())?
+        }
+        None => Vec::new(),
+    };
+    let input = SnapshotCaptureInput {
+        workspace_root: &context.store.workspace_root(),
+        repo_root: &context.repo_root,
+        worktree: &context.worktree,
+        head: repository_info.head.as_deref(),
+        ref_name: repository_info.head_name.as_deref(),
+        created_at: recorded_at,
+        pending,
+        sidequests_json: &sidequests_json,
+        state_info: None,
+    };
+    let manifest = match worktree_paths {
+        Some(paths) => capture_snapshot_scoped(snapshot_dir, &input, paths),
+        None => capture_snapshot(snapshot_dir, &input),
+    }
+    .map_err(|error| error.to_string())?;
+    let rel = snapshot_dir
+        .file_name()
+        .ok_or_else(|| {
+            format!(
+                "undo snapshot path has no event component: {}",
+                snapshot_dir.display()
+            )
+        })?
+        .to_string_lossy()
+        .into_owned();
+    Ok(UndoSnapshotRef {
+        file: snapshot_dir.to_string_lossy().into_owned(),
+        rel,
+        state_hash: manifest.state_hash,
+    })
+}
+
+fn cleanup_history_snapshot(snapshot_dir: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(snapshot_dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "could not remove temporary undo snapshot {}: {error}",
+            snapshot_dir.display()
+        )),
+    }
+}
+
+fn history_move_output(
+    direction: HistoryDirection,
+    operation: &UndoOperation,
+    dry_run: bool,
+    would_stash_workspace_changes: bool,
+    restored_workspace_changes: Option<String>,
+) -> Value {
+    let common = json!({
+        "eventId": operation.event_id,
+        "command": operation.command,
+        "status": operation.status,
+        "worktree": operation.worktree,
+        "dryRun": dry_run,
+        "wouldStashWorkspaceChanges": would_stash_workspace_changes,
+    });
+    match direction {
+        HistoryDirection::Undo => {
+            let mut output = common;
+            output["stashedWorkspaceChanges"] = operation
+                .stash
+                .as_ref()
+                .map(|_| Value::String("snapshot".to_owned()))
+                .unwrap_or(Value::Null);
+            output["redoneBy"] = Value::String("sd redo".to_owned());
+            output
+        }
+        HistoryDirection::Redo => {
+            let mut output = common;
+            output["restoredWorkspaceChanges"] = restored_workspace_changes
+                .map(|_| Value::String("snapshot".to_owned()))
+                .unwrap_or(Value::Null);
+            output["undoneBy"] = Value::String("sd undo".to_owned());
+            output
+        }
+    }
+}
+
+fn preserves_unscoped_revert_worktree(operation: &UndoOperation) -> bool {
+    if operation.command != "revert" {
+        return false;
+    }
+    let Ok(before) = read_snapshot_manifest(&operation.before.file) else {
+        return false;
+    };
+    let Ok(after) = read_snapshot_manifest(&operation.after.file) else {
+        return false;
+    };
+    before.deleted_worktree_files.is_empty()
+        && after.deleted_worktree_files.is_empty()
+        && before.worktree_files.iter().any(|before_reference| {
+            after
+                .worktree_files
+                .iter()
+                .any(|after_reference| after_reference.rel == before_reference.rel)
+        })
+}
+
+fn run_history_move(
+    args: &[String],
+    repo_root: &Path,
+    direction: HistoryDirection,
+) -> Result<Value, CliCommandError> {
+    let (event_id, dry_run) = parse_history_move_args(args, direction)?;
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    let history_path = context.store.undo_history_path();
+    let history =
+        read_history(&history_path).map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let plan = prepare_history_restore(&history, direction, &event_id)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let pending = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let expected_state_hash = match direction {
+        HistoryDirection::Undo => &plan.operation.after.state_hash,
+        HistoryDirection::Redo => &plan.operation.before.state_hash,
+    };
+    let source_snapshot = match direction {
+        HistoryDirection::Undo => &plan.operation.after,
+        HistoryDirection::Redo => &plan.operation.before,
+    };
+    let source_manifest = read_snapshot_manifest(Path::new(&source_snapshot.file))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let source_worktree_paths = source_manifest
+        .worktree_files
+        .iter()
+        .filter_map(|reference| reference.rel.strip_prefix("worktree/"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut source_worktree_paths = source_worktree_paths;
+    source_worktree_paths.extend(source_manifest.deleted_worktree_files.iter().cloned());
+    source_worktree_paths.sort();
+    source_worktree_paths.dedup();
+    let preserve_unscoped_worktree = preserves_unscoped_revert_worktree(&plan.operation);
+    let current_snapshot_dir = if dry_run {
+        std::env::temp_dir().join(format!("soda-rs-history-preview-{}", Uuid::new_v4()))
+    } else {
+        validate_event_id(&event_id).map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        context
+            .store
+            .undo_snapshot_root()
+            .join(format!("{event_id}-current-{}", Uuid::new_v4()))
+    };
+    let current_snapshot_path = current_snapshot_dir.clone();
+    let current_snapshot = match capture_history_snapshot(
+        &context,
+        &pending,
+        &current_snapshot_dir,
+        &timestamp,
+        preserve_unscoped_worktree.then_some(source_worktree_paths.as_slice()),
+    ) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let cleanup = cleanup_history_snapshot(&current_snapshot_dir);
+            return Err(CliCommandError::Failed(match cleanup {
+                Ok(()) => error,
+                Err(cleanup_error) => format!("{error}; {cleanup_error}"),
+            }));
+        }
+    };
+    let current_state_hash = current_snapshot.state_hash.clone();
+    let drifted = current_state_hash != *expected_state_hash;
+
+    if dry_run {
+        cleanup_history_snapshot(&current_snapshot_dir).map_err(CliCommandError::Failed)?;
+        return Ok(history_move_output(
+            direction,
+            &plan.operation,
+            true,
+            drifted,
+            None,
+        ));
+    }
+
+    if !drifted {
+        cleanup_history_snapshot(&current_snapshot_path).map_err(CliCommandError::Failed)?;
+    }
+    let current_snapshot = drifted.then_some(current_snapshot);
+    let transaction = match begin_history_restore_with_drift(
+        &history_path,
+        context.store.undo_lock_path(),
+        direction,
+        &event_id,
+        &current_state_hash,
+        current_snapshot,
+    ) {
+        Ok(transaction) => transaction,
+        Err(error) => {
+            let error = error.to_string();
+            if let Err(cleanup_error) = cleanup_history_snapshot(&current_snapshot_path) {
+                return Err(CliCommandError::Failed(format!("{error}; {cleanup_error}")));
+            }
+            return Err(CliCommandError::Failed(error));
+        }
+    };
+    let restored_workspace_changes = if direction == HistoryDirection::Redo {
+        plan.operation.stash.as_ref().map(|stash| stash.rel.clone())
+    } else {
+        None
+    };
+    let target_worktree_paths = transaction
+        .plan()
+        .manifest
+        .worktree_files
+        .iter()
+        .filter_map(|reference| reference.rel.strip_prefix("worktree/"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let pending_for_restore = prepare_pending_for_history_restore(
+        &pending,
+        &context.repo_root,
+        &source_worktree_paths,
+        &target_worktree_paths,
+    );
+    let snapshot_dir = transaction.plan().snapshot_dir.clone();
+    let workspace_root = context.store.workspace_root();
+    let sidequests_path = context
+        .profile_dir
+        .as_ref()
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let sidequests_path = sidequests_path
+        .as_ref()
+        .map(|profile_dir| profile_dir.join("sidequests.json"));
+    let input = SnapshotRestoreInput {
+        snapshot_dir: &snapshot_dir,
+        workspace_root: &workspace_root,
+        repo_root: &context.repo_root,
+        pending: &pending_for_restore,
+        sidequests_path: sidequests_path.as_deref(),
+    };
+
+    let (_, operation) =
+        restore_history_transaction_with_options(transaction, &input, preserve_unscoped_worktree)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(history_move_output(
+        direction,
+        &operation,
+        false,
+        false,
+        restored_workspace_changes,
+    ))
+}
+
+fn capture_revert_snapshot(
+    context: &WorkspaceContext,
+    event_id: &str,
+    label: SnapshotLabel,
+    recorded_at: &str,
+    pending: &PendingState,
+    worktree_paths: &[String],
+) -> Result<UndoSnapshotRef, CliCommandError> {
+    let snapshot_dir = snapshot_path(context.store.workspace_root(), event_id, label)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let workspace_root = context.store.workspace_root();
+    let repository_info = context.repository.info();
+    let sidequests_json = match context
+        .profile_dir
+        .as_ref()
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+    {
+        Some(profile_dir) => {
+            let sidequests_path = profile_dir.join("sidequests.json");
+            read_scoped_sidequests(&sidequests_path, &context.repo_root)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        }
+        None => Vec::new(),
+    };
+    let manifest = capture_snapshot_scoped(
+        &snapshot_dir,
+        &SnapshotCaptureInput {
+            workspace_root: &workspace_root,
+            repo_root: &context.repo_root,
+            worktree: &context.worktree,
+            head: repository_info.head.as_deref(),
+            ref_name: repository_info.head_name.as_deref(),
+            created_at: recorded_at,
+            pending,
+            sidequests_json: &sidequests_json,
+            state_info: None,
+        },
+        worktree_paths,
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let rel = snapshot_dir
+        .file_name()
+        .ok_or_else(|| {
+            CliCommandError::Failed(format!(
+                "undo snapshot path has no event component: {}",
+                snapshot_dir.display()
+            ))
+        })?
+        .to_string_lossy()
+        .into_owned();
+    Ok(UndoSnapshotRef {
+        file: snapshot_dir.to_string_lossy().into_owned(),
+        rel,
+        state_hash: manifest.state_hash,
+    })
+}
+
+fn looks_like_revision(candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    trimmed.eq_ignore_ascii_case("HEAD")
+        || trimmed.eq_ignore_ascii_case("FETCH_HEAD")
+        || trimmed.eq_ignore_ascii_case("ORIG_HEAD")
+        || trimmed.eq_ignore_ascii_case("MERGE_HEAD")
+        || trimmed.starts_with("refs/")
+        || trimmed.contains('^')
+        || trimmed.contains('~')
+        || trimmed.contains(':')
+        || trimmed.contains('@')
+        || (trimmed.len() >= 4
+            && trimmed.len() <= 64
+            && trimmed
+                .chars()
+                .all(|character| character.is_ascii_hexdigit()))
+}
+
+fn run_reference_transaction_phase(
+    repo_root: &Path,
+    phase: &str,
+    old_oid: &str,
+    new_oid: &str,
+    reference: &str,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> Result<(), String> {
+    let result = crate::hook_protocol::run_guard_hook_result(
+        repo_root,
+        "reference-transaction",
+        [phase.to_owned()],
+        format!("{old_oid} {new_oid} {reference}\n").into_bytes(),
+    );
+    let Some(result) = result else {
+        return Ok(());
+    };
+    hook_journal.push(result.journal_entry());
+    if result.outcome == crate::hook_protocol::HookOutcome::Success {
+        Ok(())
+    } else {
+        Err(format!(
+            "reference-transaction {phase} phase failed: {}",
+            crate::hook_protocol::format_hook_failure(&result)
+        ))
+    }
+}
+
+fn reference_transaction_failure_with_abort(
+    repo_root: &Path,
+    old_oid: &str,
+    new_oid: &str,
+    reference: &str,
+    error: String,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> String {
+    match run_reference_transaction_phase(
+        repo_root,
+        "aborted",
+        old_oid,
+        new_oid,
+        reference,
+        hook_journal,
+    ) {
+        Ok(()) => error,
+        Err(aborted_error) => format!("{error}; {aborted_error}"),
+    }
+}
+
+fn run_submit(
+    args: &[String],
+    repo_root: &Path,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> Result<Value, CliCommandError> {
+    let mut changelist = DEFAULT_CHANGELIST;
+    let mut description = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-c" => {
+                index += 1;
+                let Some(name) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(
+                        "usage: submit [-c <changelist>] [-d <description>]".to_owned(),
+                    ));
+                };
+                changelist = name;
+            }
+            "-d" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(
+                        "usage: submit [-c <changelist>] [-d <description>]".to_owned(),
+                    ));
+                };
+                description = Some(value.as_str());
+            }
+            _ => {
+                return Err(CliCommandError::Invalid(
+                    "usage: submit [-c <changelist>] [-d <description>]".to_owned(),
+                ));
+            }
+        }
+        index += 1;
+    }
+
+    let context =
+        crate::workspace_init::cli_workspace_for_transaction_recovery(repo_root, timestamp_now()?)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let timestamp = timestamp_now()?;
+    let merge_paths = WorkspacePaths::new(context.store.workspace_root());
+    let unsubmit_path = context.store.unsubmit_transaction_path();
+    if unsubmit_path.exists() {
+        crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        return Err(CliCommandError::Failed(
+            "an unsubmit transaction is in progress; resume it with 'sd unsubmit'".to_owned(),
+        ));
+    }
+    if merge_paths
+        .merge_transaction_path(&context.worktree)
+        .exists()
+    {
+        return crate::merge::continue_from_submit(&context).map_err(|error| {
+            CliCommandError::Failed(format!("could not finalize merge during submit: {error}"))
+        });
+    }
+    crate::merge::assert_no_active_merge(&context)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let event_id = Uuid::new_v4().to_string();
+    let mut submitted_commit = None;
+    let submit_result = context
+        .store
+        .with_submit_lock(&timestamp, |state, submit| {
+            let targets = crate::workspace_ops::select_submit_targets(state, changelist)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let message = match description {
+                Some(value)
+                    if !value.trim().is_empty()
+                        && !value.eq_ignore_ascii_case(DEFAULT_CHANGELIST) =>
+                {
+                    value.to_owned()
+                }
+                Some(_) if changelist == DEFAULT_CHANGELIST => {
+                    return Err(CliCommandError::Failed(
+                        "submitting the default changelist requires a real description".to_owned(),
+                    ));
+                }
+                Some(value) => value.to_owned(),
+                None if changelist == DEFAULT_CHANGELIST => {
+                    return Err(CliCommandError::Failed(
+                        "submitting the default changelist requires a real description".to_owned(),
+                    ));
+                }
+                None => state
+                    .changelists
+                    .get(changelist)
+                    .map(|value| value.description.clone())
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| format!("Submitted from soda CL {changelist}")),
+            };
+            let staged = crate::workspace_ops::staged_opened_files_from_repository(
+                state,
+                &context.repository,
+                Some(changelist),
+            )
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            if let Some(opened) = staged.first() {
+                return Err(CliCommandError::Failed(format!(
+                    "{} - has staged changes in the git index.",
+                    opened.file.depot_path
+                )));
+            }
+            let submitted_depot_paths = targets
+                .iter()
+                .map(|target| target.file.depot_path.clone())
+                .collect::<Vec<_>>();
+            submit
+                .assert_submit_allowed(&submitted_depot_paths)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let paths = targets
+                .iter()
+                .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
+                .collect::<Vec<_>>();
+
+            let pre_commit = crate::hook_protocol::run_guard_hook_result(
+                repo_root,
+                "pre-commit",
+                std::iter::empty::<String>(),
+                Vec::new(),
+            );
+            if let Some(result) = pre_commit {
+                hook_journal.push(result.journal_entry());
+                if result.outcome != crate::hook_protocol::HookOutcome::Success {
+                    return Err(CliCommandError::Failed(
+                        crate::hook_protocol::format_hook_failure(&result),
+                    ));
+                }
+            }
+
+            let head = context
+                .repository
+                .head_commit()
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let Some(reference) = context.repository.info().head_name.as_deref() else {
+                return Err(CliCommandError::Failed(
+                    "cannot submit on detached HEAD".to_owned(),
+                ));
+            };
+            let name = context
+                .repository
+                .local_config_value("user.name")
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .ok_or_else(|| {
+                    CliCommandError::Failed("repository user.name is not configured".to_owned())
+                })?;
+            let email = context
+                .repository
+                .local_config_value("user.email")
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .ok_or_else(|| {
+                    CliCommandError::Failed("repository user.email is not configured".to_owned())
+                })?;
+            let seconds = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| {
+                    CliCommandError::Failed("system clock is before Unix epoch".to_owned())
+                })?
+                .as_secs() as i64;
+            let signature = GitSignature {
+                name,
+                email,
+                timestamp_seconds: seconds,
+                offset_minutes: 0,
+            };
+            let mut changes = Vec::new();
+            let mut deleted_paths = Vec::new();
+            for target in &targets {
+                let path = PathBuf::from(&target.file.workspace_path);
+                if target.file.action == "delete" {
+                    deleted_paths.push(path.clone());
+                    changes.push(crate::git_engine::GitCommitFile::Delete { path });
+                    continue;
+                }
+                let contents = if target.file.action == "edit" {
+                    let assignments = state
+                        .chunk_ownership
+                        .as_ref()
+                        .and_then(|ownership| ownership.get(&target.file.depot_path))
+                        .cloned()
+                        .unwrap_or_default();
+                    if assignments.is_empty() {
+                        context
+                            .repository
+                            .read_worktree_bytes(&path)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                            .ok_or_else(|| {
+                                CliCommandError::Failed(format!(
+                                    "opened file is missing: {}",
+                                    target.file.workspace_path
+                                ))
+                            })?
+                    } else {
+                        let head_form = context
+                            .repository
+                            .read_head_worktree_form(&path)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                            .ok_or_else(|| {
+                                CliCommandError::Failed(format!(
+                                    "opened file has no HEAD version for chunk submit: {}",
+                                    target.file.workspace_path
+                                ))
+                            })?;
+                        let worktree = context
+                            .repository
+                            .read_worktree_bytes(&path)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                            .ok_or_else(|| {
+                                CliCommandError::Failed(format!(
+                                    "opened file is missing: {}",
+                                    target.file.workspace_path
+                                ))
+                            })?;
+                        crate::chunks::materialize_with_ownership(
+                            &head_form,
+                            &worktree,
+                            &assignments,
+                            changelist,
+                            DEFAULT_CHANGELIST,
+                        )
+                    }
+                } else {
+                    context
+                        .repository
+                        .read_worktree_bytes(&path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                        .ok_or_else(|| {
+                            CliCommandError::Failed(format!(
+                                "opened file is missing: {}",
+                                target.file.workspace_path
+                            ))
+                        })?
+                };
+                let mode = match context
+                    .repository
+                    .read_worktree_file_mode(&path)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                {
+                    crate::git_engine::GitFileMode::Regular => 0o100644,
+                    crate::git_engine::GitFileMode::Executable => 0o100755,
+                    _ => {
+                        return Err(CliCommandError::Failed(format!(
+                            "submit does not support non-regular file: {}",
+                            target.file.workspace_path
+                        )));
+                    }
+                };
+                changes.push(crate::git_engine::GitCommitFile::Upsert {
+                    path,
+                    contents,
+                    mode,
+                });
+            }
+            let before_snapshot_path = snapshot_path(
+                context.store.workspace_root(),
+                &event_id,
+                SnapshotLabel::Before,
+            )
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let before = capture_history_snapshot(
+                &context,
+                state,
+                &before_snapshot_path,
+                &timestamp,
+                Some(paths.as_slice()),
+            )
+            .map_err(CliCommandError::Failed)?;
+            let commit = context
+                .repository
+                .commit_files(&changes, &message, &signature, &signature)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let old_oid = head.to_string();
+            let new_oid = commit.to_string();
+            if let Err(error) = run_reference_transaction_phase(
+                repo_root,
+                "prepared",
+                &old_oid,
+                &new_oid,
+                reference,
+                hook_journal,
+            ) {
+                return Err(CliCommandError::Failed(
+                    reference_transaction_failure_with_abort(
+                        repo_root,
+                        &old_oid,
+                        &new_oid,
+                        reference,
+                        error,
+                        hook_journal,
+                    ),
+                ));
+            }
+            if let Err(error) =
+                context
+                    .repository
+                    .update_reference_cas(reference, commit, Some(head))
+            {
+                let error = format!("reference-transaction CAS update failed: {error}");
+                return Err(CliCommandError::Failed(
+                    reference_transaction_failure_with_abort(
+                        repo_root,
+                        &old_oid,
+                        &new_oid,
+                        reference,
+                        error,
+                        hook_journal,
+                    ),
+                ));
+            }
+            submitted_commit = Some(commit.to_string());
+            let committed_error = run_reference_transaction_phase(
+                repo_root,
+                "committed",
+                &old_oid,
+                &new_oid,
+                reference,
+                hook_journal,
+            )
+            .err();
+            for path in deleted_paths {
+                let worktree_path = repo_root.join(&path);
+                if worktree_path.exists() {
+                    fs::remove_file(&worktree_path).map_err(|error| {
+                        CliCommandError::Failed(format!(
+                            "submitted {commit}, but deleting {} failed: {error}",
+                            worktree_path.display()
+                        ))
+                    })?;
+                }
+            }
+            let consumed_sibling_paths = targets
+                .iter()
+                .map(|target| {
+                    let path = PathBuf::from(&target.file.workspace_path);
+                    let head_bytes = context
+                        .repository
+                        .read_head_worktree_form(&path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    let worktree_bytes = context
+                        .repository
+                        .read_worktree_bytes(&path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    let consumed = match (&head_bytes, &worktree_bytes) {
+                        (None, None) => true,
+                        (Some(head_bytes), Some(worktree_bytes)) => head_bytes == worktree_bytes,
+                        _ => false,
+                    };
+                    if consumed {
+                        Ok(Some(state_relative_path(
+                            repo_root,
+                            &target.file.workspace_path,
+                        )))
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .collect::<Result<Vec<_>, CliCommandError>>()?
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            crate::workspace_ops::remove_submitted_files_with_consumed_siblings(
+                state,
+                changelist,
+                &paths,
+                &consumed_sibling_paths,
+                &timestamp,
+            )
+            .map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "submitted {commit}, but pending cleanup failed: {error}"
+                ))
+            })?;
+            submit.write_pending_under_lock(state).map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "submitted {commit}, but pending cleanup failed: {error}"
+                ))
+            })?;
+            submit
+                .record_submitted_head_under_lock(&commit.to_string(), &timestamp)
+                .map_err(|error| {
+                    CliCommandError::Failed(format!(
+                        "submitted {commit}, but workspace state update failed: {error}"
+                    ))
+                })?;
+            let after_snapshot_path = snapshot_path(
+                context.store.workspace_root(),
+                &event_id,
+                SnapshotLabel::After,
+            )
+            .map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "submitted {commit}, but undo snapshot path creation failed: {error}"
+                ))
+            })?;
+            let after = capture_history_snapshot(
+                &context,
+                state,
+                &after_snapshot_path,
+                &timestamp,
+                Some(paths.as_slice()),
+            )
+            .map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "submitted {commit}, but capturing the undo after snapshot failed: {error}"
+                ))
+            })?;
+            let retention =
+                read_undo_retention(context.store.workspace_root()).map_err(|error| {
+                    CliCommandError::Failed(format!(
+                        "submitted {commit}, but reading undo retention failed: {error}"
+                    ))
+                })?;
+            record_successful_mutation_with_retention(
+                context.store.undo_history_path(),
+                context.store.undo_lock_path(),
+                context.store.undo_snapshot_root(),
+                UndoOperation {
+                    event_id: event_id.clone(),
+                    command: "submit".to_owned(),
+                    argv: args.to_vec(),
+                    worktree: context.worktree.clone(),
+                    status: UndoStatus::Ok,
+                    recorded_at: timestamp.clone(),
+                    before,
+                    after,
+                    worktree_extra: None,
+                    stash: None,
+                },
+                &timestamp,
+                retention,
+            )
+            .map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "submitted {commit}, but recording undo history failed: {error}"
+                ))
+            })?;
+            if let Some(error) = committed_error {
+                return Err(CliCommandError::Failed(format!(
+                    "submitted {commit}, but {error}"
+                )));
+            }
+
+            Ok(json!([{
+                "submittedChange": commit.to_string(),
+                "commit": commit.to_string(),
+                "files": paths,
+            }]))
+        })
+        .map_err(|error| map_submit_lock_error(submitted_commit.as_deref(), error))?;
+    submit_result
+}
+
+fn map_submit_lock_error(
+    submitted_commit: Option<&str>,
+    error: WorkspaceStoreError,
+) -> CliCommandError {
+    match (submitted_commit, error) {
+        (Some(commit), WorkspaceStoreError::LockRelease(error)) => CliCommandError::Failed(
+            format!("submitted {commit}, but releasing the submit lock failed: {error}"),
+        ),
+        (Some(commit), WorkspaceStoreError::LockCompromised(error)) => CliCommandError::Failed(
+            format!("submitted {commit}, but releasing the submit lock failed: {error}"),
+        ),
+        (_, error) => CliCommandError::Failed(error.to_string()),
+    }
+}
+
+const DEFAULT_JOURNAL_LIMIT: usize = 50;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum JournalQuery {
+    List,
+    Detail,
+    Undoable,
+    Redoable,
+}
+
+#[derive(Debug)]
+struct JournalOptions {
+    query: JournalQuery,
+    event_id: Option<String>,
+    limit: usize,
+    since: Option<IsoTimestamp>,
+    command: Option<String>,
+    status: Option<JournalStatus>,
+}
+
+#[derive(Debug, Default)]
+struct JournalOperation {
+    event_id: String,
+    command: Option<String>,
+    argv: Option<Vec<String>>,
+    worktree: Option<String>,
+    started_at: Option<String>,
+    ended_at: Option<String>,
+    status: Option<JournalStatus>,
+    exit_code: Option<i32>,
+    duration_ms: Option<u64>,
+    error_message: Option<String>,
+    error: Option<crate::journal::ErrorMetadata>,
+    output_preview: Option<String>,
+    recovery: Option<crate::journal::RecoveryMetadata>,
+    lifecycle_hooks: Option<crate::journal::LifecycleHooks>,
+    undo: Option<crate::journal::UndoMetadata>,
+}
+
+fn run_journal(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let options = parse_journal_options(args)?;
+    let context = workspace_context(repo_root)?;
+    let history = crate::undo::read_history(context.store.undo_history_path())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let read = crate::journal::read_records(context.store.journal_dir(), isize::MAX);
+    if let Some(error) = read.io_error {
+        return Err(CliCommandError::Failed(format!(
+            "could not read journal: {error}"
+        )));
+    }
+
+    let undo_ids = history
+        .undo
+        .iter()
+        .map(|operation| operation.event_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let redo_ids = history
+        .redo
+        .iter()
+        .map(|operation| operation.event_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let operations = journal_operations(read.records);
+    if options.query == JournalQuery::Detail {
+        let event_id = match options.event_id.as_deref() {
+            Some(event_id) => event_id,
+            None => {
+                return Err(CliCommandError::Invalid(
+                    "journal detail event is required".to_owned(),
+                ));
+            }
+        };
+        let operation = operations
+            .into_iter()
+            .find(|operation| operation.event_id.as_str() == event_id)
+            .map(|operation| {
+                let metadata_undoable = operation
+                    .undo
+                    .as_ref()
+                    .and_then(|undo| undo.eligible)
+                    .unwrap_or(false);
+                let undoable = undo_ids.contains(operation.event_id.as_str()) || metadata_undoable;
+                let redoable = redo_ids.contains(operation.event_id.as_str());
+                render_journal_operation(operation, undoable, redoable)
+            });
+        return Ok(json!({
+            "eventId": event_id,
+            "operation": operation,
+        }));
+    }
+    if options.limit == 0 {
+        return Ok(json!({
+            "count": 0,
+            "operations": [],
+        }));
+    }
+    let mut result = Vec::new();
+    for operation in operations {
+        let metadata_undoable = operation
+            .undo
+            .as_ref()
+            .and_then(|undo| undo.eligible)
+            .unwrap_or(false);
+        let undoable = undo_ids.contains(operation.event_id.as_str()) || metadata_undoable;
+        let redoable = redo_ids.contains(operation.event_id.as_str());
+        if options.query == JournalQuery::Undoable && !undoable {
+            continue;
+        }
+        if options.query == JournalQuery::Redoable && !redoable {
+            continue;
+        }
+        let recorded_at = operation
+            .ended_at
+            .as_deref()
+            .or(operation.started_at.as_deref());
+        if let Some(since) = options.since {
+            let recorded_at = recorded_at
+                .map(|recorded| {
+                    parse_iso_timestamp(recorded).ok_or_else(|| invalid_iso_timestamp(recorded))
+                })
+                .transpose()?;
+            if recorded_at.is_none_or(|recorded| recorded < since) {
+                continue;
+            }
+        }
+        if options
+            .command
+            .as_deref()
+            .is_some_and(|command| operation.command.as_deref() != Some(command))
+        {
+            continue;
+        }
+        if options
+            .status
+            .as_ref()
+            .is_some_and(|status| operation.status.as_ref() != Some(status))
+        {
+            continue;
+        }
+        result.push(render_journal_operation(operation, undoable, redoable));
+        if result.len() >= options.limit {
+            break;
+        }
+    }
+    Ok(json!({
+        "count": result.len(),
+        "operations": result,
+    }))
+}
+
+fn parse_journal_options(args: &[String]) -> Result<JournalOptions, CliCommandError> {
+    let mut query = JournalQuery::List;
+    let mut event_id = None;
+    let mut limit = DEFAULT_JOURNAL_LIMIT;
+    let mut since = None;
+    let mut command = None;
+    let mut status = None;
+    let usage = "usage: journal [event-id|undoable|redoable] [-m <limit>] [-s <timestamp>] [-c <command>] [-t ok|error]";
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-m" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                limit = value.parse::<usize>().map_err(|_| {
+                    CliCommandError::Invalid(format!("invalid journal limit '{value}'"))
+                })?;
+            }
+            "-s" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                since =
+                    Some(parse_iso_timestamp(value).ok_or_else(|| invalid_iso_timestamp(value))?);
+            }
+            "-c" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                if value.is_empty() {
+                    return Err(CliCommandError::Invalid(
+                        "journal command filter must not be empty".to_owned(),
+                    ));
+                }
+                command = Some(value.clone());
+            }
+            "-t" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                status = Some(match value.as_str() {
+                    "ok" => JournalStatus::Ok,
+                    "error" => JournalStatus::Error,
+                    _ => {
+                        return Err(CliCommandError::Invalid(
+                            "journal status filter must be ok or error".to_owned(),
+                        ));
+                    }
+                });
+            }
+            "undoable" | "--undoable" => {
+                if query != JournalQuery::List {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                }
+                query = JournalQuery::Undoable;
+            }
+            "redoable" | "--redoable" => {
+                if query != JournalQuery::List {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                }
+                query = JournalQuery::Redoable;
+            }
+            value if value.starts_with('-') => {
+                return Err(CliCommandError::Invalid(usage.to_owned()));
+            }
+            value => {
+                if query != JournalQuery::List || event_id.is_some() {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                }
+                query = JournalQuery::Detail;
+                event_id = Some(value.to_owned());
+            }
+        }
+        index += 1;
+    }
+
+    Ok(JournalOptions {
+        query,
+        event_id,
+        limit,
+        since,
+        command,
+        status,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct IsoTimestamp(i64);
+
+fn invalid_iso_timestamp(value: &str) -> CliCommandError {
+    CliCommandError::Invalid(format!("invalid ISO timestamp '{value}'"))
+}
+
+fn parse_ascii_digits(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    bytes.iter().try_fold(0_i64, |value, digit| {
+        value.checked_mul(10)?.checked_add(i64::from(*digit - b'0'))
+    })
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = if adjusted_year >= 0 {
+        adjusted_year / 400
+    } else {
+        (adjusted_year - 399) / 400
+    };
+    let year_of_era = adjusted_year - era * 400;
+    let month_of_year = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_of_year + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn parse_iso_timestamp(value: &str) -> Option<IsoTimestamp> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = parse_ascii_digits(&bytes[..4])?;
+    let month = parse_ascii_digits(&bytes[5..7])?;
+    let day = parse_ascii_digits(&bytes[8..10])?;
+    if !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) {
+        return None;
+    }
+    if bytes.len() == 10 {
+        return Some(IsoTimestamp(days_from_civil(year, month, day) * 86_400_000));
+    }
+    if bytes.len() < 20
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let (mut hour, minute, second) = (
+        parse_ascii_digits(&bytes[11..13])?,
+        parse_ascii_digits(&bytes[14..16])?,
+        parse_ascii_digits(&bytes[17..19])?,
+    );
+    let mut fraction_millis = 0_i64;
+    let timezone_start = if bytes[19] == b'.' {
+        let mut index = 20;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == 20 {
+            return None;
+        }
+        let fraction = &bytes[20..index];
+        let digits = fraction.len().min(3);
+        fraction_millis = parse_ascii_digits(&fraction[..digits])?;
+        for _ in digits..3 {
+            fraction_millis *= 10;
+        }
+        index
+    } else {
+        19
+    };
+    let timezone = &bytes[timezone_start..];
+    let offset_minutes = if timezone == b"Z" || timezone == b"z" {
+        0
+    } else {
+        if timezone.len() != 6 || !matches!(timezone[0], b'+' | b'-') || timezone[3] != b':' {
+            return None;
+        }
+        let offset_hours = parse_ascii_digits(&timezone[1..3])?;
+        let offset_minutes_part = parse_ascii_digits(&timezone[4..6])?;
+        if offset_hours > 23 || offset_minutes_part > 59 {
+            return None;
+        }
+        let offset_minutes = offset_hours * 60 + offset_minutes_part;
+        if timezone[0] == b'-' {
+            -offset_minutes
+        } else {
+            offset_minutes
+        }
+    };
+
+    if minute > 59 || second > 59 || fraction_millis > 999 {
+        return None;
+    }
+    let mut day = days_from_civil(year, month, day);
+    if hour == 24 {
+        if minute != 0 || second != 0 || fraction_millis != 0 {
+            return None;
+        }
+        day = day.checked_add(1)?;
+        hour = 0;
+    } else if hour > 23 {
+        return None;
+    }
+    let local_millis = day
+        .checked_mul(86_400_000)?
+        .checked_add(hour * 3_600_000)?
+        .checked_add(minute * 60_000)?
+        .checked_add(second * 1_000)?
+        .checked_add(fraction_millis)?;
+    Some(IsoTimestamp(
+        local_millis.checked_sub(offset_minutes * 60_000)?,
+    ))
+}
+
+fn journal_operations(records: Vec<JournalRecord>) -> Vec<JournalOperation> {
+    let mut positions = BTreeMap::new();
+    let mut operations = Vec::new();
+    for record in records {
+        let event_id = match &record {
+            JournalRecord::Begin { event_id, .. } | JournalRecord::End { event_id, .. } => event_id,
+            JournalRecord::Sentinel { .. } => continue,
+        };
+        let index = match positions.get(event_id) {
+            Some(index) => *index,
+            None => {
+                let index = operations.len();
+                positions.insert(event_id.clone(), index);
+                operations.push(JournalOperation {
+                    event_id: event_id.clone(),
+                    ..JournalOperation::default()
+                });
+                index
+            }
+        };
+        let operation = &mut operations[index];
+        match record {
+            JournalRecord::Begin {
+                ts,
+                command,
+                argv,
+                worktree,
+                recovery,
+                undo,
+                ..
+            } => {
+                operation.started_at = Some(ts);
+                operation.command = Some(command);
+                operation.argv = Some(argv);
+                operation.worktree = worktree;
+                if recovery.is_some() {
+                    operation.recovery = recovery;
+                }
+                if undo.is_some() {
+                    operation.undo = undo;
+                }
+            }
+            JournalRecord::End {
+                ts,
+                status,
+                exit_code,
+                duration_ms,
+                error_message,
+                error,
+                output_preview,
+                recovery,
+                lifecycle_hooks,
+                undo,
+                ..
+            } => {
+                operation.ended_at = Some(ts);
+                operation.status = Some(status);
+                operation.exit_code = exit_code;
+                operation.duration_ms = Some(duration_ms);
+                operation.error_message = error_message;
+                operation.error = error;
+                operation.output_preview = output_preview;
+                if recovery.is_some() {
+                    operation.recovery = recovery;
+                }
+                if lifecycle_hooks.is_some() {
+                    operation.lifecycle_hooks = lifecycle_hooks;
+                }
+                if undo.is_some() {
+                    operation.undo = undo;
+                }
+            }
+            JournalRecord::Sentinel { .. } => {}
+        }
+    }
+    operations
+}
+
+fn render_journal_operation(operation: JournalOperation, undoable: bool, redoable: bool) -> Value {
+    let output = operation
+        .output_preview
+        .as_deref()
+        .map(|preview| {
+            serde_json::from_str::<Value>(preview)
+                .unwrap_or_else(|_| Value::String(preview.to_owned()))
+        })
+        .unwrap_or(Value::Null);
+    json!({
+        "eventId": operation.event_id,
+        "command": operation.command,
+        "argv": operation.argv,
+        "worktree": operation.worktree,
+        "status": operation.status.as_ref().map(journal_status_name),
+        "recordedAt": operation.ended_at.as_deref().or(operation.started_at.as_deref()),
+        "startedAt": operation.started_at,
+        "endedAt": operation.ended_at,
+        "exitCode": operation.exit_code,
+        "durationMs": operation.duration_ms,
+        "errorMessage": operation.error_message,
+        "error": operation.error,
+        "output": output,
+        "recovery": operation.recovery,
+        "lifecycleHooks": operation.lifecycle_hooks,
+        "undoable": undoable,
+        "undoReason": operation.undo.and_then(|undo| undo.reason),
+        "redoable": redoable,
+    })
+}
+
+fn journal_status_name(status: &JournalStatus) -> &'static str {
+    match status {
+        JournalStatus::Ok => "ok",
+        JournalStatus::Error => "error",
+    }
+}
+
+fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let [flag, target, argument] = args else {
+        return Err(CliCommandError::Invalid(
+            "usage: assign -c <changelist> <path>".to_owned(),
+        ));
+    };
+    if flag != "-c" {
+        return Err(CliCommandError::Invalid(
+            "usage: assign -c <changelist> <path>".to_owned(),
+        ));
+    }
+    crate::workspace::validate_changelist_name(target)
+        .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+
+    let context = workspace_context(repo_root)?;
+    let requested_path = repo_relative_argument(repo_root, argument)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let Some((source, stored_path, _depot_path)) = opened_entry(&state, repo_root, &requested_path)
+    else {
+        return Err(CliCommandError::Invalid(format!(
+            "file is not opened: {requested_path}"
+        )));
+    };
+    let timestamp = timestamp_now()?;
+    context
+        .store
+        .assign_file(&stored_path, target, &timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let action = if source == *target {
+        "already"
+    } else {
+        "assigned"
+    };
+    let mut record = serde_json::Map::new();
+    record.insert("path".to_owned(), json!(requested_path));
+    record.insert("action".to_owned(), json!(action));
+    record.insert("cl".to_owned(), json!(target));
+    if source != *target {
+        record.insert("from".to_owned(), json!(source));
+    }
+    Ok(Value::Array(vec![Value::Object(record)]))
+}
+
+fn parse_chunk_spec(
+    repo_root: &Path,
+    spec: &str,
+) -> Result<(String, usize, usize), CliCommandError> {
+    let Some((file, range)) = spec.rsplit_once(':') else {
+        return Err(CliCommandError::Invalid(format!(
+            "expected <file>:<startLine>-<endLine>, got \"{spec}\""
+        )));
+    };
+    let Some((start, end)) = range.split_once('-') else {
+        return Err(CliCommandError::Invalid(format!(
+            "expected <file>:<startLine>-<endLine>, got \"{spec}\""
+        )));
+    };
+    let start = start
+        .parse::<usize>()
+        .map_err(|_| CliCommandError::Invalid(format!("invalid line range in \"{spec}\"")))?;
+    let end = end
+        .parse::<usize>()
+        .map_err(|_| CliCommandError::Invalid(format!("invalid line range in \"{spec}\"")))?;
+    if start == 0 || end < start {
+        return Err(CliCommandError::Invalid(format!(
+            "invalid line range {start}-{end}"
+        )));
+    }
+    Ok((repo_relative_argument(repo_root, file)?, start, end))
+}
+
+fn chunk_intersects(view: &ChunkView, start: usize, end: usize) -> bool {
+    let view_end = view.worktree_start + view.worktree_lines.max(1) - 1;
+    view.worktree_start <= end && start <= view_end
+}
+
+fn run_chunk(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let (unassign, target, spec) = match args {
+        [flag, target, spec] if flag == "-c" => (false, Some(target.as_str()), spec.as_str()),
+        [flag, spec] if flag == "-d" => (true, None, spec.as_str()),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: chunk -c <changelist> <file>:<start>-<end> | chunk -d <file>:<start>-<end>"
+                    .to_owned(),
+            ));
+        }
+    };
+    if target == Some(DEFAULT_CHANGELIST) {
+        return Err(CliCommandError::Invalid(
+            "assign chunks to a named changelist; unassigned chunks already belong to default"
+                .to_owned(),
+        ));
+    }
+    if let Some(target) = target {
+        crate::workspace::validate_changelist_name(target)
+            .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+    }
+
+    let context = workspace_context(repo_root)?;
+    let (requested_path, start, end) = parse_chunk_spec(repo_root, spec)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let Some((_source, _stored_path, depot_path)) =
+        opened_entry(&state, repo_root, &requested_path)
+    else {
+        return Err(CliCommandError::Invalid(format!(
+            "file is not opened: {requested_path}"
+        )));
+    };
+    let head = context
+        .repository
+        .read_head_worktree_form(Path::new(&requested_path))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .ok_or_else(|| {
+            CliCommandError::Invalid(format!(
+                "{requested_path} has no HEAD version; chunk assignment needs an existing text file"
+            ))
+        })?;
+    let work = context
+        .repository
+        .read_worktree_bytes(Path::new(&requested_path))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .ok_or_else(|| {
+            CliCommandError::Invalid(format!("{requested_path} does not exist in the worktree"))
+        })?;
+    let views = crate::workspace_ops::chunks_for_file(
+        &state,
+        &depot_path,
+        &head,
+        &work,
+        DEFAULT_CHANGELIST,
+    );
+    let selected: Vec<usize> = views
+        .iter()
+        .filter(|view| chunk_intersects(view, start, end))
+        .map(|view| view.index)
+        .collect();
+    if selected.is_empty() {
+        return Err(CliCommandError::Invalid(format!(
+            "no changed lines in {requested_path} within {start}-{end}"
+        )));
+    }
+
+    let timestamp = timestamp_now()?;
+    for index in &selected {
+        if unassign {
+            context
+                .store
+                .unassign_chunk(&depot_path, &head, &work, *index, &timestamp)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        } else {
+            let Some(assignment_target) = target else {
+                return Err(CliCommandError::Invalid(
+                    "usage: chunk -c <changelist> <file>:<start>-<end>".to_owned(),
+                ));
+            };
+            context
+                .store
+                .assign_chunk(ChunkAssignmentRequest {
+                    depot_path: &depot_path,
+                    head: &head,
+                    work: &work,
+                    index: *index,
+                    changelist: assignment_target,
+                    fallback_cl: DEFAULT_CHANGELIST,
+                    timestamp: &timestamp,
+                })
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        }
+    }
+
+    let mut record = serde_json::Map::new();
+    record.insert("path".to_owned(), json!(requested_path));
+    record.insert(
+        "action".to_owned(),
+        json!(if unassign { "unassigned" } else { "assigned" }),
+    );
+    record.insert("chunkCount".to_owned(), json!(selected.len()));
+    if let Some(target) = target {
+        record.insert("cl".to_owned(), json!(target));
+    }
+    Ok(Value::Array(vec![Value::Object(record)]))
+}
+
+fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let filter = match args {
+        [] => None,
+        [argument] => Some(repo_relative_argument(repo_root, argument)?),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: chunks [<path>]".to_owned(),
+            ));
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut files = BTreeMap::new();
+    for changelist in state.changelists.values() {
+        for file in &changelist.files {
+            if file.action == "edit" && file.file_type == "text" {
+                let path = state_relative_path(repo_root, &file.workspace_path);
+                files
+                    .entry(path)
+                    .or_insert_with(|| (file.depot_path.clone(), file.clone()));
+            }
+        }
+    }
+    if let Some(filter) = &filter {
+        if !files.contains_key(filter) {
+            return Err(CliCommandError::Invalid(format!(
+                "no opened files match {filter}"
+            )));
+        }
+    }
+
+    let mut records = Vec::new();
+    for (path, (depot_path, _file)) in files {
+        if filter.as_ref().is_some_and(|value| value != &path) {
+            continue;
+        }
+        let Some(head) = context
+            .repository
+            .read_head_worktree_form(Path::new(&path))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        else {
+            continue;
+        };
+        let Some(work) = context
+            .repository
+            .read_worktree_bytes(Path::new(&path))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        else {
+            continue;
+        };
+        for view in crate::workspace_ops::chunks_for_file(
+            &state,
+            &depot_path,
+            &head,
+            &work,
+            DEFAULT_CHANGELIST,
+        ) {
+            records.push(chunk_record(&path, &view));
+        }
+    }
+    Ok(Value::Array(records))
+}
+
+fn chunk_record(path: &str, view: &ChunkView) -> Value {
+    json!({
+        "path": path,
+        "index": view.index,
+        "worktreeStart": view.worktree_start,
+        "worktreeLines": view.worktree_lines,
+        "headStart": view.head_start,
+        "headLines": view.head_lines,
+        "cl": view.cl,
+    })
+}
+
+fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let changelist = match args {
+        [] => None,
+        [flag, name] if flag == "-c" => Some(name.as_str()),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: opened [-c <changelist>]".to_owned(),
+            ));
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let opened = crate::workspace_ops::opened_files(&state, changelist)
+        .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+    let mut files_by_cl: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for view in opened {
+        let file = view.file;
+        files_by_cl.entry(view.changelist).or_default().push(json!({
+            "path": state_relative_path(repo_root, &file.workspace_path),
+            "rev": if file.have_rev == "0" { "1" } else { "head" },
+            "action": file.action,
+            "type": file.file_type,
+        }));
+    }
+
+    let mut changelists = Vec::new();
+    for (name, value) in &state.changelists {
+        let Some(files) = files_by_cl.remove(name) else {
+            continue;
+        };
+        let mut record = serde_json::Map::new();
+        record.insert("cl".to_owned(), json!(name));
+        record.insert("description".to_owned(), json!(value.description));
+        record.insert("files".to_owned(), Value::Array(files));
+        let blocked: Vec<&str> = value
+            .blocks
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|block| block.op == "submit")
+            .map(|_| "submit")
+            .collect();
+        if !blocked.is_empty() {
+            record.insert("blockedOperations".to_owned(), json!(blocked));
+        }
+        changelists.push(Value::Object(record));
+    }
+    Ok(json!({
+        "changelists": changelists,
+        "conflicts": [],
+    }))
+}
+
+fn run_reopen(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let [flag, target, argument] = args else {
+        return Err(CliCommandError::Invalid(
+            "usage: reopen -c <changelist> <path>".to_owned(),
+        ));
+    };
+    if flag != "-c" {
+        return Err(CliCommandError::Invalid(
+            "usage: reopen -c <changelist> <path>".to_owned(),
+        ));
+    }
+    crate::workspace::validate_changelist_name(target)
+        .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+
+    let context = workspace_context(repo_root)?;
+    let requested_path = repo_relative_argument(repo_root, argument)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if !state.changelists.contains_key(target) {
+        return Err(CliCommandError::Invalid(format!(
+            "changelist '{target}' does not exist"
+        )));
+    }
+    let Some((source, stored_path, _depot_path)) = opened_entry(&state, repo_root, &requested_path)
+    else {
+        return Err(CliCommandError::Invalid(format!(
+            "file is not opened: {requested_path}"
+        )));
+    };
+    if source == *target {
+        return Err(CliCommandError::Invalid(format!(
+            "file is already in changelist '{target}'"
+        )));
+    }
+    let timestamp = timestamp_now()?;
+    context
+        .store
+        .reopen_file(&stored_path, target, &timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(json!([{
+        "path": requested_path,
+        "action": "reopened",
+        "cl": target,
+        "from": source,
+    }]))
+}
+
+fn run_shelf(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let Some((subcommand, subcommand_args)) = args.split_first() else {
+        return Err(CliCommandError::Invalid(
+            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f] | shelf delete <id>".to_owned(),
+        ));
+    };
+    match subcommand.as_str() {
+        "save" => run_shelf_save(subcommand_args, repo_root),
+        "list" if subcommand_args.is_empty() => run_shelf_list(repo_root),
+        "show" => run_shelf_show(subcommand_args, repo_root),
+        "restore" => crate::shelf_restore::run(subcommand_args, repo_root).map_err(|error| match error {
+            crate::shelf_restore::ShelfRestoreError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::shelf_restore::ShelfRestoreError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "delete" => run_shelf_delete(subcommand_args, repo_root),
+        _ => Err(CliCommandError::Invalid(
+            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f] | shelf delete <id>".to_owned(),
+        )),
+    }
+}
+
+fn resolve_shelf_changelist(
+    state: &PendingState,
+    explicit: Option<&str>,
+) -> Result<(String, bool), CliCommandError> {
+    if let Some(raw) = explicit {
+        let name = raw.trim();
+        validate_changelist_name(name)
+            .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+        let Some(changelist) = state.changelists.get(name) else {
+            return Err(CliCommandError::Invalid(format!(
+                "changelist '{name}' does not exist"
+            )));
+        };
+        if changelist.files.is_empty() {
+            return Err(CliCommandError::Invalid(format!(
+                "changelist '{name}' has no opened files"
+            )));
+        }
+        return Ok((name.to_owned(), false));
+    }
+
+    let candidates = state
+        .changelists
+        .iter()
+        .filter(|(_, changelist)| !changelist.files.is_empty())
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    if state
+        .changelists
+        .get(DEFAULT_CHANGELIST)
+        .is_some_and(|changelist| !changelist.files.is_empty())
+    {
+        return Ok((DEFAULT_CHANGELIST.to_owned(), true));
+    }
+    match candidates.as_slice() {
+        [] => Err(CliCommandError::Invalid(
+            "no non-empty pending changelist to use".to_owned(),
+        )),
+        [name] => Ok((name.clone(), true)),
+        _ => Err(CliCommandError::Invalid(format!(
+            "ambiguous pending changelist; candidates: {}",
+            candidates.join(", ")
+        ))),
+    }
+}
+
+fn shelf_file_type(
+    file: &crate::sidecar::OpenedFile,
+    absolute_path: &Path,
+) -> Result<ShelfFileType, String> {
+    if file.action == "delete" {
+        return match file.file_type.as_str() {
+            "text" => Ok(ShelfFileType::Text),
+            "binary" => Ok(ShelfFileType::Binary),
+            other => Err(format!(
+                "{} - unsupported shelf file type {other}",
+                file.depot_path
+            )),
+        };
+    }
+    match classify_workspace_file(absolute_path).map_err(|error| {
+        format!(
+            "{} - could not classify working file {}: {error}",
+            file.depot_path,
+            absolute_path.display()
+        )
+    })? {
+        WorkspaceFileType::Text => Ok(ShelfFileType::Text),
+        WorkspaceFileType::Binary => Ok(ShelfFileType::Binary),
+        WorkspaceFileType::Symlink => Err(format!(
+            "{} - symlink files are not supported by shelf archives",
+            file.depot_path
+        )),
+    }
+}
+
+fn build_shelf_archive(
+    context: &WorkspaceContext,
+    state: &PendingState,
+    source_cl: &str,
+) -> Result<ShelfArchive, String> {
+    let changelist = state
+        .changelists
+        .get(source_cl)
+        .ok_or_else(|| format!("changelist '{source_cl}' does not exist"))?;
+    let mut files = changelist.files.iter().collect::<Vec<_>>();
+    files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
+
+    let user = context
+        .repository
+        .local_config_value("user.name")
+        .map_err(|error| error.to_string())?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "soda".to_owned());
+    let client = context
+        .repository
+        .local_config_value("pack.client")
+        .map_err(|error| error.to_string())?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "SODA-CLIENT".to_owned());
+    let datime = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "system clock is before Unix epoch".to_owned())?
+            .as_secs(),
+    )
+    .map_err(|_| "shelf timestamp exceeds supported range".to_owned())?;
+    let mut metadata = ShelfMetadata::new(
+        "soda:0",
+        user,
+        client,
+        datime,
+        vec![changelist.description.clone()],
+    );
+    if let Some(block) = changelist
+        .blocks
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .find(|block| block.op == "submit")
+    {
+        metadata
+            .provenance
+            .insert("BlockedOperations".to_owned(), "submit".to_owned());
+        if let Some(reason) = &block.reason {
+            metadata
+                .provenance
+                .insert("BlockSubmitReason".to_owned(), reason.clone());
+        }
+    }
+
+    let mut records = Vec::with_capacity(files.len());
+    for file in files {
+        let relative =
+            repo_relative_argument(&context.repo_root, &file.workspace_path).map_err(|error| {
+                match error {
+                    CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
+                }
+            })?;
+        let absolute_path = context.repo_root.join(&relative);
+        let file_type = shelf_file_type(file, &absolute_path)?;
+        let (changed, original) = match file.action.as_str() {
+            "add" => {
+                let changed = context
+                    .repository
+                    .read_worktree_bytes(Path::new(&relative))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!(
+                            "{} - working file is missing; cannot save shelf",
+                            file.depot_path
+                        )
+                    })?;
+                (Some(changed), None)
+            }
+            "edit" => {
+                let original = context
+                    .repository
+                    .read_blob_at_head(Path::new(&relative))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!(
+                            "{} - cannot read HEAD blob for shelf original",
+                            file.depot_path
+                        )
+                    })?;
+                let changed = context
+                    .repository
+                    .read_worktree_bytes(Path::new(&relative))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!(
+                            "{} - working file is missing; cannot save shelf",
+                            file.depot_path
+                        )
+                    })?;
+                (Some(changed), Some(original))
+            }
+            "delete" => {
+                let original = context
+                    .repository
+                    .read_blob_at_head(Path::new(&relative))
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!(
+                            "{} - cannot read HEAD blob for shelf original",
+                            file.depot_path
+                        )
+                    })?;
+                (None, Some(original))
+            }
+            action => {
+                return Err(format!(
+                    "{} - shelf save does not support action '{action}'",
+                    file.depot_path
+                ));
+            }
+        };
+        let action = match file.action.as_str() {
+            "add" => ShelfAction::Add,
+            "edit" => ShelfAction::Edit,
+            "delete" => ShelfAction::Delete,
+            _ => unreachable!("unsupported shelf action was rejected above"),
+        };
+        records.push(ShelfFileRecord::new(
+            action,
+            file_type,
+            file.depot_path.clone(),
+            changed,
+            original,
+        ));
+    }
+
+    Ok(ShelfArchive::new(metadata, records))
+}
+
+fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let explicit = match args {
+        [] => None,
+        [changelist] => Some(changelist.as_str()),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: shelf save [cl]".to_owned(),
+            ));
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    let initial_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let (source_cl, inferred) = resolve_shelf_changelist(&initial_state, explicit)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let publication = crate::locks::run_guarded(
+        context.store.lock_path(),
+        crate::locks::LockOptions::default(),
+        || -> Result<(String, ShelfArchive), String> {
+            let state = context
+                .store
+                .read(timestamp.clone())
+                .map_err(|error| error.to_string())?;
+            let archive = build_shelf_archive(&context, &state, &source_cl)?;
+            if archive.files.is_empty() {
+                return Err(format!("changelist '{source_cl}' has no opened files"));
+            }
+            let manifest =
+                shelf_manifest::read_manifest(&paths).map_err(|error| error.to_string())?;
+            let shelf_id = shelf::mint_shelf_id(|candidate| {
+                manifest.shelves.contains_key(candidate)
+                    || paths.shelf_archive_path(candidate).exists()
+            });
+            shelf::write_shelf_archive(&paths, &shelf_id, &archive)
+                .map_err(|error| error.to_string())?;
+            shelf_manifest::upsert_manifest_entry(
+                &paths,
+                ShelfManifestEntry {
+                    id: shelf_id.clone(),
+                    source_cl: source_cl.clone(),
+                    name: source_cl.clone(),
+                    timestamp: timestamp.clone(),
+                },
+            )
+            .map_err(|error| error.to_string())?;
+            Ok((shelf_id, archive))
+        },
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let (shelf_id, archive) = publication;
+
+    let targets = context
+        .store
+        .revert_opened_files(&context.repo_root, &[], Some(&source_cl), true, &timestamp)
+        .map_err(|error| {
+            CliCommandError::Failed(format!(
+                "shelf {shelf_id} was published but cleanup failed: {error}"
+            ))
+        })?;
+    if targets.len() != archive.files.len() {
+        return Err(CliCommandError::Failed(format!(
+            "shelf {shelf_id} was published but cleanup reverted {} of {} opened files",
+            targets.len(),
+            archive.files.len()
+        )));
+    }
+    verify_shelf_cleanup(&context, &source_cl, &archive).map_err(|error| {
+        CliCommandError::Failed(format!(
+            "shelf {shelf_id} was saved but cleanup verification failed: {error}"
+        ))
+    })?;
+    Ok(json!([{
+        "action": "shelved",
+        "id": shelf_id,
+        "sourceCl": source_cl,
+        "fileCount": archive.files.len(),
+        "inferred": inferred,
+    }]))
+}
+
+fn verify_shelf_cleanup(
+    context: &WorkspaceContext,
+    source_cl: &str,
+    archive: &ShelfArchive,
+) -> Result<(), String> {
+    let state = context
+        .store
+        .read("shelf-cleanup-verification")
+        .map_err(|error| error.to_string())?;
+    if state
+        .changelists
+        .get(source_cl)
+        .is_some_and(|changelist| !changelist.files.is_empty())
+    {
+        return Err(format!(
+            "source changelist '{source_cl}' still has opened files"
+        ));
+    }
+    for file in &archive.files {
+        let relative = crate::conflicts::depot_to_repo_relative(&file.depot_path);
+        let path = Path::new(&relative);
+        match file.action {
+            DpkAction::Add => {
+                if !matches!(
+                    context
+                        .repository
+                        .read_worktree_file_mode(path)
+                        .map_err(|error| error.to_string())?,
+                    crate::git_engine::GitFileMode::Missing
+                ) {
+                    return Err(format!(
+                        "added file {} remains in the worktree",
+                        file.depot_path
+                    ));
+                }
+            }
+            DpkAction::Edit | DpkAction::Delete => {
+                let actual = context
+                    .repository
+                    .read_worktree_bytes(path)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!("tracked file {} is missing after cleanup", file.depot_path)
+                    })?;
+                let expected = context
+                    .repository
+                    .read_head_worktree_form(path)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| format!("HEAD has no tracked bytes for {}", file.depot_path))?;
+                if actual != expected {
+                    return Err(format!(
+                        "tracked file {} does not match restored HEAD bytes",
+                        file.depot_path
+                    ));
+                }
+                let expected_mode = context
+                    .repository
+                    .read_head_file_mode(path)
+                    .map_err(|error| error.to_string())?;
+                let actual_mode = context
+                    .repository
+                    .read_worktree_file_mode(path)
+                    .map_err(|error| error.to_string())?;
+                if actual_mode != expected_mode {
+                    return Err(format!(
+                        "tracked file {} does not match restored HEAD mode",
+                        file.depot_path
+                    ));
+                }
+            }
+            _ => unreachable!("shelf archives reject unsupported actions"),
+        }
+    }
+    Ok(())
+}
+
+fn resolve_shelf_id(
+    explicit: Option<&str>,
+    manifest: &shelf_manifest::ShelfManifest,
+) -> Result<(String, bool), CliCommandError> {
+    if let Some(raw) = explicit {
+        let id = raw.trim();
+        if !shelf::is_valid_shelf_id(id) {
+            return Err(CliCommandError::Invalid(format!("invalid shelf id {id}")));
+        }
+        return Ok((id.to_owned(), false));
+    }
+    let ids = manifest.shelves.keys().cloned().collect::<Vec<_>>();
+    match ids.as_slice() {
+        [id] => Ok((id.clone(), true)),
+        [] => Err(CliCommandError::Invalid("no shelf to show".to_owned())),
+        _ => Err(CliCommandError::Invalid(format!(
+            "ambiguous shelf; candidates: {}",
+            ids.join(", ")
+        ))),
+    }
+}
+
+fn run_shelf_list(repo_root: &Path) -> Result<Value, CliCommandError> {
+    let context = workspace_context(repo_root)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let manifest = shelf_manifest::read_manifest(&paths)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut records = Vec::with_capacity(manifest.shelves.len());
+    for entry in manifest.shelves.values() {
+        let archive = shelf::read_shelf_archive(&paths, &entry.id)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        records.push(json!({
+            "id": entry.id,
+            "sourceCl": entry.source_cl,
+            "fileCount": archive.files.len(),
+            "description": archive.metadata.descriptions.join("\n"),
+        }));
+    }
+    Ok(Value::Array(records))
+}
+
+fn run_shelf_show(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let explicit = match args {
+        [] => None,
+        [id] => Some(id.as_str()),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: shelf show [id]".to_owned(),
+            ))
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let manifest = shelf_manifest::read_manifest(&paths)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let (shelf_id, inferred) = resolve_shelf_id(explicit, &manifest)?;
+    let Some(entry) = manifest.shelves.get(&shelf_id) else {
+        return Err(CliCommandError::Failed(format!("no shelf {shelf_id}")));
+    };
+    let archive = shelf::read_shelf_archive(&paths, &shelf_id)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut files = archive.files;
+    files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
+    Ok(Value::Array(
+        files
+            .into_iter()
+            .map(|file| {
+                json!({
+                    "id": shelf_id,
+                    "sourceCl": entry.source_cl,
+                    "path": crate::conflicts::depot_to_repo_relative(&file.depot_path),
+                    "action": file.action.as_str(),
+                    "type": file.file_type.as_str(),
+                    "inferred": inferred,
+                })
+            })
+            .collect(),
+    ))
+}
+
+fn run_shelf_delete(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let [id] = args else {
+        return Err(CliCommandError::Invalid(
+            "usage: shelf delete <id>".to_owned(),
+        ));
+    };
+    if !shelf::is_valid_shelf_id(id) {
+        return Err(CliCommandError::Invalid(format!("invalid shelf id {id}")));
+    }
+    let context = workspace_context(repo_root)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let manifest = shelf_manifest::read_manifest(&paths)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let source_cl = manifest
+        .shelves
+        .get(id)
+        .map(|entry| entry.source_cl.clone())
+        .unwrap_or_default();
+    shelf::read_shelf_archive(&paths, id)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    shelf::remove_shelf_archive(&paths, id)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    shelf_manifest::remove_manifest_entry(&paths, id)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(json!([{
+        "id": id,
+        "sourceCl": source_cl,
+        "deleted": true,
+    }]))
+}
+
+fn success_envelope(command: &str, data: &Value, timing_ms: u128) -> String {
+    format!(
+        "{{\"ok\":true,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"data\":{}}}\n",
+        escape_json(command),
+        SCHEMA_VERSION,
+        timing_ms,
+        data
+    )
+}
+
+fn success_envelope_with_hook(
+    command: &str,
+    data: &Value,
+    timing_ms: u128,
+    hook: Option<&crate::hook_protocol::HookResultV1>,
+) -> String {
+    let Some(hook) = hook else {
+        return success_envelope(command, data, timing_ms);
+    };
+    let mut payload = json!({
+        "ok": true,
+        "command": command,
+        "schemaVersion": SCHEMA_VERSION,
+        "timingMs": timing_ms,
+        "data": data,
+        "status": "ok",
+    });
+    if hook.ran && hook.exit_code != 0 {
+        payload["warning"] = json!(format!("{} hook exited {}", hook.hook, hook.exit_code));
+    }
+    format!(
+        "{}\n",
+        serde_json::to_string(&payload).expect("hook success envelope must serialize"),
+    )
+}
+
+fn error_envelope(command: &str, error: &str, hint: Option<&str>, timing_ms: u128) -> String {
+    let hint = hint
+        .map(|hint| format!(",\"hint\":\"{}\"", escape_json(hint)))
+        .unwrap_or_default();
+    format!(
+        "{{\"ok\":false,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"error\":\"{}\"{hint}}}\n",
+        escape_json(command),
+        SCHEMA_VERSION,
+        timing_ms,
+        escape_json(error),
+    )
+}
+
+fn escape_json(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\u{08}' => escaped.push_str("\\b"),
+            '\u{0C}' => escaped.push_str("\\f"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            character if character <= '\u{1F}' => {
+                escaped.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    #[path = "../config_error_envelope_contract_tests.rs"]
+    mod config_error_envelope_contract_tests;
+
+    use super::{
+        attach_lifecycle_hook, classify, map_submit_lock_error, read_repository_head, render,
+        render_at, workspace_context, Classification, CliOutput, GitRepository, LifecycleDispatch,
+        RuntimeJournalCapture, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
+        SUCCESS_EXIT_CODE, VERSION,
+    };
+    use crate::dpk::{read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+    use crate::journal::{
+        append_record, ErrorMetadata, JournalLifecycleHook, JournalRecord, JournalStatus,
+        LifecycleHooks, RecoveryMetadata, UndoMetadata,
+    };
+    use crate::locks::{LockError, LockReleaseError};
+    use crate::sidecar::{
+        self, ChunkAssignment, OpenedFile, PendingChangelist, WorkspaceState, STATE_VERSION,
+    };
+    use crate::test_support::{Required, RequiredErr};
+    use crate::undo::{
+        read_history, read_snapshot_manifest, write_history, write_history_restore_journal,
+        write_redo_retention_journal, HistoryDirection, HistoryRestoreJournal,
+        HistoryRestoreJournalPhase, RedoRetentionJournal, RedoRetentionJournalPhase, UndoHistory,
+        UndoOperation, UndoSnapshotRef, UndoStatus, HISTORY_RESTORE_JOURNAL_VERSION,
+        REDO_RETENTION_JOURNAL_VERSION, UNDO_VERSION,
+    };
+    use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
+    use crate::workspace_init::cli_workspace;
+    use crate::workspace_store::WorkspaceStoreError;
+    use git2::{IndexEntry, IndexTime, Oid, Repository, Signature, Time};
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::io::{self, ErrorKind};
+    use std::path::{Path, PathBuf};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    struct TestRepository {
+        path: PathBuf,
+    }
+
+    impl TestRepository {
+        fn new() -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .required("test clock is before Unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("soda-cli-workspace-{unique}"));
+            fs::create_dir_all(path.join("src")).required("create test repository");
+            let repository = Repository::init(&path).required("initialize test repository");
+            fs::write(path.join("src/main.rs"), b"a\nb\nc\n").required("write test file");
+            let mut index = repository.index().required("read test index");
+            index
+                .add_path(Path::new("src/main.rs"))
+                .required("stage test file");
+            let tree_id = index.write_tree().required("write test tree");
+            index.write().required("persist test index");
+            let tree = repository.find_tree(tree_id).required("find test tree");
+            let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+                .required("create test signature");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "workspace command test",
+                    &tree,
+                    &[],
+                )
+                .required("create test commit");
+            Self { path }
+        }
+
+        fn commit_main_file_mode(&self, mode: u32, contents: &[u8]) -> String {
+            let repository = Repository::open(&self.path).required("open mode test repository");
+            let parent = repository
+                .head()
+                .required("read mode test HEAD")
+                .target()
+                .required("mode test HEAD has a target");
+            let blob = repository.blob(contents).required("create mode test blob");
+            let mut index = repository.index().required("read mode test index");
+            let existing = index
+                .get_path(Path::new("src/main.rs"), 0)
+                .required("read mode test index entry");
+            let mut entry = IndexEntry {
+                ctime: existing.ctime,
+                mtime: existing.mtime,
+                dev: existing.dev,
+                ino: existing.ino,
+                mode: existing.mode,
+                uid: existing.uid,
+                gid: existing.gid,
+                file_size: existing.file_size,
+                id: existing.id,
+                flags: existing.flags,
+                flags_extended: existing.flags_extended,
+                path: existing.path.clone(),
+            };
+            entry.id = blob;
+            entry.mode = mode;
+            index.add(&entry).required("write mode test index entry");
+            let tree_id = index.write_tree().required("write mode test tree");
+            index.write().required("persist mode test index");
+            let tree = repository
+                .find_tree(tree_id)
+                .required("find mode test tree");
+            let parent = repository
+                .find_commit(parent)
+                .required("find mode test parent");
+            let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+                .required("create mode test signature");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "mode test commit",
+                    &tree,
+                    &[&parent],
+                )
+                .required("create mode test commit");
+            blob.to_string()
+        }
+
+        fn commit_current_index(&self, message: &str) -> Oid {
+            let repository = Repository::open(&self.path).required("open commit test repository");
+            let parent_id = repository
+                .head()
+                .required("read commit test HEAD")
+                .target()
+                .required("commit test HEAD has a target");
+            let mut index = repository.index().required("read commit test index");
+            let tree_id = index.write_tree().required("write commit test tree");
+            index.write().required("persist commit test index");
+            let tree = repository
+                .find_tree(tree_id)
+                .required("find commit test tree");
+            let parent = repository
+                .find_commit(parent_id)
+                .required("find commit test parent");
+            let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+                .required("create commit test signature");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    message,
+                    &tree,
+                    &[&parent],
+                )
+                .required("create commit test commit")
+        }
+    }
+
+    impl Drop for TestRepository {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.path).required("remove test repository");
+        }
+    }
+
+    fn seed_index_conflict(repository: &TestRepository) -> (Oid, Oid, Oid) {
+        let git = Repository::open(&repository.path).required("open seeded conflict repository");
+        let base = git.blob(b"base\n").required("create seeded base blob");
+        let ours = git.blob(b"ours\n").required("create seeded ours blob");
+        let theirs = git.blob(b"theirs\n").required("create seeded theirs blob");
+        let path = Path::new("conflict.txt");
+        let mut index = git.index().required("read seeded conflict index");
+        index
+            .remove_path(path)
+            .required("remove seeded stage zero entry");
+        for (stage, oid) in [(1, base), (2, ours), (3, theirs)] {
+            index
+                .add(&IndexEntry {
+                    ctime: IndexTime::new(0, 0),
+                    mtime: IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o100644,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: oid,
+                    flags: (stage << 12) as u16,
+                    flags_extended: 0,
+                    path: path.as_os_str().as_encoded_bytes().to_vec(),
+                })
+                .required("add seeded conflict stage");
+        }
+        index.write().required("write seeded conflict index");
+        fs::write(repository.path.join(path), b"<<<<<<< ours\nconflict\n")
+            .required("write seeded conflict markers");
+        (base, ours, theirs)
+    }
+
+    fn json_output(output: &CliOutput) -> Value {
+        serde_json::from_str(&output.stdout).required("parse CLI JSON")
+    }
+
+    fn assert_success(output: &CliOutput, command: &str) -> Value {
+        assert_eq!(output.exit_code, SUCCESS_EXIT_CODE, "{}", output.stdout);
+        let value = json_output(output);
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["command"], command);
+        value
+    }
+
+    fn assert_invalid(output: &CliOutput, command: &str) {
+        assert_eq!(
+            output.exit_code, INVALID_INPUT_EXIT_CODE,
+            "{}",
+            output.stdout
+        );
+        let value = json_output(output);
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["command"], command);
+        assert!(value["error"].as_str().is_some());
+    }
+
+    fn assert_failed(output: &CliOutput, command: &str) -> Value {
+        assert_eq!(
+            output.exit_code, COMMAND_ERROR_EXIT_CODE,
+            "{}",
+            output.stdout
+        );
+        let value = json_output(output);
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["command"], command);
+        assert!(value["error"].as_str().is_some());
+        value
+    }
+
+    #[test]
+    fn update_command_rejects_arguments_before_repository_discovery() {
+        let output = render_at(Path::new("not-a-repository"), ["update", "unexpected"]);
+
+        assert_invalid(&output, "update");
+        assert_eq!(json_output(&output)["error"], "soda: usage: sd update");
+    }
+
+    fn write_submit_guard_hook(root: &Path, name: &str, body: String) {
+        let hooks_dir = root.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).required("create submit guard hooks directory");
+        let hook = hooks_dir.join(name);
+        fs::write(&hook, body).required("write submit guard hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&hook)
+                .required("read submit guard hook metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&hook, permissions).required("make submit guard hook executable");
+        }
+    }
+
+    fn seed_added_submit_file(
+        root: &Path,
+        changelist: &str,
+        workspace_path: &str,
+        opened_at: &str,
+    ) -> PathBuf {
+        assert_success(&render_at(root, ["change", changelist]), "change");
+        let added_path = root.join(workspace_path);
+        fs::write(&added_path, b"submitted content\n").required("write submit file");
+        let context =
+            crate::workspace_init::cli_workspace(root, opened_at).required("open submit workspace");
+        context
+            .store
+            .open_file(
+                changelist,
+                OpenedFile {
+                    workspace_path: workspace_path.to_owned(),
+                    depot_path: format!("//depot/{workspace_path}"),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: opened_at.to_owned(),
+                    auto: None,
+                },
+                opened_at,
+            )
+            .required("open submit file");
+        added_path
+    }
+
+    fn commit_child(repository: &Repository, root: &Path, path: &str, contents: &[u8]) -> Oid {
+        fs::write(root.join(path), contents).required("write child commit file");
+        let parent = repository
+            .head()
+            .required("read child commit HEAD")
+            .target()
+            .required("child commit parent has a target");
+        let mut index = repository.index().required("read child commit index");
+        index
+            .add_path(Path::new(path))
+            .required("stage child commit file");
+        let tree_id = index.write_tree().required("write child commit tree");
+        index.write().required("persist child commit index");
+        let tree = repository
+            .find_tree(tree_id)
+            .required("find child commit tree");
+        let signature = Signature::new(
+            "Child Author",
+            "child@example.invalid",
+            &Time::new(1_700_020_000, 0),
+        )
+        .required("create child commit signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "child commit",
+                &tree,
+                &[&repository
+                    .find_commit(parent)
+                    .required("read child commit parent")],
+            )
+            .required("create child commit")
+    }
+
+    fn seed_changed_unsubmit_transaction(
+        repository: &TestRepository,
+        phase: &str,
+    ) -> (Oid, Oid, PathBuf) {
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open seeded recovery repository");
+        let parent = git
+            .head()
+            .required("read seeded recovery parent")
+            .target()
+            .required("seeded recovery parent has a target");
+        let old_tip = commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        let target_ref = git
+            .head()
+            .required("read seeded recovery target ref")
+            .name()
+            .required("seeded recovery target ref has a name")
+            .to_owned();
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open seeded workspace");
+        let operation_id = format!("seed-{phase}");
+        let recovery_ref = format!("refs/sd/recovery/unsubmit/{operation_id}");
+        git.reference(&recovery_ref, old_tip, true, "seed recovery ref")
+            .required("write seeded recovery ref");
+        let parent_blob = git
+            .find_commit(parent)
+            .required("read seeded recovery parent commit")
+            .tree()
+            .required("read seeded recovery parent tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read seeded recovery parent path")
+            .id()
+            .to_string();
+        let old_blob = git
+            .find_commit(old_tip)
+            .required("read seeded recovery old commit")
+            .tree()
+            .required("read seeded recovery old tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read seeded recovery old path")
+            .id()
+            .to_string();
+
+        if phase != "prepared" {
+            git.reference(&target_ref, parent, true, "move seeded recovery ref")
+                .required("move seeded recovery ref");
+        }
+        if matches!(
+            phase,
+            "index-restored" | "pending-recorded" | "state-updated" | "complete"
+        ) {
+            let parent_tree = git
+                .find_commit(parent)
+                .required("read seeded recovery parent for index")
+                .tree()
+                .required("read seeded recovery parent tree for index");
+            let mut index = git.index().required("read seeded recovery index");
+            index
+                .read_tree(&parent_tree)
+                .required("restore seeded recovery index");
+            index.write().required("write seeded recovery index");
+        }
+        if matches!(phase, "pending-recorded" | "state-updated" | "complete") {
+            let mut pending = crate::workspace::default_pending_state("seed".to_owned());
+            pending.changelists.insert(
+                format!("unsubmit-{operation_id}"),
+                PendingChangelist {
+                    description: format!("Unsubmit of {old_tip}."),
+                    files: vec![OpenedFile {
+                        workspace_path: root.join("src/main.rs").to_string_lossy().into_owned(),
+                        depot_path: "//depot/src/main.rs".to_owned(),
+                        action: "edit".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev: parent_blob.clone(),
+                        opened_at: "seed".to_owned(),
+                        auto: None,
+                    }],
+                    created_at: "seed".to_owned(),
+                    updated_at: "seed".to_owned(),
+                    blocks: None,
+                },
+            );
+            sidecar::write_pending(&context.store.lock_path().join("pending.json"), &pending)
+                .required("write seeded recovery pending");
+        }
+        if matches!(phase, "state-updated" | "complete") {
+            sidecar::write_state(
+                &context.store.lock_path().join("state.json"),
+                &WorkspaceState {
+                    version: STATE_VERSION,
+                    last_known_head: Some(parent.to_string()),
+                    last_reconcile_at: Some("seed".to_owned()),
+                    stale_checkout: None,
+                },
+            )
+            .required("write seeded recovery state");
+        }
+
+        let transaction = json!({
+            "version": 1,
+            "operationId": operation_id,
+            "targetRef": target_ref,
+            "stream": null,
+            "oldTip": old_tip.to_string(),
+            "parent": parent.to_string(),
+            "expected": [{
+                "path": "src/main.rs",
+                "action": "edit",
+                "oldBlob": old_blob,
+                "parentBlob": parent_blob,
+                "type": "text"
+            }],
+            "changelist": format!("unsubmit-{operation_id}"),
+            "recoveryRef": recovery_ref,
+            "phase": phase,
+            "createdAt": "seed",
+            "updatedAt": "seed"
+        });
+        let transaction_path = context.store.lock_path().join("unsubmit-transaction.json");
+        fs::write(
+            &transaction_path,
+            serde_json::to_vec(&transaction).required("serialize seeded recovery transaction"),
+        )
+        .required("write seeded recovery transaction");
+        (parent, old_tip, transaction_path)
+    }
+
+    #[test]
+    fn submit_lock_failure_preserves_commit_id() {
+        let release = map_submit_lock_error(
+            Some("deadbeef"),
+            WorkspaceStoreError::LockRelease(LockReleaseError::Io {
+                operation: "remove lease directory",
+                path: PathBuf::from("submit-lock"),
+                source: io::Error::new(ErrorKind::PermissionDenied, "denied"),
+            }),
+        );
+        assert!(matches!(
+            release,
+            super::CliCommandError::Failed(message)
+                if message
+                    == "submitted deadbeef, but releasing the submit lock failed: \
+                       could not remove lease directory submit-lock: denied"
+        ));
+
+        let compromised = map_submit_lock_error(
+            Some("deadbeef"),
+            WorkspaceStoreError::LockCompromised(LockError::Compromised {
+                lock_dir: PathBuf::from("submit-lock"),
+                reason: "heartbeat refresh failed".to_owned(),
+            }),
+        );
+        assert!(matches!(
+            compromised,
+            super::CliCommandError::Failed(message)
+                if message
+                    == "submitted deadbeef, but releasing the submit lock failed: \
+                       lock compromised at submit-lock: heartbeat refresh failed"
+        ));
+    }
+
+    #[test]
+    fn help_exceptions_render_text_and_succeed() {
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n          merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff [-p <file.dpk>]                 Read the native worktree or DPK diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = expected.replace(
+            "Submit opened add/edit files\n  assign -c",
+            "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
+        );
+        let expected = expected.replace(
+            "          merge abort                           Abort and restore the stream",
+            "  merge abort                           Abort and restore a stream merge",
+        );
+        let expected = expected.replace(
+            "revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files",
+            "revert [-f] [-a] [-c <changelist>] <path-or-change>...\n                                         Revert opened files or a submitted change",
+        );
+        let expected = expected.replace(
+            "Revert opened files or a submitted change\n  submit",
+            "Revert opened files or a submitted change\n  undo <eventId> [-n]                     Undo a specific operation by event ID\n  redo <eventId> [-n]                     Redo a specific operation by event ID\n  submit",
+        );
+        let expected = expected.replace(
+            "  status                                 Read repository and workspace status\n",
+            "  shelf save [cl]                       Save a pending changelist as a shelf\n  shelf list                            List saved shelves\n  shelf show [id]                       Show a saved shelf\n  shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f]\n                                         Restore a saved shelf\n  shelf delete <id>                     Delete a saved shelf\n  init [path]                           Initialize or adopt a repository workspace\n  connect [repository-or-url]           Connect a repository to Soda\n  clone <repository-or-url> [destination]\n                                         Clone a repository and initialize Soda\n  uninit                                Remove this repository's .sd workspace\n  status                                 Read repository and workspace status\n  stream [list]                          List named streams\n  stream create <name>                   Create and enter a detached named stream\n  stream switch <name>                   Switch between the default and named streams\n  stream delete <name>                   Delete a named stream\n  stream bind <remote>/<branch>          Bind the current stream to a remote branch\n  stream unbind                           Clear or restore the current stream binding\n  stream compact [-n] [-d <text>] [-b <rev>] [-t <bytes>]\n                                         Collapse unpushed history onto a verified base\n  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n  clean [-n] [-x]                         Archive and remove untracked files\n",
+        );
+        let expected = expected.replace(
+            "  status                                 Read repository and workspace status\n  stream [list]",
+            "  status                                 Read repository and workspace status\n  hooks status                          Report live managed-hooks state\n  dev git-interlock disable -d <reason> Disable raw git interlock hooks locally\n  dev git-interlock enable              Enable raw git interlock hooks locally\n  dev git-interlock status              Report local git interlock bypass state\n  dev perf <on|off|status>              Toggle or report the sticky perf marker\n  stream [list]",
+        );
+        let expected = expected.replace(
+            "  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
+            "  pull [-r <remote>] [-n] [-f] [-e] [<branch>]\n                                         Reconcile the current stream from a remote\n  push [-r <remote>] [-n] [-t <target>] [<branch>]\n                                         Publish the current stream to a remote\n  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
+        );
+        let expected = expected.replace(
+            "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind",
+            "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  update                                 Run `sd sync`, then build Soda\n  config [list|get|set|unset|path|migrate] Manage soda configuration\n  schema [path...] [-s]                 Emit the machine-readable command catalog\n  doctor [fix]                          Check repository health\n  report <create|inspect>               Create or inspect a diagnostic bundle\n  recovery [scan|export|import|fix]     Inspect or repair stale checkout state\n  repair [-n] [-p]                      Repair the default stream from upstream\n  sidequest <verb> [name]               Manage sidequest worktrees\n  rewind",
+        );
+
+        let expected = expected.replace(
+            "merge continue                        Finalize a resolved stream merge\n          merge abort",
+            "merge continue                        Finalize a resolved stream merge\n  merge abort",
+        );
+
+        assert_eq!(
+            render(["-h"]),
+            CliOutput {
+                stdout: expected.to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            }
+        );
+        assert_eq!(
+            render(["--help"]),
+            CliOutput {
+                stdout: expected.to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            }
+        );
+    }
+
+    #[test]
+    fn sidequest_command_requires_a_verb() {
+        let output = render(["sidequest"]);
+        assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
+        assert!(output.stdout.contains("missing sidequest verb"));
+    }
+
+    #[test]
+    fn shelf_save_list_show_delete_command_lifecycle() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open shelf test workspace");
+        let git = Repository::open(root).required("open shelf test repository");
+        let head = git
+            .head()
+            .required("read shelf test HEAD")
+            .peel_to_commit()
+            .required("read shelf test commit")
+            .tree()
+            .required("read shelf test tree");
+        let head_blob = head
+            .get_path(Path::new("src/main.rs"))
+            .required("read shelf test file")
+            .id()
+            .to_string();
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: head_blob.clone(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open shelf test file");
+        fs::write(root.join("src/main.rs"), b"a\nshelved\nc\n").required("change shelf test file");
+
+        let saved = assert_success(&render_at(root, ["shelf", "save", "feature"]), "shelf");
+        let saved_record = &saved["data"][0];
+        assert_eq!(saved_record["action"], "shelved");
+        assert_eq!(saved_record["sourceCl"], "feature");
+        assert_eq!(saved_record["fileCount"], 1);
+        let shelf_id = saved_record["id"]
+            .as_str()
+            .required("read saved shelf id")
+            .to_owned();
+
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read restored shelf file"),
+            b"a\nb\nc\n"
+        );
+        let pending = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen shelf test workspace")
+            .store
+            .read("verify")
+            .required("read shelf test pending state");
+        assert!(pending
+            .changelists
+            .get("feature")
+            .is_none_or(|changelist| changelist.files.is_empty()));
+
+        let listed = assert_success(&render_at(root, ["shelf", "list"]), "shelf");
+        assert_eq!(
+            listed["data"].as_array().required("read shelf list").len(),
+            1
+        );
+        assert_eq!(listed["data"][0]["id"], shelf_id);
+        assert_eq!(listed["data"][0]["sourceCl"], "feature");
+        assert_eq!(listed["data"][0]["fileCount"], 1);
+
+        let shown = assert_success(
+            &render_at(root, ["shelf", "show", shelf_id.as_str()]),
+            "shelf",
+        );
+        assert_eq!(
+            shown["data"].as_array().required("read shelf show").len(),
+            1
+        );
+        assert_eq!(shown["data"][0]["id"], shelf_id);
+        assert_eq!(shown["data"][0]["sourceCl"], "feature");
+        assert_eq!(shown["data"][0]["path"], "src/main.rs");
+        assert_eq!(shown["data"][0]["action"], "edit");
+        assert_eq!(shown["data"][0]["type"], "text");
+
+        let dry_run = assert_success(
+            &render_at(
+                root,
+                ["shelf", "restore", shelf_id.as_str(), "-n", "-d", "preview"],
+            ),
+            "shelf",
+        );
+        assert_eq!(dry_run["data"][0]["action"], "planned");
+        assert_eq!(dry_run["data"][0]["dryRun"], true);
+        assert_eq!(dry_run["data"][0]["targetCl"], "default");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read dry-run shelf file"),
+            b"a\nb\nc\n"
+        );
+        let invalid_explain = render_at(
+            root,
+            ["shelf", "restore", shelf_id.as_str(), "-d", "preview"],
+        );
+        assert_invalid(&invalid_explain, "shelf");
+        assert_eq!(
+            json_output(&invalid_explain)["error"],
+            "soda: -d <text> requires -n."
+        );
+
+        let kept = assert_success(
+            &render_at(
+                root,
+                [
+                    "shelf",
+                    "restore",
+                    shelf_id.as_str(),
+                    "-k",
+                    "-c",
+                    "restored",
+                ],
+            ),
+            "shelf",
+        );
+        assert_eq!(kept["data"][0]["action"], "restored");
+        assert_eq!(kept["data"][0]["targetCl"], "restored");
+        assert_eq!(kept["data"][0]["kept"], true);
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read kept shelf file"),
+            b"a\nshelved\nc\n"
+        );
+        let kept_pending = crate::workspace_init::cli_workspace(root, "verify-kept")
+            .required("reopen kept shelf workspace")
+            .store
+            .read("verify-kept")
+            .required("read kept shelf pending state");
+        assert_eq!(
+            kept_pending
+                .changelists
+                .get("restored")
+                .required("read restored target changelist")
+                .files
+                .len(),
+            1
+        );
+        assert_eq!(
+            kept_pending
+                .changelists
+                .get("restored")
+                .required("read restored target changelist")
+                .files[0]
+                .have_rev,
+            head_blob
+        );
+
+        let popped = assert_success(&render_at(root, ["shelf", "restore"]), "shelf");
+        assert_eq!(popped["data"][0]["inferred"], true);
+        assert_eq!(popped["data"][0]["targetCl"], "default");
+        assert_eq!(popped["data"][0]["kept"], false);
+        let listed_after_restore = assert_success(&render_at(root, ["shelf", "list"]), "shelf");
+        assert_eq!(
+            listed_after_restore["data"]
+                .as_array()
+                .required("read empty shelf list after restore")
+                .len(),
+            0
+        );
+
+        let repository = TestRepository::new();
+        let force_root = repository.path.as_path();
+        assert_success(&render_at(force_root, ["change", "feature"]), "change");
+        let force_context = crate::workspace_init::cli_workspace(force_root, "seed-force")
+            .required("open force shelf workspace");
+        let force_git = Repository::open(force_root).required("open force shelf repository");
+        let force_head_blob = force_git
+            .head()
+            .required("read force shelf HEAD")
+            .peel_to_commit()
+            .required("read force shelf commit")
+            .tree()
+            .required("read force shelf tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read force shelf file")
+            .id()
+            .to_string();
+        force_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: force_head_blob,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open force shelf file");
+        fs::write(force_root.join("src/main.rs"), b"a\nforced-shelf\nc\n")
+            .required("change force shelf file");
+        let force_saved = assert_success(
+            &render_at(force_root, ["shelf", "save", "feature"]),
+            "shelf",
+        );
+        let force_id = force_saved["data"][0]["id"]
+            .as_str()
+            .required("read force shelf id")
+            .to_owned();
+        fs::write(force_root.join("src/main.rs"), b"local-wip\n")
+            .required("write force local work");
+        let refused = render_at(force_root, ["shelf", "restore", force_id.as_str()]);
+        assert_failed(&refused, "shelf");
+        assert_eq!(
+            fs::read(force_root.join("src/main.rs")).required("read refused force file"),
+            b"local-wip\n"
+        );
+        let forced = assert_success(
+            &render_at(
+                force_root,
+                ["shelf", "restore", force_id.as_str(), "-f", "-k"],
+            ),
+            "shelf",
+        );
+        assert_eq!(
+            forced["data"][0]["files"][0]["reason"],
+            "forced whole-file application"
+        );
+        assert_eq!(
+            fs::read(force_root.join("src/main.rs")).required("read forced shelf file"),
+            b"a\nforced-shelf\nc\n"
+        );
+
+        let deleted = assert_success(
+            &render_at(force_root, ["shelf", "delete", force_id.as_str()]),
+            "shelf",
+        );
+        assert_eq!(deleted["data"][0]["id"], force_id);
+        assert_eq!(deleted["data"][0]["deleted"], true);
+        let listed_after_delete =
+            assert_success(&render_at(force_root, ["shelf", "list"]), "shelf");
+        assert_eq!(
+            listed_after_delete["data"]
+                .as_array()
+                .required("read empty shelf list")
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn history_command_returns_newest_first_submitted_commits_and_rejects_invalid_arity() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .required("test clock is before Unix epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("soda-history-command-{unique}"));
+        fs::create_dir_all(&path).required("create history test repository");
+        let repository = TestRepository { path };
+        let root = repository.path.as_path();
+        let git = Repository::init(root).required("initialize history test repository");
+        let mut index = git.index().required("read history test index");
+        let tree_id = index.write_tree().required("write history test tree");
+        let tree = git.find_tree(tree_id).required("find history test tree");
+
+        let first_signature = Signature::new(
+            "History One",
+            "history-one@example.invalid",
+            &Time::new(1_700_000_000, 0),
+        )
+        .required("create history first signature");
+        let first = git
+            .commit(
+                Some("HEAD"),
+                &first_signature,
+                &first_signature,
+                "first submitted change",
+                &tree,
+                &[],
+            )
+            .required("create history first commit");
+        let first_parent = git.find_commit(first).required("read history first commit");
+        let second_signature = Signature::new(
+            "History Two",
+            "history-two@example.invalid",
+            &Time::new(1_700_000_600, 0),
+        )
+        .required("create history second signature");
+        let second = git
+            .commit(
+                Some("HEAD"),
+                &second_signature,
+                &second_signature,
+                "second submitted change",
+                &tree,
+                &[&first_parent],
+            )
+            .required("create history second commit");
+
+        let output = assert_success(&render_at(root, ["history"]), "history");
+        assert_eq!(
+            output["data"],
+            json!({
+                "streams": [{
+                    "name": "default",
+                    "current": true,
+                    "ahead": 0,
+                    "commits": [],
+                }],
+                "submitted": [
+                    {
+                        "cl": second.to_string(),
+                        "date": "2023-11-14T22:23:20.000Z",
+                        "user": "History Two",
+                        "description": "second submitted change",
+                    },
+                    {
+                        "cl": first.to_string(),
+                        "date": "2023-11-14T22:13:20.000Z",
+                        "user": "History One",
+                        "description": "first submitted change",
+                    },
+                ],
+            })
+        );
+        let limited = assert_success(&render_at(root, ["history", "-m", "1"]), "history");
+        assert_eq!(
+            limited["data"]["submitted"],
+            json!([{
+                "cl": second.to_string(),
+                "date": "2023-11-14T22:23:20.000Z",
+                "user": "History Two",
+                "description": "second submitted change",
+            }])
+        );
+        let invalid = render_at(root, ["history", "extra"]);
+        assert_invalid(&invalid, "history");
+        assert_eq!(
+            json_output(&invalid)["error"],
+            "soda: usage: history [-m <count>]"
+        );
+    }
+
+    #[test]
+    fn history_command_reports_current_named_stream_commits_without_initializing_workspace() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open stream history repository");
+        let first = git
+            .head()
+            .required("read stream history HEAD")
+            .target()
+            .required("stream history HEAD has a target");
+        let first_commit = git
+            .find_commit(first)
+            .required("read stream history first commit");
+        let mut index = git.index().required("read stream history index");
+        let tree_id = index
+            .write_tree()
+            .required("write stream history second tree");
+        let tree = git
+            .find_tree(tree_id)
+            .required("find stream history second tree");
+        let signature = Signature::new(
+            "Stream Author",
+            "stream@example.invalid",
+            &Time::new(1_700_001_200, 0),
+        )
+        .required("create stream history signature");
+        let second = git
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "named stream change",
+                &tree,
+                &[&first_commit],
+            )
+            .required("create stream history second commit");
+
+        let streams_path = root.join(".sd").join("streams.json");
+        let streams = format!(
+            r#"{{
+  "schemaVersion": 4,
+  "streams": {{
+    "default": {{}},
+    "feature": {{"tip": "{second}", "baseSha": "{first}"}}
+  }},
+  "current": {{"main": "feature"}}
+}}"#
+        );
+        fs::create_dir_all(streams_path.parent().required("stream state parent"))
+            .required("create stream state directory");
+        fs::write(&streams_path, &streams).required("write stream state");
+
+        let output = assert_success(&render_at(root, ["history"]), "history");
+        assert_eq!(
+            output["data"]["streams"],
+            json!([{
+                "name": "feature",
+                "current": true,
+                "ahead": 1,
+                "commits": [{
+                    "sha": second.to_string(),
+                    "subject": "named stream change",
+                }],
+            }, {
+                "name": "default",
+                "current": false,
+                "ahead": 0,
+                "commits": [],
+            }])
+        );
+        assert_eq!(
+            fs::read(&streams_path).required("read unchanged stream state"),
+            streams.as_bytes()
+        );
+    }
+
+    #[test]
+    fn unsubmit_single_tip_reopens_changed_paths_and_moves_head() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open unsubmit repository");
+        let parent = git
+            .head()
+            .required("read unsubmit parent")
+            .target()
+            .required("unsubmit parent has a target");
+
+        fs::write(root.join("src/main.rs"), b"a\nB\nc\n").required("write unsubmit change");
+        let mut index = git.index().required("read unsubmit index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage unsubmit change");
+        let tree_id = index.write_tree().required("write unsubmit tree");
+        index.write().required("persist unsubmit index");
+        let tree = git.find_tree(tree_id).required("find unsubmit tree");
+        let signature = Signature::new(
+            "Unsubmit Author",
+            "unsubmit@example.invalid",
+            &Time::new(1_700_010_000, 0),
+        )
+        .required("create unsubmit signature");
+        let old_tip = git
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "unsubmit target",
+                &tree,
+                &[&git
+                    .find_commit(parent)
+                    .required("read unsubmit parent commit")],
+            )
+            .required("create unsubmit target");
+
+        let output = assert_success(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert_eq!(output["data"]["oldTip"], old_tip.to_string());
+        assert_eq!(output["data"]["newTip"], parent.to_string());
+        assert_eq!(output["data"]["parent"], parent.to_string());
+        assert_eq!(
+            output["data"]["reopened"],
+            json!({
+                "add": 0,
+                "edit": 1,
+                "delete": 0,
+                "total": 1,
+            })
+        );
+        let head = Repository::open(root)
+            .required("reopen unsubmit repository")
+            .head()
+            .required("read unsubmit result head")
+            .target()
+            .required("unsubmit result head has a target");
+        assert_eq!(head, parent);
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read unsubmit worktree"),
+            b"a\nB\nc\n"
+        );
+        let workspace = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen completed unsubmit workspace");
+        assert!(!workspace
+            .store
+            .lock_path()
+            .join("unsubmit-transaction.json")
+            .exists());
+        let recovery_ref = output["data"]["recoveryRef"]
+            .as_str()
+            .required("unsubmit recovery ref");
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen repository for unsubmit recovery")
+                .find_reference(recovery_ref)
+                .required("read unsubmit recovery ref")
+                .target(),
+            Some(old_tip)
+        );
+        let pending = workspace
+            .store
+            .read("verify")
+            .required("read completed unsubmit pending state");
+        let changelist = output["data"]["changelist"]
+            .as_str()
+            .required("unsubmit changelist");
+        assert_eq!(pending.changelists[changelist].files.len(), 1);
+        assert_eq!(pending.changelists[changelist].files[0].action, "edit");
+        assert_eq!(
+            sidecar::read_state(
+                &workspace.store.lock_path().join("state.json"),
+                WorkspaceState {
+                    version: STATE_VERSION,
+                    last_known_head: None,
+                    last_reconcile_at: None,
+                    stale_checkout: None,
+                },
+            )
+            .value
+            .last_known_head,
+            Some(parent.to_string())
+        );
+    }
+
+    #[test]
+    fn unsubmit_resumes_existing_prepared_transaction() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open unsubmit recovery repository");
+        let parent = git
+            .head()
+            .required("read unsubmit recovery parent")
+            .target()
+            .required("unsubmit recovery parent has a target");
+        let parent_commit = git
+            .find_commit(parent)
+            .required("read unsubmit recovery parent commit");
+        let signature = Signature::now("Soda Recovery", "soda-recovery@example.invalid")
+            .required("create unsubmit recovery signature");
+        let old_tip = git
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "unsubmit recovery target",
+                &parent_commit.tree().required("read unsubmit recovery tree"),
+                &[&parent_commit],
+            )
+            .required("create unsubmit recovery target");
+        let target_ref = git
+            .head()
+            .required("read unsubmit recovery target ref")
+            .name()
+            .required("unsubmit recovery target ref has a name")
+            .to_owned();
+        let recovery_ref = "refs/sd/recovery/unsubmit/seed-operation";
+        git.reference(recovery_ref, old_tip, true, "seed unsubmit recovery ref")
+            .required("write unsubmit recovery ref");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open unsubmit recovery workspace");
+        let transaction = json!({
+            "version": 1,
+            "operationId": "seed-operation",
+            "targetRef": target_ref,
+            "stream": null,
+            "oldTip": old_tip.to_string(),
+            "parent": parent.to_string(),
+            "expected": [],
+            "changelist": "unsubmit-seed-operation",
+            "recoveryRef": recovery_ref,
+            "phase": "prepared",
+            "createdAt": "seed",
+            "updatedAt": "seed"
+        });
+        fs::write(
+            context.store.lock_path().join("unsubmit-transaction.json"),
+            serde_json::to_vec(&transaction).required("serialize recovery transaction"),
+        )
+        .required("write recovery transaction");
+
+        let output = assert_success(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert_eq!(output["data"]["oldTip"], old_tip.to_string());
+        assert_eq!(output["data"]["newTip"], parent.to_string());
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen unsubmit recovery repository")
+                .head()
+                .required("read resumed unsubmit head")
+                .target(),
+            Some(parent)
+        );
+        assert!(!context
+            .store
+            .lock_path()
+            .join("unsubmit-transaction.json")
+            .exists());
+    }
+
+    #[test]
+    fn unsubmit_resumes_after_state_update_without_duplicate_pending() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let (parent, old_tip, transaction_path) =
+            seed_changed_unsubmit_transaction(&repository, "state-updated");
+
+        let output = assert_success(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert_eq!(output["data"]["oldTip"], old_tip.to_string());
+        assert_eq!(output["data"]["newTip"], parent.to_string());
+        assert!(!transaction_path.exists());
+
+        let context = crate::workspace_init::cli_workspace(root, "verify")
+            .required("open resumed state workspace");
+        let pending = context
+            .store
+            .read("verify")
+            .required("read resumed state pending");
+        let changelist = output["data"]["changelist"]
+            .as_str()
+            .required("resumed state changelist");
+        assert_eq!(pending.changelists[changelist].files.len(), 1);
+        assert_eq!(pending.changelists[changelist].files[0].action, "edit");
+    }
+
+    #[test]
+    fn unsubmit_resumes_after_each_intermediate_phase() {
+        for phase in ["ref-moved", "index-restored", "pending-recorded"] {
+            let repository = TestRepository::new();
+            let root = repository.path.as_path();
+            let (parent, old_tip, transaction_path) =
+                seed_changed_unsubmit_transaction(&repository, phase);
+
+            let output = assert_success(&render_at(root, ["unsubmit"]), "unsubmit");
+            assert_eq!(output["data"]["oldTip"], old_tip.to_string());
+            assert_eq!(output["data"]["newTip"], parent.to_string());
+            assert!(!transaction_path.exists());
+            assert_eq!(
+                Repository::open(root)
+                    .required("reopen intermediate recovery repository")
+                    .head()
+                    .required("read intermediate recovery head")
+                    .target(),
+                Some(parent)
+            );
+        }
+    }
+
+    #[test]
+    fn unsubmit_recovery_refuses_worktree_drift() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let (parent, old_tip, transaction_path) =
+            seed_changed_unsubmit_transaction(&repository, "prepared");
+        fs::write(root.join("src/main.rs"), b"drift\n").required("write recovery drift");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("worktree drift error")
+            .contains("src/main.rs"));
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen worktree drift repository")
+                .head()
+                .required("read worktree drift head")
+                .target(),
+            Some(old_tip)
+        );
+        assert_ne!(parent, old_tip);
+        assert!(transaction_path.exists());
+    }
+
+    #[test]
+    fn unsubmit_recovery_refuses_index_drift() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let (parent, old_tip, transaction_path) =
+            seed_changed_unsubmit_transaction(&repository, "index-restored");
+        let git = Repository::open(root).required("open index drift repository");
+        let mut index = git.index().required("read index drift index");
+        index
+            .remove_path(Path::new("src/main.rs"))
+            .required("remove index drift path");
+        index.write().required("write index drift index");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("index drift error")
+            .contains("index no longer matches"));
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen index drift repository")
+                .head()
+                .required("read index drift head")
+                .target(),
+            Some(parent)
+        );
+        assert_ne!(parent, old_tip);
+        assert!(transaction_path.exists());
+    }
+
+    #[test]
+    fn unsubmit_recovery_refuses_ref_moved_worktree_drift_before_index_restore() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let (parent, old_tip, transaction_path) =
+            seed_changed_unsubmit_transaction(&repository, "ref-moved");
+        fs::write(root.join("src/main.rs"), b"drift\n").required("write ref-moved recovery drift");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("ref-moved drift error")
+            .contains("src/main.rs"));
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen ref-moved drift repository")
+                .head()
+                .required("read ref-moved drift head")
+                .target(),
+            Some(parent)
+        );
+        assert_ne!(parent, old_tip);
+        assert!(transaction_path.exists());
+    }
+
+    #[test]
+    fn unsubmit_recovery_refuses_workspace_state_drift() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let (parent, old_tip, transaction_path) =
+            seed_changed_unsubmit_transaction(&repository, "state-updated");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open state drift workspace");
+        sidecar::write_state(
+            &context.store.lock_path().join("state.json"),
+            &WorkspaceState {
+                version: STATE_VERSION,
+                last_known_head: Some("1111111111111111111111111111111111111111".to_owned()),
+                last_reconcile_at: Some("drift".to_owned()),
+                stale_checkout: None,
+            },
+        )
+        .required("write state drift");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("state drift error")
+            .contains("completed unsubmit transaction"));
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen state drift repository")
+                .head()
+                .required("read state drift head")
+                .target(),
+            Some(parent)
+        );
+        assert_ne!(parent, old_tip);
+        assert!(transaction_path.exists());
+    }
+
+    #[test]
+    fn unsubmit_range_reopens_unpublished_commits_to_the_upstream_merge_base() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open range unsubmit repository");
+        let initial = git
+            .head()
+            .required("read range unsubmit initial HEAD")
+            .target()
+            .required("range unsubmit initial HEAD has a target");
+        let head_ref = git
+            .head()
+            .required("read range unsubmit branch")
+            .name()
+            .required("range unsubmit branch has a name")
+            .to_owned();
+        let branch_name = head_ref
+            .strip_prefix("refs/heads/")
+            .required("range unsubmit local branch name");
+        let remote_path = root.with_file_name(format!(
+            "{}-remote",
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .required("range unsubmit repository name")
+        ));
+        Repository::clone(
+            root.to_str().required("range unsubmit source path"),
+            &remote_path,
+        )
+        .required("clone range unsubmit upstream");
+        let mut config = git.config().required("read range unsubmit config");
+        config
+            .set_str(
+                "remote.origin.url",
+                remote_path.to_str().required("range unsubmit remote path"),
+            )
+            .required("configure range unsubmit remote URL");
+        config
+            .set_str("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+            .required("configure range unsubmit fetch refspec");
+        config
+            .set_str(&format!("branch.{branch_name}.remote"), "origin")
+            .required("configure range unsubmit remote");
+        config
+            .set_str(
+                &format!("branch.{branch_name}.merge"),
+                &format!("refs/heads/{branch_name}"),
+            )
+            .required("configure range unsubmit merge branch");
+
+        let upstream_ref = format!("refs/remotes/origin/{branch_name}");
+        let discovered = GitRepository::discover(root).required("discover range unsubmit remote");
+        let initial_refspec =
+            format!("+refs/heads/{branch_name}:refs/remotes/origin/{branch_name}");
+        assert_eq!(
+            discovered
+                .fetch_remote("origin", &[initial_refspec.as_str()])
+                .required("fetch initial range unsubmit upstream"),
+            Some(initial)
+        );
+        drop(discovered);
+
+        let first = commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        let second = commit_child(&git, root, "src/main.rs", b"a\nB\nC\n");
+        assert_ne!(first, second);
+
+        let remote_git = Repository::open(&remote_path).required("open range unsubmit upstream");
+        let remote_tip = commit_child(&remote_git, &remote_path, "src/upstream.txt", b"upstream\n");
+        assert_ne!(remote_tip, initial);
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen stale range unsubmit repository")
+                .find_reference(&upstream_ref)
+                .required("read stale range unsubmit upstream")
+                .target(),
+            Some(initial)
+        );
+
+        let before_git =
+            Repository::open(root).required("reopen range unsubmit preview repository");
+        let before_head = before_git
+            .head()
+            .required("read range unsubmit preview branch")
+            .target()
+            .required("range unsubmit preview branch has a target");
+        let before_index = before_git
+            .index()
+            .required("read range unsubmit preview index")
+            .write_tree()
+            .required("write range unsubmit preview index tree");
+        let before_worktree =
+            fs::read(root.join("src/main.rs")).required("read range unsubmit preview worktree");
+        let before_context =
+            crate::workspace_init::cli_workspace(root, "verify").required("open range workspace");
+        let read_optional = |path: &Path, label: &str| match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => panic!("{label}: {error:?}"),
+        };
+        let pending_path = before_context.store.pending_path();
+        let state_path = before_context.store.lock_path().join("state.json");
+        let transaction_path = before_context
+            .store
+            .lock_path()
+            .join("unsubmit-transaction.json");
+        let pending_before = read_optional(&pending_path, "read range preview pending");
+        let state_before = read_optional(&state_path, "read range preview state");
+        let transaction_before = read_optional(&transaction_path, "read range preview transaction");
+
+        let preview = assert_success(&render_at(root, ["unsubmit", "-a", "-n"]), "unsubmit");
+        assert_eq!(preview["data"]["mode"], "range");
+        assert_eq!(preview["data"]["dryRun"], true);
+        assert_eq!(preview["data"]["oldTip"], second.to_string());
+        assert_eq!(preview["data"]["base"], initial.to_string());
+        assert_eq!(preview["data"]["newTip"], Value::Null);
+        let preview_git = Repository::open(root).required("reopen range preview repository");
+        assert_eq!(
+            preview_git
+                .head()
+                .required("read range preview HEAD")
+                .target(),
+            Some(before_head)
+        );
+        assert_eq!(
+            preview_git
+                .find_reference(&head_ref)
+                .required("read range preview branch ref")
+                .target(),
+            Some(before_head)
+        );
+        assert_eq!(
+            preview_git
+                .index()
+                .required("read range preview index after")
+                .write_tree()
+                .required("write range preview index tree after"),
+            before_index
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read range preview worktree after"),
+            before_worktree
+        );
+        assert_eq!(
+            preview_git
+                .find_reference(&upstream_ref)
+                .required("read refreshed range unsubmit upstream")
+                .target(),
+            Some(remote_tip)
+        );
+        let after_context =
+            crate::workspace_init::cli_workspace(root, "verify").required("reopen range workspace");
+        assert_eq!(
+            read_optional(
+                &after_context.store.pending_path(),
+                "read range preview pending after"
+            ),
+            pending_before
+        );
+        assert_eq!(
+            read_optional(
+                &after_context.store.lock_path().join("state.json"),
+                "read range preview state after"
+            ),
+            state_before
+        );
+        assert_eq!(
+            read_optional(
+                &after_context
+                    .store
+                    .lock_path()
+                    .join("unsubmit-transaction.json"),
+                "read range preview transaction after"
+            ),
+            transaction_before
+        );
+
+        let output = assert_success(&render_at(root, ["unsubmit", "-a"]), "unsubmit");
+        assert_eq!(output["data"]["mode"], "range");
+        assert_eq!(output["data"]["oldTip"], second.to_string());
+        assert_eq!(output["data"]["newTip"], initial.to_string());
+        assert_eq!(output["data"]["removedCommits"], 2);
+        assert_eq!(output["data"]["reopened"]["edit"], 1);
+        assert_eq!(output["data"]["reopened"]["total"], 1);
+
+        let reopened = Repository::open(root).required("reopen range unsubmit repository");
+        assert_eq!(
+            reopened
+                .head()
+                .required("read range unsubmit result HEAD")
+                .target(),
+            Some(initial)
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read range unsubmit worktree"),
+            b"a\nB\nC\n"
+        );
+        let context =
+            crate::workspace_init::cli_workspace(root, "verify").required("open range workspace");
+        let pending = sidecar::read_pending(
+            &context.store.lock_path().join("pending.json"),
+            default_pending_state("verify".to_owned()),
+        )
+        .required("read range unsubmit pending")
+        .0;
+        let changelist = output["data"]["changelist"]
+            .as_str()
+            .required("range unsubmit changelist");
+        assert_eq!(
+            pending.changelists[changelist].files[0].workspace_path,
+            root.join("src/main.rs")
+                .to_string_lossy()
+                .replace('\\', "/")
+        );
+        assert!(!context
+            .store
+            .lock_path()
+            .join("unsubmit-transaction.json")
+            .exists());
+        fs::remove_dir_all(remote_path).required("remove range unsubmit upstream");
+    }
+
+    #[test]
+    fn unsubmit_refuses_existing_opened_files_before_git_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed").required("open workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open pending file");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("opened-file error")
+            .contains("opened file"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_dirty_worktree() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open dirty unsubmit repository");
+        commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        fs::write(root.join("src/main.rs"), b"dirty\n").required("write dirty worktree");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("dirty-worktree error")
+            .contains("changes block unsubmit"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_detached_head() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open detached unsubmit repository");
+        let old_tip = commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        git.set_head_detached(old_tip)
+            .required("detach unsubmit repository");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("detached-head error")
+            .contains("detached HEAD"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_root_commit() {
+        let repository = TestRepository::new();
+        let output = assert_failed(
+            &render_at(repository.path.clone(), ["unsubmit"]),
+            "unsubmit",
+        );
+        assert!(output["error"]
+            .as_str()
+            .required("root-commit error")
+            .contains("root commit"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_merge_commit() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open merge unsubmit repository");
+        let first_parent = git
+            .head()
+            .required("read merge unsubmit root")
+            .target()
+            .required("merge unsubmit root has a target");
+        let signature = Signature::new(
+            "Merge Author",
+            "merge@example.invalid",
+            &Time::new(1_700_030_000, 0),
+        )
+        .required("create merge unsubmit signature");
+        let root_tree = git
+            .find_commit(first_parent)
+            .required("find merge unsubmit root commit")
+            .tree()
+            .required("read merge unsubmit root tree");
+        let side_tip = git
+            .commit(
+                Some("refs/heads/unsubmit-side"),
+                &signature,
+                &signature,
+                "unsubmit side",
+                &root_tree,
+                &[&git
+                    .find_commit(first_parent)
+                    .required("read merge unsubmit side parent")],
+            )
+            .required("create merge unsubmit side commit");
+        drop(root_tree);
+        let first_tip = commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        let first_tree = git
+            .find_commit(first_tip)
+            .required("find merge unsubmit first parent")
+            .tree()
+            .required("read merge unsubmit first parent tree");
+        git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "unsubmit merge",
+            &first_tree,
+            &[
+                &git.find_commit(first_tip)
+                    .required("read merge unsubmit first parent commit"),
+                &git.find_commit(side_tip)
+                    .required("read merge unsubmit second parent commit"),
+            ],
+        )
+        .required("create merge unsubmit commit");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("merge-commit error")
+            .contains("merge commit"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_published_tip() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open published unsubmit repository");
+        let old_tip = commit_child(&git, root, "src/main.rs", b"a\nB\nc\n");
+        git.reference(
+            "refs/remotes/origin/main",
+            old_tip,
+            false,
+            "publish unsubmit tip",
+        )
+        .required("create published unsubmit remote ref");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("published-tip error")
+            .contains("published or reachable"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_invalid_existing_transaction() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open transaction workspace");
+        let transaction_path = context.store.lock_path().join("unsubmit-transaction.json");
+        fs::write(
+            &transaction_path,
+            br#"{
+                "version": 1,
+                "operationId": "existing-operation",
+                "targetRef": "refs/heads/master",
+                "stream": null,
+                "oldTip": "0000000000000000000000000000000000000000",
+                "parent": "0000000000000000000000000000000000000000",
+                "expected": [],
+                "changelist": "unsubmit-existing",
+                "recoveryRef": "refs/sd/recovery/unsubmit/existing-operation",
+                "phase": "prepared",
+                "createdAt": "seed",
+                "updatedAt": "seed"
+            }"#,
+        )
+        .required("write existing unsubmit transaction");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("invalid-transaction error")
+            .contains("drifted"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_active_merge_transaction() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open merge transaction workspace");
+        let merge_path = context.store.lock_path().join("merge-transaction.json");
+        fs::write(&merge_path, b"{}").required("write active merge transaction");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("active-merge error")
+            .contains("merge transaction is in progress"));
+    }
+
+    #[test]
+    fn unsubmit_refuses_unsupported_transaction_version() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open version workspace");
+        let transaction_path = context.store.lock_path().join("unsubmit-transaction.json");
+        fs::write(&transaction_path, br#"{"version":2}"#)
+            .required("write unsupported unsubmit transaction");
+
+        let output = assert_failed(&render_at(root, ["unsubmit"]), "unsubmit");
+        assert!(output["error"]
+            .as_str()
+            .required("unsupported-version error")
+            .contains("unsupported unsubmit transaction version"));
+    }
+
+    #[test]
+    fn filelog_command_returns_newest_first_file_revisions_and_rejects_invalid_arity() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open filelog test repository");
+        let initial = git
+            .head()
+            .required("read filelog test HEAD")
+            .peel_to_commit()
+            .required("read filelog test parent");
+
+        fs::write(root.join("src/history.txt"), b"one\n").required("write filelog history");
+        let mut index = git.index().required("read filelog first index");
+        index
+            .add_path(Path::new("src/history.txt"))
+            .required("stage filelog history");
+        let first_tree_id = index.write_tree().required("write filelog first tree");
+        index.write().required("persist filelog first index");
+        let first_tree = git
+            .find_tree(first_tree_id)
+            .required("find filelog first tree");
+        let first_signature = Signature::new(
+            "Soda Test",
+            "soda-test@example.invalid",
+            &Time::new(1_700_000_000, 0),
+        )
+        .required("create filelog first signature");
+        let first = git
+            .commit(
+                Some("HEAD"),
+                &first_signature,
+                &first_signature,
+                "add history file",
+                &first_tree,
+                &[&initial],
+            )
+            .required("create filelog first commit");
+
+        fs::write(root.join("src/history.txt"), b"two\n").required("update filelog history");
+        let mut index = git.index().required("read filelog second index");
+        index
+            .add_path(Path::new("src/history.txt"))
+            .required("stage filelog update");
+        let second_tree_id = index.write_tree().required("write filelog second tree");
+        index.write().required("persist filelog second index");
+        let second_tree = git
+            .find_tree(second_tree_id)
+            .required("find filelog second tree");
+        let first_parent = git.find_commit(first).required("read filelog first commit");
+        let second_signature = Signature::new(
+            "Soda Test",
+            "soda-test@example.invalid",
+            &Time::new(1_700_000_600, 0),
+        )
+        .required("create filelog second signature");
+        let second = git
+            .commit(
+                Some("HEAD"),
+                &second_signature,
+                &second_signature,
+                "update history file",
+                &second_tree,
+                &[&first_parent],
+            )
+            .required("create filelog second commit");
+
+        let output = assert_success(&render_at(root, ["filelog", "src/history.txt"]), "filelog");
+        assert_eq!(
+            output["data"],
+            json!({
+                "files": [{
+                    "path": "src/history.txt",
+                    "revisions": [
+                        {
+                            "cl": second.to_string(),
+                            "date": "2023-11-14T22:23:20.000Z",
+                            "description": "update history file",
+                        },
+                        {
+                            "cl": first.to_string(),
+                            "date": "2023-11-14T22:13:20.000Z",
+                            "description": "add history file",
+                        },
+                    ],
+                }],
+            })
+        );
+        assert_invalid(&render_at(root, ["filelog"]), "filelog");
+        assert_invalid(
+            &render_at(root, ["filelog", "src/history.txt", "extra"]),
+            "filelog",
+        );
+    }
+
+    #[test]
+    fn conflicts_command_returns_sorted_native_whole_file_conflicts() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open conflicts test repository");
+        let base = git.blob(b"base\n").required("create base conflict blob");
+        let ours = git.blob(b"ours\n").required("create ours conflict blob");
+        let theirs = git
+            .blob(b"theirs\n")
+            .required("create theirs conflict blob");
+        let mut index = git.index().required("read conflicts test index");
+        let path = Path::new("conflict.txt");
+        index
+            .remove_path(path)
+            .required("remove stage zero conflict entry");
+        for (stage, oid) in [(1, base), (2, ours), (3, theirs)] {
+            index
+                .add(&IndexEntry {
+                    ctime: IndexTime::new(0, 0),
+                    mtime: IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o100644,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: oid,
+                    flags: (stage << 12) as u16,
+                    flags_extended: 0,
+                    path: path.as_os_str().as_encoded_bytes().to_vec(),
+                })
+                .required("add conflict index entry");
+        }
+        index.write().required("write conflicts test index");
+
+        let value = assert_success(&render_at(root, ["conflicts"]), "conflicts");
+
+        assert_eq!(
+            value["data"],
+            serde_json::json!([{
+                "path": "conflict.txt",
+                "cls": [],
+                "currentRef": null,
+                "otherRef": null,
+                "base": "YmFzZQo=",
+                "ours": "b3Vycwo=",
+                "theirs": "dGhlaXJzCg==",
+            }])
+        );
+        assert!(!root.join(".sd").exists());
+        assert_invalid(&render_at(root, ["conflicts", "extra"]), "conflicts");
+    }
+
+    #[test]
+    fn resolve_current_index_conflict_selects_ours_and_clears_conflict() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open resolve test repository");
+        let base = git.blob(b"base\n").required("create resolve base blob");
+        let ours = git.blob(b"ours\n").required("create resolve ours blob");
+        let theirs = git.blob(b"theirs\n").required("create resolve theirs blob");
+        let path = Path::new("conflict.txt");
+        let mut index = git.index().required("read resolve conflict index");
+        index
+            .remove_path(path)
+            .required("remove resolve stage zero entry");
+        for (stage, oid) in [(1, base), (2, ours), (3, theirs)] {
+            index
+                .add(&IndexEntry {
+                    ctime: IndexTime::new(0, 0),
+                    mtime: IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o100644,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: oid,
+                    flags: (stage << 12) as u16,
+                    flags_extended: 0,
+                    path: path.as_os_str().as_encoded_bytes().to_vec(),
+                })
+                .required("add resolve conflict stage");
+        }
+        index.write().required("write resolve conflict index");
+        fs::write(root.join(path), b"<<<<<<< ours\nconflict\n").required("write resolve markers");
+
+        let output = render_at(root, ["resolve", "conflict.txt", "-u"]);
+        let value = assert_success(&output, "resolve");
+        assert_eq!(
+            value["data"],
+            json!([{
+                "status": "resolved",
+                "path": "conflict.txt",
+                "accepted": "current",
+            }])
+        );
+        assert_eq!(
+            fs::read(root.join(path)).required("read resolved worktree"),
+            b"ours\n"
+        );
+        let entries = Repository::open(root)
+            .required("reopen resolved repository")
+            .index()
+            .required("read resolved index")
+            .iter()
+            .filter(|entry| entry.path == b"conflict.txt")
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].flags >> 12) & 0x3, 0);
+        assert_eq!(entries[0].id, ours);
+    }
+
+    #[test]
+    fn resolve_index_conflict_selects_incoming_and_base() {
+        for (flag, accepted, expected) in [
+            ("-i", "incoming", b"theirs\n".as_slice()),
+            ("-b", "base", b"base\n".as_slice()),
+        ] {
+            let repository = TestRepository::new();
+            let (base, _ours, theirs) = seed_index_conflict(&repository);
+            let selected = if flag == "-i" { theirs } else { base };
+
+            let value = assert_success(
+                &render_at(repository.path.as_path(), ["resolve", "conflict.txt", flag]),
+                "resolve",
+            );
+            assert_eq!(
+                value["data"],
+                json!([{
+                    "status": "resolved",
+                    "path": "conflict.txt",
+                    "accepted": accepted,
+                }])
+            );
+            assert_eq!(
+                fs::read(repository.path.join("conflict.txt")).required("read selected side"),
+                expected
+            );
+            let entries = Repository::open(&repository.path)
+                .required("reopen selected-side repository")
+                .index()
+                .required("read selected-side index")
+                .iter()
+                .filter(|entry| entry.path == b"conflict.txt")
+                .collect::<Vec<_>>();
+            assert_eq!(entries.len(), 1);
+            assert_eq!((entries[0].flags >> 12) & 0x3, 0);
+            assert_eq!(entries[0].id, selected);
+        }
+    }
+
+    #[test]
+    fn resolve_refuses_invalid_operand_and_non_conflicted_path() {
+        let repository = TestRepository::new();
+        assert_invalid(
+            &render_at(repository.path.as_path(), ["resolve", "src/main.rs", "-x"]),
+            "resolve",
+        );
+        let error = assert_failed(
+            &render_at(repository.path.as_path(), ["resolve", "src/main.rs", "-u"]),
+            "resolve",
+        );
+        assert!(error["error"]
+            .as_str()
+            .required("resolve missing-conflict error")
+            .contains("no unresolved index conflict"));
+    }
+
+    #[test]
+    fn print_command_returns_native_head_text() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+
+        let output = assert_success(&render_at(root, ["print", "src/main.rs"]), "print");
+
+        assert_eq!(
+            output["data"],
+            serde_json::json!([{
+                "path": "src/main.rs",
+                "content": "a\nb\nc\n",
+            }])
+        );
+        assert!(!root.join(".sd").exists());
+    }
+
+    #[test]
+    fn version_exception_renders_text_and_succeeds() {
+        assert_eq!(
+            render(["-V"]),
+            CliOutput {
+                stdout: format!("sd v{VERSION}\n"),
+                exit_code: SUCCESS_EXIT_CODE,
+            }
+        );
+    }
+
+    #[test]
+    fn missing_command_renders_the_error_envelope_and_exit_code_two() {
+        let output = render(std::iter::empty::<&str>());
+        let timing = extract_timing_ms(&output.stdout);
+
+        assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
+        assert_eq!(
+            output.stdout,
+            format!(
+                "{{\"ok\":false,\"command\":\"sd\",\"schemaVersion\":2,\"timingMs\":{timing},\"error\":\"soda: a command is required\",\"hint\":\"Run 'sd --help' for usage.\"}}\n"
+            )
+        );
+        assert!(output.stdout.contains("\"ok\":false"));
+        assert!(output
+            .stdout
+            .contains(&format!("\"schemaVersion\":{SCHEMA_VERSION}")));
+        assert!(output.stdout.contains("\"error\":"));
+        assert!(output.stdout.contains("\"hint\":"));
+    }
+
+    #[test]
+    fn status_command_returns_a_read_only_native_snapshot() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let expected_head = Repository::open(root)
+            .required("open status test repository")
+            .head()
+            .required("read status test HEAD")
+            .target()
+            .required("status test HEAD has an object id")
+            .to_string();
+
+        let output = render_at(root, ["status"]);
+        let value = assert_success(&output, "status");
+        let summary = &value["data"]["summary"];
+
+        assert_eq!(summary["repoRoot"], root.to_string_lossy().as_ref());
+        assert_eq!(summary["initialized"], false);
+        assert_eq!(summary["head"], expected_head);
+        assert_eq!(summary["clean"], true);
+        assert_eq!(value["data"]["files"], serde_json::json!([]));
+        assert_eq!(value["data"]["conflicts"], serde_json::json!([]));
+        assert!(!root.join(".sd").exists());
+    }
+
+    #[test]
+    fn diff_command_returns_native_unified_edit_bundle() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        fs::write(root.join("src/main.rs"), b"a\nB\nc\n").required("modify diff test file");
+
+        let value = assert_success(&render_at(root, ["diff"]), "diff");
+        let records = value["data"].as_array().required("diff data is an array");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["kind"], "meta");
+        assert_eq!(records[0]["readOnly"], true);
+
+        let file = &records[1];
+        assert_eq!(file["kind"], "file");
+        assert_eq!(file["path"], "src/main.rs");
+        assert_eq!(file["action"], "edit");
+        assert_eq!(file["format"], "unified");
+        assert_eq!(file["readOnly"], true);
+        assert_eq!(file["oldPath"], "src/main.rs");
+        assert_eq!(file["newPath"], "src/main.rs");
+        assert_eq!(file["additions"], 1);
+        assert_eq!(file["deletions"], 1);
+        assert!(file["diff"].as_str().required("diff text").contains("@@"));
+        assert!(file["diff"].as_str().required("diff text").contains("+B"));
+        assert_eq!(file["type"], "text");
+        assert_eq!(file["cl"], "default");
+        assert_eq!(file["orig"]["kind"], "inline");
+        assert_eq!(file["orig"]["encoding"], "utf8");
+        assert_eq!(file["orig"]["content"], "a\nb\nc\n");
+        assert_eq!(file["changed"]["kind"], "inline");
+        assert_eq!(file["changed"]["encoding"], "utf8");
+        assert_eq!(file["changed"]["content"], "a\nB\nc\n");
+        assert!(file["orig"]["sha256"].as_str().is_some());
+        assert!(file["changed"]["sha256"].as_str().is_some());
+        assert_eq!(file["oldContent"], "a\nb\nc\n");
+        assert_eq!(file["newContent"], "a\nB\nc\n");
+    }
+
+    #[test]
+    fn files_command_returns_sorted_native_head_paths() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+
+        let value = assert_success(&render_at(root, ["files"]), "files");
+
+        assert_eq!(
+            value["data"],
+            serde_json::json!([{ "path": "src/main.rs" }])
+        );
+        assert!(!root.join(".sd").exists());
+    }
+
+    #[test]
+    fn labels_command_returns_sorted_native_tag_names() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = GitRepository::discover(root).required("discover labels test repository");
+        git.create_lightweight_tag("z-release", None)
+            .required("create z-release");
+        git.create_lightweight_tag("a-release", None)
+            .required("create a-release");
+
+        let value = assert_success(&render_at(root, ["labels"]), "labels");
+
+        assert_eq!(
+            value["data"],
+            serde_json::json!([{ "label": "a-release" }, { "label": "z-release" }])
+        );
+        assert!(!root.join(".sd").exists());
+        let filtered = assert_success(&render_at(root, ["labels", "*-release"]), "labels");
+        assert_eq!(
+            filtered["data"],
+            serde_json::json!([{ "label": "a-release" }, { "label": "z-release" }])
+        );
+    }
+
+    #[test]
+    fn label_command_creates_lightweight_and_annotated_tags() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = GitRepository::discover(root).required("discover label test repository");
+        git.set_local_config_value("user.name", "Label Author")
+            .required("configure label author name");
+        git.set_local_config_value("user.email", "label@example.invalid")
+            .required("configure label author email");
+
+        let lightweight =
+            assert_success(&render_at(root, ["label", "release-lightweight"]), "label");
+        assert_eq!(
+            lightweight["data"],
+            serde_json::json!([{
+                "label": "release-lightweight",
+                "action": "created",
+            }])
+        );
+        assert_eq!(
+            git.resolve_reference("refs/tags/release-lightweight")
+                .required("resolve lightweight label")
+                .target,
+            Some(git.head_commit().required("read label test HEAD"))
+        );
+
+        let annotated = assert_success(
+            &render_at(root, ["label", "-d", "GA release", "release-annotated"]),
+            "label",
+        );
+        assert_eq!(
+            annotated["data"],
+            serde_json::json!([{
+                "label": "release-annotated",
+                "action": "created-annotated",
+            }])
+        );
+        let annotated_target = git
+            .resolve_reference("refs/tags/release-annotated")
+            .required("resolve annotated label")
+            .target
+            .required("read annotated label target");
+        let annotated_repository =
+            Repository::open(root).required("open annotated label repository");
+        let tag = annotated_repository
+            .find_tag(annotated_target)
+            .required("read annotated label object");
+        assert_eq!(tag.message(), Ok(Some("GA release")));
+    }
+
+    #[test]
+    fn label_command_rejects_invalid_usage_duplicate_and_missing_tag_operations() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+
+        assert_invalid(&render_at(root, ["label"]), "label");
+        assert_invalid(&render_at(root, ["label", "-d"]), "label");
+        assert_invalid(&render_at(root, ["label", "delete"]), "label");
+
+        assert_success(&render_at(root, ["label", "stable"]), "label");
+        let duplicate = assert_failed(&render_at(root, ["label", "stable"]), "label");
+        assert!(duplicate["error"]
+            .as_str()
+            .required("duplicate label error")
+            .contains("already exists"));
+
+        let missing = assert_failed(&render_at(root, ["label", "delete", "missing"]), "label");
+        assert!(missing["error"]
+            .as_str()
+            .required("missing label error")
+            .contains("not found"));
+    }
+
+    #[test]
+    fn describe_command_returns_native_head_commit_summary() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let value = assert_success(&render_at(root, ["describe", "HEAD"]), "describe");
+        let sha = GitRepository::discover(root)
+            .required("discover describe test repository")
+            .head_commit()
+            .required("read describe test HEAD")
+            .to_string();
+        assert_eq!(value["data"][0]["cl"], sha);
+        assert_eq!(value["data"][0]["commit"], sha);
+        let body = value["data"][0]["body"].as_str().required("describe body");
+        assert!(body.contains("workspace command test"));
+        assert!(body.contains("src/main.rs"));
+        assert!(!root.join(".sd").exists());
+        let unknown = assert_success(&render_at(root, ["describe", "deadbeef"]), "describe");
+        assert!(unknown["data"][0]["error"]
+            .as_str()
+            .required("describe unknown error")
+            .contains("unknown changelist"));
+        assert_invalid(&render_at(root, ["describe"]), "describe");
+    }
+
+    #[test]
+    fn annotate_command_returns_native_head_line_attribution() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+
+        let value = assert_success(&render_at(root, ["annotate", "src/main.rs"]), "annotate");
+        let records = value["data"]
+            .as_array()
+            .required("annotate data is an array");
+
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0]["line"], 1);
+        assert_eq!(records[0]["author"], "Soda Test");
+        assert_eq!(records[0]["email"], "soda-test@example.invalid");
+        assert!(records[0]["sha"].as_str().is_some());
+        assert!(records[0]["date"]
+            .as_str()
+            .is_some_and(|date| !date.is_empty()));
+        assert_eq!(records[0]["summary"], "workspace command test");
+    }
+
+    #[test]
+    fn classification_keeps_unsupported_command_input() {
+        assert_eq!(
+            classify(["status", "--json"]),
+            Classification::UnsupportedCommand("status".to_owned())
+        );
+    }
+
+    #[test]
+    fn json_escaping_protects_unsupported_command_text() {
+        let output = render(["bad\"command\\line\n"]);
+
+        assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
+        assert!(output
+            .stdout
+            .contains("\"command\":\"bad\\\"command\\\\line\\n\""));
+        assert!(output
+            .stdout
+            .contains("\"error\":\"soda: unsupported command 'bad\\\"command\\\\line\\n'\""));
+    }
+
+    #[test]
+    fn workspace_command_persists_and_reads_native_sidecar_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open test file");
+        fs::write(root.join("src/main.rs"), b"a\nB\nc\n").required("change test file");
+
+        assert_success(
+            &render_at(root, ["assign", "-c", "feature", "src/main.rs"]),
+            "assign",
+        );
+        assert_success(&render_at(root, ["change", "other"]), "change");
+        assert_success(
+            &render_at(root, ["reopen", "-c", "other", "src/main.rs"]),
+            "reopen",
+        );
+        let chunk = assert_success(
+            &render_at(root, ["chunk", "-c", "feature", "src/main.rs:2-2"]),
+            "chunk",
+        );
+        assert_eq!(chunk["data"][0]["chunkCount"], 1);
+
+        let chunks = assert_success(&render_at(root, ["chunks"]), "chunks");
+        assert_eq!(chunks["data"][0]["path"], "src/main.rs");
+        assert_eq!(chunks["data"][0]["cl"], "feature");
+
+        let opened = assert_success(&render_at(root, ["opened", "-c", "other"]), "opened");
+        assert_eq!(opened["data"]["changelists"][0]["cl"], "other");
+        assert_eq!(
+            opened["data"]["changelists"][0]["files"][0]["path"],
+            "src/main.rs"
+        );
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen persisted workspace")
+            .store
+            .read("verify")
+            .required("read persisted pending state");
+        assert_eq!(persisted.changelists["other"].files.len(), 1);
+        assert_eq!(
+            persisted
+                .chunk_ownership
+                .as_ref()
+                .required("read persisted chunk ownership")["//depot/src/main.rs"][0]
+                .cl,
+            "feature"
+        );
+    }
+
+    #[test]
+    fn revert_scoped_chunked_edit_preserves_sibling_changelist_chunks() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        assert_success(&render_at(root, ["change", "other"]), "change");
+
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        let head = GitRepository::discover(root)
+            .required("discover chunked revert repository")
+            .head_commit()
+            .required("read chunked revert HEAD")
+            .to_string();
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: head.clone(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open chunked revert file");
+        let mut state = context
+            .store
+            .read("read chunked revert state")
+            .required("read chunked revert pending state");
+        state.changelists.insert(
+            "other".to_owned(),
+            PendingChangelist {
+                description: "Sibling work".to_owned(),
+                files: vec![OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: head,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                }],
+                created_at: "seed".to_owned(),
+                updated_at: "seed".to_owned(),
+                blocks: None,
+            },
+        );
+        state.chunk_ownership = Some(
+            [(
+                "//depot/src/main.rs".to_owned(),
+                vec![
+                    ChunkAssignment {
+                        head_start: 0,
+                        head_lines: 1,
+                        cl: "feature".to_owned(),
+                        sig: None,
+                    },
+                    ChunkAssignment {
+                        head_start: 2,
+                        head_lines: 1,
+                        cl: "other".to_owned(),
+                        sig: None,
+                    },
+                ],
+            )]
+            .into_iter()
+            .collect(),
+        );
+        sidecar::write_pending(&context.store.pending_path(), &state)
+            .required("write chunked revert fixture");
+        fs::write(root.join("src/main.rs"), b"A\nb\nC\n").required("write chunked edit");
+        let prepared = crate::workspace_init::cli_workspace(root, "prepared")
+            .required("reopen prepared chunked revert workspace")
+            .store
+            .read("read prepared chunked revert state")
+            .required("read prepared chunked revert state");
+        assert_eq!(
+            prepared
+                .chunk_ownership
+                .as_ref()
+                .required("prepared chunk ownership")["//depot/src/main.rs"]
+                .len(),
+            2
+        );
+
+        let reverted = assert_success(
+            &render_at(root, ["revert", "-c", "feature", "src/main.rs"]),
+            "revert",
+        );
+        assert_eq!(reverted["data"][0]["path"], "src/main.rs");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read chunked reverted file"),
+            b"a\nb\nC\n"
+        );
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen chunked revert workspace")
+            .store
+            .read("read chunked revert result")
+            .required("read chunked revert result");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(persisted.changelists["other"]
+            .files
+            .iter()
+            .any(|file| { file.workspace_path == "src/main.rs" }));
+        assert_eq!(
+            persisted
+                .chunk_ownership
+                .as_ref()
+                .required("read sibling chunk ownership")["//depot/src/main.rs"][0]
+                .cl,
+            "other"
+        );
+    }
+
+    #[test]
+    fn change_delete_removes_named_changelist_and_chunk_ownership() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        let mut state = context
+            .store
+            .read("read before delete")
+            .required("read pending state");
+        state.chunk_ownership = Some(
+            [(
+                "//depot/src/main.rs".to_owned(),
+                vec![ChunkAssignment {
+                    head_start: 1,
+                    head_lines: 1,
+                    cl: "feature".to_owned(),
+                    sig: None,
+                }],
+            )]
+            .into_iter()
+            .collect(),
+        );
+        sidecar::write_pending(&context.store.pending_path(), &state)
+            .required("write chunk ownership fixture");
+
+        let deleted = assert_success(&render_at(root, ["change", "delete", "feature"]), "change");
+        assert_eq!(
+            deleted["data"],
+            json!([{
+                "cl": "feature",
+                "action": "deleted",
+            }])
+        );
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen deleted workspace")
+            .store
+            .read("verify")
+            .required("read deleted pending state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert_eq!(persisted.chunk_ownership, None);
+    }
+
+    #[test]
+    fn change_delete_refuses_default_and_unknown_changelists() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let default_result = render_at(root, ["change", "delete", DEFAULT_CHANGELIST]);
+        assert_failed(&default_result, "change");
+        assert_eq!(
+            json_output(&default_result)["error"],
+            "soda: Default change can't be deleted."
+        );
+
+        let unknown_result = render_at(root, ["change", "delete", "missing"]);
+        assert_failed(&unknown_result, "change");
+        assert_eq!(
+            json_output(&unknown_result)["error"],
+            "soda: changelist 'missing' does not exist"
+        );
+    }
+
+    #[test]
+    fn change_delete_refuses_opened_files_without_mutating_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open file in feature changelist");
+        let before =
+            fs::read(context.store.pending_path()).required("read pending state before refusal");
+
+        let result = render_at(root, ["change", "delete", "feature"]);
+        assert_failed(&result, "change");
+        assert_eq!(
+            json_output(&result)["error"],
+            "soda: Change feature has 1 opened file(s) associated with it and can't be deleted."
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending state after refusal"),
+            before
+        );
+    }
+
+    #[test]
+    fn reword_updates_pending_changelist_description() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let before = crate::workspace_init::cli_workspace(root, "before")
+            .required("open workspace before reword")
+            .store
+            .read("before")
+            .required("read pending state before reword")
+            .changelists["feature"]
+            .updated_at
+            .clone();
+
+        let result = assert_success(
+            &render_at(
+                root,
+                ["reword", "-c", "feature", "-d", "Updated description"],
+            ),
+            "reword",
+        );
+        assert_eq!(
+            result["data"],
+            json!([{
+                "cl": "feature",
+                "description": "Updated description",
+            }])
+        );
+
+        let persisted = crate::workspace_init::cli_workspace(root, "after")
+            .required("reopen workspace after reword")
+            .store
+            .read("after")
+            .required("read pending state after reword");
+        assert_eq!(
+            persisted.changelists["feature"].description,
+            "Updated description"
+        );
+        assert_ne!(persisted.changelists["feature"].updated_at, before);
+    }
+
+    #[test]
+    fn reword_rejects_invalid_shape_and_unknown_pending_changelist() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let invalid = render_at(root, ["reword", "-c", "feature"]);
+        assert_invalid(&invalid, "reword");
+
+        let unknown = render_at(
+            root,
+            ["reword", "-c", "missing", "-d", "Updated description"],
+        );
+        assert_failed(&unknown, "reword");
+        assert_eq!(
+            json_output(&unknown)["error"],
+            "soda: Change missing unknown."
+        );
+    }
+
+    #[test]
+    fn reference_transaction_phases_run_in_order_and_clear_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submit test repository");
+        let mut config = git.config().required("open submit test config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure submit author email");
+        let hooks_dir = root.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).required("create submit guard hooks directory");
+        let trace_path = root.join("hook-trace.txt");
+        let trace = trace_path.to_string_lossy().replace('\\', "/");
+        for (name, body) in [
+            (
+                "pre-commit",
+                format!("#!/bin/sh\nprintf 'pre-commit\\n' >> \"{trace}\"\n"),
+            ),
+            (
+                "reference-transaction",
+                format!("#!/bin/sh\nprintf 'reference-transaction:%s\\n' \"$1\" >> \"{trace}\"\n"),
+            ),
+        ] {
+            let hook = hooks_dir.join(name);
+            fs::write(&hook, body).required("write submit guard hook");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut permissions = fs::metadata(&hook)
+                    .required("read submit guard hook metadata")
+                    .permissions();
+                permissions.set_mode(0o755);
+                fs::set_permissions(&hook, permissions)
+                    .required("make submit guard hook executable");
+            }
+        }
+        let before = git
+            .head()
+            .required("read submit test HEAD")
+            .target()
+            .required("submit test HEAD has an object id");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let added_path = root.join("src/added.txt");
+        fs::write(&added_path, b"submitted content\n").required("write submit file");
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/added.txt".to_owned(),
+                    depot_path: "//depot/src/added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open submit file");
+
+        let result = assert_success(
+            &render_at(
+                root,
+                ["submit", "-c", "feature", "-d", "Add submitted file"],
+            ),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("submit output contains commit id");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse submitted commit id");
+        assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
+        assert_eq!(result["data"][0]["files"], json!(["src/added.txt"]));
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read submit guard trace"),
+            "pre-commit\nreference-transaction:prepared\nreference-transaction:committed\n"
+        );
+        let journal_records =
+            crate::journal::read_records(context.store.journal_dir(), isize::MAX).records;
+        let submit_event_id = journal_records
+            .iter()
+            .find_map(|record| match record {
+                JournalRecord::Begin {
+                    command, event_id, ..
+                } if command == "submit" => Some(event_id.clone()),
+                _ => None,
+            })
+            .required("submit begin event");
+        let submit_end = journal_records
+            .iter()
+            .find_map(|record| match record {
+                JournalRecord::End {
+                    event_id,
+                    lifecycle_hooks,
+                    ..
+                } if event_id == &submit_event_id => Some(lifecycle_hooks),
+                _ => None,
+            })
+            .and_then(|hooks| hooks.as_ref())
+            .required("submit hook journal");
+        assert_eq!(
+            submit_end
+                .iter()
+                .map(|hook| hook.hook.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "pre-commit",
+                "reference-transaction",
+                "reference-transaction"
+            ]
+        );
+        assert_eq!(
+            submit_end
+                .iter()
+                .map(|hook| hook.phase.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("guard"), Some("guard"), Some("guard")]
+        );
+        assert_eq!(
+            submit_end
+                .iter()
+                .map(|hook| hook.completion.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("success"), Some("success"), Some("success")]
+        );
+
+        let head = git
+            .head()
+            .required("read submit test updated HEAD")
+            .target()
+            .required("updated submit test HEAD has an object id");
+        assert_eq!(head, commit_id);
+        assert_ne!(head, before);
+
+        let commit = git.find_commit(commit_id).required("find submitted commit");
+        assert_eq!(
+            commit.parent_id(0).required("read submitted parent"),
+            before
+        );
+        assert_eq!(
+            commit.message().required("read submitted message"),
+            "Add submitted file"
+        );
+        assert_eq!(
+            commit
+                .author()
+                .name()
+                .required("read submitted author name"),
+            "Submit Author"
+        );
+        assert_eq!(
+            commit
+                .author()
+                .email()
+                .required("read submitted author email"),
+            "submit-author@example.invalid"
+        );
+        assert_eq!(
+            commit
+                .committer()
+                .name()
+                .required("read submitted committer name"),
+            "Submit Author"
+        );
+        assert_eq!(
+            commit
+                .committer()
+                .email()
+                .required("read submitted committer email"),
+            "submit-author@example.invalid"
+        );
+        let blob = commit
+            .tree()
+            .required("read submitted tree")
+            .get_path(Path::new("src/added.txt"))
+            .required("find submitted file")
+            .to_object(&git)
+            .required("read submitted blob")
+            .peel_to_blob()
+            .required("read submitted blob contents");
+        assert_eq!(blob.content(), b"submitted content\n");
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen submitted workspace")
+            .store
+            .read("verify")
+            .required("read submitted pending state");
+        assert!(persisted.changelists["default"].files.is_empty());
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(added_path.exists());
+    }
+
+    #[test]
+    fn reference_transaction_prepared_failure_runs_aborted_without_moving_head() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open prepared failure repository");
+        let mut config = git.config().required("open prepared failure test config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure prepared failure author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure prepared failure author email");
+        let before = git
+            .head()
+            .required("read prepared failure HEAD")
+            .target()
+            .required("prepared failure HEAD has an object id");
+        let trace_path = root.join("hook-trace.txt");
+        let trace = trace_path.to_string_lossy().replace('\\', "/");
+        write_submit_guard_hook(
+            root,
+            "reference-transaction",
+            format!(
+                "#!/bin/sh\nprintf 'reference-transaction:%s\\n' \"$1\" >> \"{trace}\"\nif [ \"$1\" = \"prepared\" ]; then printf 'prepared guard output\\n' >&2; exit 9; fi\n"
+            ),
+        );
+        let added_path = seed_added_submit_file(root, "feature", "src/prepared.txt", "prepared");
+
+        let failure = assert_failed(
+            &render_at(root, ["submit", "-c", "feature", "-d", "Prepared failure"]),
+            "submit",
+        );
+        let error = failure["error"].as_str().required("prepared failure error");
+        assert!(error.contains("prepared"));
+        assert!(error.contains("prepared guard output"));
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read prepared failure trace"),
+            "reference-transaction:prepared\nreference-transaction:aborted\n"
+        );
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen prepared failure repository")
+                .head()
+                .required("read prepared failure result HEAD")
+                .target(),
+            Some(before)
+        );
+        assert!(added_path.is_file());
+        let state = crate::workspace_init::cli_workspace(root, "prepared-verify")
+            .required("open prepared failure workspace")
+            .store
+            .read("prepared-verify")
+            .required("read prepared failure pending state");
+        assert!(state
+            .changelists
+            .get("feature")
+            .is_some_and(|changelist| !changelist.files.is_empty()));
+    }
+
+    #[test]
+    fn reference_transaction_cas_failure_runs_aborted_without_submitting() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open CAS failure repository");
+        let mut config = git.config().required("open CAS failure test config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure CAS failure author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure CAS failure author email");
+        let before = git
+            .head()
+            .required("read CAS failure HEAD")
+            .target()
+            .required("CAS failure HEAD has an object id");
+        let parent = git
+            .find_commit(before)
+            .required("read CAS failure parent commit");
+        let signature = Signature::now("CAS Author", "cas@example.invalid")
+            .required("create CAS failure signature");
+        let alternate = git
+            .commit(
+                Some("refs/heads/cas-alternate"),
+                &signature,
+                &signature,
+                "CAS race",
+                &parent.tree().required("read CAS failure parent tree"),
+                &[&parent],
+            )
+            .required("create CAS failure alternate commit");
+        let head_ref = git
+            .head()
+            .required("read CAS failure branch")
+            .name()
+            .required("CAS failure branch has a name")
+            .to_owned();
+        let trace_path = root.join("hook-trace.txt");
+        let trace = trace_path.to_string_lossy().replace('\\', "/");
+        write_submit_guard_hook(
+            root,
+            "reference-transaction",
+            format!(
+                "#!/bin/sh\nprintf 'reference-transaction:%s\\n' \"$1\" >> \"{trace}\"\nif [ \"$1\" = \"prepared\" ]; then git -c core.hooksPath=__no_hooks__ update-ref \"{head_ref}\" \"{alternate}\"; fi\n"
+            ),
+        );
+        let added_path = seed_added_submit_file(root, "feature", "src/cas.txt", "cas");
+
+        let failure = assert_failed(
+            &render_at(root, ["submit", "-c", "feature", "-d", "CAS failure"]),
+            "submit",
+        );
+        assert!(!failure["error"]
+            .as_str()
+            .required("CAS failure error")
+            .trim()
+            .is_empty());
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read CAS failure trace"),
+            "reference-transaction:prepared\nreference-transaction:aborted\n"
+        );
+        assert_eq!(
+            Repository::open(root)
+                .required("reopen CAS failure repository")
+                .head()
+                .required("read CAS failure result HEAD")
+                .target(),
+            Some(alternate)
+        );
+        assert!(added_path.is_file());
+        let state = crate::workspace_init::cli_workspace(root, "cas-verify")
+            .required("open CAS failure workspace")
+            .store
+            .read("cas-verify")
+            .required("read CAS failure pending state");
+        assert!(state
+            .changelists
+            .get("feature")
+            .is_some_and(|changelist| !changelist.files.is_empty()));
+    }
+
+    #[test]
+    fn reference_transaction_committed_failure_reports_post_mutation_and_cleans_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open committed failure repository");
+        let mut config = git.config().required("open committed failure test config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure committed failure author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure committed failure author email");
+        let before = git
+            .head()
+            .required("read committed failure HEAD")
+            .target()
+            .required("committed failure HEAD has an object id");
+        let trace_path = root.join("hook-trace.txt");
+        let trace = trace_path.to_string_lossy().replace('\\', "/");
+        write_submit_guard_hook(
+            root,
+            "reference-transaction",
+            format!(
+                "#!/bin/sh\nprintf 'reference-transaction:%s\\n' \"$1\" >> \"{trace}\"\nif [ \"$1\" = \"committed\" ]; then printf 'committed guard output\\n' >&2; exit 13; fi\n"
+            ),
+        );
+        let added_path = seed_added_submit_file(root, "feature", "src/committed.txt", "committed");
+
+        let failure = assert_failed(
+            &render_at(root, ["submit", "-c", "feature", "-d", "Committed failure"]),
+            "submit",
+        );
+        let error = failure["error"]
+            .as_str()
+            .required("committed failure error");
+        assert!(error.contains("submitted"));
+        assert!(error.contains("committed"));
+        assert!(error.contains("committed guard output"));
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read committed failure trace"),
+            "reference-transaction:prepared\nreference-transaction:committed\n"
+        );
+        let after = Repository::open(root)
+            .required("reopen committed failure repository")
+            .head()
+            .required("read committed failure result HEAD")
+            .target()
+            .required("committed failure result HEAD has an object id");
+        assert_ne!(after, before);
+        assert!(added_path.exists());
+        let context = crate::workspace_init::cli_workspace(root, "committed-verify")
+            .required("open committed failure workspace");
+        let state = context
+            .store
+            .read("committed-verify")
+            .required("read committed failure pending state");
+        assert!(state.changelists["default"].files.is_empty());
+        assert!(!state.changelists.contains_key("feature"));
+        let history = read_history(context.store.undo_history_path())
+            .required("read committed failure undo history");
+        assert_eq!(history.undo.len(), 1);
+        assert_eq!(history.undo[0].command, "submit");
+    }
+
+    #[test]
+    fn lifecycle_boundaries_dispatch_expected_hooks_once_and_honor_no_hooks() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let trace_path = root.join("lifecycle-trace.txt");
+        let trace = trace_path.to_string_lossy().replace('\\', "/");
+        write_submit_guard_hook(
+            root,
+            "post-merge",
+            format!("#!/bin/sh\nprintf 'post-merge:%s:%s\\n' \"$#\" \"$1\" >> \"{trace}\"\n"),
+        );
+        write_submit_guard_hook(
+            root,
+            "post-checkout",
+            format!(
+                "#!/bin/sh\nprintf 'post-checkout:%s:%s:%s:%s\\n' \"$#\" \"$1\" \"$2\" \"$3\" >> \"{trace}\"\n"
+            ),
+        );
+
+        let before = read_repository_head(root).required("read lifecycle boundary base head");
+        let after = repository
+            .commit_current_index("lifecycle boundary move")
+            .to_string();
+        let dispatch = LifecycleDispatch {
+            dispatch_args: Vec::new(),
+            no_hooks: false,
+            preview: false,
+            before_head: Some(before.clone()),
+        };
+        let mut hook_journal = Vec::new();
+
+        let (pull_data, pull_hook) = attach_lifecycle_hook(
+            "pull",
+            &json!([{"status": "fast-forward"}]),
+            Some(&dispatch),
+            Some(&after),
+            root,
+            &mut hook_journal,
+        )
+        .required("dispatch pull lifecycle hook");
+        assert_eq!(
+            pull_hook
+                .as_ref()
+                .required("pull lifecycle hook result")
+                .hook,
+            "post-merge"
+        );
+        assert_eq!(pull_data["hooks"][0]["hook"], "post-merge");
+
+        let (sync_data, sync_hook) = attach_lifecycle_hook(
+            "sync",
+            &json!([{"pullStatus": "merged"}]),
+            Some(&dispatch),
+            Some(&after),
+            root,
+            &mut hook_journal,
+        )
+        .required("dispatch sync lifecycle hook");
+        assert_eq!(
+            sync_hook
+                .as_ref()
+                .required("sync lifecycle hook result")
+                .hook,
+            "post-merge"
+        );
+        assert_eq!(sync_data["hooks"][0]["hook"], "post-merge");
+
+        let (stream_data, stream_hook) = attach_lifecycle_hook(
+            "stream",
+            &json!({"status": "switched"}),
+            Some(&dispatch),
+            Some(&after),
+            root,
+            &mut hook_journal,
+        )
+        .required("dispatch stream lifecycle hook");
+        assert_eq!(
+            stream_hook
+                .as_ref()
+                .required("stream lifecycle hook result")
+                .hook,
+            "post-checkout"
+        );
+        assert_eq!(stream_data["hooks"][0]["hook"], "post-checkout");
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read lifecycle hook trace"),
+            format!("post-merge:1:0\npost-merge:1:0\npost-checkout:3:{before}:{after}:1\n")
+        );
+        assert_eq!(hook_journal.len(), 3);
+
+        let no_hooks = LifecycleDispatch {
+            no_hooks: true,
+            ..dispatch
+        };
+        let (skipped_data, skipped_hook) = attach_lifecycle_hook(
+            "stream",
+            &json!({"status": "switched"}),
+            Some(&no_hooks),
+            Some(&after),
+            root,
+            &mut hook_journal,
+        )
+        .required("dispatch skipped lifecycle hook");
+        assert_eq!(skipped_data["hooks"][0]["skipped"], "flag");
+        assert_eq!(
+            skipped_hook
+                .as_ref()
+                .required("skipped lifecycle hook result")
+                .skipped
+                .as_deref(),
+            Some("flag")
+        );
+        assert_eq!(hook_journal.len(), 4);
+        assert_eq!(
+            fs::read_to_string(&trace_path).required("read skipped lifecycle trace"),
+            format!("post-merge:1:0\npost-merge:1:0\npost-checkout:3:{before}:{after}:1\n")
+        );
+    }
+
+    #[test]
+    fn lifecycle_hook_failure_is_journaled_and_next_invocation_recovers() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["init"]), "init");
+        write_submit_guard_hook(
+            root,
+            "post-checkout",
+            "#!/bin/sh\nprintf 'lifecycle failed\\n'\nexit 7\n".to_owned(),
+        );
+
+        let first_before = read_repository_head(root).required("read first recovery head");
+        let first_after = repository
+            .commit_current_index("first lifecycle recovery move")
+            .to_string();
+        let first_dispatch = LifecycleDispatch {
+            dispatch_args: Vec::new(),
+            no_hooks: false,
+            preview: false,
+            before_head: Some(first_before.clone()),
+        };
+        let first_args = vec!["stream".to_owned()];
+        let first_capture = RuntimeJournalCapture::start(root, &first_args, Instant::now())
+            .required("start first lifecycle journal");
+        let mut first_journal = Vec::new();
+        let (_, failed_hook) = attach_lifecycle_hook(
+            "stream",
+            &json!({"status": "switched"}),
+            Some(&first_dispatch),
+            Some(&first_after),
+            root,
+            &mut first_journal,
+        )
+        .required("attach failed lifecycle hook");
+        let failed_hook = failed_hook.required("failed lifecycle hook result");
+        assert_eq!(
+            failed_hook.outcome,
+            crate::hook_protocol::HookOutcome::Failed
+        );
+        assert_eq!(failed_hook.exit_code, 7);
+        assert_eq!(first_journal[0].completion.as_deref(), Some("failed"));
+        first_capture.finish(
+            &CliOutput {
+                stdout: "{}".to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            },
+            &first_journal,
+        );
+
+        write_submit_guard_hook(
+            root,
+            "post-checkout",
+            "#!/bin/sh\nprintf 'lifecycle recovered\\n'\nexit 0\n".to_owned(),
+        );
+        let second_after = repository
+            .commit_current_index("second lifecycle recovery move")
+            .to_string();
+        let second_dispatch = LifecycleDispatch {
+            before_head: Some(first_after),
+            ..first_dispatch
+        };
+        let second_args = vec!["stream".to_owned()];
+        let second_capture = RuntimeJournalCapture::start(root, &second_args, Instant::now())
+            .required("start second lifecycle journal");
+        let mut second_journal = Vec::new();
+        let (_, recovered_hook) = attach_lifecycle_hook(
+            "stream",
+            &json!({"status": "switched"}),
+            Some(&second_dispatch),
+            Some(&second_after),
+            root,
+            &mut second_journal,
+        )
+        .required("attach recovered lifecycle hook");
+        let recovered_hook = recovered_hook.required("recovered lifecycle hook result");
+        assert_eq!(
+            recovered_hook.outcome,
+            crate::hook_protocol::HookOutcome::Success
+        );
+        assert_eq!(second_journal[0].completion.as_deref(), Some("success"));
+        second_capture.finish(
+            &CliOutput {
+                stdout: "{}".to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            },
+            &second_journal,
+        );
+
+        let context = crate::workspace_init::cli_workspace(root, "read recovery journal")
+            .required("reopen recovery journal workspace");
+        let records = crate::journal::read_records(context.store.journal_dir(), isize::MAX).records;
+        let ends = records
+            .iter()
+            .filter_map(|record| match record {
+                JournalRecord::End {
+                    status,
+                    lifecycle_hooks,
+                    ..
+                } => Some((status, lifecycle_hooks)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ends.len(), 2);
+        assert!(matches!(ends[0].0, JournalStatus::Ok));
+        assert!(matches!(ends[1].0, JournalStatus::Ok));
+        assert_eq!(
+            ends[0]
+                .1
+                .as_ref()
+                .required("recovered lifecycle journal hooks")[0]
+                .completion
+                .as_deref(),
+            Some("success")
+        );
+        assert_eq!(
+            ends[1]
+                .1
+                .as_ref()
+                .required("failed lifecycle journal hooks")[0]
+                .completion
+                .as_deref(),
+            Some("failed")
+        );
+    }
+
+    #[test]
+    fn submit_runs_pre_commit_guard_before_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open pre-commit guard test repository");
+        let mut config = git.config().required("open pre-commit guard test config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure pre-commit guard author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure pre-commit guard author email");
+        let before = git
+            .head()
+            .required("read pre-commit guard test HEAD")
+            .target()
+            .required("pre-commit guard test HEAD has an object id");
+
+        let hooks_dir = root.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).required("create pre-commit guard hooks directory");
+        let hook = hooks_dir.join("pre-commit");
+        fs::write(
+            &hook,
+            "#!/bin/sh\nprintf 'blocked by pre-commit\\n' >&2\nexit 9\n",
+        )
+        .required("write pre-commit guard hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&hook)
+                .required("read pre-commit guard hook metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&hook, permissions)
+                .required("make pre-commit guard hook executable");
+        }
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let added_path = root.join("src/guarded.txt");
+        fs::write(&added_path, b"guarded content\n").required("write guarded submit file");
+        let context = crate::workspace_init::cli_workspace(root, "guard-seed")
+            .required("open pre-commit guard workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/guarded.txt".to_owned(),
+                    depot_path: "//depot/src/guarded.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "guard-seed".to_owned(),
+                    auto: None,
+                },
+                "guard-seed",
+            )
+            .required("open guarded submit file");
+
+        let failure = render_at(
+            root,
+            ["submit", "-c", "feature", "-d", "Blocked guarded submit"],
+        );
+        assert_eq!(failure.exit_code, COMMAND_ERROR_EXIT_CODE);
+        assert!(json_output(&failure)["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("pre-commit")));
+        assert_eq!(
+            git.head()
+                .required("read HEAD after blocked submit")
+                .target(),
+            Some(before)
+        );
+        assert!(added_path.is_file());
+        let state = crate::workspace_init::cli_workspace(root, "guard-after")
+            .required("reopen pre-commit guard workspace")
+            .store
+            .read("guard-after")
+            .required("read pending state after blocked submit");
+        assert!(state
+            .changelists
+            .get("feature")
+            .is_some_and(|changelist| !changelist.files.is_empty()));
+    }
+
+    #[test]
+    fn submit_records_undo_history() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submit undo repository");
+        let mut config = git.config().required("open submit undo config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure submit undo author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure submit undo author email");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let added_path = root.join("src/added.txt");
+        fs::write(&added_path, b"submitted content\n").required("write submit undo file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open submit undo workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/added.txt".to_owned(),
+                    depot_path: "//depot/src/added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open submit undo file");
+
+        assert_success(
+            &render_at(
+                root,
+                ["submit", "-c", "feature", "-d", "Add submitted file"],
+            ),
+            "submit",
+        );
+        let history_path = context.store.undo_history_path();
+        let history = read_history(&history_path).required("read submit undo history");
+        assert_eq!(history.undo.len(), 1);
+        let operation = history.undo.last().required("submit undo history entry");
+        assert_eq!(operation.command, "submit");
+        assert_ne!(operation.before.file, operation.after.file);
+        assert_ne!(operation.before.state_hash, operation.after.state_hash);
+
+        let event_id = operation.event_id.clone();
+        assert_success(&render_at(root, ["undo", event_id.as_str()]), "undo");
+        assert_eq!(
+            fs::read(&added_path).required("read restored submitted file"),
+            b"submitted content\n"
+        );
+        let restored = context
+            .store
+            .read("verify submit undo pending")
+            .required("read restored submit pending state");
+        let opened = restored
+            .changelists
+            .get("feature")
+            .required("restored submit changelist")
+            .files
+            .first()
+            .required("restored submit opened file");
+        assert_eq!(opened.workspace_path, "src/added.txt");
+        assert_eq!(opened.action, "add");
+    }
+
+    #[test]
+    fn submit_commits_whole_file_edits_and_clears_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open edit submit repository");
+        let mut config = git.config().required("open edit submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure edit submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure edit submit author email");
+        let before = git
+            .head()
+            .required("read edit submit HEAD")
+            .target()
+            .required("edit submit HEAD has an object id");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        fs::write(root.join("src/main.rs"), b"a\nedited\nc\n").required("write edited file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open edit submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open edit submit file");
+        let state_path = context.store.lock_path().join("state.json");
+        sidecar::write_state(
+            &state_path,
+            &WorkspaceState {
+                version: STATE_VERSION,
+                last_known_head: Some(before.to_string()),
+                last_reconcile_at: Some("before-submit".to_owned()),
+                stale_checkout: None,
+            },
+        )
+        .required("write edit submit workspace state");
+
+        let result = assert_success(
+            &render_at(root, ["submit", "-c", "feature", "-d", "Edit tracked file"]),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("edit submit output contains commit id");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse edit submit commit id");
+        assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
+        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+
+        let head = git
+            .head()
+            .required("read edit submit updated HEAD")
+            .target()
+            .required("updated edit submit HEAD has an object id");
+        assert_eq!(head, commit_id);
+        assert_ne!(head, before);
+        let blob = git
+            .find_commit(commit_id)
+            .required("find edit submitted commit")
+            .tree()
+            .required("read edit submitted tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("find edited file")
+            .to_object(&git)
+            .required("read edited blob")
+            .peel_to_blob()
+            .required("read edited blob contents");
+        assert_eq!(blob.content(), b"a\nedited\nc\n");
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen edit submit workspace")
+            .store
+            .read("verify")
+            .required("read edit submit pending state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(persisted.changelists["default"].files.is_empty());
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read edited worktree file"),
+            b"a\nedited\nc\n"
+        );
+        assert_eq!(
+            sidecar::read_state(
+                &state_path,
+                WorkspaceState {
+                    version: STATE_VERSION,
+                    last_known_head: None,
+                    last_reconcile_at: None,
+                    stale_checkout: None,
+                },
+            )
+            .value
+            .last_known_head,
+            Some(commit_id.to_string())
+        );
+    }
+
+    #[test]
+    fn submit_refuses_opened_path_with_durable_carried_conflict() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open carried conflict submit repository");
+        let mut config = git.config().required("open carried conflict submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure carried conflict submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure carried conflict submit author email");
+
+        let conf_path = root.join("conf.txt");
+        fs::write(&conf_path, b"base\n").required("write carried conflict base");
+        let mut index = git.index().required("read carried conflict index");
+        index
+            .add_path(Path::new("conf.txt"))
+            .required("stage carried conflict base");
+        let tree_id = index
+            .write_tree()
+            .required("write carried conflict base tree");
+        index
+            .write()
+            .required("persist carried conflict base index");
+        let tree = git
+            .find_tree(tree_id)
+            .required("find carried conflict base tree");
+        let parent = git
+            .head()
+            .required("read carried conflict parent")
+            .peel_to_commit()
+            .required("peel carried conflict parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create carried conflict signature");
+        git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "add carried conflict file",
+            &tree,
+            &[&parent],
+        )
+        .required("commit carried conflict base");
+        let before = git
+            .head()
+            .required("read carried conflict submit HEAD")
+            .target()
+            .required("carried conflict submit HEAD has an object id");
+
+        let marker = b"<<<<<<< carried\nmarker bytes\n=======\nbase\n>>>>>>> incoming\n";
+        fs::write(&conf_path, marker).required("write carried conflict markers");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open carried conflict submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "conf.txt".to_owned(),
+                    depot_path: "//depot/conf.txt".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open carried conflict file");
+        fs::write(
+            context.store.lock_path().join("conflicts.json"),
+            serde_json::to_vec(&json!({
+                "version": 3,
+                "conflicts": [{
+                    "path": "conf.txt",
+                    "cls": [],
+                    "base": null,
+                    "ours": null,
+                    "theirs": null,
+                    "createdAt": "seed",
+                }],
+            }))
+            .required("serialize carried conflict store"),
+        )
+        .required("write carried conflict store");
+        let pending_before =
+            fs::read(context.store.pending_path()).required("read pending before refusal");
+
+        let output = render_at(root, ["submit", "-d", "Submit conflict file"]);
+        let error = assert_failed(&output, "submit");
+        assert_eq!(
+            error["error"],
+            "soda: cannot submit; unresolved carried conflict in conf.txt."
+        );
+        assert_eq!(
+            git.head()
+                .required("read carried conflict refusal HEAD")
+                .target()
+                .required("carried conflict refusal HEAD has an object id"),
+            before
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending after refusal"),
+            pending_before
+        );
+        assert_eq!(
+            fs::read(&conf_path).required("read carried conflict worktree"),
+            marker
+        );
+        let head_blob = git
+            .find_commit(before)
+            .required("find carried conflict HEAD")
+            .tree()
+            .required("read carried conflict HEAD tree")
+            .get_path(Path::new("conf.txt"))
+            .required("find carried conflict HEAD file")
+            .to_object(&git)
+            .required("read carried conflict HEAD blob")
+            .peel_to_blob()
+            .required("read carried conflict HEAD contents");
+        assert_eq!(head_blob.content(), b"base\n");
+    }
+
+    #[test]
+    fn submit_reports_all_overlapping_durable_carried_conflicts() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open multiple carried conflict repository");
+        let mut index = git.index().required("read multiple carried conflict index");
+        fs::write(root.join("conf.txt"), b"conf base\n")
+            .required("write first carried conflict base");
+        fs::write(root.join("other.txt"), b"other base\n")
+            .required("write second carried conflict base");
+        index
+            .add_path(Path::new("conf.txt"))
+            .required("stage first carried conflict base");
+        index
+            .add_path(Path::new("other.txt"))
+            .required("stage second carried conflict base");
+        let tree_id = index
+            .write_tree()
+            .required("write multiple carried conflict tree");
+        index
+            .write()
+            .required("persist multiple carried conflict index");
+        let tree = git
+            .find_tree(tree_id)
+            .required("find multiple carried conflict tree");
+        let parent = git
+            .head()
+            .required("read multiple carried conflict parent")
+            .peel_to_commit()
+            .required("peel multiple carried conflict parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create multiple carried conflict signature");
+        git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "add multiple carried conflict files",
+            &tree,
+            &[&parent],
+        )
+        .required("commit multiple carried conflict files");
+        let before = git
+            .head()
+            .required("read multiple carried conflict HEAD")
+            .target()
+            .required("multiple carried conflict HEAD has an object id");
+
+        fs::write(
+            root.join("conf.txt"),
+            b"<<<<<<< carried\nconf marker\n=======\nconf base\n>>>>>>> incoming\n",
+        )
+        .required("write first carried conflict markers");
+        fs::write(
+            root.join("other.txt"),
+            b"<<<<<<< carried\nother marker\n=======\nother base\n>>>>>>> incoming\n",
+        )
+        .required("write second carried conflict markers");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open multiple carried conflict workspace");
+        for (workspace_path, depot_path) in [
+            ("conf.txt", "//depot/conf.txt"),
+            ("other.txt", "//depot/other.txt"),
+        ] {
+            context
+                .store
+                .open_file(
+                    DEFAULT_CHANGELIST,
+                    OpenedFile {
+                        workspace_path: workspace_path.to_owned(),
+                        depot_path: depot_path.to_owned(),
+                        action: "edit".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev: "1".to_owned(),
+                        opened_at: "seed".to_owned(),
+                        auto: None,
+                    },
+                    "seed",
+                )
+                .required("open multiple carried conflict file");
+        }
+        fs::write(
+            context.store.lock_path().join("conflicts.json"),
+            serde_json::to_vec(&json!({
+                "version": 3,
+                "conflicts": [
+                    {
+                        "path": "conf.txt",
+                        "cls": [],
+                        "base": null,
+                        "ours": null,
+                        "theirs": null,
+                        "createdAt": "seed",
+                    },
+                    {
+                        "path": "other.txt",
+                        "cls": [],
+                        "base": null,
+                        "ours": null,
+                        "theirs": null,
+                        "createdAt": "seed",
+                    },
+                ],
+            }))
+            .required("serialize multiple carried conflict store"),
+        )
+        .required("write multiple carried conflict store");
+        let pending_before =
+            fs::read(context.store.pending_path()).required("read multiple conflict pending");
+
+        let output = render_at(root, ["submit", "-d", "Submit multiple conflict files"]);
+        let error = assert_failed(&output, "submit");
+        assert_eq!(
+            error["error"],
+            "soda: cannot submit; unresolved carried conflict in conf.txt, other.txt."
+        );
+        assert_eq!(
+            git.head()
+                .required("read multiple carried conflict refusal HEAD")
+                .target()
+                .required("multiple carried conflict refusal HEAD has an object id"),
+            before
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read multiple conflict pending after"),
+            pending_before
+        );
+    }
+
+    #[test]
+    fn submit_allows_opened_path_with_unrelated_durable_carried_conflict() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open unrelated conflict submit repository");
+        let mut config = git
+            .config()
+            .required("open unrelated conflict submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure unrelated conflict submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure unrelated conflict submit author email");
+        let before = git
+            .head()
+            .required("read unrelated conflict submit HEAD")
+            .target()
+            .required("unrelated conflict submit HEAD has an object id");
+
+        fs::write(root.join("src/main.rs"), b"a\nunrelated-safe\nc\n")
+            .required("write unrelated conflict edit");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open unrelated conflict submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open unrelated conflict file");
+        fs::write(
+            context.store.lock_path().join("conflicts.json"),
+            serde_json::to_vec(&json!({
+                "version": 3,
+                "conflicts": [{
+                    "path": "other.txt",
+                    "cls": [],
+                    "base": null,
+                    "ours": null,
+                    "theirs": null,
+                    "createdAt": "seed",
+                }],
+            }))
+            .required("serialize unrelated conflict store"),
+        )
+        .required("write unrelated conflict store");
+
+        let output = render_at(root, ["submit", "-d", "Submit unrelated conflict file"]);
+        let result = assert_success(&output, "submit");
+        let commit_id = git2::Oid::from_str(
+            result["data"][0]["commit"]
+                .as_str()
+                .required("unrelated conflict submit output contains commit id"),
+        )
+        .required("parse unrelated conflict submit commit id");
+        assert_ne!(commit_id, before);
+        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read unrelated conflict worktree"),
+            b"a\nunrelated-safe\nc\n"
+        );
+    }
+
+    #[test]
+    fn submit_refuses_present_carry_journal_before_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open carry journal submit repository");
+        let mut config = git.config().required("open carry journal submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure carry journal submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure carry journal submit author email");
+        let before = git
+            .head()
+            .required("read carry journal submit HEAD")
+            .target()
+            .required("carry journal submit HEAD has an object id");
+
+        fs::write(root.join("src/main.rs"), b"a\ncarry-journal\nc\n")
+            .required("write carry journal edit");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open carry journal submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open carry journal file");
+        fs::write(
+            context.store.lock_path().join("carry-journal.json"),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "files": [],
+            }))
+            .required("serialize carry journal"),
+        )
+        .required("write carry journal");
+        let pending_before =
+            fs::read(context.store.pending_path()).required("read carry journal pending before");
+
+        let output = render_at(root, ["submit", "-d", "Submit carry journal file"]);
+        let error = assert_failed(&output, "submit");
+        assert_eq!(
+            error["error"],
+            "soda: a previous pull was interrupted with carried work not yet recorded."
+        );
+        assert_eq!(
+            git.head()
+                .required("read carry journal refusal HEAD")
+                .target()
+                .required("carry journal refusal HEAD has an object id"),
+            before
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read carry journal pending after"),
+            pending_before
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read carry journal worktree"),
+            b"a\ncarry-journal\nc\n"
+        );
+    }
+
+    #[test]
+    fn submit_refuses_carry_journal_before_empty_changelist_selection() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open empty carry journal submit workspace");
+        fs::write(
+            context.store.lock_path().join("carry-journal.json"),
+            b"{\"version\":1,\"files\":[]}",
+        )
+        .required("write empty carry journal");
+
+        let output = render_at(root, ["submit", "-d", "Carry journal precedence"]);
+        let error = assert_failed(&output, "submit");
+        assert_eq!(
+            error["error"],
+            "soda: a previous pull was interrupted with carried work not yet recorded."
+        );
+    }
+
+    #[test]
+    fn submit_commits_only_owned_edit_chunks_and_preserves_unassigned_work() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open partial submit repository");
+        let mut config = git.config().required("open partial submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure partial submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure partial submit author email");
+        let before = git
+            .head()
+            .required("read partial submit HEAD")
+            .target()
+            .required("partial submit HEAD has an object id");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        fs::write(root.join("src/main.rs"), b"A\nb\nC\n").required("write partially edited file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open partial submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open partial submit file");
+        let mut pending = context
+            .store
+            .read("seed")
+            .required("read partial submit pending state");
+        pending.changelists.insert(
+            "sibling".to_owned(),
+            PendingChangelist {
+                description: "Sibling work".to_owned(),
+                files: vec![OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                }],
+                created_at: "seed".to_owned(),
+                updated_at: "seed".to_owned(),
+                blocks: None,
+            },
+        );
+        pending.chunk_ownership = Some(BTreeMap::from([(
+            "//depot/src/main.rs".to_owned(),
+            vec![ChunkAssignment {
+                head_start: 0,
+                head_lines: 1,
+                cl: "feature".to_owned(),
+                sig: None,
+            }],
+        )]));
+        sidecar::write_pending(&context.store.pending_path(), &pending)
+            .required("write partial submit ownership");
+        let result = assert_success(
+            &render_at(root, ["submit", "-c", "feature", "-d", "Submit one chunk"]),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("partial submit output contains commit id");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse partial submit commit id");
+        assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
+        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        assert_ne!(
+            git.head()
+                .required("read partial submit updated HEAD")
+                .target()
+                .required("partial submit updated HEAD has an object id"),
+            before
+        );
+
+        let blob = git
+            .find_commit(commit_id)
+            .required("find partial submitted commit")
+            .tree()
+            .required("read partial submitted tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("find partially submitted file")
+            .to_object(&git)
+            .required("read partially submitted blob")
+            .peel_to_blob()
+            .required("read partially submitted blob contents");
+        assert_eq!(blob.content(), b"A\nb\nc\n");
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen partial submit workspace")
+            .store
+            .read("verify")
+            .required("read partial submit pending state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(persisted.changelists.contains_key("sibling"));
+        assert!(persisted.changelists[DEFAULT_CHANGELIST].files.is_empty());
+        assert!(persisted.chunk_ownership.is_none());
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read preserved partial worktree"),
+            b"A\nb\nC\n"
+        );
+    }
+
+    #[test]
+    fn submit_prunes_consumed_sibling_opens_but_preserves_partial_work() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open sibling cleanup repository");
+        let mut config = git.config().required("open sibling cleanup config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure sibling cleanup author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure sibling cleanup author email");
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        fs::write(root.join("src/main.rs"), b"submitted\n").required("write sibling cleanup file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open sibling cleanup workspace");
+        let opened = OpenedFile {
+            workspace_path: "src/main.rs".to_owned(),
+            depot_path: "//depot/src/main.rs".to_owned(),
+            action: "edit".to_owned(),
+            file_type: "text".to_owned(),
+            have_rev: "1".to_owned(),
+            opened_at: "seed".to_owned(),
+            auto: None,
+        };
+        context
+            .store
+            .open_file("feature", opened.clone(), "seed")
+            .required("open sibling cleanup source file");
+        let mut pending = context
+            .store
+            .read("seed")
+            .required("read sibling cleanup pending");
+        pending.changelists.insert(
+            "sibling".to_owned(),
+            PendingChangelist {
+                description: "Sibling work".to_owned(),
+                files: vec![opened],
+                created_at: "seed".to_owned(),
+                updated_at: "seed".to_owned(),
+                blocks: None,
+            },
+        );
+        sidecar::write_pending(&context.store.pending_path(), &pending)
+            .required("write sibling cleanup pending");
+
+        let result = assert_success(
+            &render_at(
+                root,
+                ["submit", "-c", "feature", "-d", "Submit sibling cleanup"],
+            ),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("sibling cleanup output contains commit id");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse sibling cleanup commit id");
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen sibling cleanup workspace")
+            .store
+            .read("verify")
+            .required("read sibling cleanup result");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(!persisted.changelists.contains_key("sibling"));
+        assert_eq!(
+            git.head()
+                .required("read sibling cleanup HEAD")
+                .target()
+                .required("sibling cleanup HEAD has an object id"),
+            commit_id
+        );
+    }
+
+    #[test]
+    fn submit_rejects_opened_staged_index_changes_without_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open staged submit repository");
+        let mut config = git.config().required("open staged submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure staged submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure staged submit author email");
+        fs::write(root.join("src/main.rs"), b"staged\n").required("write staged submit file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open staged submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open staged submit file");
+        let mut index = git.index().required("read staged submit index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage opened submit file");
+        index.write().required("write staged submit index");
+
+        let pending_before =
+            fs::read(context.store.pending_path()).required("read pending before staged refusal");
+        let head_before = git
+            .head()
+            .required("read HEAD before staged refusal")
+            .target()
+            .required("HEAD before staged refusal has an object id");
+        let output = render_at(root, ["submit", "-d", "Staged edit"]);
+        assert_failed(&output, "submit");
+        assert_eq!(
+            json_output(&output)["error"],
+            "soda: //depot/src/main.rs - has staged changes in the git index."
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending after staged refusal"),
+            pending_before
+        );
+        assert_eq!(
+            git.head()
+                .required("read HEAD after staged refusal")
+                .target()
+                .required("HEAD after staged refusal has an object id"),
+            head_before
+        );
+    }
+
+    #[test]
+    fn submit_allows_unrelated_staged_index_changes() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open unrelated staged submit repository");
+        let mut config = git.config().required("open unrelated staged submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure unrelated staged submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure unrelated staged submit author email");
+        fs::write(root.join("src/main.rs"), b"submitted\n")
+            .required("write unrelated staged submit file");
+        fs::write(root.join("src/unrelated.rs"), b"unrelated\n")
+            .required("write unrelated staged path");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open unrelated staged submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open unrelated staged submit file");
+        let mut index = git.index().required("read unrelated staged submit index");
+        index
+            .add_path(Path::new("src/unrelated.rs"))
+            .required("stage unrelated path");
+        index
+            .write()
+            .required("write unrelated staged submit index");
+
+        let result = assert_success(
+            &render_at(root, ["submit", "-d", "Submit with unrelated staged path"]),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("unrelated staged submit output contains commit id");
+        let commit_id =
+            git2::Oid::from_str(commit_id).required("parse unrelated staged submit commit id");
+        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        let tree = git
+            .find_commit(commit_id)
+            .required("find unrelated staged submit commit")
+            .tree()
+            .required("read unrelated staged submit tree");
+        assert!(tree.get_path(Path::new("src/main.rs")).is_ok());
+        assert!(tree.get_path(Path::new("src/unrelated.rs")).is_err());
+        assert!(git
+            .index()
+            .required("read index after unrelated staged submit")
+            .get_path(Path::new("src/unrelated.rs"), 0)
+            .is_some());
+    }
+
+    #[test]
+    fn submit_deletes_tracked_files_and_clears_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open delete submit repository");
+        let mut config = git.config().required("open delete submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure delete submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure delete submit author email");
+        let before = git
+            .head()
+            .required("read delete submit HEAD")
+            .target()
+            .required("delete submit HEAD has an object id");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        assert!(root.join("src/main.rs").exists());
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open delete submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "delete".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open delete submit file");
+
+        let result = assert_success(
+            &render_at(
+                root,
+                ["submit", "-c", "feature", "-d", "Delete tracked file"],
+            ),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("delete submit output contains commit id");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse delete submit commit id");
+        assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
+        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+
+        let head = git
+            .head()
+            .required("read delete submit updated HEAD")
+            .target()
+            .required("updated delete submit HEAD has an object id");
+        assert_eq!(head, commit_id);
+        assert_ne!(head, before);
+        let commit = git
+            .find_commit(commit_id)
+            .required("find delete submitted commit");
+        assert_eq!(
+            commit.parent_id(0).required("read delete submitted parent"),
+            before
+        );
+        assert_eq!(
+            commit.message().required("read delete submitted message"),
+            "Delete tracked file"
+        );
+        assert!(commit
+            .tree()
+            .required("read delete submitted tree")
+            .get_path(Path::new("src/main.rs"))
+            .is_err());
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen delete submit workspace")
+            .store
+            .read("verify")
+            .required("read delete submit pending state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert!(persisted.changelists["default"].files.is_empty());
+        assert!(!root.join("src/main.rs").exists());
+    }
+
+    #[test]
+    fn submit_rejects_invalid_pending_state_without_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submit refusal repository");
+        let mut config = git
+            .config()
+            .required("open submit refusal repository config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure submit refusal author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure submit refusal author email");
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "integrate".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open unsupported submit file");
+        let pending_before =
+            fs::read(context.store.pending_path()).required("read pending before refusal");
+        let head_before = git
+            .head()
+            .required("read HEAD before refusal")
+            .target()
+            .required("HEAD before refusal has an object id");
+
+        let unsupported = render_at(root, ["submit", "-d", "Unsupported edit"]);
+        assert_failed(&unsupported, "submit");
+        assert_eq!(
+            json_output(&unsupported)["error"],
+            "soda: submit does not support action 'integrate' for src/main.rs"
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending after refusal"),
+            pending_before
+        );
+        assert_eq!(
+            git.head()
+                .required("read HEAD after refusal")
+                .target()
+                .required("HEAD after refusal has an object id"),
+            head_before
+        );
+
+        assert_success(&render_at(root, ["change", "empty"]), "change");
+        let empty = render_at(root, ["submit", "-c", "empty"]);
+        assert_failed(&empty, "submit");
+        assert_eq!(
+            json_output(&empty)["error"],
+            "soda: changelist empty has no files to submit"
+        );
+
+        let unknown = render_at(root, ["submit", "-c", "missing"]);
+        assert_failed(&unknown, "submit");
+        assert_eq!(
+            json_output(&unknown)["error"],
+            "soda: changelist 'missing' does not exist"
+        );
+    }
+
+    #[test]
+    fn submit_requires_default_description_repository_metadata_and_attached_head() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submit description repository");
+        let mut config = git
+            .config()
+            .required("open submit description repository config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure submit description author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure submit description author email");
+        let added_path = root.join("src/default-added.txt");
+        fs::write(&added_path, b"default submit\n").required("write default submit file");
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open submit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/default-added.txt".to_owned(),
+                    depot_path: "//depot/src/default-added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open default submit file");
+        let pending_before = fs::read(context.store.pending_path())
+            .required("read pending before description refusal");
+
+        let missing_description = render_at(root, ["submit"]);
+        assert_failed(&missing_description, "submit");
+        assert_eq!(
+            json_output(&missing_description)["error"],
+            "soda: submitting the default changelist requires a real description"
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path())
+                .required("read pending after description refusal"),
+            pending_before
+        );
+
+        let repository_without_metadata = TestRepository::new();
+        let missing_root = repository_without_metadata.path.as_path();
+        let missing_path = missing_root.join("src/missing-metadata.txt");
+        fs::write(&missing_path, b"missing metadata\n").required("write missing metadata file");
+        assert_success(&render_at(missing_root, ["change", "feature"]), "change");
+        let missing_context = crate::workspace_init::cli_workspace(missing_root, "seed")
+            .required("open missing metadata workspace");
+        missing_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/missing-metadata.txt".to_owned(),
+                    depot_path: "//depot/src/missing-metadata.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open missing metadata file");
+        let missing_metadata = render_at(
+            missing_root,
+            ["submit", "-c", "feature", "-d", "Missing metadata"],
+        );
+        assert_failed(&missing_metadata, "submit");
+        assert_eq!(
+            json_output(&missing_metadata)["error"],
+            "soda: repository user.name is not configured"
+        );
+
+        let detached_repository = TestRepository::new();
+        let detached_root = detached_repository.path.as_path();
+        let detached_git =
+            Repository::open(detached_root).required("open detached submit repository");
+        let mut detached_config = detached_git
+            .config()
+            .required("open detached submit config");
+        detached_config
+            .set_str("user.name", "Submit Author")
+            .required("configure detached submit author name");
+        detached_config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure detached submit author email");
+        let detached_path = detached_root.join("src/detached.txt");
+        fs::write(&detached_path, b"detached submit\n").required("write detached submit file");
+        assert_success(&render_at(detached_root, ["change", "feature"]), "change");
+        let detached_context = crate::workspace_init::cli_workspace(detached_root, "seed")
+            .required("open detached submit workspace");
+        detached_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/detached.txt".to_owned(),
+                    depot_path: "//depot/src/detached.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open detached submit file");
+        let detached_head = detached_git
+            .head()
+            .required("read detached submit HEAD")
+            .target()
+            .required("detached submit HEAD has an object id");
+        detached_git
+            .set_head_detached(detached_head)
+            .required("detach submit test HEAD");
+        let detached = render_at(
+            detached_root,
+            ["submit", "-c", "feature", "-d", "Detached submit"],
+        );
+        assert_failed(&detached, "submit");
+        assert_eq!(
+            json_output(&detached)["error"],
+            "soda: cannot submit on detached HEAD"
+        );
+    }
+
+    #[test]
+    fn revert_unlinks_added_file_and_clears_pending_state() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let added_path = root.join("src/added.txt");
+        fs::write(&added_path, b"new file\n").required("write added file");
+
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/added.txt".to_owned(),
+                    depot_path: "//depot/src/added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open added file");
+
+        let result = assert_success(&render_at(root, ["revert", "src/added.txt"]), "revert");
+        assert_eq!(
+            result["data"],
+            json!([{
+                "path": "src/added.txt",
+                "action": "reverted",
+                "cl": "feature",
+                "was": "add",
+            }])
+        );
+        assert!(!added_path.exists());
+    }
+
+    #[test]
+    fn undo_noop_settle_revert_does_not_record_history() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open no-op workspace");
+
+        let result = assert_success(&render_at(root, ["revert", "-a"]), "revert");
+
+        assert_eq!(result["data"], json!([]));
+        let history =
+            read_history(context.store.undo_history_path()).required("read no-op undo history");
+        assert!(history.undo.is_empty());
+        assert!(history.redo.is_empty());
+    }
+
+    #[test]
+    fn revert_opened_files_records_undo_history_and_clears_redo() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let added_path = root.join("src/added.txt");
+        fs::write(&added_path, b"new file\n").required("write undo revert file");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open undo revert workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/added.txt".to_owned(),
+                    depot_path: "//depot/src/added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open undo revert file");
+
+        let retained_stash = context.store.undo_snapshot_root().join("redo-stash");
+        fs::create_dir_all(&retained_stash).required("create retained redo stash");
+        write_history(
+            context.store.undo_history_path(),
+            &UndoHistory {
+                version: UNDO_VERSION,
+                undo: Vec::new(),
+                redo: vec![UndoOperation {
+                    event_id: "redo-event".to_owned(),
+                    command: "edit".to_owned(),
+                    argv: vec!["src/added.txt".to_owned()],
+                    worktree: context.worktree.clone(),
+                    status: UndoStatus::Ok,
+                    recorded_at: "before-revert".to_owned(),
+                    before: UndoSnapshotRef {
+                        file: context
+                            .store
+                            .undo_snapshot_root()
+                            .join("redo-before")
+                            .to_string_lossy()
+                            .into_owned(),
+                        rel: "snapshot".to_owned(),
+                        state_hash: "redo-before".to_owned(),
+                    },
+                    after: UndoSnapshotRef {
+                        file: context
+                            .store
+                            .undo_snapshot_root()
+                            .join("redo-after")
+                            .to_string_lossy()
+                            .into_owned(),
+                        rel: "snapshot".to_owned(),
+                        state_hash: "redo-after".to_owned(),
+                    },
+                    worktree_extra: None,
+                    stash: Some(UndoSnapshotRef {
+                        file: retained_stash.to_string_lossy().into_owned(),
+                        rel: "snapshot".to_owned(),
+                        state_hash: "redo-stash".to_owned(),
+                    }),
+                }],
+                stashes: None,
+            },
+        )
+        .required("write redo history fixture");
+
+        let result = assert_success(&render_at(root, ["revert", "src/added.txt"]), "revert");
+        assert_eq!(
+            result["data"],
+            json!([{
+                "path": "src/added.txt",
+                "action": "reverted",
+                "cl": DEFAULT_CHANGELIST,
+                "was": "add",
+            }])
+        );
+        let history =
+            read_history(context.store.undo_history_path()).required("read revert undo history");
+        assert_eq!(history.redo, Vec::new());
+        assert_eq!(history.undo.len(), 1);
+        assert_eq!(history.undo[0].command, "revert");
+        assert_eq!(
+            history
+                .stashes
+                .as_ref()
+                .required("read retained redo stash")[0]
+                .event_id,
+            "redo-event"
+        );
+        assert!(retained_stash.exists());
+        assert!(!added_path.exists());
+    }
+
+    #[test]
+    fn targeted_opened_revert_scopes_undo_payload_and_preserves_unrelated_drift() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open scoped revert repository");
+        fs::write(root.join(".git/info/exclude"), b".sd/\n")
+            .required("ignore soda workspace in scoped revert test");
+        commit_child(&git, root, "src/other.rs", b"other base\n");
+        let head = git
+            .head()
+            .required("read scoped revert HEAD")
+            .target()
+            .required("scoped revert HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find scoped revert HEAD")
+            .tree()
+            .required("read scoped revert tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read scoped revert main entry")
+            .id()
+            .to_string();
+        fs::write(root.join("src/main.rs"), b"changed main\n").required("write scoped main edit");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open scoped revert workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open scoped main edit");
+        fs::write(root.join("src/other.rs"), b"raw other before\n")
+            .required("write unrelated raw edit");
+
+        assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        let history_path = context.store.undo_history_path();
+        let history = read_history(&history_path).required("read scoped revert history");
+        let operation = history.undo.last().required("scoped revert history entry");
+        let before_manifest = read_snapshot_manifest(Path::new(&operation.before.file))
+            .required("read scoped before");
+        let after_manifest =
+            read_snapshot_manifest(Path::new(&operation.after.file)).required("read scoped after");
+        assert_eq!(
+            before_manifest
+                .worktree_files
+                .iter()
+                .map(|reference| reference.rel.clone())
+                .collect::<Vec<_>>(),
+            vec!["worktree/src/main.rs"]
+        );
+        assert_eq!(
+            after_manifest
+                .worktree_files
+                .iter()
+                .map(|reference| reference.rel.clone())
+                .collect::<Vec<_>>(),
+            vec!["worktree/src/main.rs"]
+        );
+        assert_eq!(operation.worktree_extra, Some(json!(["src/main.rs"])));
+
+        fs::write(root.join("src/other.rs"), b"raw other after revert\n")
+            .required("write unrelated drift after revert");
+        let event_id = operation.event_id.clone();
+        assert_success(&render_at(root, ["undo", event_id.as_str()]), "undo");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read restored main"),
+            b"changed main\n"
+        );
+        assert_eq!(
+            fs::read(root.join("src/other.rs")).required("read preserved unrelated drift"),
+            b"raw other after revert\n"
+        );
+
+        let redo_id = read_history(&history_path)
+            .required("read scoped redo history")
+            .redo
+            .last()
+            .required("scoped redo history entry")
+            .event_id
+            .clone();
+        assert_success(&render_at(root, ["redo", redo_id.as_str()]), "redo");
+        assert_eq!(
+            fs::read(root.join("src/other.rs")).required("read preserved redo drift"),
+            b"raw other after revert\n"
+        );
+    }
+
+    #[test]
+    fn undo_redo_revert_command_round_trip() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open undo redo repository");
+        let mut config = git.config().required("open undo redo config");
+        config
+            .set_str("core.autocrlf", "false")
+            .required("configure undo redo autocrlf");
+        fs::write(root.join(".git/info/exclude"), b".sd/\n")
+            .required("ignore soda workspace in undo redo test");
+        let added_path = root.join("src/added.txt");
+        fs::write(&added_path, b"added file\n").required("write undo redo file");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open undo redo revert workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/added.txt".to_owned(),
+                    depot_path: "//depot/src/added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open undo redo revert file");
+
+        assert_success(&render_at(root, ["revert", "src/added.txt"]), "revert");
+        let history_path = context.store.undo_history_path();
+        let event_id = read_history(&history_path)
+            .required("read undo redo event")
+            .undo
+            .last()
+            .required("undo redo event exists")
+            .event_id
+            .clone();
+        let pending_path = context.store.pending_path();
+        let pending_after_revert = fs::read(&pending_path).required("read pending after revert");
+        fs::write(root.join("src/main.rs"), b"drift\n").required("write undo redo drift");
+        let pending_before_preview =
+            fs::read(&pending_path).required("read pending before undo preview");
+        let history_before_preview =
+            fs::read(&history_path).required("read history before undo preview");
+        let redo_before_preview = read_history(&history_path)
+            .required("read redo before undo preview")
+            .redo;
+
+        let preview = assert_success(&render_at(root, ["undo", event_id.as_str(), "-n"]), "undo");
+        assert_eq!(preview["data"]["eventId"], event_id);
+        assert_eq!(preview["data"]["dryRun"], true);
+        assert_eq!(preview["data"]["stashedWorkspaceChanges"], Value::Null);
+        assert_eq!(preview["data"]["wouldStashWorkspaceChanges"], true);
+        assert_eq!(
+            fs::read(&pending_path).required("read pending after undo preview"),
+            pending_before_preview
+        );
+        assert_eq!(
+            fs::read(&history_path).required("read history after undo preview"),
+            history_before_preview
+        );
+        assert_eq!(
+            read_history(&history_path)
+                .required("read redo after undo preview")
+                .redo,
+            redo_before_preview
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read drift after undo preview"),
+            b"drift\n"
+        );
+
+        let mut history_with_non_top =
+            read_history(&history_path).required("read history for non-top undo");
+        let mut synthetic_top = history_with_non_top
+            .undo
+            .last()
+            .required("read undo operation for non-top undo")
+            .clone();
+        synthetic_top.event_id = "synthetic-top".to_owned();
+        history_with_non_top.undo.push(synthetic_top);
+        write_history(&history_path, &history_with_non_top).required("write non-top undo history");
+        let non_top = assert_failed(&render_at(root, ["undo", event_id.as_str()]), "undo");
+        assert!(non_top["error"]
+            .as_str()
+            .required("read non-top undo error")
+            .contains("does not match"));
+        history_with_non_top.undo.pop();
+        write_history(&history_path, &history_with_non_top)
+            .required("restore undo history after non-top refusal");
+
+        let undo = assert_success(&render_at(root, ["undo", event_id.as_str()]), "undo");
+        assert_eq!(undo["data"]["eventId"], event_id);
+        assert_eq!(undo["data"]["dryRun"], false);
+        assert_eq!(undo["data"]["stashedWorkspaceChanges"], "snapshot");
+        assert_eq!(undo["data"]["wouldStashWorkspaceChanges"], false);
+        assert_eq!(undo["data"]["redoneBy"], "sd redo");
+        assert!(added_path.exists());
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read main after undo"),
+            b"a\nb\nc\n"
+        );
+        assert_ne!(
+            fs::read(&pending_path).required("read pending after undo"),
+            pending_after_revert
+        );
+
+        let redo = assert_success(&render_at(root, ["redo", event_id.as_str()]), "redo");
+        assert_eq!(redo["data"]["eventId"], event_id);
+        assert_eq!(redo["data"]["dryRun"], false);
+        assert_eq!(redo["data"]["restoredWorkspaceChanges"], "snapshot");
+        assert_eq!(redo["data"]["wouldStashWorkspaceChanges"], false);
+        assert_eq!(redo["data"]["undoneBy"], "sd undo");
+        assert!(!added_path.exists());
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read main after redo"),
+            b"drift\n"
+        );
+        assert_eq!(
+            fs::read(&pending_path).required("read pending after redo"),
+            pending_after_revert
+        );
+        let final_history = read_history(&history_path).required("read final undo redo history");
+        assert!(final_history.redo.is_empty());
+        assert_eq!(
+            final_history
+                .undo
+                .last()
+                .required("read final undo operation")
+                .event_id,
+            event_id
+        );
+    }
+
+    #[test]
+    fn workspace_context_recovers_payload_applied_history_restore_on_startup() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open startup recovery workspace");
+        let history_path = context.store.undo_history_path();
+        let journal_path = crate::undo::history_restore_journal_path(&history_path);
+        let history_before = UndoHistory::default();
+        let operation = UndoOperation {
+            event_id: "event-startup-recovery".to_owned(),
+            command: "revert".to_owned(),
+            argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
+            worktree: "main".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-20T00:00:00.000Z".to_owned(),
+            before: UndoSnapshotRef {
+                file: "before".to_owned(),
+                rel: "before".to_owned(),
+                state_hash: "before".to_owned(),
+            },
+            after: UndoSnapshotRef {
+                file: "after".to_owned(),
+                rel: "after".to_owned(),
+                state_hash: "after".to_owned(),
+            },
+            worktree_extra: None,
+            stash: None,
+        };
+        let history_after = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![operation],
+            stashes: None,
+        };
+        write_history(&history_path, &history_before).required("write startup recovery history");
+        write_history_restore_journal(
+            &journal_path,
+            &HistoryRestoreJournal {
+                version: HISTORY_RESTORE_JOURNAL_VERSION,
+                direction: HistoryDirection::Undo,
+                event_id: "event-startup-recovery".to_owned(),
+                history_path: history_path.to_string_lossy().into_owned(),
+                snapshot_dir: root
+                    .join(".sd/journal/undo/snapshots/event-startup-recovery-before")
+                    .to_string_lossy()
+                    .into_owned(),
+                phase: HistoryRestoreJournalPhase::PayloadApplied,
+                history_before: history_before.clone(),
+                history_after: history_after.clone(),
+            },
+        )
+        .required("write startup recovery journal");
+
+        crate::workspace_init::cli_workspace(root, "recover").required("recover startup history");
+
+        assert_eq!(
+            read_history(&history_path).required("read recovered startup history"),
+            history_after
+        );
+        assert!(!journal_path.exists());
+    }
+
+    #[test]
+    fn prepared_history_restore_fails_closed_without_moving_history_on_startup() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open prepared recovery workspace");
+        let history_path = context.store.undo_history_path();
+        let journal_path = crate::undo::history_restore_journal_path(&history_path);
+        let operation = UndoOperation {
+            event_id: "event-prepared-recovery".to_owned(),
+            command: "revert".to_owned(),
+            argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
+            worktree: "main".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-20T00:00:00.000Z".to_owned(),
+            before: UndoSnapshotRef {
+                file: "before".to_owned(),
+                rel: "before".to_owned(),
+                state_hash: "before".to_owned(),
+            },
+            after: UndoSnapshotRef {
+                file: "after".to_owned(),
+                rel: "after".to_owned(),
+                state_hash: "after".to_owned(),
+            },
+            worktree_extra: None,
+            stash: None,
+        };
+        let history_before = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![operation.clone()],
+            redo: Vec::new(),
+            stashes: None,
+        };
+        let history_after = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![operation],
+            stashes: None,
+        };
+        write_history(&history_path, &history_after).required("write prepared recovery history");
+        write_history_restore_journal(
+            &journal_path,
+            &HistoryRestoreJournal {
+                version: HISTORY_RESTORE_JOURNAL_VERSION,
+                direction: HistoryDirection::Undo,
+                event_id: "event-prepared-recovery".to_owned(),
+                history_path: history_path.to_string_lossy().into_owned(),
+                snapshot_dir: root
+                    .join(".sd/journal/undo/snapshots/event-prepared-recovery-before")
+                    .to_string_lossy()
+                    .into_owned(),
+                phase: HistoryRestoreJournalPhase::Prepared,
+                history_before: history_before.clone(),
+                history_after: history_after.clone(),
+            },
+        )
+        .required("write prepared recovery journal");
+
+        let error = match crate::workspace_init::cli_workspace(root, "recover") {
+            Ok(_) => panic!("prepared history restore must fail closed"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(message.contains("history restore recovery conflict"));
+        assert!(message.contains("payload completion was not durably recorded"));
+        assert_eq!(
+            read_history(&history_path).required("read unchanged prepared recovery history"),
+            history_after
+        );
+        assert!(journal_path.exists());
+    }
+
+    #[test]
+    fn workspace_context_recovers_redo_retention_on_startup() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open redo retention recovery workspace");
+        let history_path = context.store.undo_history_path();
+        let journal_path = crate::undo::redo_retention_journal_path(&history_path);
+        let operation = UndoOperation {
+            event_id: "event-redo-recovery".to_owned(),
+            command: "revert".to_owned(),
+            argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
+            worktree: "main".to_owned(),
+            status: UndoStatus::Ok,
+            recorded_at: "2026-09-20T00:00:00.000Z".to_owned(),
+            before: UndoSnapshotRef {
+                file: "before".to_owned(),
+                rel: "before".to_owned(),
+                state_hash: "before".to_owned(),
+            },
+            after: UndoSnapshotRef {
+                file: "after".to_owned(),
+                rel: "after".to_owned(),
+                state_hash: "after".to_owned(),
+            },
+            worktree_extra: None,
+            stash: None,
+        };
+        let history_before = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: vec![operation],
+            stashes: None,
+        };
+        let history_after = UndoHistory {
+            version: UNDO_VERSION,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            stashes: None,
+        };
+        let cleanup_root = context.store.undo_snapshot_root().join("stale-redo");
+        fs::create_dir_all(&cleanup_root).required("create stale redo snapshot");
+        fs::write(cleanup_root.join("payload"), b"stale").required("write stale redo snapshot");
+        write_history(&history_path, &history_before).required("write redo recovery history");
+        write_redo_retention_journal(
+            &journal_path,
+            &RedoRetentionJournal {
+                version: REDO_RETENTION_JOURNAL_VERSION,
+                history_path: history_path.to_string_lossy().into_owned(),
+                phase: RedoRetentionJournalPhase::HistoryApplied,
+                history_before,
+                history_after: history_after.clone(),
+                cleanup_roots: vec![cleanup_root.clone()],
+            },
+        )
+        .required("write redo retention journal");
+
+        workspace_context(root).required("recover redo retention on startup");
+
+        assert_eq!(
+            read_history(&history_path).required("read recovered redo history"),
+            history_after
+        );
+        assert!(!journal_path.exists());
+        assert!(!cleanup_root.exists());
+    }
+
+    #[test]
+    fn redo_drift_restores_tracked_edits_without_deleting_them() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        fs::write(root.join(".git/info/exclude"), b".sd/\n")
+            .required("ignore soda workspace in tracked edit undo redo test");
+        let git = Repository::open(root).required("open tracked edit undo redo repository");
+        let mut config = git.config().required("open tracked edit undo redo config");
+        config
+            .set_str("core.autocrlf", "false")
+            .required("configure tracked edit undo redo autocrlf");
+        let head = git
+            .head()
+            .required("read tracked edit undo redo HEAD")
+            .target()
+            .required("tracked edit undo redo HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find tracked edit undo redo HEAD")
+            .tree()
+            .required("read tracked edit undo redo tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read tracked edit undo redo path")
+            .id()
+            .to_string();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open tracked edit undo redo workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open tracked edit undo redo file");
+        fs::write(root.join("src/main.rs"), b"a\nB\nc\n").required("write tracked edit undo redo");
+
+        assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        let history_path = context.store.undo_history_path();
+        let event_id = read_history(&history_path)
+            .required("read tracked edit undo redo history")
+            .undo
+            .last()
+            .required("tracked edit undo redo event exists")
+            .event_id
+            .clone();
+
+        assert_success(&render_at(root, ["undo", event_id.as_str()]), "undo");
+        let pending_after_undo = context
+            .store
+            .read("verify pending after undo")
+            .required("read pending after tracked edit undo");
+        assert_eq!(
+            pending_after_undo.changelists[DEFAULT_CHANGELIST].files[0].action,
+            "edit"
+        );
+        let history_after_undo =
+            read_history(&history_path).required("read history after tracked edit undo");
+        let redo_operation = history_after_undo
+            .redo
+            .last()
+            .required("read tracked edit redo operation");
+        let undo_manifest = read_snapshot_manifest(Path::new(&redo_operation.before.file))
+            .required("read tracked edit undo manifest");
+        assert!(undo_manifest
+            .worktree_files
+            .iter()
+            .any(|reference| reference.rel == "worktree/src/main.rs"));
+        let redo_manifest = read_snapshot_manifest(Path::new(&redo_operation.after.file))
+            .required("read tracked edit redo manifest");
+        assert!(redo_manifest
+            .worktree_files
+            .iter()
+            .any(|reference| reference.rel == "worktree/src/main.rs"));
+        let prepared_pending = crate::prepare_pending_for_history_restore(
+            &pending_after_undo,
+            root,
+            &[String::from("src/main.rs")],
+            &[],
+        );
+        assert_eq!(
+            prepared_pending.changelists[DEFAULT_CHANGELIST].files[0].action,
+            "edit"
+        );
+        fs::write(root.join("src/other.rs"), b"drift\n").required("write tracked edit drift");
+
+        assert_success(&render_at(root, ["redo", event_id.as_str()]), "redo");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read tracked edit after redo"),
+            b"a\nb\nc\n"
+        );
+    }
+
+    #[test]
+    fn revert_submitted_edit_opens_inverse_edit_in_a_new_changelist() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submitted edit repository");
+        fs::write(root.join("src/main.rs"), b"submitted change\n")
+            .required("write submitted edit file");
+        let mut index = git.index().required("read submitted edit index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage submitted edit");
+        let tree_id = index.write_tree().required("write submitted edit tree");
+        index.write().required("persist submitted edit index");
+        let tree = git.find_tree(tree_id).required("find submitted edit tree");
+        let parent_id = git
+            .head()
+            .required("read submitted edit parent")
+            .target()
+            .required("submitted edit parent has an object id");
+        let parent = git
+            .find_commit(parent_id)
+            .required("find submitted edit parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create submitted edit signature");
+        let commit = git
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "submitted edit",
+                &tree,
+                &[&parent],
+            )
+            .required("create submitted edit commit");
+
+        let result = assert_success(
+            &render_at(root, ["revert", commit.to_string().as_str()]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["revertOf"], commit.to_string());
+        assert_eq!(result["data"][0]["paths"][0], "src/main.rs");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read reverted submitted edit"),
+            b"a\nb\nc\n"
+        );
+        let context =
+            crate::workspace_init::cli_workspace(root, "verify").required("reopen submitted edit");
+        let state = context
+            .store
+            .read("verify")
+            .required("read submitted edit pending state");
+        let changelist = result["data"][0]["cl"]
+            .as_str()
+            .required("submitted edit result changelist");
+        let opened = &state.changelists[changelist].files;
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].action, "edit");
+        assert_eq!(
+            opened[0].have_rev,
+            git.blob(b"submitted change\n")
+                .required("read submitted blob")
+                .to_string()
+        );
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen reverted workspace")
+            .store
+            .read("verify")
+            .required("read reverted pending state");
+        assert!(persisted.changelists["default"].files.is_empty());
+        assert!(!persisted.changelists.contains_key("feature"));
+    }
+
+    #[test]
+    fn revert_submitted_add_opens_inverse_delete() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submitted add repository");
+        fs::write(root.join("src/new.txt"), b"new file\n").required("write submitted add file");
+        let mut index = git.index().required("read submitted add index");
+        index
+            .add_path(Path::new("src/new.txt"))
+            .required("stage submitted add");
+        index.write().required("persist submitted add index");
+        let commit = repository.commit_current_index("submitted add");
+        let target = git
+            .find_commit(commit)
+            .required("read submitted add commit");
+        let parent = target.parent(0).required("read submitted add parent");
+        assert_ne!(target.tree_id(), parent.tree_id());
+
+        let result = assert_success(
+            &render_at(root, ["revert", commit.to_string().as_str()]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["revertOf"], commit.to_string());
+        assert_eq!(result["data"][0]["paths"][0], "src/new.txt");
+        assert!(!root.join("src/new.txt").exists());
+        let context =
+            crate::workspace_init::cli_workspace(root, "verify").required("reopen submitted add");
+        let state = context
+            .store
+            .read("verify")
+            .required("read submitted add pending state");
+        let changelist = result["data"][0]["cl"]
+            .as_str()
+            .required("submitted add result changelist");
+        let opened = &state.changelists[changelist].files;
+        assert_eq!(opened[0].action, "delete");
+        assert_eq!(
+            opened[0].have_rev,
+            git.blob(b"new file\n")
+                .required("read submitted add blob")
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn revert_submitted_delete_opens_inverse_add_with_parent_bytes() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submitted delete repository");
+        fs::remove_file(root.join("src/main.rs")).required("remove submitted delete file");
+        let mut index = git.index().required("read submitted delete index");
+        index
+            .remove_path(Path::new("src/main.rs"))
+            .required("stage submitted delete");
+        index.write().required("persist submitted delete index");
+        let commit = repository.commit_current_index("submitted delete");
+        let target = git
+            .find_commit(commit)
+            .required("read submitted delete commit");
+        let parent = target.parent(0).required("read submitted delete parent");
+        assert_ne!(target.tree_id(), parent.tree_id());
+
+        let result = assert_success(
+            &render_at(root, ["revert", commit.to_string().as_str()]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["paths"][0], "src/main.rs");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read reverted submitted delete"),
+            b"a\nb\nc\n"
+        );
+        let context = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen submitted delete");
+        let state = context
+            .store
+            .read("verify")
+            .required("read submitted delete pending state");
+        let changelist = result["data"][0]["cl"]
+            .as_str()
+            .required("submitted delete result changelist");
+        let opened = &state.changelists[changelist].files;
+        assert_eq!(opened[0].action, "add");
+        assert_eq!(opened[0].have_rev, "0");
+    }
+
+    #[test]
+    fn revert_submitted_rejects_mode_changes_before_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        repository.commit_main_file_mode(0o100755, b"mode target\n");
+        let git = Repository::open(root).required("open submitted mode repository");
+        let target = git
+            .head()
+            .required("read submitted mode HEAD")
+            .target()
+            .required("submitted mode HEAD has a target");
+        fs::write(root.join("src/main.rs"), b"mode target\n")
+            .required("write submitted mode worktree");
+        let before_context =
+            crate::workspace_init::cli_workspace(root, "before").required("open submitted mode");
+        let read_optional = |path: &Path, label: &str| match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => panic!("{label}: {error:?}"),
+        };
+        let pending_before = read_optional(
+            &before_context.store.pending_path(),
+            "read submitted mode pending",
+        );
+        let counter_before = read_optional(
+            &before_context.store.counter_path(),
+            "read submitted mode counter",
+        );
+
+        let result = assert_failed(
+            &render_at(root, ["revert", target.to_string().as_str()]),
+            "revert",
+        );
+        assert!(result["error"]
+            .as_str()
+            .required("submitted mode error")
+            .contains("unsupported file mode"));
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read submitted mode worktree"),
+            b"mode target\n"
+        );
+        let context =
+            crate::workspace_init::cli_workspace(root, "verify").required("reopen submitted mode");
+        assert_eq!(
+            read_optional(
+                &context.store.pending_path(),
+                "read submitted mode pending after"
+            ),
+            pending_before,
+        );
+        assert_eq!(
+            read_optional(
+                &context.store.counter_path(),
+                "read submitted mode counter after"
+            ),
+            counter_before,
+        );
+        let state = context
+            .store
+            .read("verify")
+            .required("read submitted mode pending state");
+        assert!(state.changelists["default"].files.is_empty());
+        assert_eq!(state.changelists.len(), 1);
+    }
+
+    #[test]
+    fn revert_submitted_rejects_mixed_typechange_before_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submitted typechange repository");
+        fs::write(root.join("src/other.txt"), b"base\n").required("write typechange sibling");
+        let mut index = git.index().required("read typechange setup index");
+        index
+            .add_path(Path::new("src/other.txt"))
+            .required("stage typechange sibling");
+        index.write().required("persist typechange setup index");
+        repository.commit_current_index("typechange setup");
+
+        fs::remove_file(root.join("src/main.rs")).required("remove typechange file");
+        fs::create_dir(root.join("src/main.rs")).required("create typechange directory");
+        fs::write(root.join("src/main.rs/child.txt"), b"child\n")
+            .required("write typechange child");
+        fs::write(root.join("src/other.txt"), b"changed sibling\n")
+            .required("write typechange sibling worktree");
+        let mut index = git.index().required("read mixed typechange index");
+        index
+            .remove_path(Path::new("src/main.rs"))
+            .required("remove mixed typechange main entry");
+        index
+            .add_path(Path::new("src/main.rs/child.txt"))
+            .required("stage mixed typechange child");
+        index
+            .add_path(Path::new("src/other.txt"))
+            .required("stage mixed typechange sibling");
+        index.write().required("persist mixed typechange index");
+        let target = repository.commit_current_index("mixed typechange");
+        fs::remove_dir_all(root.join("src/main.rs")).required("remove target typechange directory");
+        let before_context = crate::workspace_init::cli_workspace(root, "before")
+            .required("open mixed typechange workspace");
+        let read_optional = |path: &Path, label: &str| match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => panic!("{label}: {error:?}"),
+        };
+        let pending_before = read_optional(
+            &before_context.store.pending_path(),
+            "read mixed typechange pending",
+        );
+        let counter_before = read_optional(
+            &before_context.store.counter_path(),
+            "read mixed typechange counter",
+        );
+
+        let result = assert_failed(
+            &render_at(root, ["revert", target.to_string().as_str()]),
+            "revert",
+        );
+
+        assert!(result["error"]
+            .as_str()
+            .required("mixed typechange error")
+            .contains("unsupported file mode"));
+        assert!(!root.join("src/main.rs").exists());
+        assert_eq!(
+            fs::read(root.join("src/other.txt")).required("read mixed typechange sibling"),
+            b"changed sibling\n"
+        );
+        let context = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen mixed typechange workspace");
+        assert_eq!(
+            read_optional(
+                &context.store.pending_path(),
+                "read mixed typechange pending after"
+            ),
+            pending_before,
+        );
+        assert_eq!(
+            read_optional(
+                &context.store.counter_path(),
+                "read mixed typechange counter after"
+            ),
+            counter_before,
+        );
+        let state = context
+            .store
+            .read("verify")
+            .required("read mixed typechange pending state");
+        assert!(state.changelists["default"].files.is_empty());
+        assert_eq!(state.changelists.len(), 1);
+    }
+
+    #[test]
+    fn revert_submitted_rejects_invalid_target_shapes_before_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open submitted target repository");
+        let initial = git
+            .head()
+            .required("read initial submitted target")
+            .target()
+            .required("initial submitted target has an object id");
+        let initial_output = assert_failed(
+            &render_at(root, ["revert", initial.to_string().as_str()]),
+            "revert",
+        );
+        assert!(initial_output["error"]
+            .as_str()
+            .required("initial commit error")
+            .contains("initial commit"));
+
+        let empty = repository.commit_current_index("empty submitted change");
+        let empty_output = assert_failed(
+            &render_at(root, ["revert", empty.to_string().as_str()]),
+            "revert",
+        );
+        assert!(empty_output["error"]
+            .as_str()
+            .required("empty commit error")
+            .contains("no files to revert"));
+
+        let tree = git
+            .find_commit(empty)
+            .required("find empty submitted commit")
+            .tree_id();
+        let non_commit_output = assert_failed(
+            &render_at(root, ["revert", tree.to_string().as_str()]),
+            "revert",
+        );
+        assert!(non_commit_output["error"]
+            .as_str()
+            .required("non-commit error")
+            .contains("not a commit"));
+
+        let unknown = "0123456789abcdef0123456789abcdef01234567";
+        assert_failed(&render_at(root, ["revert", unknown]), "revert");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        git.reference(
+            "refs/heads/feature",
+            initial,
+            true,
+            "create pending-name reference",
+        )
+        .required("create pending-name reference");
+        let pending_output = assert_failed(&render_at(root, ["revert", "feature"]), "revert");
+        assert!(pending_output["error"]
+            .as_str()
+            .required("pending change error")
+            .contains("pending changelist"));
+        let force_path_output = render_at(root, ["revert", "-f", "src/main.rs"]);
+        assert_invalid(&force_path_output, "revert");
+        assert!(json_output(&force_path_output)["error"]
+            .as_str()
+            .required("force path error")
+            .contains("-f is only valid"));
+    }
+
+    #[test]
+    fn revert_submitted_delete_restores_missing_parent_directories() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open nested submitted delete repository");
+        let nested_path = root.join("src/nested/deeper.txt");
+        fs::create_dir_all(
+            nested_path
+                .parent()
+                .required("nested submitted delete parent"),
+        )
+        .required("create nested submitted delete directory");
+        fs::write(&nested_path, b"nested file\n").required("write nested submitted delete file");
+        let mut index = git
+            .index()
+            .required("read nested submitted delete add index");
+        index
+            .add_path(Path::new("src/nested/deeper.txt"))
+            .required("stage nested submitted delete add");
+        index
+            .write()
+            .required("persist nested submitted delete add index");
+        repository.commit_current_index("submitted nested add");
+
+        fs::remove_file(&nested_path).required("remove nested submitted delete file");
+        fs::remove_dir_all(
+            nested_path
+                .parent()
+                .required("nested submitted delete parent after remove"),
+        )
+        .required("remove nested submitted delete directory");
+        let mut index = git.index().required("read nested submitted delete index");
+        index
+            .remove_path(Path::new("src/nested/deeper.txt"))
+            .required("stage nested submitted delete");
+        index
+            .write()
+            .required("persist nested submitted delete index");
+        let commit = repository.commit_current_index("submitted nested delete");
+
+        assert_success(
+            &render_at(root, ["revert", commit.to_string().as_str()]),
+            "revert",
+        );
+        assert_eq!(
+            fs::read(&nested_path).required("read restored nested submitted delete"),
+            b"nested file\n"
+        );
+    }
+
+    #[test]
+    fn revert_submitted_force_overwrites_later_head_change() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open force submitted repository");
+        fs::write(root.join("src/main.rs"), b"target\n").required("write target submitted file");
+        let mut index = git.index().required("read target submitted index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage target submitted file");
+        index.write().required("persist target submitted index");
+        let target = repository.commit_current_index("target submitted change");
+
+        fs::write(root.join("src/main.rs"), b"later\n").required("write later submitted file");
+        let mut index = git.index().required("read later submitted index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage later submitted file");
+        index.write().required("persist later submitted index");
+        repository.commit_current_index("later submitted change");
+
+        let refused = assert_failed(
+            &render_at(root, ["revert", target.to_string().as_str()]),
+            "revert",
+        );
+        assert!(refused["error"]
+            .as_str()
+            .required("later head refusal")
+            .contains("modified since change"));
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read later file after refusal"),
+            b"later\n"
+        );
+
+        let result = assert_success(
+            &render_at(root, ["revert", "-f", target.to_string().as_str()]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["revertOf"], target.to_string());
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read forced reverted file"),
+            b"a\nb\nc\n"
+        );
+    }
+
+    #[test]
+    fn revert_submitted_rejects_opened_staged_and_untracked_barriers() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open barrier submitted repository");
+        fs::write(root.join("src/main.rs"), b"target\n").required("write barrier target file");
+        let mut index = git.index().required("read barrier target index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage barrier target file");
+        index.write().required("persist barrier target index");
+        let target = repository.commit_current_index("barrier target change");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open barrier submitted workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: target.to_string(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open barrier submitted file");
+        let opened = assert_failed(
+            &render_at(root, ["revert", target.to_string().as_str()]),
+            "revert",
+        );
+        assert!(opened["error"]
+            .as_str()
+            .required("opened barrier error")
+            .contains("already opened"));
+
+        let reopened = crate::workspace_init::cli_workspace(root, "reopen")
+            .required("reopen barrier submitted workspace");
+        sidecar::write_pending(
+            &reopened.store.pending_path(),
+            &default_pending_state("clear"),
+        )
+        .required("clear opened barrier");
+        fs::write(root.join("src/main.rs"), b"staged\n").required("write staged barrier file");
+        let mut index = git.index().required("read staged barrier index");
+        index
+            .add_path(Path::new("src/main.rs"))
+            .required("stage staged barrier file");
+        index.write().required("persist staged barrier index");
+        let staged = assert_failed(
+            &render_at(root, ["revert", target.to_string().as_str()]),
+            "revert",
+        );
+        assert!(staged["error"]
+            .as_str()
+            .required("staged barrier error")
+            .contains("staged changes"));
+
+        let delete_repository = TestRepository::new();
+        let delete_root = delete_repository.path.as_path();
+        let delete_git =
+            Repository::open(delete_root).required("open untracked collision repository");
+        fs::remove_file(delete_root.join("src/main.rs"))
+            .required("remove untracked collision target");
+        let mut delete_index = delete_git
+            .index()
+            .required("read untracked collision index");
+        delete_index
+            .remove_path(Path::new("src/main.rs"))
+            .required("stage untracked collision target");
+        delete_index
+            .write()
+            .required("persist untracked collision index");
+        let delete_target = delete_repository.commit_current_index("untracked collision target");
+        fs::write(delete_root.join("src/main.rs"), b"untracked\n")
+            .required("write untracked collision file");
+        let collision = assert_failed(
+            &render_at(delete_root, ["revert", delete_target.to_string().as_str()]),
+            "revert",
+        );
+        assert!(collision["error"]
+            .as_str()
+            .required("untracked collision error")
+            .contains("untracked"));
+    }
+
+    #[test]
+    fn revert_all_can_scope_added_files_to_one_changelist() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        assert_success(&render_at(root, ["change", "other"]), "change");
+        let feature_path = root.join("src/feature.txt");
+        let other_path = root.join("src/other.txt");
+        fs::write(&feature_path, b"feature\n").required("write feature file");
+        fs::write(&other_path, b"other\n").required("write other file");
+
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        for (changelist, path) in [("feature", "src/feature.txt"), ("other", "src/other.txt")] {
+            context
+                .store
+                .open_file(
+                    changelist,
+                    OpenedFile {
+                        workspace_path: path.to_owned(),
+                        depot_path: format!("//depot/{path}"),
+                        action: "add".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev: "0".to_owned(),
+                        opened_at: "seed".to_owned(),
+                        auto: None,
+                    },
+                    "seed",
+                )
+                .required("open added file");
+        }
+
+        let result = assert_success(
+            &render_at(root, ["revert", "-a", "-c", "feature"]),
+            "revert",
+        );
+        assert_eq!(result["data"].as_array().map(Vec::len), Some(1));
+        assert!(!feature_path.exists());
+        assert!(other_path.exists());
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen scoped revert workspace")
+            .store
+            .read("verify")
+            .required("read scoped revert state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert_eq!(persisted.changelists["other"].files.len(), 1);
+    }
+
+    #[test]
+    fn revert_all_can_scope_tracked_edits_to_one_changelist() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open scoped edit revert repository");
+        let head = git
+            .head()
+            .required("read scoped edit revert HEAD")
+            .target()
+            .required("scoped edit revert HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find scoped edit revert HEAD")
+            .tree()
+            .required("read scoped edit revert tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read scoped edit revert path")
+            .id()
+            .to_string();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        assert_success(&render_at(root, ["change", "other"]), "change");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open scoped edit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open scoped edit file");
+        let added_path = root.join("src/other.txt");
+        fs::write(&added_path, b"other\n").required("write scoped added file");
+        context
+            .store
+            .open_file(
+                "other",
+                OpenedFile {
+                    workspace_path: "src/other.txt".to_owned(),
+                    depot_path: "//depot/src/other.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open scoped added file");
+        fs::write(root.join("src/main.rs"), b"scoped\n").required("write scoped edit");
+
+        let result = assert_success(
+            &render_at(root, ["revert", "-a", "-c", "feature"]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["was"], "edit");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read scoped restored edit"),
+            b"a\nb\nc\n"
+        );
+        assert!(added_path.exists());
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen scoped edit workspace")
+            .store
+            .read("verify")
+            .required("read scoped edit state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert_eq!(persisted.changelists["other"].files.len(), 1);
+    }
+
+    #[test]
+    fn revert_all_can_scope_tracked_deletes_to_one_changelist() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open scoped delete revert repository");
+        let head = git
+            .head()
+            .required("read scoped delete revert HEAD")
+            .target()
+            .required("scoped delete revert HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find scoped delete revert HEAD")
+            .tree()
+            .required("read scoped delete revert tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read scoped delete revert path")
+            .id()
+            .to_string();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        assert_success(&render_at(root, ["change", "other"]), "change");
+
+        let other_path = root.join("src/other.txt");
+        fs::write(&other_path, b"other\n").required("write scoped delete sibling");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open scoped delete workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "delete".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open scoped delete file");
+        context
+            .store
+            .open_file(
+                "other",
+                OpenedFile {
+                    workspace_path: "src/other.txt".to_owned(),
+                    depot_path: "//depot/src/other.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open scoped delete sibling");
+        fs::remove_file(root.join("src/main.rs")).required("remove scoped delete file");
+
+        let result = assert_success(
+            &render_at(root, ["revert", "-a", "-c", "feature"]),
+            "revert",
+        );
+        assert_eq!(result["data"][0]["was"], "delete");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read scoped restored delete"),
+            b"a\nb\nc\n"
+        );
+        assert!(other_path.exists());
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen scoped delete workspace")
+            .store
+            .read("verify")
+            .required("read scoped delete state");
+        assert!(!persisted.changelists.contains_key("feature"));
+        assert_eq!(persisted.changelists["other"].files.len(), 1);
+    }
+
+    #[test]
+    fn revert_tracked_edit_restores_recorded_baseline_and_clears_pending() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open tracked edit revert repository");
+        let head = git
+            .head()
+            .required("read tracked edit revert HEAD")
+            .target()
+            .required("tracked edit revert HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find tracked edit revert HEAD")
+            .tree()
+            .required("read tracked edit revert tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read tracked edit revert path")
+            .id()
+            .to_string();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open tracked edit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open tracked edit file");
+        fs::write(root.join("src/main.rs"), b"a\nB\nc\n").required("write tracked edit");
+
+        let result = assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        assert_eq!(
+            result["data"],
+            json!([{
+                "path": "src/main.rs",
+                "action": "reverted",
+                "cl": DEFAULT_CHANGELIST,
+                "was": "edit",
+            }])
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read restored tracked edit"),
+            b"a\nb\nc\n"
+        );
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen tracked edit workspace")
+            .store
+            .read("verify")
+            .required("read restored tracked edit state");
+        assert!(persisted.changelists[DEFAULT_CHANGELIST].files.is_empty());
+    }
+
+    #[test]
+    fn revert_tracked_edit_restores_checkout_form_bytes() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open checkout-form revert repository");
+        let mut config = git.config().required("open checkout-form revert config");
+        config
+            .set_str("core.autocrlf", "true")
+            .required("configure checkout-form revert autocrlf");
+        let head = git
+            .head()
+            .required("read checkout-form revert HEAD")
+            .target()
+            .required("checkout-form revert HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find checkout-form revert HEAD")
+            .tree()
+            .required("read checkout-form revert tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read checkout-form revert path")
+            .id()
+            .to_string();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open checkout-form revert workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open checkout-form revert file");
+        fs::write(root.join("src/main.rs"), b"a\r\nB\r\nc\r\n")
+            .required("write checkout-form edit");
+
+        assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read checkout-form restore"),
+            b"a\r\nb\r\nc\r\n"
+        );
+    }
+
+    #[test]
+    fn revert_tracked_delete_restores_checkout_form_bytes() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open checkout-form delete repository");
+        let mut config = git.config().required("open checkout-form delete config");
+        config
+            .set_str("core.autocrlf", "true")
+            .required("configure checkout-form delete autocrlf");
+        let head = git
+            .head()
+            .required("read checkout-form delete HEAD")
+            .target()
+            .required("checkout-form delete HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find checkout-form delete HEAD")
+            .tree()
+            .required("read checkout-form delete tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read checkout-form delete path")
+            .id()
+            .to_string();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open checkout-form delete workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "delete".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open checkout-form delete file");
+        fs::remove_file(root.join("src/main.rs")).required("remove checkout-form delete");
+
+        assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read checkout-form delete restore"),
+            b"a\r\nb\r\nc\r\n"
+        );
+    }
+
+    #[test]
+    fn revert_tracked_delete_restores_recorded_baseline_and_clears_pending() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open tracked delete revert repository");
+        let head = git
+            .head()
+            .required("read tracked delete revert HEAD")
+            .target()
+            .required("tracked delete revert HEAD has a target");
+        let have_rev = git
+            .find_commit(head)
+            .required("find tracked delete revert HEAD")
+            .tree()
+            .required("read tracked delete revert tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read tracked delete revert path")
+            .id()
+            .to_string();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open tracked delete workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "delete".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open tracked delete file");
+        fs::remove_file(root.join("src/main.rs")).required("remove tracked delete file");
+
+        let result = assert_success(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        assert_eq!(
+            result["data"],
+            json!([{
+                "path": "src/main.rs",
+                "action": "reverted",
+                "cl": DEFAULT_CHANGELIST,
+                "was": "delete",
+            }])
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read restored tracked delete"),
+            b"a\nb\nc\n"
+        );
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen tracked delete workspace")
+            .store
+            .read("verify")
+            .required("read restored tracked delete state");
+        assert!(persisted.changelists[DEFAULT_CHANGELIST].files.is_empty());
+    }
+
+    #[test]
+    fn revert_rejects_tracked_delete_for_executable_and_symlink_modes() {
+        for (mode, contents, label) in [
+            (0o100755, b"a\nb\nc\n".as_slice(), "Executable"),
+            (0o120000, b"src/main.rs".as_slice(), "Symlink"),
+        ] {
+            let repository = TestRepository::new();
+            let root = repository.path.as_path();
+            let have_rev = repository.commit_main_file_mode(mode, contents);
+            let context = crate::workspace_init::cli_workspace(root, "seed")
+                .required("open unsupported mode workspace");
+            context
+                .store
+                .open_file(
+                    DEFAULT_CHANGELIST,
+                    OpenedFile {
+                        workspace_path: "src/main.rs".to_owned(),
+                        depot_path: "//depot/src/main.rs".to_owned(),
+                        action: "delete".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev,
+                        opened_at: "seed".to_owned(),
+                        auto: None,
+                    },
+                    "seed",
+                )
+                .required("open unsupported mode file");
+            fs::remove_file(root.join("src/main.rs")).required("remove unsupported mode file");
+            let before = fs::read(context.store.pending_path())
+                .required("read unsupported mode pending before refusal");
+
+            let output = assert_failed(&render_at(root, ["revert", "src/main.rs"]), "revert");
+            assert!(output["error"]
+                .as_str()
+                .required("unsupported mode error")
+                .contains(&format!("recorded Git file mode {label} is unsupported")));
+            assert!(!root.join("src/main.rs").exists());
+            assert_eq!(
+                fs::read(context.store.pending_path())
+                    .required("read unsupported mode pending after refusal"),
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn revert_rolls_back_workspace_mutation_when_pending_persistence_fails() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open rollback repository");
+        fs::write(root.join("src/locked.txt"), b"locked\n").required("write rollback sibling");
+        let mut index = git.index().required("read rollback index");
+        index
+            .add_path(Path::new("src/locked.txt"))
+            .required("stage rollback sibling");
+        let tree_id = index.write_tree().required("write rollback tree");
+        index.write().required("persist rollback index");
+        let tree = git.find_tree(tree_id).required("find rollback tree");
+        let head = git
+            .head()
+            .required("read rollback HEAD")
+            .target()
+            .required("rollback HEAD has a target");
+        let parent = git.find_commit(head).required("find rollback parent");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create rollback signature");
+        git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "rollback sibling commit",
+            &tree,
+            &[&parent],
+        )
+        .required("create rollback sibling commit");
+        let head = git
+            .head()
+            .required("read rollback updated HEAD")
+            .target()
+            .required("rollback updated HEAD has a target");
+        let tree = git
+            .find_commit(head)
+            .required("find rollback updated HEAD")
+            .tree()
+            .required("read rollback updated tree");
+        let main_rev = tree
+            .get_path(Path::new("src/main.rs"))
+            .required("read rollback main path")
+            .id()
+            .to_string();
+        let locked_rev = tree
+            .get_path(Path::new("src/locked.txt"))
+            .required("read rollback locked path")
+            .id()
+            .to_string();
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open rollback workspace");
+        for (path, have_rev) in [("src/main.rs", main_rev), ("src/locked.txt", locked_rev)] {
+            context
+                .store
+                .open_file(
+                    DEFAULT_CHANGELIST,
+                    OpenedFile {
+                        workspace_path: path.to_owned(),
+                        depot_path: format!("//depot/{path}"),
+                        action: "delete".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev,
+                        opened_at: "seed".to_owned(),
+                        auto: None,
+                    },
+                    "seed",
+                )
+                .required("open rollback file");
+        }
+        fs::remove_file(root.join("src/main.rs")).required("remove rollback first file");
+        let before_pending =
+            fs::read(context.store.pending_path()).required("read rollback pending before");
+        let error = context
+            .store
+            .revert_opened_files_with_pending_writer(
+                root,
+                &["src/main.rs".to_owned(), "src/locked.txt".to_owned()],
+                None,
+                false,
+                "revert",
+                |path, _| {
+                    Err(crate::sidecar::SidecarError::Write {
+                        path: path.to_path_buf(),
+                        source: Box::new(io::Error::new(
+                            ErrorKind::PermissionDenied,
+                            "injected pending write failure",
+                        )),
+                    })
+                },
+            )
+            .required_err("rollback revert should fail");
+        assert!(error.to_string().contains("could not write sidecar"));
+        assert!(!root.join("src/main.rs").exists());
+        assert_eq!(
+            fs::read(root.join("src/locked.txt")).required("read rollback sibling"),
+            b"locked\n"
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read rollback pending after"),
+            before_pending
+        );
+    }
+
+    #[test]
+    fn revert_rejects_unsupported_files_and_mixed_all_arguments_without_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context =
+            crate::workspace_init::cli_workspace(root, "seed").required("open test workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "branch".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open edited file");
+        let before = fs::read(context.store.pending_path()).required("read pending before refusal");
+
+        let unsupported = render_at(root, ["revert", "src/main.rs"]);
+        assert_failed(&unsupported, "revert");
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending after refusal"),
+            before
+        );
+        assert!(root.join("src/main.rs").exists());
+
+        let mixed = render_at(root, ["revert", "-a", "src/main.rs"]);
+        assert_invalid(&mixed, "revert");
+        assert_eq!(
+            fs::read(context.store.pending_path()).required("read pending after mixed refusal"),
+            before
+        );
+    }
+
+    #[test]
+    fn revert_rejects_invalid_tracked_delete_revision_without_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open invalid delete workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "delete".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "not-a-blob".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open invalid delete file");
+        fs::remove_file(root.join("src/main.rs")).required("remove invalid delete file");
+        let before = fs::read(context.store.pending_path()).required("read invalid delete pending");
+
+        let output = assert_failed(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        assert!(output["error"]
+            .as_str()
+            .required("invalid delete revision error")
+            .contains("invalid recorded revision"));
+        assert!(!root.join("src/main.rs").exists());
+        assert_eq!(
+            fs::read(context.store.pending_path())
+                .required("read invalid delete pending after refusal"),
+            before
+        );
+    }
+
+    #[test]
+    fn revert_rejects_invalid_tracked_edit_revision_without_mutation() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open invalid edit workspace");
+        context
+            .store
+            .open_file(
+                DEFAULT_CHANGELIST,
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "not-a-blob".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open invalid edit file");
+        fs::write(root.join("src/main.rs"), b"dirty\n").required("write invalid edit");
+        let before = fs::read(context.store.pending_path()).required("read invalid edit pending");
+
+        let output = assert_failed(&render_at(root, ["revert", "src/main.rs"]), "revert");
+        assert!(output["error"]
+            .as_str()
+            .required("invalid edit revision error")
+            .contains("invalid recorded revision"));
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read invalid edit after refusal"),
+            b"dirty\n"
+        );
+        assert_eq!(
+            fs::read(context.store.pending_path())
+                .required("read invalid edit pending after refusal"),
+            before
+        );
+    }
+
+    #[test]
+    fn workspace_command_rejects_invalid_arguments_and_lists_help() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_invalid(&render_at(root, ["change"]), "change");
+        assert_invalid(&render_at(root, ["assign", "src/main.rs"]), "assign");
+        assert_invalid(
+            &render_at(root, ["chunk", "-c", "feature", "src/main.rs"]),
+            "chunk",
+        );
+        assert_invalid(&render_at(root, ["chunks", "a", "b"]), "chunks");
+        assert_invalid(&render_at(root, ["opened", "--all"]), "opened");
+        assert_invalid(&render_at(root, ["reopen", "-c", "feature"]), "reopen");
+
+        let help = render_at(root, ["--help"]);
+        assert_eq!(help.exit_code, SUCCESS_EXIT_CODE);
+        for command in [
+            "change",
+            "assign",
+            "chunk",
+            "chunks",
+            "conflicts",
+            "diff",
+            "files",
+            "history",
+            "opened",
+            "reopen",
+        ] {
+            assert!(help.stdout.contains(command), "missing {command} help");
+        }
+        assert!(help.stdout.contains("assign -c <changelist> <path>"));
+        assert!(help
+            .stdout
+            .contains("chunk -c <changelist> <file>:<start>-<end>"));
+    }
+
+    #[test]
+    fn runtime_journal_writes_one_begin_end_pair_for_a_workspace_command() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        cli_workspace(root, "runtime-journal-seed")
+            .required("initialize runtime journal workspace");
+
+        let output = assert_success(&render_at(root, ["status"]), "status");
+        assert!(output["data"].is_object());
+
+        let records = crate::journal::read_records(
+            crate::workspace_paths::WorkspacePaths::from_repo_root(root).journal_dir(),
+            isize::MAX,
+        )
+        .records;
+        let begin_id = records
+            .iter()
+            .find_map(|record| match record {
+                JournalRecord::Begin {
+                    command, event_id, ..
+                } if command == "status" => Some(event_id.clone()),
+                _ => None,
+            })
+            .required("status begin event");
+        let end_id = records
+            .iter()
+            .find_map(|record| match record {
+                JournalRecord::End { event_id, .. } if event_id == &begin_id => {
+                    Some(event_id.clone())
+                }
+                _ => None,
+            })
+            .required("status end event");
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| matches!(
+                    record,
+                    JournalRecord::Begin { command, .. } if command == "status"
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| matches!(
+                    record,
+                    JournalRecord::End { event_id, .. } if event_id == &begin_id
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(begin_id, end_id);
+    }
+
+    #[test]
+    fn journal_command_lists_details_and_undo_redo_filters() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open journal command workspace");
+        let journal_dir = context.store.journal_dir();
+        let worktree = context.worktree.clone();
+
+        let ok_event = "journal-event-ok";
+        let error_event = "journal-event-error";
+        let append = |record| {
+            let outcome = append_record(&journal_dir, &record, Default::default());
+            assert!(outcome.persisted, "journal record was not persisted");
+        };
+        append(JournalRecord::Begin {
+            v: 1,
+            event_id: ok_event.to_owned(),
+            ts: "2026-01-02T03:04:05.000Z".to_owned(),
+            command: "revert".to_owned(),
+            argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
+            cwd: root.to_string_lossy().into_owned(),
+            worktree: Some(worktree.clone()),
+            pid: 101,
+            sd_version: Some("0.1.0".to_owned()),
+            recovery: Some(RecoveryMetadata {
+                attempted: Some(false),
+                reason: None,
+                extra: BTreeMap::new(),
+            }),
+            undo: Some(UndoMetadata {
+                snapshot_id: Some("snapshot-ok".to_owned()),
+                available: None,
+                eligible: Some(true),
+                reason: None,
+                extra: BTreeMap::new(),
+            }),
+        });
+        append(JournalRecord::End {
+            v: 1,
+            event_id: ok_event.to_owned(),
+            ts: "2026-01-02T03:04:06.000Z".to_owned(),
+            status: JournalStatus::Ok,
+            exit_code: Some(0),
+            duration_ms: 1000,
+            error_message: None,
+            error: None,
+            output_preview: Some(
+                r#"{"detail":{"path":"src/main.rs","action":"reverted"}}"#.to_owned(),
+            ),
+            recovery: None,
+            lifecycle_hooks: Some(LifecycleHooks::from([JournalLifecycleHook {
+                hook: "post-merge".to_owned(),
+                ran: true,
+                exit_code: 0,
+                duration_ms: 3,
+                skipped: None,
+                protocol_version: Some(1),
+                executor: Some("approvedHost".to_owned()),
+                executor_version: Some("1".to_owned()),
+                hook_digest: Some("sha256:test".to_owned()),
+                invocation_id: Some("invocation-journal".to_owned()),
+                phase: Some("lifecycle".to_owned()),
+                completion: Some("success".to_owned()),
+                output_preview: Some("ok".to_owned()),
+                warning: None,
+                error: None,
+                extra: BTreeMap::new(),
+            }])),
+            undo: None,
+        });
+        append(JournalRecord::Begin {
+            v: 1,
+            event_id: error_event.to_owned(),
+            ts: "2026-01-02T04:04:05.000Z".to_owned(),
+            command: "submit".to_owned(),
+            argv: vec!["submit".to_owned()],
+            cwd: root.to_string_lossy().into_owned(),
+            worktree: Some(worktree),
+            pid: 102,
+            sd_version: None,
+            recovery: None,
+            undo: Some(UndoMetadata {
+                snapshot_id: None,
+                available: None,
+                eligible: Some(false),
+                reason: Some("submit failed".to_owned()),
+                extra: BTreeMap::new(),
+            }),
+        });
+        append(JournalRecord::End {
+            v: 1,
+            event_id: error_event.to_owned(),
+            ts: "2026-01-02T04:04:06.000Z".to_owned(),
+            status: JournalStatus::Error,
+            exit_code: Some(1),
+            duration_ms: 1000,
+            error_message: Some("submit failed".to_owned()),
+            error: Some(ErrorMetadata {
+                name: Some("SubmitError".to_owned()),
+                message: Some("submit failed".to_owned()),
+                stack: None,
+                code: Some("SUBMIT_FAILED".to_owned()),
+                extra: BTreeMap::new(),
+            }),
+            output_preview: None,
+            recovery: None,
+            lifecycle_hooks: None,
+            undo: None,
+        });
+
+        let history = UndoHistory {
+            version: UNDO_VERSION,
+            undo: vec![UndoOperation {
+                event_id: ok_event.to_owned(),
+                command: "revert".to_owned(),
+                argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
+                worktree: "main".to_owned(),
+                status: UndoStatus::Ok,
+                recorded_at: "2026-01-02T03:04:06.000Z".to_owned(),
+                before: UndoSnapshotRef {
+                    file: "before".to_owned(),
+                    rel: "before".to_owned(),
+                    state_hash: "before".to_owned(),
+                },
+                after: UndoSnapshotRef {
+                    file: "after".to_owned(),
+                    rel: "after".to_owned(),
+                    state_hash: "after".to_owned(),
+                },
+                worktree_extra: None,
+                stash: None,
+            }],
+            redo: vec![UndoOperation {
+                event_id: error_event.to_owned(),
+                command: "submit".to_owned(),
+                argv: vec!["submit".to_owned()],
+                worktree: "main".to_owned(),
+                status: UndoStatus::Error,
+                recorded_at: "2026-01-02T04:04:06.000Z".to_owned(),
+                before: UndoSnapshotRef {
+                    file: "before-redo".to_owned(),
+                    rel: "before-redo".to_owned(),
+                    state_hash: "before-redo".to_owned(),
+                },
+                after: UndoSnapshotRef {
+                    file: "after-redo".to_owned(),
+                    rel: "after-redo".to_owned(),
+                    state_hash: "after-redo".to_owned(),
+                },
+                worktree_extra: None,
+                stash: None,
+            }],
+            stashes: None,
+        };
+        write_history(context.store.undo_history_path(), &history)
+            .required("write journal command history");
+
+        let list = assert_success(&render_at(root, ["journal", "-m", "2"]), "journal");
+        assert_eq!(list["data"]["count"], 2);
+        assert_eq!(
+            list["data"]["operations"]
+                .as_array()
+                .required("journal list operations")
+                .len(),
+            2
+        );
+        assert_eq!(list["data"]["operations"][0]["eventId"], error_event);
+        assert_eq!(list["data"]["operations"][0]["status"], "error");
+        assert_eq!(list["data"]["operations"][0]["redoable"], true);
+        assert_eq!(list["data"]["operations"][0]["undoReason"], "submit failed");
+        assert_eq!(list["data"]["operations"][1]["eventId"], ok_event);
+        assert_eq!(
+            list["data"]["operations"][1]["output"]["detail"]["action"],
+            "reverted"
+        );
+        assert_eq!(list["data"]["operations"][1]["undoable"], true);
+        assert_eq!(
+            list["data"]["operations"][1]["lifecycleHooks"][0]["hook"],
+            "post-merge"
+        );
+        assert_eq!(
+            list["data"]["operations"][1]["lifecycleHooks"][0]["completion"],
+            "success"
+        );
+
+        let detail = assert_success(&render_at(root, ["journal", ok_event]), "journal");
+        assert_eq!(detail["data"]["eventId"], ok_event);
+        assert_eq!(
+            detail["data"]["operation"]["startedAt"],
+            "2026-01-02T03:04:05.000Z"
+        );
+        assert_eq!(
+            detail["data"]["operation"]["endedAt"],
+            "2026-01-02T03:04:06.000Z"
+        );
+        assert_eq!(detail["data"]["operation"]["exitCode"], 0);
+        assert_eq!(detail["data"]["operation"]["durationMs"], 1000);
+
+        let missing = assert_success(
+            &render_at(root, ["journal", "journal-event-missing"]),
+            "journal",
+        );
+        assert_eq!(missing["data"]["eventId"], "journal-event-missing");
+        assert!(missing["data"]["operation"].is_null());
+
+        let detail_ignores_filters = assert_success(
+            &render_at(
+                root,
+                [
+                    "journal",
+                    ok_event,
+                    "-m",
+                    "0",
+                    "-s",
+                    "2026-12-31T00:00:00.000Z",
+                    "-c",
+                    "submit",
+                    "-t",
+                    "error",
+                ],
+            ),
+            "journal",
+        );
+        assert_eq!(detail_ignores_filters["data"]["eventId"], ok_event);
+        assert_eq!(
+            detail_ignores_filters["data"]["operation"]["eventId"],
+            ok_event
+        );
+
+        let undoable = assert_success(&render_at(root, ["journal", "undoable"]), "journal");
+        assert_eq!(undoable["data"]["count"], 1);
+        assert_eq!(
+            undoable["data"]["operations"]
+                .as_array()
+                .required("journal undoable operations")
+                .len(),
+            1
+        );
+        assert_eq!(undoable["data"]["operations"][0]["eventId"], ok_event);
+
+        let redoable = assert_success(&render_at(root, ["journal", "redoable"]), "journal");
+        assert_eq!(redoable["data"]["count"], 1);
+        assert_eq!(
+            redoable["data"]["operations"]
+                .as_array()
+                .required("journal redoable operations")
+                .len(),
+            1
+        );
+        assert_eq!(redoable["data"]["operations"][0]["eventId"], error_event);
+
+        let filtered = assert_success(
+            &render_at(
+                root,
+                [
+                    "journal",
+                    "-s",
+                    "2026-01-02T03:30:00.000Z",
+                    "-c",
+                    "submit",
+                    "-t",
+                    "error",
+                ],
+            ),
+            "journal",
+        );
+        assert_eq!(filtered["data"]["count"], 1);
+        assert_eq!(
+            filtered["data"]["operations"]
+                .as_array()
+                .required("journal filter operations")
+                .len(),
+            1
+        );
+        assert_eq!(filtered["data"]["operations"][0]["eventId"], error_event);
+
+        let timezone_filtered = assert_success(
+            &render_at(root, ["journal", "-s", "2026-01-02T00:00:00.000-05:00"]),
+            "journal",
+        );
+        assert_eq!(timezone_filtered["data"]["count"], 0);
+
+        let zero_limit = assert_success(&render_at(root, ["journal", "-m", "0"]), "journal");
+        assert_eq!(zero_limit["data"]["count"], 0);
+        assert_eq!(
+            zero_limit["data"]["operations"]
+                .as_array()
+                .required("journal zero-limit operations")
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn dpk_pack_materialize_apply_command_round_trip() {
+        let source_repository = TestRepository::new();
+        let source_root = source_repository.path.as_path();
+        let destination_repository = TestRepository::new();
+        let destination_root = destination_repository.path.as_path();
+        let source_git = Repository::open(source_root).required("open DPK source repository");
+        let have_rev = source_git
+            .head()
+            .required("read DPK source HEAD")
+            .target()
+            .required("DPK source HEAD has a target")
+            .to_string();
+        let changed_text = b"feature text\n";
+        let binary_bytes = [0_u8, 255, 1];
+
+        assert_success(&render_at(source_root, ["change", "feature"]), "change");
+        assert_success(&render_at(destination_root, ["change", "target"]), "change");
+
+        let source_context =
+            crate::workspace_init::cli_workspace(source_root, "seed").required("open DPK source");
+        source_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open DPK source text file");
+        fs::write(source_root.join("src/main.rs"), changed_text).required("write DPK source text");
+
+        let binary_path = source_root.join("assets/blob.bin");
+        fs::create_dir_all(
+            binary_path
+                .parent()
+                .required("DPK source binary parent directory"),
+        )
+        .required("create DPK source binary directory");
+        fs::write(&binary_path, binary_bytes).required("write DPK source binary");
+        source_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "assets/blob.bin".to_owned(),
+                    depot_path: "//depot/assets/blob.bin".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "binary".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open DPK source binary file");
+
+        let text_materialized = assert_success(
+            &render_at(source_root, ["materialize", "src/main.rs", "-c", "feature"]),
+            "materialize",
+        );
+        assert_eq!(text_materialized["data"][0]["schemaVersion"], 2);
+        assert_eq!(text_materialized["data"][0]["type"], "text");
+        assert_eq!(text_materialized["data"][0]["binary"], false);
+        assert_eq!(text_materialized["data"][0]["base"], "a\nb\nc\n");
+        assert_eq!(text_materialized["data"][0]["post"], "feature text\n");
+        assert_eq!(text_materialized["data"][0]["baseSize"], 6);
+        assert_eq!(text_materialized["data"][0]["postSize"], changed_text.len());
+        assert!(text_materialized["data"][0]["baseSha256"]
+            .as_str()
+            .is_some());
+        assert!(text_materialized["data"][0]["postSha256"]
+            .as_str()
+            .is_some());
+
+        let binary_materialized = assert_success(
+            &render_at(
+                source_root,
+                ["materialize", "assets/blob.bin", "-c", "feature"],
+            ),
+            "materialize",
+        );
+        assert_eq!(binary_materialized["data"][0]["schemaVersion"], 2);
+        assert_eq!(binary_materialized["data"][0]["type"], "binary");
+        assert_eq!(binary_materialized["data"][0]["binary"], true);
+        assert_eq!(binary_materialized["data"][0]["base"], Value::Null);
+        assert_eq!(binary_materialized["data"][0]["post"], Value::Null);
+        assert_eq!(binary_materialized["data"][0]["postSize"], 3);
+        assert!(binary_materialized["data"][0]["postSha256"]
+            .as_str()
+            .is_some());
+
+        let artifact_path = source_root.join("artifact.dpk");
+        let artifact_arg = artifact_path.to_string_lossy().into_owned();
+        assert_success(
+            &render_at(
+                source_root,
+                ["pack", "feature", "-o", artifact_arg.as_str()],
+            ),
+            "pack",
+        );
+        let packed = read_archive(&artifact_path).required("read packed DPK archive");
+        assert!(packed.manifest.datime > 0);
+        assert!(packed.manifest.provenance.contains_key("sourceRepoRoot"));
+        assert!(packed.manifest.provenance.contains_key("sourceWorktree"));
+        assert!(packed.manifest.provenance.contains_key("sourceHead"));
+        assert!(packed.manifest.provenance.contains_key("sourceRef"));
+        assert!(!packed.manifest.provenance.contains_key("SourceRepoRoot"));
+        let destination_artifact = destination_root.join("artifact.dpk");
+        fs::copy(&artifact_path, &destination_artifact).required("copy DPK artifact");
+
+        let destination_text_path = destination_root.join("src/main.rs");
+        let destination_binary_path = destination_root.join("assets/blob.bin");
+        let destination_text_before =
+            fs::read(&destination_text_path).required("read destination text before dry-run");
+        let destination_binary_before = fs::read(&destination_binary_path).ok();
+        let dry_run = assert_success(
+            &render_at(
+                destination_root,
+                ["apply", "artifact.dpk", "-n", "-c", "target"],
+            ),
+            "apply",
+        );
+        assert_eq!(dry_run["data"][0]["dryRun"], true);
+        assert_eq!(dry_run["data"][0]["fileCount"], 2);
+        assert_eq!(
+            dry_run["data"][0]["paths"],
+            json!(["assets/blob.bin", "src/main.rs"])
+        );
+        assert_eq!(
+            fs::read(&destination_text_path).required("read destination text after dry-run"),
+            destination_text_before
+        );
+        assert_eq!(
+            fs::read(&destination_binary_path).ok(),
+            destination_binary_before
+        );
+
+        let applied = assert_success(
+            &render_at(destination_root, ["apply", "artifact.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert_eq!(applied["data"][0]["fileCount"], 2);
+        assert_eq!(
+            applied["data"][0]["paths"],
+            json!(["assets/blob.bin", "src/main.rs"])
+        );
+        assert_eq!(
+            fs::read(&destination_text_path).required("read applied destination text"),
+            changed_text
+        );
+        assert_eq!(
+            fs::read(&destination_binary_path).required("read applied destination binary"),
+            binary_bytes
+        );
+
+        let opened = assert_success(
+            &render_at(destination_root, ["opened", "-c", "target"]),
+            "opened",
+        );
+        assert_eq!(
+            opened["data"]["changelists"][0]["files"],
+            json!([
+                {
+                    "path": "assets/blob.bin",
+                    "rev": "1",
+                    "action": "add",
+                    "type": "binary",
+                },
+                {
+                    "path": "src/main.rs",
+                    "rev": "head",
+                    "action": "edit",
+                    "type": "text",
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn dpk_pack_from_diff_bundle_round_trip() {
+        let source_repository = TestRepository::new();
+        let source_root = source_repository.path.as_path();
+        let destination_repository = TestRepository::new();
+        let destination_root = destination_repository.path.as_path();
+        let changed = b"from diff bundle\n";
+
+        fs::write(source_root.join("src/main.rs"), changed).required("write source diff change");
+        let diff = assert_success(&render_at(source_root, ["diff"]), "diff");
+        let bundle_path = source_root.join("bundle.json");
+        fs::write(
+            &bundle_path,
+            serde_json::to_vec(&diff["data"]).required("serialize diff bundle"),
+        )
+        .required("write diff bundle");
+
+        let artifact_path = source_root.join("from-diff.dpk");
+        let artifact_arg = artifact_path.to_string_lossy().into_owned();
+        assert_success(
+            &render_at(
+                source_root,
+                [
+                    "pack",
+                    "--from-diff",
+                    "bundle.json",
+                    "-o",
+                    artifact_arg.as_str(),
+                ],
+            ),
+            "pack",
+        );
+        let packed = read_archive(&artifact_path).required("read from-diff DPK archive");
+        assert_eq!(packed.manifest.version, 6);
+        assert_eq!(packed.manifest.records.len(), 1);
+        assert!(packed.manifest.provenance.contains_key("sourceRepoRoot"));
+        assert!(packed.manifest.provenance.contains_key("sourceWorktree"));
+        assert!(packed.manifest.provenance.contains_key("sourceHead"));
+        assert!(packed.manifest.provenance.contains_key("sourceRef"));
+        let record = &packed.manifest.records[0];
+        assert_eq!(record.action, DpkAction::Edit);
+        assert_eq!(record.file_type, DpkFileType::Text);
+        assert_eq!(record.ocd, "oc_");
+        assert_eq!(record.depot_path, "//depot/src/main.rs");
+        assert_eq!(record.base_rev, 1);
+        assert_eq!(record.mapped_path, "//depot/src/main.rs");
+        assert_eq!(record.orig, Some(b"a\nb\nc\n".to_vec()));
+        assert_eq!(record.changed, Some(changed.to_vec()));
+
+        assert_success(&render_at(destination_root, ["change", "target"]), "change");
+        fs::copy(&artifact_path, destination_root.join("from-diff.dpk"))
+            .required("copy from-diff DPK archive");
+        assert_success(
+            &render_at(destination_root, ["apply", "from-diff.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert_eq!(
+            fs::read(destination_root.join("src/main.rs")).required("read applied from-diff file"),
+            changed
+        );
+    }
+
+    #[test]
+    fn dpk_pack_accepts_executable_tracked_edit_without_mode_metadata() {
+        let source_repository = TestRepository::new();
+        source_repository.commit_main_file_mode(0o100755, b"a\nb\nc\n");
+        let source_root = source_repository.path.as_path();
+        let destination_repository = TestRepository::new();
+        destination_repository.commit_main_file_mode(0o100755, b"a\nb\nc\n");
+        let destination_root = destination_repository.path.as_path();
+
+        let tree_mode = |root: &Path| -> i32 {
+            let repository = Repository::open(root).required("open executable mode repository");
+            let head = repository
+                .head()
+                .required("read executable mode HEAD")
+                .target()
+                .required("executable mode HEAD has a target");
+            let mode = repository
+                .find_commit(head)
+                .required("find executable mode HEAD")
+                .tree()
+                .required("read executable mode tree")
+                .get_path(Path::new("src/main.rs"))
+                .required("read executable mode tree entry")
+                .filemode();
+            mode
+        };
+        let destination_mode_before = tree_mode(destination_root);
+        assert_eq!(tree_mode(source_root), 0o100755);
+        assert_eq!(destination_mode_before, 0o100755);
+
+        let source_git = Repository::open(source_root).required("open executable DPK source");
+        let have_rev = source_git
+            .head()
+            .required("read executable DPK source HEAD")
+            .target()
+            .required("executable DPK source HEAD has a target")
+            .to_string();
+        assert_success(&render_at(source_root, ["change", "feature"]), "change");
+        assert_success(&render_at(destination_root, ["change", "target"]), "change");
+
+        let source_context =
+            crate::workspace_init::cli_workspace(source_root, "seed").required("open DPK source");
+        source_context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open executable DPK source file");
+        fs::write(source_root.join("src/main.rs"), b"executable feature\n")
+            .required("write executable DPK source");
+
+        let artifact_path = source_root.join("executable.dpk");
+        let artifact_arg = artifact_path.to_string_lossy().into_owned();
+        assert_success(
+            &render_at(
+                source_root,
+                ["pack", "feature", "-o", artifact_arg.as_str()],
+            ),
+            "pack",
+        );
+        let packed = read_archive(&artifact_path).required("read executable DPK archive");
+        assert_eq!(packed.manifest.records.len(), 1);
+        assert_eq!(packed.manifest.records[0].action, DpkAction::Edit);
+        assert_eq!(packed.manifest.records[0].file_type, DpkFileType::Text);
+        assert_eq!(packed.manifest.records[0].ocd, "oc_");
+
+        fs::copy(&artifact_path, destination_root.join("executable.dpk"))
+            .required("copy executable DPK archive");
+        assert_success(
+            &render_at(
+                destination_root,
+                ["apply", "executable.dpk", "-c", "target"],
+            ),
+            "apply",
+        );
+        assert_eq!(
+            fs::read(destination_root.join("src/main.rs"))
+                .required("read executable DPK destination"),
+            b"executable feature\n"
+        );
+        assert_eq!(tree_mode(destination_root), destination_mode_before);
+    }
+
+    #[test]
+    fn dpk_apply_delete_and_rollback() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open DPK safety repository");
+        let base = git
+            .head()
+            .required("read DPK safety HEAD")
+            .target()
+            .required("DPK safety HEAD has a target");
+        let base_bytes = git
+            .find_commit(base)
+            .required("find DPK safety HEAD")
+            .tree()
+            .required("read DPK safety tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read DPK safety path")
+            .id();
+        let base_bytes = git
+            .find_blob(base_bytes)
+            .required("read DPK safety base blob")
+            .content()
+            .to_vec();
+        let delete_manifest = || {
+            DpkManifest::new(
+                "soda-native",
+                "soda",
+                "native",
+                0,
+                vec!["delete safety".to_owned()],
+                vec![DpkRecord::new(
+                    0,
+                    DpkAction::Delete,
+                    DpkFileType::Text,
+                    "//depot/src/main.rs",
+                    1,
+                    "//depot/src/main.rs",
+                    Some(base_bytes.clone()),
+                    None,
+                    None,
+                )],
+            )
+        };
+
+        assert_success(&render_at(root, ["change", "target"]), "change");
+        write_archive(&root.join("delete.dpk"), &delete_manifest())
+            .required("write DPK delete archive");
+        assert_success(
+            &render_at(root, ["apply", "delete.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert!(!root.join("src/main.rs").exists());
+        let opened = assert_success(&render_at(root, ["opened", "-c", "target"]), "opened");
+        assert_eq!(
+            opened["data"]["changelists"][0]["files"],
+            json!([{
+                "path": "src/main.rs",
+                "rev": "head",
+                "action": "delete",
+                "type": "text",
+            }])
+        );
+
+        let drift_repository = TestRepository::new();
+        let drift_root = drift_repository.path.as_path();
+        assert_success(&render_at(drift_root, ["change", "target"]), "change");
+        write_archive(&drift_root.join("delete.dpk"), &delete_manifest())
+            .required("write DPK drift archive");
+        fs::write(drift_root.join("src/main.rs"), b"drifted bytes\n").required("write DPK drift");
+        assert_success(
+            &render_at(drift_root, ["apply", "delete.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert!(!drift_root.join("src/main.rs").exists());
+        let drift_pending = cli_workspace(drift_root, "verify")
+            .required("open DPK drift workspace")
+            .store
+            .read("verify")
+            .required("read DPK drift pending");
+        assert_eq!(drift_pending.changelists["target"].files.len(), 1);
+        assert_eq!(
+            drift_pending.changelists["target"].files[0].action,
+            "delete"
+        );
+
+        let rollback_repository = TestRepository::new();
+        let rollback_root = rollback_repository.path.as_path();
+        assert_success(&render_at(rollback_root, ["change", "target"]), "change");
+        let rollback_manifest = DpkManifest::new(
+            "soda-native",
+            "soda",
+            "native",
+            0,
+            vec!["rollback safety".to_owned()],
+            vec![
+                DpkRecord::new(
+                    0,
+                    DpkAction::Add,
+                    DpkFileType::Text,
+                    "//depot/assets",
+                    0,
+                    "//depot/assets",
+                    None,
+                    Some(b"asset file\n".to_vec()),
+                    None,
+                ),
+                DpkRecord::new(
+                    1,
+                    DpkAction::Add,
+                    DpkFileType::Text,
+                    "//depot/assets/child.txt",
+                    0,
+                    "//depot/assets/child.txt",
+                    None,
+                    Some(b"child file\n".to_vec()),
+                    None,
+                ),
+            ],
+        );
+        write_archive(&rollback_root.join("rollback.dpk"), &rollback_manifest)
+            .required("write DPK rollback archive");
+        let rollback = assert_failed(
+            &render_at(rollback_root, ["apply", "rollback.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert!(rollback["error"]
+            .as_str()
+            .required("read DPK rollback error")
+            .contains("assets"));
+        assert!(!rollback_root.join("assets").exists());
+        assert!(!rollback_root.join("assets/child.txt").exists());
+        let rollback_pending = cli_workspace(rollback_root, "verify")
+            .required("open DPK rollback workspace")
+            .store
+            .read("verify")
+            .required("read DPK rollback pending");
+        assert!(rollback_pending.changelists["target"].files.is_empty());
+    }
+
+    fn extract_timing_ms(output: &str) -> &str {
+        let timing_ms = output
+            .split_once("\"timingMs\":")
+            .and_then(|(_, rest)| rest.split_once(','))
+            .map(|(timing_ms, _)| timing_ms)
+            .required("timingMs field is present");
+        assert!(!timing_ms.is_empty());
+        assert!(timing_ms
+            .chars()
+            .all(|character| character.is_ascii_digit()));
+        timing_ms
+    }
+}

@@ -1,0 +1,1123 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use git2::MergeFileInput;
+use serde_json::{json, Value};
+
+use crate::checkout_form::convert_checkout_form;
+use crate::chunks::DEFAULT_CL;
+use crate::conflicts::{depot_to_repo_relative, read_carried_conflicts, CarriedConflict};
+use crate::dpk::DpkAction;
+use crate::shelf::{self, ShelfArchive, ShelfFileRecord};
+use crate::shelf_manifest::{self, ShelfManifest};
+use crate::sidecar::{
+    self, OpenedFile, PendingChangelist, PendingChangelistBlock, PendingState, PENDING_VERSION,
+};
+use crate::workspace::{normalize_workspace_path, validate_changelist_name};
+use crate::workspace_init::{cli_workspace, WorkspaceContext};
+use crate::workspace_paths::WorkspacePaths;
+
+const USAGE: &str = "usage: shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f]";
+
+#[derive(Debug)]
+pub enum ShelfRestoreError {
+    Invalid(String),
+    Failed(String),
+}
+
+impl fmt::Display for ShelfRestoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) | Self::Failed(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ShelfRestoreError {}
+
+#[derive(Debug, Default)]
+struct RestoreOptions {
+    shelf_id: Option<String>,
+    target_cl: Option<String>,
+    keep: bool,
+    dry_run: bool,
+    description: Option<String>,
+    force: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PlannedFile {
+    path: String,
+    depot_path: String,
+    action: String,
+    file_type: String,
+    have_rev: String,
+    content: Option<Vec<u8>>,
+    outcome: &'static str,
+    reason: String,
+    conflict: bool,
+}
+
+#[derive(Clone, Debug)]
+struct RestorePlan {
+    shelf_id: String,
+    source_cl: String,
+    target_cl: String,
+    inferred: bool,
+    files: Vec<PlannedFile>,
+}
+
+#[derive(Debug)]
+struct FileSnapshot {
+    path: PathBuf,
+    bytes: Option<Vec<u8>>,
+}
+
+#[derive(Debug)]
+struct MergeOutput {
+    bytes: Vec<u8>,
+    conflict: bool,
+}
+
+struct PreflightRequest<'a> {
+    context: &'a WorkspaceContext,
+    archive: &'a ShelfArchive,
+    shelf_id: String,
+    source_cl: String,
+    target_cl: String,
+    inferred: bool,
+    existing_conflicts: Vec<CarriedConflict>,
+    pending: &'a PendingState,
+    options: &'a RestoreOptions,
+}
+
+struct ApplyRequest<'a> {
+    context: &'a WorkspaceContext,
+    paths: &'a WorkspacePaths,
+    archive: &'a ShelfArchive,
+    plan: &'a RestorePlan,
+    pending_before: PendingState,
+    conflicts_path: &'a Path,
+    keep: bool,
+    description_override: Option<&'a str>,
+}
+
+pub fn run(args: &[String], repo_root: &Path) -> Result<Value, ShelfRestoreError> {
+    let options = parse_options(args)?;
+    if options.description.is_some() && !options.dry_run {
+        return Err(ShelfRestoreError::Invalid(
+            "-d <text> requires -n.".to_owned(),
+        ));
+    }
+    let context = cli_workspace(repo_root, timestamp_now()).map_err(failed)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let lock_path = context.store.lock_path();
+    crate::locks::run_guarded(lock_path, crate::locks::LockOptions::default(), || {
+        restore_locked(&context, &paths, options)
+    })
+    .map_err(|error| ShelfRestoreError::Failed(error.to_string()))
+}
+
+fn parse_options(args: &[String]) -> Result<RestoreOptions, ShelfRestoreError> {
+    let mut options = RestoreOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-c" => {
+                if options.target_cl.is_some() {
+                    return invalid("duplicate -c option");
+                }
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(ShelfRestoreError::Invalid(USAGE.to_owned()));
+                };
+                if value.is_empty() || value.starts_with('-') {
+                    return invalid("target changelist must be a non-empty name");
+                }
+                options.target_cl = Some(value.clone());
+            }
+            "-d" => {
+                if options.description.is_some() {
+                    return invalid("duplicate -d option");
+                }
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(ShelfRestoreError::Invalid(USAGE.to_owned()));
+                };
+                options.description = Some(value.clone());
+            }
+            "-k" => {
+                if options.keep {
+                    return invalid("duplicate -k option");
+                }
+                options.keep = true;
+            }
+            "-n" => {
+                if options.dry_run {
+                    return invalid("duplicate -n option");
+                }
+                options.dry_run = true;
+            }
+            "-f" => {
+                if options.force {
+                    return invalid("duplicate -f option");
+                }
+                options.force = true;
+            }
+            argument if argument.starts_with('-') => {
+                return Err(ShelfRestoreError::Invalid(format!(
+                    "unknown shelf restore option '{argument}'; {USAGE}"
+                )));
+            }
+            shelf_id => {
+                if options.shelf_id.is_some() {
+                    return invalid("shelf restore accepts at most one shelf id");
+                }
+                options.shelf_id = Some(shelf_id.to_owned());
+            }
+        }
+        index += 1;
+    }
+    if let Some(id) = options.shelf_id.as_deref() {
+        if !shelf::is_valid_shelf_id(id) {
+            return invalid(format!("invalid shelf id {id}"));
+        }
+    }
+    Ok(options)
+}
+
+fn restore_locked(
+    context: &WorkspaceContext,
+    paths: &WorkspacePaths,
+    options: RestoreOptions,
+) -> Result<Value, String> {
+    let timestamp = timestamp_now();
+    let manifest = shelf_manifest::read_manifest(paths).map_err(|error| error.to_string())?;
+    let (shelf_id, inferred) = resolve_shelf_id(options.shelf_id.as_deref(), &manifest)?;
+    let entry = manifest
+        .shelves
+        .get(&shelf_id)
+        .ok_or_else(|| format!("no shelf {shelf_id}"))?
+        .clone();
+    let archive = shelf::read_shelf_archive(paths, &shelf_id).map_err(|error| error.to_string())?;
+    let target_cl = resolve_target_cl(&options)?;
+    let pending_before = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| error.to_string())?;
+    let conflicts_path = paths.conflicts_path(&context.worktree);
+    let existing_conflicts =
+        read_carried_conflicts(&conflicts_path).map_err(|error| error.to_string())?;
+    let plan = preflight(PreflightRequest {
+        context,
+        archive: &archive,
+        shelf_id,
+        source_cl: entry.source_cl,
+        target_cl,
+        inferred,
+        existing_conflicts,
+        pending: &pending_before,
+        options: &options,
+    })?;
+
+    if options.dry_run {
+        return Ok(json!([render_plan(&plan, true, options.keep)]));
+    }
+
+    apply_plan(ApplyRequest {
+        context,
+        paths,
+        archive: &archive,
+        plan: &plan,
+        pending_before,
+        conflicts_path: &conflicts_path,
+        keep: options.keep,
+        description_override: options.description.as_deref(),
+    })
+}
+
+fn resolve_shelf_id(
+    explicit: Option<&str>,
+    manifest: &ShelfManifest,
+) -> Result<(String, bool), String> {
+    if let Some(id) = explicit {
+        return Ok((id.to_owned(), false));
+    }
+    match manifest.shelves.keys().collect::<Vec<_>>().as_slice() {
+        [id] => Ok(((*id).clone(), true)),
+        [] => Err("no shelf to restore".to_owned()),
+        ids => Err(format!(
+            "ambiguous shelf; candidates: {}",
+            ids.iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn resolve_target_cl(options: &RestoreOptions) -> Result<String, String> {
+    let target = options.target_cl.as_deref().unwrap_or(DEFAULT_CL);
+    validate_changelist_name(target).map_err(|error| error.to_string())?;
+    Ok(target.to_owned())
+}
+
+fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
+    let PreflightRequest {
+        context,
+        archive,
+        shelf_id,
+        source_cl,
+        target_cl,
+        inferred,
+        existing_conflicts,
+        pending,
+        options,
+    } = request;
+    let head = context
+        .repository
+        .head_commit()
+        .map_err(|error| error.to_string())?;
+    let mut files = archive.files.clone();
+    files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
+    let mut planned = Vec::with_capacity(files.len());
+    for file in files {
+        planned.push(preflight_file(
+            context,
+            head,
+            &file,
+            options,
+            &existing_conflicts,
+            pending,
+        )?);
+    }
+    Ok(RestorePlan {
+        shelf_id,
+        source_cl,
+        target_cl,
+        inferred,
+        files: planned,
+    })
+}
+
+fn preflight_file(
+    context: &WorkspaceContext,
+    head: git2::Oid,
+    file: &ShelfFileRecord,
+    options: &RestoreOptions,
+    existing_conflicts: &[CarriedConflict],
+    pending: &PendingState,
+) -> Result<PlannedFile, String> {
+    let path = depot_to_repo_relative(&file.depot_path);
+    validate_repo_relative_path(&path)?;
+    let path_ref = Path::new(&path);
+    let absolute = context.repo_root.join(path_ref);
+    let current = read_current_file(&absolute)?;
+    let head_bytes = context
+        .repository
+        .read_head_worktree_form(path_ref)
+        .map_err(|error| error.to_string())?;
+    let head_blob = context
+        .repository
+        .lookup_blob_at(head, path_ref)
+        .map_err(|error| error.to_string())?;
+    let have_rev = head_blob.map_or_else(|| "0".to_owned(), |oid| oid.to_string());
+    let file_type = file.file_type.as_str().to_owned();
+
+    if matches!(file.action, DpkAction::Add | DpkAction::Edit) && file.changed.is_none() {
+        return Err(format!(
+            "{} - shelf archive is missing the changed payload",
+            file.depot_path
+        ));
+    }
+
+    let effective_action = match file.action {
+        DpkAction::Add => "add",
+        DpkAction::Edit if head_bytes.is_none() => "add",
+        DpkAction::Edit => "edit",
+        DpkAction::Delete => "delete",
+        _ => return Err(format!("{} - unsupported shelf action", file.depot_path)),
+    };
+
+    if matches!(file.action, DpkAction::Delete) {
+        if !options.force && current.is_some() && head_bytes.as_deref() != current.as_deref() {
+            return Err(local_wip_refusal(&path));
+        }
+        return Ok(PlannedFile {
+            path,
+            depot_path: file.depot_path.clone(),
+            action: effective_action.to_owned(),
+            file_type,
+            have_rev,
+            content: None,
+            outcome: "delete",
+            reason: if current.is_none() {
+                "already absent".to_owned()
+            } else {
+                "clean delete".to_owned()
+            },
+            conflict: false,
+        });
+    }
+
+    let changed_payload = file.changed.as_deref().ok_or_else(|| {
+        format!(
+            "{} - shelf archive is missing the changed payload",
+            file.depot_path
+        )
+    })?;
+    let changed = converted_payload(context, path_ref, changed_payload)?;
+    let original = match file.action {
+        DpkAction::Edit => {
+            let original = file.original.as_deref().ok_or_else(|| {
+                format!(
+                    "{} - shelf archive is missing the original payload required for restore",
+                    file.depot_path
+                )
+            })?;
+            Some(converted_payload(context, path_ref, original)?)
+        }
+        DpkAction::Add => None,
+        DpkAction::Delete => None,
+        _ => None,
+    };
+
+    if !options.force
+        && current.as_deref() != head_bytes.as_deref()
+        && current.as_deref() != Some(&changed)
+    {
+        return Err(local_wip_refusal(&path));
+    }
+
+    let (content, conflict, reason) = if options.force {
+        (changed, false, "forced whole-file application".to_owned())
+    } else if current.as_deref() == Some(&changed) {
+        (changed, false, "shelved payload already present".to_owned())
+    } else if effective_action == "add" || head_bytes.is_none() {
+        (changed, false, "clean add".to_owned())
+    } else if original.as_deref() == head_bytes.as_deref() {
+        (changed, false, "clean write".to_owned())
+    } else {
+        let merged = merge_payload(
+            path_ref,
+            original.as_deref().unwrap_or_default(),
+            &changed,
+            head_bytes.as_deref().unwrap_or_default(),
+        )?;
+        if merged.conflict {
+            (
+                merged.bytes,
+                true,
+                "three-way merge conflict; carried conflict will block submit".to_owned(),
+            )
+        } else {
+            (merged.bytes, false, "three-way merge applied".to_owned())
+        }
+    };
+
+    Ok(PlannedFile {
+        path: path.clone(),
+        depot_path: file.depot_path.clone(),
+        action: effective_action.to_owned(),
+        file_type,
+        have_rev,
+        content: Some(content),
+        outcome: if conflict { "conflict" } else { "write" },
+        reason: if existing_conflicts.iter().any(|entry| entry.path == path) {
+            format!("{reason}; existing carried conflict preserved")
+        } else if pending
+            .changelists
+            .values()
+            .flat_map(|cl| cl.files.iter())
+            .any(|opened| normalize_workspace_path(&opened.workspace_path) == path)
+        {
+            format!("{reason}; existing pending record replaced")
+        } else {
+            reason
+        },
+        conflict,
+    })
+}
+
+fn converted_payload(
+    context: &WorkspaceContext,
+    path: &Path,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    let policy = context
+        .repository
+        .checkout_form_policy(path)
+        .map_err(|error| error.to_string())?;
+    convert_checkout_form(payload, &policy).map_err(|error| error.to_string())
+}
+
+fn merge_payload(
+    path: &Path,
+    base: &[u8],
+    ours_content: &[u8],
+    theirs_content: &[u8],
+) -> Result<MergeOutput, String> {
+    let mut ancestor = MergeFileInput::new();
+    ancestor.content(base).path(path);
+    let mut ours = MergeFileInput::new();
+    ours.content(ours_content).path(path);
+    let mut theirs = MergeFileInput::new();
+    theirs.content(theirs_content).path(path);
+    let mut options = git2::MergeFileOptions::new();
+    options.style_diff3(true);
+    let result = git2::merge_file(&ancestor, &ours, &theirs, Some(&mut options))
+        .map_err(|error| error.to_string())?;
+    Ok(MergeOutput {
+        bytes: result.content().to_vec(),
+        conflict: !result.is_automergeable(),
+    })
+}
+
+fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
+    let ApplyRequest {
+        context,
+        paths,
+        archive,
+        plan,
+        pending_before,
+        conflicts_path,
+        keep,
+        description_override,
+    } = request;
+    let snapshots = plan
+        .files
+        .iter()
+        .map(|file| {
+            let path = context.repo_root.join(&file.path);
+            Ok(FileSnapshot {
+                bytes: read_current_file(&path)?,
+                path,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let conflicts_before = read_optional_bytes(conflicts_path)?;
+    let pending_path = context.store.pending_path();
+    let pending_before_bytes = read_optional_bytes(&pending_path)?;
+    let mut pending_after = pending_before.clone();
+    update_pending(
+        &mut pending_after,
+        plan,
+        archive,
+        description_override,
+        &timestamp_now(),
+    )?;
+    let mut conflict_entries =
+        read_carried_conflicts(conflicts_path).map_err(|error| error.to_string())?;
+    for file in &plan.files {
+        if file.conflict && !conflict_entries.iter().any(|entry| entry.path == file.path) {
+            conflict_entries.push(CarriedConflict {
+                path: file.path.clone(),
+                current_ref: None,
+                other_ref: None,
+                base: None,
+                ours: None,
+                theirs: None,
+                base_mode: None,
+                ours_mode: None,
+                theirs_mode: None,
+                marker_bytes: None,
+                triple_hash: None,
+                decisions: None,
+            });
+        }
+    }
+    conflict_entries.sort_by(|left, right| left.path.cmp(&right.path));
+
+    if let Err(error) = apply_worktree_files(context, &plan.files) {
+        let rollback = rollback_files(&snapshots);
+        return Err(combine_failure(
+            "worktree publication failed",
+            error,
+            rollback,
+        ));
+    }
+    if let Err(error) =
+        write_conflicts_if_changed(conflicts_path, &conflicts_before, &conflict_entries)
+    {
+        let rollback = rollback_files(&snapshots);
+        return Err(combine_failure(
+            "conflict publication failed",
+            error,
+            rollback,
+        ));
+    }
+    if let Err(error) = sidecar::write_pending(&pending_path, &pending_after) {
+        let rollback_files_error = rollback_files(&snapshots);
+        let rollback_conflicts_error = restore_optional_bytes(conflicts_path, conflicts_before);
+        let rollback_pending_error = restore_optional_bytes(&pending_path, pending_before_bytes);
+        return Err(combine_failures(
+            "pending publication failed",
+            error.to_string(),
+            [
+                rollback_files_error,
+                rollback_conflicts_error,
+                rollback_pending_error,
+            ],
+        ));
+    }
+
+    if !keep {
+        consume_shelf(paths, plan.shelf_id.as_str(), archive)?;
+    }
+
+    Ok(json!([{
+        "action": "restored",
+        "id": plan.shelf_id,
+        "sourceCl": plan.source_cl,
+        "targetCl": plan.target_cl,
+        "inferred": plan.inferred,
+        "kept": keep,
+        "conflicts": plan.files.iter().filter(|file| file.conflict).count(),
+        "files": plan.files.iter().map(render_file).collect::<Vec<_>>(),
+    }]))
+}
+
+fn update_pending(
+    pending: &mut PendingState,
+    plan: &RestorePlan,
+    archive: &ShelfArchive,
+    description_override: Option<&str>,
+    timestamp: &str,
+) -> Result<(), String> {
+    if pending.version != PENDING_VERSION {
+        return Err(format!(
+            "unsupported pending sidecar version {}; expected {PENDING_VERSION}",
+            pending.version
+        ));
+    }
+    let description = description_override
+        .map(str::to_owned)
+        .unwrap_or_else(|| archive.metadata.descriptions.join("\n"));
+    let restored_paths = plan
+        .files
+        .iter()
+        .map(|file| normalize_workspace_path(&file.path))
+        .collect::<Vec<_>>();
+    for (name, other) in &mut pending.changelists {
+        if name == &plan.target_cl {
+            continue;
+        }
+        other.files.retain(|file| {
+            !restored_paths
+                .iter()
+                .any(|path| normalize_workspace_path(&file.workspace_path) == *path)
+        });
+    }
+    let changelist = pending
+        .changelists
+        .entry(plan.target_cl.clone())
+        .or_insert_with(|| PendingChangelist {
+            description: description.clone(),
+            files: Vec::new(),
+            created_at: timestamp.to_owned(),
+            updated_at: timestamp.to_owned(),
+            blocks: None,
+        });
+    if description_override.is_some() || changelist.description.trim().is_empty() {
+        changelist.description = description;
+    }
+    changelist.files.retain(|file| {
+        !restored_paths
+            .iter()
+            .any(|path| normalize_workspace_path(&file.workspace_path) == *path)
+    });
+    for file in &plan.files {
+        changelist.files.push(OpenedFile {
+            workspace_path: file.path.clone(),
+            depot_path: file.depot_path.clone(),
+            action: file.action.clone(),
+            file_type: file.file_type.clone(),
+            have_rev: file.have_rev.clone(),
+            opened_at: timestamp.to_owned(),
+            auto: None,
+        });
+    }
+    changelist.updated_at = timestamp.to_owned();
+    add_provenance_blocks(changelist, &archive.metadata.provenance);
+    Ok(())
+}
+
+fn add_provenance_blocks(
+    changelist: &mut PendingChangelist,
+    provenance: &BTreeMap<String, String>,
+) {
+    let Some(operations) = provenance.get("BlockedOperations") else {
+        return;
+    };
+    for operation in operations
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let reason = provenance.get(&format!("Block{operation}Reason")).cloned();
+        let blocks = changelist.blocks.get_or_insert_with(Vec::new);
+        if !blocks.iter().any(|block| block.op == operation) {
+            blocks.push(PendingChangelistBlock {
+                op: operation.to_owned(),
+                reason,
+            });
+        }
+    }
+}
+
+fn apply_worktree_files(context: &WorkspaceContext, files: &[PlannedFile]) -> Result<(), String> {
+    for file in files {
+        let path = context.repo_root.join(&file.path);
+        match file.content.as_deref() {
+            Some(bytes) => {
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(|error| {
+                        format!(
+                            "could not create parent directory {}: {error}",
+                            parent.display()
+                        )
+                    })?;
+                }
+                fs::write(&path, bytes)
+                    .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+            }
+            None => match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("could not delete {}: {error}", path.display()));
+                }
+            },
+        }
+    }
+    Ok(())
+}
+
+fn write_conflicts_if_changed(
+    path: &Path,
+    before: &Option<Vec<u8>>,
+    entries: &[CarriedConflict],
+) -> Result<(), String> {
+    if entries.is_empty() && before.is_none() {
+        return Ok(());
+    }
+    let value = json!({
+        "version": crate::conflicts::CARRIED_CONFLICTS_VERSION,
+        "conflicts": entries.iter().map(|entry| json!({"path": entry.path})).collect::<Vec<_>>(),
+    });
+    sidecar::write_json_atomic(path, &value).map_err(|error| error.to_string())
+}
+
+fn consume_shelf(
+    paths: &WorkspacePaths,
+    shelf_id: &str,
+    archive: &ShelfArchive,
+) -> Result<(), String> {
+    let archive_path = paths.shelf_archive_path(shelf_id);
+    shelf::remove_shelf_archive(paths, shelf_id).map_err(|error| error.to_string())?;
+    if let Err(error) = shelf_manifest::remove_manifest_entry(paths, shelf_id) {
+        let restore = shelf::write_shelf_archive(paths, shelf_id, archive);
+        return Err(match restore {
+            Ok(()) => format!("could not remove shelf manifest entry: {error}"),
+            Err(restore_error) => format!(
+                "could not remove shelf manifest entry: {error}; shelf archive recovery failed: {restore_error}"
+            ),
+        });
+    }
+    if archive_path.exists() {
+        return Err("shelf archive remained after consumption".to_owned());
+    }
+    Ok(())
+}
+
+fn render_plan(plan: &RestorePlan, dry_run: bool, keep: bool) -> Value {
+    json!({
+        "action": "planned",
+        "id": plan.shelf_id,
+        "sourceCl": plan.source_cl,
+        "targetCl": plan.target_cl,
+        "inferred": plan.inferred,
+        "dryRun": dry_run,
+        "kept": keep,
+        "files": plan.files.iter().map(render_file).collect::<Vec<_>>(),
+    })
+}
+
+fn render_file(file: &PlannedFile) -> Value {
+    json!({
+        "path": file.path,
+        "depotPath": file.depot_path,
+        "action": file.action,
+        "type": file.file_type,
+        "haveRev": file.have_rev,
+        "outcome": file.outcome,
+        "reason": file.reason,
+    })
+}
+
+fn read_current_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.file_type().is_file() => Err(format!(
+            "workspace path {} is not a regular file",
+            path.display()
+        )),
+        Ok(_) => fs::read(path)
+            .map(Some)
+            .map_err(|error| format!("could not read workspace file {}: {error}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!(
+            "could not inspect workspace file {}: {error}",
+            path.display()
+        )),
+    }
+}
+
+fn read_optional_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("could not read {}: {error}", path.display())),
+    }
+}
+
+fn restore_optional_bytes(path: &Path, bytes: Option<Vec<u8>>) -> Result<(), String> {
+    match bytes {
+        Some(bytes) => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    format!(
+                        "could not restore parent directory {}: {error}",
+                        parent.display()
+                    )
+                })?;
+            }
+            fs::write(path, bytes)
+                .map_err(|error| format!("could not restore {}: {error}", path.display()))
+        }
+        None => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!(
+                "could not remove {} during rollback: {error}",
+                path.display()
+            )),
+        },
+    }
+}
+
+fn rollback_files(snapshots: &[FileSnapshot]) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for snapshot in snapshots {
+        if let Err(error) = restore_optional_bytes(&snapshot.path, snapshot.bytes.clone()) {
+            errors.push(error);
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+fn combine_failure(operation: &str, error: String, rollback: Result<(), String>) -> String {
+    match rollback {
+        Ok(()) => format!("{operation}: {error}"),
+        Err(rollback) => format!("{operation}: {error}; rollback failed: {rollback}"),
+    }
+}
+
+fn combine_failures<const N: usize>(
+    operation: &str,
+    error: String,
+    rollbacks: [Result<(), String>; N],
+) -> String {
+    let failures = rollbacks
+        .into_iter()
+        .filter_map(Result::err)
+        .collect::<Vec<_>>();
+    if failures.is_empty() {
+        format!("{operation}: {error}")
+    } else {
+        format!(
+            "{operation}: {error}; rollback failed: {}",
+            failures.join("; ")
+        )
+    }
+}
+
+fn validate_repo_relative_path(path: &str) -> Result<(), String> {
+    let normalized = normalize_workspace_path(path);
+    if normalized.is_empty()
+        || normalized == "."
+        || normalized.starts_with('/')
+        || normalized.split('/').any(|component| component == "..")
+    {
+        return Err(format!(
+            "shelf path '{path}' must stay inside the repository"
+        ));
+    }
+    Ok(())
+}
+
+fn local_wip_refusal(path: &str) -> String {
+    format!(
+        "refusing to overwrite local work in {path}; current workspace bytes differ from both HEAD and the shelved payload; use -f to force"
+    )
+}
+
+fn timestamp_now() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().to_string())
+        .unwrap_or_else(|_| "0".to_owned())
+}
+
+fn invalid(message: impl Into<String>) -> Result<RestoreOptions, ShelfRestoreError> {
+    Err(ShelfRestoreError::Invalid(message.into()))
+}
+
+fn failed(error: impl fmt::Display) -> ShelfRestoreError {
+    ShelfRestoreError::Failed(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_options, run, RestoreOptions};
+    use crate::shelf::{
+        self, ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, ShelfMetadata,
+    };
+    use crate::shelf_manifest::{self, ShelfManifest, ShelfManifestEntry};
+    use crate::test_support::{Required, RequiredErr};
+    use crate::workspace_init::cli_workspace;
+    use crate::workspace_paths::WorkspacePaths;
+    use git2::{Repository, Signature};
+    use std::fs;
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct RestoreRepository {
+        root: PathBuf,
+    }
+
+    impl RestoreRepository {
+        fn new() -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .required("test clock is before Unix epoch")
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!("soda-shelf-restore-{unique}"));
+            fs::create_dir_all(&root).required("create restore test repository");
+            let repository = Repository::init(&root).required("initialize restore test repository");
+            fs::write(root.join("file.txt"), b"head\n").required("write restore test file");
+            let mut index = repository.index().required("read restore test index");
+            index
+                .add_path(Path::new("file.txt"))
+                .required("stage restore test file");
+            let tree_id = index.write_tree().required("write restore test tree");
+            index.write().required("persist restore test index");
+            let tree = repository
+                .find_tree(tree_id)
+                .required("find restore test tree");
+            let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+                .required("create restore test signature");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "restore test commit",
+                    &tree,
+                    &[],
+                )
+                .required("create restore test commit");
+            Self { root }
+        }
+    }
+
+    impl Drop for RestoreRepository {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.root).required("remove restore test repository");
+        }
+    }
+
+    fn install_restore_shelf(root: &Path, shelf_id: &str) -> (Vec<u8>, Vec<u8>) {
+        let paths = WorkspacePaths::from_repo_root(root);
+        let archive = ShelfArchive::new(
+            ShelfMetadata::new(
+                "perforce:1666",
+                "marcus",
+                "client",
+                1_758_000_000,
+                vec!["restore description".to_owned()],
+            ),
+            vec![ShelfFileRecord::new(
+                ShelfAction::Edit,
+                ShelfFileType::Text,
+                "//depot/file.txt",
+                Some(b"shelved\n".to_vec()),
+                Some(b"head\n".to_vec()),
+            )],
+        );
+        shelf::write_shelf_archive(&paths, shelf_id, &archive)
+            .required("write restore test shelf archive");
+        let mut manifest = ShelfManifest::default();
+        manifest.shelves.insert(
+            shelf_id.to_owned(),
+            ShelfManifestEntry {
+                id: shelf_id.to_owned(),
+                source_cl: "source".to_owned(),
+                name: "restore shelf".to_owned(),
+                timestamp: "seed".to_owned(),
+            },
+        );
+        shelf_manifest::write_manifest(&paths, &manifest)
+            .required("write restore test shelf manifest");
+        (
+            fs::read(paths.shelf_archive_path(shelf_id))
+                .required("read restore test shelf archive"),
+            fs::read(paths.shelf_manifest_path()).required("read restore test shelf manifest"),
+        )
+    }
+
+    #[test]
+    fn shelf_restore_options_accept_all_supported_flags() {
+        let options = parse_options(&[
+            "s-0123456789".to_owned(),
+            "-c".to_owned(),
+            "feature".to_owned(),
+            "-k".to_owned(),
+            "-n".to_owned(),
+            "-d".to_owned(),
+            "restore".to_owned(),
+            "-f".to_owned(),
+        ])
+        .required("restore options should parse");
+        assert_eq!(options.shelf_id.as_deref(), Some("s-0123456789"));
+        assert_eq!(options.target_cl.as_deref(), Some("feature"));
+        assert_eq!(options.description.as_deref(), Some("restore"));
+        assert!(options.keep);
+        assert!(options.dry_run);
+        assert!(options.force);
+    }
+
+    #[test]
+    fn shelf_restore_options_reject_duplicate_and_unknown_flags() {
+        assert!(parse_options(&["-k".to_owned(), "-k".to_owned()]).is_err());
+        assert!(parse_options(&["--unknown".to_owned()]).is_err());
+        assert!(parse_options(&["s-0123456789".to_owned(), "other".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn default_options_are_non_mutating() {
+        let options = RestoreOptions::default();
+        assert!(!options.keep);
+        assert!(!options.dry_run);
+        assert!(!options.force);
+    }
+
+    #[test]
+    fn merge_payload_reports_conflicting_whole_file_changes() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .required("test clock is before Unix epoch")
+            .as_nanos();
+        let repository_root = std::env::temp_dir().join(format!("soda-shelf-merge-{unique}"));
+        Repository::init(&repository_root).required("initialize merge test repository");
+        let merged = super::merge_payload(Path::new("file"), b"base", b"ours", b"theirs")
+            .required("merge should complete");
+        assert!(merged.conflict);
+        assert!(merged.bytes.starts_with(b"<<<<<<<"));
+        assert!(merged
+            .bytes
+            .windows(b"ours".len())
+            .any(|window| window == b"ours"));
+        assert!(merged
+            .bytes
+            .windows(b"theirs".len())
+            .any(|window| window == b"theirs"));
+        std::fs::remove_dir_all(repository_root).required("remove merge test repository");
+    }
+
+    #[test]
+    fn shelf_restore_refusal_keep_and_default_consumption_retain_expected_artifacts() {
+        let repository = RestoreRepository::new();
+        let root = repository.root.as_path();
+        let shelf_id = "s-0123456789";
+        cli_workspace(root, "seed").required("initialize restore test workspace");
+        let (archive_before, manifest_before) = install_restore_shelf(root, shelf_id);
+        let paths = WorkspacePaths::from_repo_root(root);
+
+        fs::write(root.join("file.txt"), b"local work\n").required("write local restore work");
+        let refusal =
+            run(&[shelf_id.to_owned()], root).required_err("restore should refuse local work");
+        assert!(
+            refusal
+                .to_string()
+                .contains("refusing to overwrite local work"),
+            "unexpected restore refusal: {refusal}"
+        );
+        assert_eq!(
+            fs::read(paths.shelf_archive_path(shelf_id))
+                .required("read archive after refused restore"),
+            archive_before
+        );
+        assert_eq!(
+            fs::read(paths.shelf_manifest_path()).required("read manifest after refused restore"),
+            manifest_before
+        );
+        assert_eq!(
+            fs::read(root.join("file.txt")).required("read file after refused restore"),
+            b"local work\n"
+        );
+
+        fs::write(root.join("file.txt"), b"head\n").required("restore clean test file");
+        let kept = run(&[shelf_id.to_owned(), "-k".to_owned()], root)
+            .required("keep restore should succeed");
+        assert_eq!(kept[0]["kept"], true);
+        assert_eq!(
+            fs::read(root.join("file.txt")).required("read file after kept restore"),
+            b"shelved\n"
+        );
+        assert_eq!(
+            fs::read(paths.shelf_archive_path(shelf_id))
+                .required("read archive after kept restore"),
+            archive_before
+        );
+        assert_eq!(
+            fs::read(paths.shelf_manifest_path()).required("read manifest after kept restore"),
+            manifest_before
+        );
+
+        let restored = run(&[], root).required("default restore should succeed");
+        assert_eq!(restored[0]["kept"], false);
+        assert_eq!(
+            fs::read(root.join("file.txt")).required("read file after default restore"),
+            b"shelved\n"
+        );
+        assert!(!paths.shelf_archive_path(shelf_id).exists());
+        let manifest =
+            shelf_manifest::read_manifest(&paths).required("read manifest after default restore");
+        assert!(!manifest.shelves.contains_key(shelf_id));
+        let pending = cli_workspace(root, "verify")
+            .required("reopen restore test workspace")
+            .store
+            .read("verify")
+            .required("read pending after default restore");
+        assert_eq!(
+            pending
+                .changelists
+                .get("default")
+                .required("read default changelist")
+                .files
+                .iter()
+                .map(|file| file.workspace_path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["file.txt"]
+        );
+    }
+}

@@ -1,0 +1,769 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::Path;
+
+use git2::{ObjectType, Oid, Repository};
+
+use crate::chunks::drop_assignments;
+use crate::git_engine::{
+    ChangeKind, GitErrorDetails, GitFileMode, GitIndexEntry, GitRepository, GitRepositoryError,
+    GitTreeEntry,
+};
+use crate::sidecar::{OpenedFile, PendingState, WorkspaceState};
+use crate::workspace::{normalize_workspace_path, prune_empty_named_changelists};
+use crate::workspace_repair::{self, MissingWorkspaceOpenedRepairResult, WorkspaceRepairError};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DriftKind {
+    None,
+    FastForwardAdvanced,
+    FastForwardRewound,
+    Diverged,
+    Initial,
+    Unborn,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReconcileReport {
+    pub drift: DriftKind,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub message: Option<String>,
+    pub staged_paths: Vec<String>,
+    pub worktree_paths: Vec<String>,
+    pub phantom_healed: Vec<String>,
+    pub missing_workspace_opened: MissingWorkspaceOpenedRepairResult,
+    pub consumed_opened: Vec<String>,
+    pub stale_checkout_refreshed: bool,
+}
+
+#[derive(Debug)]
+pub enum ReconcileError {
+    Git(GitRepositoryError),
+    InvalidEvidence(String),
+    WorkspaceRepair(WorkspaceRepairError),
+    StaleCheckout { paths: Vec<String> },
+}
+
+impl fmt::Display for ReconcileError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Git(error) => error.fmt(formatter),
+            Self::InvalidEvidence(message) => {
+                write!(formatter, "invalid reconciliation evidence: {message}")
+            }
+            Self::WorkspaceRepair(error) => error.fmt(formatter),
+            Self::StaleCheckout { paths } => write!(
+                formatter,
+                "origin worktree has uncommitted changes predating stale checkout marker: {}",
+                paths.join(", ")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ReconcileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Git(error) => Some(error),
+            Self::WorkspaceRepair(error) => Some(error),
+            Self::InvalidEvidence(_) | Self::StaleCheckout { .. } => None,
+        }
+    }
+}
+
+impl From<GitRepositoryError> for ReconcileError {
+    fn from(error: GitRepositoryError) -> Self {
+        Self::Git(error)
+    }
+}
+
+impl From<WorkspaceRepairError> for ReconcileError {
+    fn from(error: WorkspaceRepairError) -> Self {
+        Self::WorkspaceRepair(error)
+    }
+}
+
+pub fn reconcile(
+    repository: &GitRepository,
+    pending: &mut PendingState,
+    state: &mut WorkspaceState,
+    timestamp: &str,
+) -> Result<ReconcileReport, ReconcileError> {
+    let stale_checkout_refreshed = refresh_stale_checkout(repository, state)?;
+    let (drift, before, after, message) = reconcile_head(repository, state, timestamp)?;
+    let observation = observe_worktree(repository)?;
+    let phantom_healed = heal_phantom_dirty_paths(repository, after.as_deref())?;
+    let (missing_workspace_opened, _) =
+        workspace_repair::repair_state(pending, repository, timestamp)?;
+    let consumed_opened = retire_consumed_opened(pending, repository, after.as_deref(), timestamp)?;
+
+    Ok(ReconcileReport {
+        drift,
+        before,
+        after,
+        message,
+        staged_paths: observation.staged_paths,
+        worktree_paths: observation.worktree_paths,
+        phantom_healed,
+        missing_workspace_opened,
+        consumed_opened,
+        stale_checkout_refreshed,
+    })
+}
+
+pub fn phantom_dirty_paths(repository: &GitRepository) -> Result<Vec<String>, ReconcileError> {
+    Ok(observe_worktree(repository)?.phantom_paths)
+}
+
+type HeadReconciliation = (DriftKind, Option<String>, Option<String>, Option<String>);
+
+fn reconcile_head(
+    repository: &GitRepository,
+    state: &mut WorkspaceState,
+    timestamp: &str,
+) -> Result<HeadReconciliation, ReconcileError> {
+    let before = state.last_known_head.clone();
+    let after = repository.info().head.clone();
+    if before == after {
+        if state.last_reconcile_at.is_none() {
+            state.last_reconcile_at = Some(timestamp.to_owned());
+        }
+
+        return Ok((DriftKind::None, before, after, None));
+    }
+
+    let (drift, message) = match (&before, &after) {
+        (None, Some(_)) => (DriftKind::Initial, None),
+        (Some(before), Some(after)) => {
+            let before_oid = parse_commit_id("lastKnownHEAD", before)?;
+            let after_oid = parse_commit_id("HEAD", after)?;
+            if repository.is_ancestor(before_oid, after_oid)? {
+                (DriftKind::FastForwardAdvanced, None)
+            } else if repository.is_ancestor(after_oid, before_oid)? {
+                (
+                    DriftKind::FastForwardRewound,
+                    Some(format!(
+                        "soda: HEAD rewound from {} to {}. Opened files may reference a future state. Review with 'sd opened' before submitting.",
+                        short_id(before),
+                        short_id(after)
+                    )),
+                )
+            } else {
+                (
+                    DriftKind::Diverged,
+                    Some(format!(
+                        "soda: HEAD diverged from {} to {} (rewrite or branch switch). Opened-file refs may be stale. Review with 'sd opened' before submitting.",
+                        short_id(before),
+                        short_id(after)
+                    )),
+                )
+            }
+        }
+        (Some(before), None) => (
+            DriftKind::Unborn,
+            Some(format!(
+                "soda: HEAD is now unborn (was {}). Workspace opened files are stale.",
+                short_id(before)
+            )),
+        ),
+        (None, None) => (DriftKind::Initial, None),
+    };
+
+    state.last_known_head = after.clone();
+    state.last_reconcile_at = Some(timestamp.to_owned());
+    Ok((drift, before, after, message))
+}
+
+fn parse_commit_id(label: &str, value: &str) -> Result<Oid, ReconcileError> {
+    Oid::from_str(value).map_err(|error| {
+        ReconcileError::InvalidEvidence(format!("{label} is not a valid commit id: {error}"))
+    })
+}
+
+fn short_id(value: &str) -> &str {
+    value.get(..7).unwrap_or(value)
+}
+
+#[derive(Debug)]
+struct WorktreeObservation {
+    staged_paths: Vec<String>,
+    worktree_paths: Vec<String>,
+    phantom_paths: Vec<String>,
+}
+
+fn worktree_diff_paths(
+    repository: &GitRepository,
+    commit: Oid,
+) -> Result<BTreeSet<String>, ReconcileError> {
+    let worktree = repository.info().worktree.as_deref().ok_or_else(|| {
+        GitRepositoryError::Status(GitErrorDetails {
+            code: "MissingWorktree".to_owned(),
+            message: "repository has no configured worktree".to_owned(),
+        })
+    })?;
+    let raw = Repository::open(worktree).map_err(|error| {
+        GitRepositoryError::Status(GitErrorDetails {
+            code: format!("{:?}", error.code()),
+            message: error.message().to_owned(),
+        })
+    })?;
+    let commit = raw.find_commit(commit).map_err(|error| {
+        GitRepositoryError::Reference(GitErrorDetails {
+            code: format!("{:?}", error.code()),
+            message: error.message().to_owned(),
+        })
+    })?;
+    let tree = commit.tree().map_err(|error| {
+        GitRepositoryError::Reference(GitErrorDetails {
+            code: format!("{:?}", error.code()),
+            message: error.message().to_owned(),
+        })
+    })?;
+    let mut options = git2::DiffOptions::new();
+    options.include_untracked(true).recurse_untracked_dirs(true);
+    let diff = raw
+        .diff_tree_to_workdir(Some(&tree), Some(&mut options))
+        .map_err(|error| {
+            GitRepositoryError::Status(GitErrorDetails {
+                code: format!("{:?}", error.code()),
+                message: error.message().to_owned(),
+            })
+        })?;
+    diff.deltas()
+        .map(|delta| {
+            delta
+                .new_file()
+                .path()
+                .or_else(|| delta.old_file().path())
+                .ok_or(ReconcileError::Git(GitRepositoryError::NonUtf8Path))
+                .and_then(|path| {
+                    path.to_str()
+                        .map(str::to_owned)
+                        .ok_or(ReconcileError::Git(GitRepositoryError::NonUtf8Path))
+                })
+        })
+        .collect()
+}
+
+fn observe_worktree(repository: &GitRepository) -> Result<WorktreeObservation, ReconcileError> {
+    let entries = repository.worktree_status()?;
+    let candidate_paths = entries
+        .iter()
+        .filter(|entry| {
+            entry.staged.is_empty()
+                && entry.worktree.contains(&ChangeKind::Modified)
+                && !entry.worktree.contains(&ChangeKind::New)
+                && !entry.worktree.contains(&ChangeKind::Deleted)
+                && !entry.worktree.contains(&ChangeKind::Renamed)
+                && !entry.worktree.contains(&ChangeKind::TypeChanged)
+        })
+        .map(|entry| entry.path.clone())
+        .collect::<BTreeSet<_>>();
+    let real_paths = if candidate_paths.is_empty() {
+        None
+    } else {
+        repository
+            .info()
+            .head
+            .as_deref()
+            .map(|head| -> Result<BTreeSet<String>, ReconcileError> {
+                let head = parse_commit_id("HEAD", head)?;
+                let paths = worktree_diff_paths(repository, head)?;
+                Ok(paths)
+            })
+            .transpose()?
+    };
+    let mut staged_paths = Vec::new();
+    let mut worktree_paths = Vec::new();
+    let mut phantom_paths = Vec::new();
+
+    for entry in entries {
+        if !entry.staged.is_empty() {
+            staged_paths.push(entry.path.clone());
+        }
+
+        if !entry.worktree.is_empty() {
+            worktree_paths.push(entry.path.clone());
+        }
+        if entry.staged.is_empty()
+            && entry.worktree.contains(&ChangeKind::Modified)
+            && !entry.worktree.contains(&ChangeKind::New)
+            && !entry.worktree.contains(&ChangeKind::Deleted)
+            && !entry.worktree.contains(&ChangeKind::Renamed)
+            && !entry.worktree.contains(&ChangeKind::TypeChanged)
+            && matches!(real_paths.as_ref(), Some(paths) if !paths.contains(&entry.path))
+        {
+            phantom_paths.push(entry.path);
+        }
+    }
+
+    Ok(WorktreeObservation {
+        staged_paths,
+        worktree_paths,
+        phantom_paths,
+    })
+}
+
+fn heal_phantom_dirty_paths(
+    repository: &GitRepository,
+    head: Option<&str>,
+) -> Result<Vec<String>, ReconcileError> {
+    let Some(head) = head else {
+        return Ok(Vec::new());
+    };
+    let head = parse_commit_id("HEAD", head)?;
+    let paths = observe_worktree(repository)?.phantom_paths;
+    let mut healed = Vec::with_capacity(paths.len());
+    for path in paths {
+        repository.checkout_path(head, Path::new(&path))?;
+        healed.push(path);
+    }
+    Ok(healed)
+}
+
+fn refresh_stale_checkout(
+    repository: &GitRepository,
+    state: &mut WorkspaceState,
+) -> Result<bool, ReconcileError> {
+    let Some(marker) = state.stale_checkout.as_ref() else {
+        return Ok(false);
+    };
+    let from = parse_commit_id("stale checkout from", &marker.from)?;
+    let to = parse_commit_id("stale checkout to", &marker.to)?;
+    let head = repository
+        .info()
+        .head
+        .as_deref()
+        .map(|value| parse_commit_id("HEAD", value))
+        .transpose()?;
+
+    if head != Some(to) {
+        state.stale_checkout = None;
+        return Ok(false);
+    }
+
+    let paths = stale_checkout_mismatches(repository, from, to)?;
+    if !paths.is_empty() {
+        return Err(ReconcileError::StaleCheckout { paths });
+    }
+
+    repository.reset_hard(to)?;
+    state.stale_checkout = None;
+    Ok(true)
+}
+
+fn stale_checkout_mismatches(
+    repository: &GitRepository,
+    from: Oid,
+    to: Oid,
+) -> Result<Vec<String>, ReconcileError> {
+    let mut paths = BTreeSet::new();
+    for commit in [from, to] {
+        for entry in repository.list_tree(commit)? {
+            if entry.kind == Some(ObjectType::Blob) {
+                paths.insert(entry.path);
+            }
+        }
+    }
+
+    let from_entries = tree_entries(repository, from)?;
+    let index_entries = repository.list_index_entries()?;
+    let mut index_by_path = BTreeMap::<String, Vec<&GitIndexEntry>>::new();
+    for entry in &index_entries {
+        index_by_path
+            .entry(entry.path.clone())
+            .or_default()
+            .push(entry);
+    }
+
+    let mut mismatches = Vec::new();
+    for path in paths {
+        let from_entry = from_entries.get(&path);
+        let from_index = index_by_path.get(&path);
+        if !index_matches_tree(from_entry, from_index) {
+            mismatches.push(path.clone());
+            continue;
+        }
+
+        let expected_bytes = match from_entry {
+            Some(entry) => Some(repository.read_blob_worktree_form(entry.oid, Path::new(&path))?),
+            None => None,
+        };
+        let actual_bytes = repository.read_worktree_bytes(Path::new(&path))?;
+        if expected_bytes != actual_bytes {
+            mismatches.push(path.clone());
+            continue;
+        }
+
+        let expected_mode = from_entry.map(|entry| file_mode_from_tree(entry.mode));
+        let actual_mode = repository.read_worktree_file_mode(Path::new(&path))?;
+        if expected_mode != Some(actual_mode) {
+            mismatches.push(path);
+        }
+    }
+    Ok(mismatches)
+}
+
+fn tree_entries(
+    repository: &GitRepository,
+    commit: Oid,
+) -> Result<BTreeMap<String, GitTreeEntry>, ReconcileError> {
+    Ok(repository
+        .list_tree(commit)?
+        .into_iter()
+        .filter(|entry| entry.kind == Some(ObjectType::Blob))
+        .map(|entry| (entry.path.clone(), entry))
+        .collect())
+}
+
+fn index_matches_tree(
+    tree_entry: Option<&GitTreeEntry>,
+    index_entries: Option<&Vec<&GitIndexEntry>>,
+) -> bool {
+    let Some(index_entries) = index_entries else {
+        return tree_entry.is_none();
+    };
+    if index_entries.iter().any(|entry| entry.stage != 0) {
+        return false;
+    }
+    let Some(index_entry) = index_entries.first() else {
+        return tree_entry.is_none();
+    };
+    let Some(tree_entry) = tree_entry else {
+        return false;
+    };
+    index_entry.oid == tree_entry.oid && index_entry.mode == tree_entry.mode
+}
+
+fn file_mode_from_tree(mode: i32) -> GitFileMode {
+    match mode & 0o170000 {
+        0o120000 => GitFileMode::Symlink,
+        0o100000 if mode & 0o111 != 0 => GitFileMode::Executable,
+        0o100000 => GitFileMode::Regular,
+        0o040000 => GitFileMode::Directory,
+        _ => GitFileMode::Missing,
+    }
+}
+
+fn retire_consumed_opened(
+    pending: &mut PendingState,
+    repository: &GitRepository,
+    head: Option<&str>,
+    timestamp: &str,
+) -> Result<Vec<String>, ReconcileError> {
+    let head = head
+        .map(|value| parse_commit_id("HEAD", value))
+        .transpose()?;
+    let head_equivalent = if pending
+        .changelists
+        .values()
+        .any(|changelist| !changelist.files.is_empty())
+    {
+        head.map(|head| -> Result<BTreeSet<String>, ReconcileError> {
+            let differing_paths = worktree_diff_paths(repository, head)?;
+            Ok(differing_paths)
+        })
+        .transpose()?
+    } else {
+        None
+    };
+    let mut consumed = Vec::new();
+    let mut now_changed = false;
+    let mut updated_changelists = BTreeSet::new();
+    let mut assignments_to_drop = Vec::new();
+
+    for (cl_name, changelist) in &mut pending.changelists {
+        let files = std::mem::take(&mut changelist.files);
+        let mut retained = Vec::with_capacity(files.len());
+        for file in files {
+            let Some(relative) = repository_relative_path(repository, &file.workspace_path) else {
+                retained.push(file);
+                continue;
+            };
+            if is_consumed_opened(repository, head, head_equivalent.as_ref(), &relative, &file)? {
+                consumed.push(relative);
+                assignments_to_drop.push((file.depot_path.clone(), cl_name.clone()));
+                now_changed = true;
+                updated_changelists.insert(cl_name.clone());
+            } else {
+                retained.push(file);
+            }
+        }
+        changelist.files = retained;
+    }
+
+    if now_changed {
+        if let Some(ownership) = pending.chunk_ownership.as_mut() {
+            for (depot_path, cl_name) in assignments_to_drop {
+                drop_assignments(ownership, &depot_path, &cl_name);
+            }
+            if ownership.is_empty() {
+                pending.chunk_ownership = None;
+            }
+        }
+        for name in updated_changelists {
+            if let Some(changelist) = pending.changelists.get_mut(&name) {
+                changelist.updated_at = timestamp.to_owned();
+            }
+        }
+        prune_empty_named_changelists(pending);
+    }
+    Ok(consumed)
+}
+
+fn is_consumed_opened(
+    repository: &GitRepository,
+    head: Option<Oid>,
+    head_equivalent: Option<&BTreeSet<String>>,
+    relative: &str,
+    file: &OpenedFile,
+) -> Result<bool, ReconcileError> {
+    let Some(head) = head else {
+        return Ok(false);
+    };
+    let head_blob = repository.lookup_blob_at(head, Path::new(relative))?;
+    match file.action.as_str() {
+        "delete" => Ok(head_blob.is_none()),
+        "add" | "edit" => {
+            let Some(head_blob) = head_blob else {
+                return Ok(false);
+            };
+            if !matches!(
+                repository.read_worktree_file_mode(Path::new(relative))?,
+                GitFileMode::Regular | GitFileMode::Executable
+            ) {
+                return Ok(false);
+            }
+            if file.action == "edit" {
+                let Some(have_rev) = parse_blob_revision(&file.have_rev) else {
+                    return Ok(false);
+                };
+                if have_rev == head || have_rev == head_blob {
+                    return Ok(false);
+                }
+            }
+            Ok(head_equivalent.is_some_and(|paths| !paths.contains(relative)))
+        }
+        _ => Ok(false),
+    }
+}
+
+fn parse_blob_revision(value: &str) -> Option<Oid> {
+    if !matches!(value.len(), 40 | 64) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Oid::from_str(value).ok()
+}
+
+fn repository_relative_path(repository: &GitRepository, workspace_path: &str) -> Option<String> {
+    let normalized = normalize_workspace_path(workspace_path);
+    let path = Path::new(&normalized);
+    let relative = if path.is_absolute() {
+        let worktree = repository.info().worktree.as_deref()?;
+        crate::git_engine::rel_repo_path(path, worktree)
+    } else {
+        normalized
+    };
+    if relative.is_empty()
+        || relative == "."
+        || relative.split('/').any(|component| component == "..")
+    {
+        return None;
+    }
+    Some(relative)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sidecar::{OpenedFile, PENDING_VERSION, STATE_VERSION};
+    use crate::test_support::{Required, RequiredErr};
+    use crate::workspace::default_pending_state;
+    use git2::{Repository, Signature};
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn fixture(name: &str) -> (std::path::PathBuf, Oid, GitRepository) {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("soda-reconcile-{name}-{id}"));
+        if root.exists() {
+            fs::remove_dir_all(&root).required("remove previous reconcile fixture");
+        }
+        fs::create_dir_all(&root).required("create reconcile fixture");
+        let repository = Repository::init(&root).required("initialize reconcile fixture");
+        let head = commit_file(&repository, "tracked.txt", b"head\n", "initial", None);
+        drop(repository);
+        let discovered = GitRepository::discover(&root).required("discover reconcile fixture");
+        (root, head, discovered)
+    }
+
+    fn commit_file(
+        repository: &Repository,
+        path: &str,
+        contents: &[u8],
+        message: &str,
+        parent: Option<Oid>,
+    ) -> Oid {
+        fs::write(
+            repository
+                .workdir()
+                .required("reconcile fixture has worktree")
+                .join(path),
+            contents,
+        )
+        .required("write reconcile fixture file");
+        let mut index = repository.index().required("read reconcile fixture index");
+        index
+            .add_path(Path::new(path))
+            .required("stage reconcile fixture file");
+        let tree_id = index.write_tree().required("write reconcile fixture tree");
+        let tree = repository
+            .find_tree(tree_id)
+            .required("read reconcile fixture tree");
+        let signature =
+            Signature::now("soda test", "soda-test@example.com").required("create signature");
+        let parents = parent.map(|parent| {
+            repository
+                .find_commit(parent)
+                .required("read parent commit")
+        });
+        let parent_refs = parents.iter().collect::<Vec<_>>();
+        let commit = repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parent_refs,
+            )
+            .required("write reconcile fixture commit");
+        drop(tree);
+        commit
+    }
+
+    fn state() -> WorkspaceState {
+        WorkspaceState {
+            version: STATE_VERSION,
+            last_known_head: None,
+            last_reconcile_at: None,
+            stale_checkout: None,
+        }
+    }
+
+    fn pending_edit(have_rev: &str) -> PendingState {
+        let mut pending = default_pending_state("seed");
+        pending
+            .changelists
+            .get_mut("default")
+            .unwrap()
+            .files
+            .push(OpenedFile {
+                workspace_path: "tracked.txt".to_owned(),
+                depot_path: "//depot/tracked.txt".to_owned(),
+                action: "edit".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: have_rev.to_owned(),
+                opened_at: "seed".to_owned(),
+                auto: None,
+            });
+        assert_eq!(pending.version, PENDING_VERSION);
+        pending
+    }
+
+    #[test]
+    fn reconcile_records_initial_head_and_is_idempotent() {
+        let (root, head, repository) = fixture("head-idempotent");
+        let mut pending = default_pending_state("seed");
+        let mut state = state();
+
+        let first = reconcile(&repository, &mut pending, &mut state, "first")
+            .required("reconcile initial head");
+        assert_eq!(first.drift, DriftKind::Initial);
+        assert_eq!(first.after.as_deref(), Some(head.to_string().as_str()));
+        assert_eq!(
+            state.last_known_head.as_deref(),
+            Some(head.to_string().as_str())
+        );
+
+        let snapshot = state.clone();
+        let second = reconcile(&repository, &mut pending, &mut state, "second")
+            .required("reconcile unchanged head");
+        assert_eq!(second.drift, DriftKind::None);
+        assert_eq!(state, snapshot);
+        fs::remove_dir_all(root).required("remove head idempotence fixture");
+    }
+
+    #[test]
+    fn reconcile_preserves_real_edit_and_retains_open() {
+        let (root, head, repository) = fixture("real-edit");
+        fs::write(root.join("tracked.txt"), b"real edit\n").required("write real edit");
+        let mut pending = pending_edit(&head.to_string());
+        let mut state = state();
+
+        let report = reconcile(&repository, &mut pending, &mut state, "real-edit")
+            .required("reconcile real edit");
+        assert!(report.consumed_opened.is_empty());
+        assert_eq!(
+            pending.changelists["default"].files.len(),
+            1,
+            "real work must remain opened"
+        );
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).required("read preserved real edit"),
+            b"real edit\n"
+        );
+        fs::remove_dir_all(root).required("remove real edit fixture");
+    }
+
+    #[test]
+    fn reconcile_retires_edit_consumed_by_new_head() {
+        let (root, old_head, old_repository) = fixture("consumed-edit");
+        drop(old_repository);
+        let raw = Repository::open(&root).required("open consumed-edit repository");
+        let new_head = commit_file(
+            &raw,
+            "tracked.txt",
+            b"new head\n",
+            "advance",
+            Some(old_head),
+        );
+        drop(raw);
+        let repository =
+            GitRepository::discover(&root).required("rediscover consumed-edit repository");
+        let mut pending = pending_edit(&old_head.to_string());
+        let mut state = WorkspaceState {
+            version: STATE_VERSION,
+            last_known_head: Some(old_head.to_string()),
+            last_reconcile_at: Some("before".to_owned()),
+            stale_checkout: None,
+        };
+
+        let report = reconcile(&repository, &mut pending, &mut state, "consumed")
+            .required("reconcile consumed edit");
+        assert_eq!(report.drift, DriftKind::FastForwardAdvanced);
+        assert_eq!(report.consumed_opened, vec!["tracked.txt".to_owned()]);
+        assert!(pending.changelists["default"].files.is_empty());
+        assert_eq!(state.last_known_head, Some(new_head.to_string()));
+        fs::remove_dir_all(root).required("remove consumed-edit fixture");
+    }
+
+    #[test]
+    fn reconcile_rejects_malformed_stale_checkout_evidence() {
+        let (root, _head, repository) = fixture("malformed-stale");
+        let mut pending = default_pending_state("seed");
+        let mut state = state();
+        state.stale_checkout = Some(crate::sidecar::StaleCheckout {
+            from: "not-a-commit".to_owned(),
+            to: "also-not-a-commit".to_owned(),
+        });
+
+        let error = reconcile(&repository, &mut pending, &mut state, "malformed")
+            .required_err("malformed stale checkout must fail");
+        assert!(matches!(error, ReconcileError::InvalidEvidence(_)));
+        fs::remove_dir_all(root).required("remove malformed stale fixture");
+    }
+}

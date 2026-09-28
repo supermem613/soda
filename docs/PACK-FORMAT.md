@@ -23,6 +23,10 @@ Description:<text>            may appear multiple times for multi-line
 
 `Description` lines are concatenated with LF separators when the pack is applied. The header ends when the first per-file record (a line starting with one or more digits followed by `:`) appears.
 
+Writers may add `X-Soda-<key>:<value>` provenance headers. Readers preserve these
+keys and values without interpreting unknown entries. The native writer emits
+`sourceRepoRoot`, `sourceWorktree`, `sourceHead`, and `sourceRef`.
+
 ### Per-file record lines
 
 Format depends on `VerSDPak`:
@@ -44,6 +48,8 @@ Field definitions:
 - `depotspec` — server-side depot path, e.g. `//depot/path/to/file.txt`.
 - `base` — base revision number as a positive integer (text), or `0` for adds.
 - `mappedspec` — client-side path. soda emits the depot path verbatim (no client view rewriting). Apply ignores it on incoming packs.
+
+DPK records carry content and file type, but no executable-mode field. Pack and apply therefore preserve the existing destination mode for an edit and do not promise mode transfer for a newly created path.
 
 ### Integration adjunct records (version 4 and later)
 
@@ -119,7 +125,7 @@ On preflight failure: nothing on disk is mutated, no pending change is created, 
 
 ## Pack semantics
 
-`soda pack <change>` writes a `.dpk` package for one change:
+`soda pack <change>` writes a `.dpk` package for one change. `soda pack --from-diff <bundle.json> [-o <file.dpk>]` writes the same version-6 package from a native diff bundle without reading a pending changelist:
 
 1. Load the change.
 2. For each file in the change, classify the action and type.
@@ -131,6 +137,32 @@ On preflight failure: nothing on disk is mutated, no pending change is created, 
 5. Stream the manifest and each record's facets into the zip.
 
 soda writes archives with deflate compression for facets larger than 64 bytes and store for smaller ones.
+
+### `pack --from-diff` input
+
+The bundle may be a JSON array or an object containing a `records`, `items`, `results`, `resultSet`, or `entries` array. A single `record` object is also accepted. Records with `kind:meta` are skipped. Records with `action` equal to `add`, `edit`, or `delete` are converted; other action values are ignored.
+
+Each converted record uses `depotSpec` (or `path`) for the depot path, `mappedSpec` (or the depot path) for the mapped path, and `baseRev` (defaulting to `0` for adds and `1` otherwise). Paths without the `//depot/` prefix are normalized by adding it. `format` or `type` selects `binary`; all other values select `text`.
+
+Facet data is read from `orig` and `changed`, their `Data`, `Blob`, `Bytes`, `Content`, `Text`, `Value`, or `Base64` variants, or the same names under `payload` or `facets`. Facets may be inline UTF-8 strings, base64 strings, byte arrays, data URLs, or objects with `encoding` plus `content`/`data`/`buffer`/`value`. The required facets are `orig` and `changed` for edits, `changed` for adds, and `orig` for text deletes. Missing required facets are rejected; no converted record is silently dropped. Binary deletes carry no facet.
+
+Records retain their bundle order when `seqno` and facet names are assigned. This matches the TypeScript transform and keeps archive reconstruction stable for ordered inputs.
+
+The command writes `diff.dpk` by default when `-o` is omitted. It writes the normal version-6 manifest metadata and the same `X-Soda-sourceRepoRoot`, `X-Soda-sourceWorktree`, `X-Soda-sourceHead`, and `X-Soda-sourceRef` provenance headers as pending-changelist packs.
+
+## Clean recovery archives
+
+`sd clean` writes a version-6 DPK recovery archive before deleting a non-empty clean plan. Each planned path is an `add` record with a `changed` facet containing the exact working-tree bytes. Text and binary file types are preserved. The archive is written under `clean-recovery` in the configured profile directory, with a deterministic name in the form `clean-<safe-worktree>-<timestamp>.dpk`; characters outside ASCII letters, digits, `_`, `.`, and `-` in the worktree name are replaced with `_`.
+
+Dry-run output reports the number of planned files and the recovery path without writing the archive. An empty plan reports `recovery: null` and does not publish an archive. Recovery publication remains before deletion so a failed deletion can restore already removed files from the same DPK records.
+
+## DPK diff rendering
+
+`sd diff -p <file.dpk>` and `sd diff --from-dpk <file.dpk>` read a DPK archive as a portable, read-only diff source. The file-backed read path uses a buffered seekable reader and does not first copy the complete archive into a second byte buffer. The command returns a bundle whose first record has `kind:meta`, `source:dpk`, `readOnly:true`, the resolved `archive` path, the archive `version`, its joined `description`, and manifest `provenance`. The command does not initialize or read a Soda workspace.
+
+Canonical `edit`, `add`, and `delete` records with `text` or `binary` types become `kind:file` records. They include `path`, `oldPath`, `newPath`, `action`, `format`, `type`, `readOnly`, `depotSpec`, `baseRev`, `mappedSpec`, `ocd` when present, and a `passthrough` list of archive facet names. Text facets are normalized from CRLF to LF and rendered as unified hunks with `additions` and `deletions`; binary records have an empty `diff` and zero line counts. Read-only decoding retains payloads only for facet entries selected by the manifest. Version-6 records use their OCD declarations (`o`, `c`, and `d`) to select `orig`, `changed`, and `diff`; legacy version 1, 2, and 3 records infer facet presence from archive entry names. Unreferenced archive entries remain name-visible but are not copied into the returned facet map. If a selected facet entry is absent, its read-only rendering uses empty bytes.
+
+Legacy version 1, 2, and 3 records have no OCD field. The renderer infers facet presence from the archive entries. Unsupported actions and file types are returned as `kind:opaque` records with `opaqueType:record` and an `opaqueData` JSON string containing the sequence, action, type, OCD, depot and mapped specs, base revision, and facet stem. Malformed ZIP or manifest structure fails with a clear error. DPK source selection cannot be combined with other diff source selectors.
 
 ### Read-only Soda diff result envelope
 

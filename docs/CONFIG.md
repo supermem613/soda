@@ -45,6 +45,7 @@ sd config set grits.enabled true -p
 sd config unset pack.client
 sd config path
 sd config migrate -p
+sd config migrate -e
 sd config repo-defaults set -p https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.root C:\s
 sd config repo-defaults set -p https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.setup off
 sd config repo-defaults set -p https://dev.azure.com/office/ISS/_git/augloop-workflows sidequest.sparse .scopes,.yarn,plugins/.augloop,workflows/odsp-copilot,workflows/copilot-licensing,workflows/sharepoint-knowledge-agent,workflows/odsp-agent-runtime
@@ -89,6 +90,12 @@ config, or Git bootstrap.
 
 `sd config migrate` copies Git's existing `user.name`, `user.email`, and legacy
 `soda.client` values into soda config for the selected scope.
+`-p` selects profile config and `-e` selects workspace config.
+With neither selector, migration defaults to workspace config.
+
+Rust rejects an `includeIf.hasconfig`-included Git config file when it contains a
+`remote.*.url` entry and reports `remote URL entries in hasconfig-included Git config are not supported: <path>`.
+This differs from the TypeScript fallback.
 
 ## Profile repo defaults
 
