@@ -33,6 +33,10 @@ pub mod report;
 pub mod resolution_cache;
 pub mod resolve;
 pub mod schema;
+pub mod sidequest_lifecycle;
+pub mod sidequest_query;
+pub mod sidequest_registry;
+pub mod sidequest_start;
 pub mod restore;
 pub mod shelf;
 pub mod shelf_manifest;
@@ -409,6 +413,7 @@ Commands:
   report <create|inspect>               Create or inspect a diagnostic bundle
   recovery [scan|export|import|fix]     Inspect or repair stale checkout state
   repair [-n] [-p]                      Repair the default stream from upstream
+  sidequest <verb> [name]               Manage sidequest worktrees
   rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision
   clean [-n] [-x]                         Archive and remove untracked files
 ";
@@ -534,6 +539,9 @@ where
             [command, rest @ ..] if command == "doctor" => {
                 run_doctor_command(rest, repo_root.as_ref(), started_at)
             }
+            [command, rest @ ..] if command == "sidequest" => {
+                run_sidequest_command(rest, repo_root.as_ref(), started_at)
+            }
             [command, rest @ ..] if is_workspace_command(command) => {
                 let lifecycle = match prepare_lifecycle_dispatch(command, rest, repo_root.as_ref())
                 {
@@ -635,6 +643,74 @@ fn without_soda_prefix(message: String) -> String {
         .strip_prefix("soda: ")
         .unwrap_or(message.as_str())
         .to_owned()
+}
+
+fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
+    let home_dir = match crate::config::platform_home_dir() {
+        Ok(home_dir) => home_dir,
+        Err(error) => {
+            return CliOutput {
+                stdout: error_envelope(
+                    "sidequest",
+                    &format!("soda: {error}"),
+                    Some(USAGE_HINT),
+                    started_at.elapsed().as_millis(),
+                ),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            }
+        }
+    };
+    let verb = args.first().map(String::as_str).unwrap_or("");
+    let result = match verb {
+        "list" | "path" | "metadata" | "status" | "diagnose" | "history" | "inspect" => {
+            crate::sidequest_query::run(args, Some(repo_root), &home_dir).map_err(|error| {
+                let invalid = matches!(error, crate::sidequest_query::SidequestQueryError::Invalid(_));
+                (invalid, error.to_string())
+            })
+        }
+        "start" => crate::sidequest_start::run(args, repo_root, &home_dir).map_err(|error| {
+            let invalid = matches!(error, crate::sidequest_start::SidequestStartError::Invalid(_));
+            (invalid, error.to_string())
+        }),
+        "abandon" | "reclaim" | "recover" | "close" | "refresh" | "finish" => {
+            crate::sidequest_lifecycle::run(args, Some(repo_root), &home_dir).map_err(|error| {
+                let invalid = matches!(
+                    error,
+                    crate::sidequest_lifecycle::SidequestLifecycleError::InvalidInput(_)
+                );
+                (invalid, error.to_string())
+            })
+        }
+        "" => Err((
+            true,
+            "missing sidequest verb".to_owned(),
+        )),
+        other => Err((true, format!("unknown sidequest verb {other}"))),
+    };
+    match result {
+        Ok(data) => CliOutput {
+            stdout: success_envelope("sidequest", &data, started_at.elapsed().as_millis()),
+            exit_code: SUCCESS_EXIT_CODE,
+        },
+        Err((true, message)) => CliOutput {
+            stdout: error_envelope(
+                "sidequest",
+                &format!("soda: {message}"),
+                Some(USAGE_HINT),
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: INVALID_INPUT_EXIT_CODE,
+        },
+        Err((false, message)) => CliOutput {
+            stdout: error_envelope(
+                "sidequest",
+                &format!("soda: {message}"),
+                Some(USAGE_HINT),
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: COMMAND_ERROR_EXIT_CODE,
+        },
+    }
 }
 
 fn run_doctor_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
@@ -4367,7 +4443,7 @@ mod tests {
         );
         let expected = expected.replace(
             "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind",
-            "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  update                                 Run `sd sync`, then build Soda\n  config [list|get|set|unset|path|migrate] Manage soda configuration\n  schema [path...] [-s]                 Emit the machine-readable command catalog\n  doctor [fix]                          Check repository health\n  report <create|inspect>               Create or inspect a diagnostic bundle\n  recovery [scan|export|import|fix]     Inspect or repair stale checkout state\n  repair [-n] [-p]                      Repair the default stream from upstream\n  rewind",
+            "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  update                                 Run `sd sync`, then build Soda\n  config [list|get|set|unset|path|migrate] Manage soda configuration\n  schema [path...] [-s]                 Emit the machine-readable command catalog\n  doctor [fix]                          Check repository health\n  report <create|inspect>               Create or inspect a diagnostic bundle\n  recovery [scan|export|import|fix]     Inspect or repair stale checkout state\n  repair [-n] [-p]                      Repair the default stream from upstream\n  sidequest <verb> [name]               Manage sidequest worktrees\n  rewind",
         );
 
         let expected = expected.replace(
@@ -4389,6 +4465,13 @@ mod tests {
                 exit_code: SUCCESS_EXIT_CODE,
             }
         );
+    }
+
+    #[test]
+    fn sidequest_command_requires_a_verb() {
+        let output = render(["sidequest"]);
+        assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
+        assert!(output.stdout.contains("missing sidequest verb"));
     }
 
     #[test]

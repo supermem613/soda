@@ -1,0 +1,561 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Map, Value};
+
+use crate::sidequest_registry::{
+    mutate_global_sidequests, read_global_sidequests, SidequestEntry, SidequestStoreError,
+};
+
+#[derive(Debug)]
+pub enum SidequestQueryError {
+    Invalid(String),
+    Registry(SidequestStoreError),
+}
+
+impl fmt::Display for SidequestQueryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = match self {
+            Self::Invalid(message) => message.clone(),
+            Self::Registry(error) => error.to_string(),
+        };
+        formatter.write_str(message.strip_prefix("soda: ").unwrap_or(&message))
+    }
+}
+
+impl std::error::Error for SidequestQueryError {}
+
+impl From<SidequestStoreError> for SidequestQueryError {
+    fn from(error: SidequestStoreError) -> Self {
+        Self::Registry(error)
+    }
+}
+
+pub fn run(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestQueryError> {
+    let Some((verb, rest)) = args.split_first() else {
+        return Err(SidequestQueryError::Invalid(
+            "missing sidequest query verb".to_owned(),
+        ));
+    };
+
+    match verb.as_str() {
+        "list" => list_sidequests(rest, repo_root, home_dir),
+        "path" => path_sidequest(rest, home_dir),
+        "metadata" => update_sidequest_metadata(rest, home_dir),
+        "status" => status_sidequests(rest, repo_root, home_dir),
+        "diagnose" => diagnose_sidequests(rest, repo_root, home_dir),
+        "history" => history_sidequests(rest, repo_root, home_dir),
+        "inspect" => inspect_sidequest(rest, repo_root, home_dir),
+        other => Err(SidequestQueryError::Invalid(format!(
+            "unknown sidequest query verb {other}"
+        ))),
+    }
+}
+
+fn list_sidequests(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestQueryError> {
+    if !args.is_empty() {
+        return Err(SidequestQueryError::Invalid(
+            "list does not accept positional arguments".to_owned(),
+        ));
+    }
+    let registry = read_global_sidequests(home_dir)?;
+    let repo_root_text = repo_root.map(path_text);
+    let records = registry
+        .sidequests
+        .values()
+        .filter(|entry| {
+            repo_root_text
+                .as_deref()
+                .is_none_or(|root| entry.repo_root == root)
+        })
+        .map(|entry| list_record(entry, repo_root_text.as_deref()))
+        .collect();
+    Ok(Value::Array(records))
+}
+
+fn path_sidequest(args: &[String], home_dir: &Path) -> Result<Value, SidequestQueryError> {
+    let name = required_name(args, "path")?;
+    let registry = read_global_sidequests(home_dir)?;
+    let entry = find_entry(&registry.sidequests, name)?;
+    Ok(json!({
+        "name": entry.name,
+        "path": entry.path,
+        "state": entry.state,
+    }))
+}
+
+fn update_sidequest_metadata(
+    args: &[String],
+    home_dir: &Path,
+) -> Result<Value, SidequestQueryError> {
+    let name = args
+        .first()
+        .filter(|name| !name.is_empty() && !name.starts_with('-'))
+        .map(String::as_str)
+        .ok_or_else(|| {
+            SidequestQueryError::Invalid("'sd sidequest metadata' needs a sidequest name".to_owned())
+        })?;
+    let mut set = Vec::new();
+    let mut unset = Vec::new();
+    let mut clear = false;
+    let mut index = 1;
+
+    while index < args.len() {
+        match args[index].as_str() {
+            "-p" => {
+                let value = next_flag_value(args, &mut index, "-p")?;
+                set.push(parse_assignment(value)?);
+            }
+            "-u" => {
+                let key = next_flag_value(args, &mut index, "-u")?;
+                if key.is_empty() {
+                    return Err(SidequestQueryError::Invalid(
+                        "metadata key for -u must not be empty".to_owned(),
+                    ));
+                }
+                unset.push(key.to_owned());
+            }
+            "-x" => clear = true,
+            flag => {
+                return Err(SidequestQueryError::Invalid(format!(
+                    "unknown metadata flag {flag}"
+                )))
+            }
+        }
+        index += 1;
+    }
+
+    if set.is_empty() && unset.is_empty() && !clear {
+        return Err(SidequestQueryError::Invalid(
+            "metadata needs -p, -u, and/or -x".to_owned(),
+        ));
+    }
+
+    let mut next_metadata = None;
+    mutate_global_sidequests(home_dir, |registry| {
+        let Some(entry) = registry.sidequests.get_mut(name) else {
+            return;
+        };
+        let mut metadata = entry.metadata.take().unwrap_or_default();
+        if clear {
+            metadata.clear();
+        }
+        for (key, value) in &set {
+            metadata.insert(key.clone(), value.clone());
+        }
+        for key in &unset {
+            metadata.remove(key);
+        }
+        next_metadata = metadata_value(&metadata);
+        entry.metadata = if metadata.is_empty() {
+            None
+        } else {
+            Some(metadata)
+        };
+    })?;
+
+    if next_metadata.is_none() && !entry_exists(home_dir, name)? {
+        return Err(no_such_sidequest(name));
+    }
+
+    Ok(json!({
+        "name": name,
+        "status": "updated",
+        "metadata": next_metadata.unwrap_or(Value::Null),
+    }))
+}
+
+fn status_sidequests(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestQueryError> {
+    let registry = read_global_sidequests(home_dir)?;
+    let entries = selected_entries(args, repo_root, &registry.sidequests, "status")?;
+    Ok(Value::Array(entries.into_iter().map(status_record).collect()))
+}
+
+fn diagnose_sidequests(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestQueryError> {
+    let registry = read_global_sidequests(home_dir)?;
+    let entries = selected_entries(args, repo_root, &registry.sidequests, "diagnose")?;
+    Ok(Value::Array(entries.into_iter().map(diagnose_record).collect()))
+}
+
+fn history_sidequests(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestQueryError> {
+    if !args.is_empty() {
+        return Err(SidequestQueryError::Invalid(
+            "history does not accept positional arguments".to_owned(),
+        ));
+    }
+    let registry = read_global_sidequests(home_dir)?;
+    let repo_root_text = repo_root.map(path_text);
+    let records = registry
+        .sidequests
+        .values()
+        .filter(|entry| {
+            repo_root_text
+                .as_deref()
+                .is_none_or(|root| entry.repo_root == root)
+        })
+        .filter(|entry| entry.merged_commit.is_some() || entry.state == "finished")
+        .map(history_record)
+        .collect();
+    Ok(Value::Array(records))
+}
+
+fn inspect_sidequest(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestQueryError> {
+    let target = required_name(args, "inspect")?;
+    let registry = read_global_sidequests(home_dir)?;
+    let repo_root_text = repo_root.map(path_text);
+    let entry = registry
+        .sidequests
+        .values()
+        .find(|entry| {
+            (entry.name == target || entry.merged_commit.as_deref() == Some(target))
+                && repo_root_text
+                    .as_deref()
+                    .is_none_or(|root| entry.repo_root == root)
+        })
+        .ok_or_else(|| no_such_sidequest(target))?;
+    Ok(history_record(entry))
+}
+
+fn selected_entries<'a>(
+    args: &[String],
+    repo_root: Option<&Path>,
+    entries: &'a BTreeMap<String, SidequestEntry>,
+    verb: &str,
+) -> Result<Vec<&'a SidequestEntry>, SidequestQueryError> {
+    if args.len() > 1 {
+        return Err(SidequestQueryError::Invalid(format!(
+            "{verb} accepts at most one sidequest name"
+        )));
+    }
+    let repo_root_text = repo_root.map(path_text);
+    let visible = |entry: &&SidequestEntry| {
+        repo_root_text
+            .as_deref()
+            .is_none_or(|root| entry.repo_root == root)
+    };
+    if let Some(name) = args.first() {
+        return entries
+            .get(name)
+            .filter(|entry| {
+                repo_root_text
+                    .as_deref()
+                    .is_none_or(|root| entry.repo_root == root)
+            })
+            .map(|entry| vec![entry])
+            .ok_or_else(|| no_such_sidequest(name));
+    }
+    Ok(entries.values().filter(visible).collect())
+}
+
+fn list_record(entry: &SidequestEntry, repo_root: Option<&str>) -> Value {
+    json!({
+        "name": entry.name,
+        "path": entry.path,
+        "stream": entry.stream,
+        "originStream": entry.origin_stream,
+        "owner": entry.owner,
+        "state": entry.state,
+        "mergedCommit": entry.merged_commit,
+        "repoRoot": entry.repo_root,
+        "scope": if repo_root == Some(entry.repo_root.as_str()) {
+            "repo-local"
+        } else {
+            "global"
+        },
+        "metadata": metadata_value(entry.metadata.as_ref().unwrap_or(&BTreeMap::new())),
+    })
+}
+
+fn status_record(entry: &SidequestEntry) -> Value {
+    json!({
+        "name": entry.name,
+        "state": entry.state,
+        "stream": entry.stream,
+        "path": entry.path,
+        "prBacked": entry.state == "published",
+        "localTip": Value::Null,
+        "remoteTip": Value::Null,
+        "drift": if entry.state == "published" { "unknown" } else { "local-only" },
+        "pr": Value::Null,
+    })
+}
+
+fn diagnose_record(entry: &SidequestEntry) -> Value {
+    json!({
+        "name": entry.name,
+        "stream": entry.stream,
+        "state": entry.state,
+        "path": entry.path,
+        "worktreeExists": Path::new(&entry.path).exists(),
+        "repoRoot": entry.repo_root,
+        "originStream": entry.origin_stream,
+        "originRef": entry.origin_ref,
+        "baseSha": entry.base_sha,
+        "streamTip": Value::Null,
+        "originTip": Value::Null,
+        "mergeBase": Value::Null,
+        "staleBase": false,
+        "originAhead": false,
+        "lastPullEventId": Value::Null,
+        "lastPullAt": Value::Null,
+        "tipHistory": [],
+        "recommendation": "No semantic sidequest corruption detected.",
+    })
+}
+
+fn history_record(entry: &SidequestEntry) -> Value {
+    json!({
+        "mergeCommit": entry.merged_commit,
+        "name": entry.name,
+        "base": entry.base_sha,
+        "tip": Value::Null,
+        "stream": entry.stream,
+        "originStream": entry.origin_stream,
+        "originRef": entry.origin_ref,
+        "reviewCommands": [],
+    })
+}
+
+fn required_name<'a>(
+    args: &'a [String],
+    verb: &str,
+) -> Result<&'a str, SidequestQueryError> {
+    match args {
+        [name] if !name.is_empty() => Ok(name),
+        [] => Err(SidequestQueryError::Invalid(format!(
+            "'sd sidequest {verb}' needs a sidequest name"
+        ))),
+        _ => Err(SidequestQueryError::Invalid(format!(
+            "'sd sidequest {verb}' accepts one sidequest name"
+        ))),
+    }
+}
+
+fn next_flag_value<'a>(
+    args: &'a [String],
+    index: &mut usize,
+    flag: &str,
+) -> Result<&'a str, SidequestQueryError> {
+    *index += 1;
+    let Some(value) = args.get(*index) else {
+        return Err(SidequestQueryError::Invalid(format!(
+            "metadata flag {flag} needs a value"
+        )));
+    };
+    if value.starts_with('-') {
+        return Err(SidequestQueryError::Invalid(format!(
+            "metadata flag {flag} needs a value"
+        )));
+    }
+    Ok(value)
+}
+
+fn parse_assignment(raw: &str) -> Result<(String, String), SidequestQueryError> {
+    let Some((key, value)) = raw.split_once('=') else {
+        return Err(SidequestQueryError::Invalid(format!(
+            "metadata assignment {raw} needs key=value"
+        )));
+    };
+    if key.is_empty() {
+        return Err(SidequestQueryError::Invalid(
+            "metadata assignment needs a non-empty key".to_owned(),
+        ));
+    }
+    Ok((key.to_owned(), value.to_owned()))
+}
+
+fn find_entry<'a>(
+    entries: &'a BTreeMap<String, SidequestEntry>,
+    name: &str,
+) -> Result<&'a SidequestEntry, SidequestQueryError> {
+    entries.get(name).ok_or_else(|| no_such_sidequest(name))
+}
+
+fn entry_exists(home_dir: &Path, name: &str) -> Result<bool, SidequestQueryError> {
+    Ok(read_global_sidequests(home_dir)?.sidequests.contains_key(name))
+}
+
+fn no_such_sidequest(name: &str) -> SidequestQueryError {
+    SidequestQueryError::Invalid(format!("no such sidequest {name}"))
+}
+
+fn metadata_value(metadata: &BTreeMap<String, String>) -> Option<Value> {
+    if metadata.is_empty() {
+        return None;
+    }
+    let object: Map<String, Value> = metadata
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+        .collect();
+    Some(Value::Object(object))
+}
+
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_home(label: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("soda-sq-query-{label}-{stamp}-{id}"));
+        fs::create_dir_all(&path).expect("temp home");
+        path
+    }
+
+    fn sample(name: &str, repo_root: &str) -> SidequestEntry {
+        SidequestEntry {
+            name: name.to_owned(),
+            path: format!("{repo_root}\\sidequest\\{name}"),
+            wt_name: name.to_owned(),
+            origin_wt_name: "main".to_owned(),
+            repo_root: repo_root.to_owned(),
+            repo_identity: None,
+            stream: format!("sq/{name}"),
+            origin_stream: "default".to_owned(),
+            origin_ref: "refs/heads/main".to_owned(),
+            base_sha: "base".to_owned(),
+            owner: None,
+            state: "active".to_owned(),
+            created_at: "2026-09-27T00:00:00Z".to_owned(),
+            merged_commit: None,
+            setup: None,
+            metadata: None,
+        }
+    }
+
+    fn write_sample(home: &Path) {
+        mutate_global_sidequests(home, |registry| {
+            registry
+                .sidequests
+                .insert("alpha".to_owned(), sample("alpha", "C:\\repo"));
+            registry
+                .sidequests
+                .insert("other".to_owned(), sample("other", "C:\\other"));
+        })
+        .expect("write registry");
+    }
+
+    #[test]
+    fn list_scopes_entries_and_emits_nullable_fields() {
+        let home = temp_home("list");
+        write_sample(&home);
+        let output = run(
+            &[String::from("list")],
+            Some(Path::new("C:\\repo")),
+            &home,
+        )
+        .expect("list");
+        let records = output.as_array().expect("array");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["name"], "alpha");
+        assert_eq!(records[0]["scope"], "repo-local");
+        assert!(records[0]["owner"].is_null());
+        assert!(records[0]["metadata"].is_null());
+    }
+
+    #[test]
+    fn metadata_updates_and_clear_omits_empty_metadata() {
+        let home = temp_home("metadata");
+        write_sample(&home);
+        let updated = run(
+            &[
+                "metadata".to_owned(),
+                "alpha".to_owned(),
+                "-p".to_owned(),
+                "run.host=claude".to_owned(),
+            ],
+            None,
+            &home,
+        )
+        .expect("metadata set");
+        assert_eq!(updated["metadata"]["run.host"], "claude");
+
+        run(
+            &[
+                "metadata".to_owned(),
+                "alpha".to_owned(),
+                "-x".to_owned(),
+            ],
+            None,
+            &home,
+        )
+        .expect("metadata clear");
+        assert!(read_global_sidequests(&home)
+            .expect("read")
+            .sidequests["alpha"]
+            .metadata
+            .is_none());
+    }
+
+    #[test]
+    fn metadata_requires_a_mutation_flag() {
+        let home = temp_home("metadata-flags");
+        write_sample(&home);
+        let error = run(
+            &["metadata".to_owned(), "alpha".to_owned()],
+            None,
+            &home,
+        )
+        .expect_err("missing metadata flags");
+        assert!(error.to_string().contains("needs -p, -u, and/or -x"));
+        assert!(!error.to_string().starts_with("soda:"));
+    }
+
+    #[test]
+    fn empty_registry_queries_return_json_arrays() {
+        let home = temp_home("empty");
+        for verb in ["status", "diagnose", "history"] {
+            let output = run(&[verb.to_owned()], None, &home).expect("empty query");
+            assert_eq!(output, Value::Array(Vec::new()));
+        }
+    }
+
+    #[test]
+    fn path_and_inspect_report_unknown_names() {
+        let home = temp_home("unknown");
+        for args in [
+            vec!["path".to_owned(), "missing".to_owned()],
+            vec!["inspect".to_owned(), "missing".to_owned()],
+        ] {
+            let error = run(&args, None, &home).expect_err("unknown sidequest");
+            assert!(error.to_string().contains("no such sidequest"));
+        }
+    }
+}

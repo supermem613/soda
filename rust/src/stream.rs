@@ -478,6 +478,51 @@ fn named_ref(name: &str) -> String {
     format!("{STREAM_REF_PREFIX}{name}")
 }
 
+/// Record a sidequest stream ref at the current HEAD without checking out
+/// that stream in the origin worktree.
+pub fn register_sidequest_stream(
+    repo_root: &Path,
+    name: &str,
+    timestamp: &str,
+) -> Result<String, StreamError> {
+    if name == DEFAULT_STREAM || validate_changelist_name(name).is_err() {
+        return Err(StreamError::Failed(format!(
+            "stream name '{name}' is not valid for a sidequest"
+        )));
+    }
+    let context = cli_workspace(repo_root, timestamp.to_owned())
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let mut loaded = load_state(&paths, &context, timestamp)?;
+    if loaded.state.streams.contains_key(name) {
+        return Err(StreamError::Failed(format!("stream {name} already exists")));
+    }
+    let head = current_head(&context.repository)?;
+    let reference = context
+        .repository
+        .update_reference_cas(&named_ref(name), head, None)
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    let tip = reference_target(&reference, name)?.to_string();
+    loaded.state.streams.insert(
+        name.to_owned(),
+        StreamEntry {
+            name: name.to_owned(),
+            created_at: timestamp.to_owned(),
+            tip: Some(tip.clone()),
+            remote: None,
+            remote_branch: None,
+            extra: BTreeMap::new(),
+        },
+    );
+    write_state(&loaded).map_err(|error| {
+        let _ = context
+            .repository
+            .delete_reference(&named_ref(name), Some(head));
+        error
+    })?;
+    Ok(tip)
+}
+
 fn named_reference(repository: &GitRepository, name: &str) -> Result<GitReference, StreamError> {
     repository
         .resolve_reference(&named_ref(name))
