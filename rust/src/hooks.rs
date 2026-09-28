@@ -1,6 +1,10 @@
-use std::path::Path;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
+
+use crate::workspace_paths::WorkspacePaths;
 
 use crate::interlock::{
     disable_developer_git_interlock, enable_developer_git_interlock,
@@ -33,17 +37,26 @@ pub fn run_hooks(args: &[String], repo_root: &Path) -> Result<Value, HooksComman
 }
 
 pub fn run_dev(args: &[String], repo_root: &Path) -> Result<Value, HooksCommandError> {
-    let [kind, action, rest @ ..] = args else {
+    let [kind, rest @ ..] = args else {
+        return Err(HooksCommandError::Invalid(
+            "usage: sd dev <git-interlock|perf> ...".to_owned(),
+        ));
+    };
+    match kind.as_str() {
+        "git-interlock" => run_git_interlock(rest, repo_root),
+        "perf" => run_perf(rest, repo_root),
+        _ => Err(HooksCommandError::Invalid(
+            "usage: sd dev <git-interlock|perf> ...".to_owned(),
+        )),
+    }
+}
+
+fn run_git_interlock(args: &[String], repo_root: &Path) -> Result<Value, HooksCommandError> {
+    let [action, rest @ ..] = args else {
         return Err(HooksCommandError::Invalid(
             "usage: sd dev git-interlock <disable|enable|status>".to_owned(),
         ));
     };
-    if kind != "git-interlock" {
-        return Err(HooksCommandError::Invalid(
-            "usage: sd dev git-interlock <disable|enable|status>".to_owned(),
-        ));
-    }
-
     match action.as_str() {
         "disable" => {
             let reason = parse_disable_reason(rest)?;
@@ -60,6 +73,66 @@ pub fn run_dev(args: &[String], repo_root: &Path) -> Result<Value, HooksCommandE
         }
         _ => Err(HooksCommandError::Invalid(
             "usage: sd dev git-interlock <disable|enable|status>".to_owned(),
+        )),
+    }
+}
+
+fn perf_marker_path(repo_root: &Path) -> PathBuf {
+    WorkspacePaths::from_repo_root(repo_root)
+        .root()
+        .join("dev")
+        .join("perf.json")
+}
+
+fn read_perf_enabled(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|value| value.get("enabled")?.as_bool())
+        == Some(true)
+}
+
+fn run_perf(args: &[String], repo_root: &Path) -> Result<Value, HooksCommandError> {
+    let [action] = args else {
+        return Err(HooksCommandError::Invalid(
+            "usage: sd dev perf <on|off|status>".to_owned(),
+        ));
+    };
+    let path = perf_marker_path(repo_root);
+    match action.as_str() {
+        "on" => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    HooksCommandError::Failed(format!("could not create perf marker directory: {error}"))
+                })?;
+            }
+            let body = serde_json::to_string_pretty(&json!({ "version": 1, "enabled": true }))
+                .map_err(|error| HooksCommandError::Failed(error.to_string()))?;
+            fs::write(&path, body).map_err(|error| {
+                HooksCommandError::Failed(format!("could not write perf marker: {error}"))
+            })?;
+            Ok(json!({ "action": "on", "enabled": true }))
+        }
+        "off" => {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(HooksCommandError::Failed(format!(
+                        "could not remove perf marker: {error}"
+                    )));
+                }
+            }
+            Ok(json!({ "action": "off", "enabled": false }))
+        }
+        "status" => Ok(json!({
+            "action": "status",
+            "enabled": read_perf_enabled(&path),
+        })),
+        _ => Err(HooksCommandError::Invalid(
+            "usage: sd dev perf <on|off|status>".to_owned(),
         )),
     }
 }
@@ -200,5 +273,49 @@ pub(crate) mod tests {
         assert_eq!(restored_value["data"]["summary"], "integrated/protected");
 
         fs::remove_dir_all(root).required("remove hooks contention test directory");
+    }
+
+    pub(crate) fn dev_perf_toggle_uses_json_marker() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .required("system clock is before Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("soda-dev-perf-{unique}"));
+        fs::create_dir_all(&root).required("create perf toggle test directory");
+
+        let on = crate::render_at(&root, ["dev", "perf", "on"]);
+        assert_eq!(on.exit_code, crate::SUCCESS_EXIT_CODE);
+        let on_value: Value = serde_json::from_str(&on.stdout).required("parse perf on");
+        assert_eq!(on_value["data"]["action"], "on");
+        assert_eq!(on_value["data"]["enabled"], true);
+
+        let marker = root.join(".sd").join("dev").join("perf.json");
+        let marker_value: Value = serde_json::from_str(
+            &fs::read_to_string(&marker).required("read perf marker"),
+        )
+        .required("parse perf marker");
+        assert_eq!(marker_value["version"], 1);
+        assert_eq!(marker_value["enabled"], true);
+
+        let status = crate::render_at(&root, ["dev", "perf", "status"]);
+        assert_eq!(status.exit_code, crate::SUCCESS_EXIT_CODE);
+        let status_value: Value = serde_json::from_str(&status.stdout).required("parse perf status");
+        assert_eq!(status_value["data"]["enabled"], true);
+
+        fs::write(&marker, "{").required("corrupt perf marker");
+        let corrupt = crate::render_at(&root, ["dev", "perf", "status"]);
+        assert_eq!(corrupt.exit_code, crate::SUCCESS_EXIT_CODE);
+        let corrupt_value: Value =
+            serde_json::from_str(&corrupt.stdout).required("parse corrupt perf status");
+        assert_eq!(corrupt_value["data"]["enabled"], false);
+
+        let off = crate::render_at(&root, ["dev", "perf", "off"]);
+        assert_eq!(off.exit_code, crate::SUCCESS_EXIT_CODE);
+        let off_value: Value = serde_json::from_str(&off.stdout).required("parse perf off");
+        assert_eq!(off_value["data"]["action"], "off");
+        assert_eq!(off_value["data"]["enabled"], false);
+        assert!(!marker.exists());
+
+        fs::remove_dir_all(root).required("remove perf toggle test directory");
     }
 }

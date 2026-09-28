@@ -5,6 +5,7 @@ pub mod config;
 pub mod conflicts;
 pub mod describe;
 pub mod diff;
+pub mod doctor;
 pub mod dpk;
 pub mod dpk_diff;
 pub mod dpk_ops;
@@ -25,9 +26,13 @@ pub mod merge;
 pub mod path_policy;
 pub mod print;
 pub mod reconcile;
+pub mod recovery;
 pub mod remote_sync;
+pub mod repair;
+pub mod report;
 pub mod resolution_cache;
 pub mod resolve;
+pub mod schema;
 pub mod restore;
 pub mod shelf;
 pub mod shelf_manifest;
@@ -82,6 +87,30 @@ fn hooks_status_reports_managed_state() {
 #[test]
 fn hooks_status_reports_contention_until_next_workspace_command() {
     crate::hooks::tests::hooks_status_reports_contention_until_next_workspace_command();
+}
+
+#[cfg(test)]
+#[test]
+fn dev_perf_toggle_uses_json_marker() {
+    crate::hooks::tests::dev_perf_toggle_uses_json_marker();
+}
+
+#[cfg(test)]
+#[test]
+fn schema_summary_lists_catalog_paths() {
+    crate::schema::tests::schema_summary_lists_catalog_paths();
+}
+
+#[cfg(test)]
+#[test]
+fn schema_path_filter_returns_matching_commands() {
+    crate::schema::tests::schema_path_filter_returns_matching_commands();
+}
+
+#[cfg(test)]
+#[test]
+fn schema_unknown_flag_is_invalid() {
+    crate::schema::tests::schema_unknown_flag_is_invalid();
 }
 
 #[cfg(test)]
@@ -359,6 +388,7 @@ Commands:
   dev git-interlock disable -d <reason> Disable raw git interlock hooks locally
   dev git-interlock enable              Enable raw git interlock hooks locally
   dev git-interlock status              Report local git interlock bypass state
+  dev perf <on|off|status>              Toggle or report the sticky perf marker
   stream [list]                          List named streams
   stream create <name>                   Create and enter a detached named stream
   stream switch <name>                   Switch between the default and named streams
@@ -374,6 +404,11 @@ Commands:
   sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream
   update                                 Run `sd sync`, then build Soda
   config [list|get|set|unset|path|migrate] Manage soda configuration
+  schema [path...] [-s]                 Emit the machine-readable command catalog
+  doctor [fix]                          Check repository health
+  report <create|inspect>               Create or inspect a diagnostic bundle
+  recovery [scan|export|import|fix]     Inspect or repair stale checkout state
+  repair [-n] [-p]                      Repair the default stream from upstream
   rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision
   clean [-n] [-x]                         Archive and remove untracked files
 ";
@@ -476,8 +511,28 @@ where
                 stdout: VERSION_TEXT.to_owned(),
                 exit_code: SUCCESS_EXIT_CODE,
             },
+            [command, rest @ ..] if command == "schema" => {
+                match crate::schema::run(rest, VERSION, started_at.elapsed().as_millis()) {
+                    Ok(stdout) => CliOutput {
+                        stdout,
+                        exit_code: SUCCESS_EXIT_CODE,
+                    },
+                    Err(crate::schema::SchemaError::Invalid(message)) => CliOutput {
+                        stdout: error_envelope(
+                            "schema",
+                            &format!("soda: {message}"),
+                            Some(USAGE_HINT),
+                            started_at.elapsed().as_millis(),
+                        ),
+                        exit_code: INVALID_INPUT_EXIT_CODE,
+                    },
+                }
+            }
             [command, rest @ ..] if command == "config" => {
                 run_config_command(rest, repo_root.as_ref(), started_at)
+            }
+            [command, rest @ ..] if command == "doctor" => {
+                run_doctor_command(rest, repo_root.as_ref(), started_at)
             }
             [command, rest @ ..] if is_workspace_command(command) => {
                 let lifecycle = match prepare_lifecycle_dispatch(command, rest, repo_root.as_ref())
@@ -573,6 +628,40 @@ where
         runtime_journal.finish(&output, &hook_journal);
     }
     output
+}
+
+fn without_soda_prefix(message: String) -> String {
+    message
+        .strip_prefix("soda: ")
+        .unwrap_or(message.as_str())
+        .to_owned()
+}
+
+fn run_doctor_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
+    match crate::doctor::run(args, repo_root) {
+        Ok(result) => CliOutput {
+            stdout: success_envelope("doctor", &result.data, started_at.elapsed().as_millis()),
+            exit_code: if result.failed { 1 } else { SUCCESS_EXIT_CODE },
+        },
+        Err(crate::doctor::DoctorError::Invalid(message)) => CliOutput {
+            stdout: error_envelope(
+                "doctor",
+                &format!("soda: {message}"),
+                Some(USAGE_HINT),
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: INVALID_INPUT_EXIT_CODE,
+        },
+        Err(crate::doctor::DoctorError::Failed(message)) => CliOutput {
+            stdout: error_envelope(
+                "doctor",
+                &format!("soda: {message}"),
+                Some(USAGE_HINT),
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: COMMAND_ERROR_EXIT_CODE,
+        },
+    }
 }
 
 fn run_config_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
@@ -886,6 +975,9 @@ fn is_workspace_command(command: &str) -> bool {
             | "update"
             | "rewind"
             | "clean"
+            | "report"
+            | "recovery"
+            | "repair"
     )
 }
 
@@ -916,6 +1008,9 @@ fn run_workspace_command(
                 | "history"
                 | "hooks"
                 | "dev"
+                | "report"
+                | "recovery"
+                | "repair"
                 | "labels"
                 | "print"
                 | "status"
@@ -980,6 +1075,22 @@ fn run_workspace_command(
         "hooks" => crate::hooks::run_hooks(args, repo_root).map_err(|error| match error {
             crate::hooks::HooksCommandError::Invalid(message) => CliCommandError::Invalid(message),
             crate::hooks::HooksCommandError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "report" => crate::report::run(args, repo_root).map_err(|error| match error {
+            crate::report::ReportError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::report::ReportError::Failed(message) => CliCommandError::Failed(message),
+        }),
+        "recovery" => crate::recovery::run(args, repo_root).map_err(|error| match error {
+            crate::recovery::RecoveryError::Invalid(message) => {
+                CliCommandError::Invalid(without_soda_prefix(message))
+            }
+            crate::recovery::RecoveryError::Failed(message) => {
+                CliCommandError::Failed(without_soda_prefix(message))
+            }
+        }),
+        "repair" => crate::repair::run(args, repo_root).map_err(|error| match error {
+            crate::repair::RepairError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::repair::RepairError::Failed(message) => CliCommandError::Failed(message),
         }),
         "dev" => crate::hooks::run_dev(args, repo_root).map_err(|error| match error {
             crate::hooks::HooksCommandError::Invalid(message) => CliCommandError::Invalid(message),
@@ -4248,7 +4359,7 @@ mod tests {
         );
         let expected = expected.replace(
             "  status                                 Read repository and workspace status\n  stream [list]",
-            "  status                                 Read repository and workspace status\n  hooks status                          Report live managed-hooks state\n  dev git-interlock disable -d <reason> Disable raw git interlock hooks locally\n  dev git-interlock enable              Enable raw git interlock hooks locally\n  dev git-interlock status              Report local git interlock bypass state\n  stream [list]",
+            "  status                                 Read repository and workspace status\n  hooks status                          Report live managed-hooks state\n  dev git-interlock disable -d <reason> Disable raw git interlock hooks locally\n  dev git-interlock enable              Enable raw git interlock hooks locally\n  dev git-interlock status              Report local git interlock bypass state\n  dev perf <on|off|status>              Toggle or report the sticky perf marker\n  stream [list]",
         );
         let expected = expected.replace(
             "  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
@@ -4256,7 +4367,7 @@ mod tests {
         );
         let expected = expected.replace(
             "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind",
-            "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  update                                 Run `sd sync`, then build Soda\n  config [list|get|set|unset|path|migrate] Manage soda configuration\n  rewind",
+            "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  update                                 Run `sd sync`, then build Soda\n  config [list|get|set|unset|path|migrate] Manage soda configuration\n  schema [path...] [-s]                 Emit the machine-readable command catalog\n  doctor [fix]                          Check repository health\n  report <create|inspect>               Create or inspect a diagnostic bundle\n  recovery [scan|export|import|fix]     Inspect or repair stale checkout state\n  repair [-n] [-p]                      Repair the default stream from upstream\n  rewind",
         );
 
         let expected = expected.replace(
