@@ -98,6 +98,15 @@ delta. `-n` is preview-only and requires `-a`; an empty aggregate delta creates
 no changelist. This is a focused unpublished-history recovery flow, not
 arbitrary base selection or upstream integration.
 
+### Unsubmit preview and mutation boundary
+
+`sd unsubmit -a -n` is a read-only check. The JSON may include
+`previewBlockers`, which reports a condition that would prevent the real
+history rewrite. Preview success means only that the candidate was calculated;
+it does not mean actual unsubmit can proceed. Index-only staged data is
+preserved, not cleared, and keeps the mutation blocked. Therefore, actual
+unsubmit remains blocked until the reported blocker is resolved.
+
 ---
 
 ## Get a repo

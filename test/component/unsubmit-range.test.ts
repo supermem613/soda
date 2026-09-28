@@ -23,8 +23,14 @@ interface OpenedEnvelope {
 
 interface RangeEnvelope {
   data?: {
+    mode?: string;
     base?: string;
+    oldTip?: string;
     removedCommits?: number;
+    previewBlockers?: Array<{
+      kind?: string;
+      path?: string;
+    }>;
   };
 }
 
@@ -32,6 +38,8 @@ interface RangeFixture {
   base: string;
   tip: string;
   files: string[];
+  staleDeletePath: string | null;
+  stagedPath: string | null;
 }
 
 interface PreviewSnapshot {
@@ -49,6 +57,10 @@ function git(repo: TestRepo, args: string[]): string {
   const result = repo.runGit(args);
   assert.equal(result.status, 0, `${args.join(" ")} failed: ${result.stderr || result.stdout}`);
   return result.stdout.trim();
+}
+
+function indexBlob(repo: TestRepo, file: string): string {
+  return git(repo, ["rev-parse", `:${file}`]);
 }
 
 async function sd(repo: TestRepo, args: string[]): Promise<{ stdout: string; stderr: string }> {
@@ -97,7 +109,7 @@ function commit(repo: TestRepo, message: string, changes: Array<[string, string 
   return git(repo, ["rev-parse", "HEAD"]);
 }
 
-async function buildMergeRange(repo: TestRepo, empty = false): Promise<RangeFixture> {
+async function buildMergeRange(repo: TestRepo, empty = false, previewFixtures = false): Promise<RangeFixture> {
   const base = await bindOrigin(repo);
   repo.writeFile("side.txt", "side\n");
   git(repo, ["add", "side.txt"]);
@@ -105,19 +117,32 @@ async function buildMergeRange(repo: TestRepo, empty = false): Promise<RangeFixt
   const sideTip = git(repo, ["commit-tree", sideTree, "-p", base, "-m", "side range commit"]);
   git(repo, ["reset", "--hard", base]);
 
+  const staleDeletePath = previewFixtures ? "stale-delete.txt" : null;
+  const stagedPath = previewFixtures ? "staged-only.txt" : null;
   const files = empty
     ? ["transient.txt"]
-    : ["common.txt", "remove.txt", "main.txt", "side.txt"];
+    : [
+      "common.txt",
+      "remove.txt",
+      "main.txt",
+      "side.txt",
+      ...(staleDeletePath ? [staleDeletePath] : []),
+      ...(stagedPath ? [stagedPath] : []),
+    ];
   if (empty) {
     const baseTree = git(repo, ["rev-parse", `${base}^{tree}`]);
     const mergeTip = git(repo, ["commit-tree", baseTree, "-p", base, "-p", sideTip, "-m", "empty merge"]);
     git(repo, ["update-ref", "refs/heads/main", mergeTip, base]);
     git(repo, ["reset", "--hard", mergeTip]);
   } else {
+    const staleDeleteChange: [string, string | null] | null = staleDeletePath
+      ? [staleDeletePath, null]
+      : null;
     const mainTip = commit(repo, "main range commit", [
       ["common.txt", "main change\n"],
       ["remove.txt", null],
       ["main.txt", "main\n"],
+      ...(staleDeleteChange ? [staleDeleteChange] : []),
     ]);
     repo.writeFile("side.txt", "side\n");
     git(repo, ["add", "side.txt"]);
@@ -141,7 +166,11 @@ async function buildMergeRange(repo: TestRepo, empty = false): Promise<RangeFixt
   assert.equal(parents.length, 3, "the range tip must be a two-parent merge commit");
   assert.equal(sideTip, parents[2]);
   await sd(repo, ["status"]);
-  return { base, tip, files };
+  if (staleDeletePath) {
+    assert.equal(repo.exists(staleDeletePath), false);
+    assert.equal(git(repo, ["ls-tree", "-r", "--name-only", "HEAD", "--", staleDeletePath]), "");
+  }
+  return { base, tip, files, staleDeletePath, stagedPath };
 }
 
 function snapshot(repo: TestRepo, files: string[]): PreviewSnapshot {
@@ -305,6 +334,50 @@ describe("sd unsubmit -a", () => {
       const before = snapshot(repo, range.files);
       const result = await repo.runSd(["unsubmit", "-a", "-n"]);
       assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      assert.deepEqual(snapshot(repo, range.files), before);
+    } finally {
+      repo.destroy();
+      fs.rmSync(remoteRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("previews a range with orphaned staged content and reports blockers without mutation", async () => {
+    const repo = new TestRepo({
+      seed: [
+        ["common.txt", "base\n", "base common"],
+        ["remove.txt", "remove\n", "base removal"],
+        ["stale-delete.txt", "stale\n", "base stale delete"],
+      ],
+    });
+    const remoteRoot = createOrigin(repo);
+    try {
+      const range = await buildMergeRange(repo, false, true);
+      assert.ok(range.staleDeletePath);
+      assert.ok(range.stagedPath);
+      repo.writeFile(range.stagedPath, "index only\n");
+      git(repo, ["add", "--", range.stagedPath]);
+      fs.rmSync(repo.abs(range.stagedPath), { force: true });
+      const stagedBlob = indexBlob(repo, range.stagedPath);
+
+      const before = snapshot(repo, range.files);
+      const preview = await repo.runSd(["unsubmit", "-a", "-n"]);
+      assert.equal(preview.status, 0, `${preview.stdout}\n${preview.stderr}`);
+      const parsed = /* SAFETY: asserted as RangeEnvelope. */ JSON.parse(preview.stdout) as RangeEnvelope;
+      assert.equal(parsed.data?.mode, "range");
+      assert.equal(parsed.data?.base, range.base);
+      assert.equal(parsed.data?.oldTip, range.tip);
+      assert.ok((parsed.data?.removedCommits ?? 0) > 0);
+      const blockers = parsed.data?.previewBlockers;
+      assert.ok(Array.isArray(blockers));
+      const stagedBlocker = blockers.find((blocker) => blocker.path === range.stagedPath);
+      assert.ok(stagedBlocker);
+      assert.equal(stagedBlocker.kind, "staged-index");
+      assert.deepEqual(snapshot(repo, range.files), before);
+
+      const actual = await repo.runSd(["unsubmit", "-a"]);
+      assert.notEqual(actual.status, 0);
+      assert.match(`${actual.stdout}\n${actual.stderr}`, /staged index changes block unsubmit\./);
+      assert.equal(indexBlob(repo, range.stagedPath), stagedBlob);
       assert.deepEqual(snapshot(repo, range.files), before);
     } finally {
       repo.destroy();

@@ -164,6 +164,17 @@ Canonical `edit`, `add`, and `delete` records with `text` or `binary` types beco
 
 Legacy version 1, 2, and 3 records have no OCD field. The renderer infers facet presence from the archive entries. Unsupported actions and file types are returned as `kind:opaque` records with `opaqueType:record` and an `opaqueData` JSON string containing the sequence, action, type, OCD, depot and mapped specs, base revision, and facet stem. Malformed ZIP or manifest structure fails with a clear error. DPK source selection cannot be combined with other diff source selectors.
 
+### Read-only Soda diff result envelope
+
+`sd pack -p` accepts the full read-only Soda diff result envelope as input. The
+envelope contains data rows for the file records and a revrange meta row. The
+shared bundleStore once on the revrange meta row holds the content bundles.
+Data rows identify the content they need with `bundleRef` values rather than
+copying the store. bundleRef resolution follows each data row's reference into
+that shared store before the corresponding facet is written to the archive.
+
+Packing resolves the envelope only for archive output. The source input remains unchanged. Soda does not rewrite the revrange diff, data rows, meta row, bundleStore, or bundleRef values.
+
 ## Unsupported combinations
 
 The following produce a clear refusal:

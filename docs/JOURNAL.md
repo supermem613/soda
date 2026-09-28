@@ -115,6 +115,13 @@ If recovery scan reports an incomplete v1 or v2 transaction, resume it with
 `sd unsubmit`. The resume command is the same public command for both
 transaction versions.
 
+Unsubmit preview records are read-only evidence. A `previewBlockers` field
+identifies preconditions that still prevent the history rewrite; an otherwise
+successful preview does not prove that mutation is ready. Index-only staged
+data is preserved in this state, and the journal must not describe it as
+cleared or recovered. While it remains present, sidequest recovery and
+sidequest refresh remain blocked, and actual unsubmit remains blocked.
+
 ### Submit snapshots
 
 - Submit state hashes capture durable workspace state without pending worktree bytes.
