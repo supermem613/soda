@@ -58,6 +58,12 @@ impl From<GitRepositoryError> for SidequestFoldError {
     }
 }
 
+impl From<crate::merge::MergeError> for SidequestFoldError {
+    fn from(error: crate::merge::MergeError) -> Self {
+        Self::InvalidInput(error.to_string())
+    }
+}
+
 pub fn run(
     args: &[String],
     repo_root: Option<&Path>,
@@ -113,6 +119,16 @@ fn refresh(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError
     let base = parse_commit(&entry.base_sha, "baseSha")?;
     let merge = repository.merge_commits(base, stream_tip, origin_tip)?;
     if !merge.conflicts.is_empty() {
+        crate::merge::record_sidequest_refresh(
+            Path::new(&entry.path),
+            &name,
+            &stream_ref,
+            stream_tip,
+            origin_tip,
+            base,
+            merge.partial_tree,
+            &merge.conflicts,
+        )?;
         return Ok(json!({
             "conflicts": merge
                 .conflicts
@@ -149,13 +165,34 @@ fn finish(
     home_dir: &Path,
 ) -> Result<Value, SidequestFoldError> {
     let options = parse_finish_args(args)?;
-    let name = options.name;
+    if options.description.is_some()
+        && options.name.is_none()
+        && (options.owner.is_some() || options.all)
+    {
+        return Err(SidequestFoldError::InvalidInput(
+            "description cannot be applied to a batch finish. One authored description cannot describe several independent folds."
+                .to_owned(),
+        ));
+    }
+    if options.name.is_none() && (options.owner.is_some() || options.all) {
+        return finish_batch(&options, repo_root, home_dir);
+    }
+    let name = options.name.clone().ok_or_else(|| {
+        SidequestFoldError::InvalidInput("sidequest finish requires a name".to_owned())
+    })?;
     let registry = read_global_sidequests(home_dir)?;
     let entry = registry
         .sidequests
         .get(&name)
         .cloned()
         .ok_or_else(|| no_such_sidequest(&name))?;
+    if let Some(owner) = &options.owner {
+        if entry.owner.as_deref() != Some(owner.as_str()) {
+            return Err(SidequestFoldError::InvalidInput(format!(
+                "sidequest {name} owner does not match {owner}"
+            )));
+        }
+    }
 
     match entry.state.as_str() {
         "orphaned" => {
@@ -171,6 +208,15 @@ fn finish(
         _ => {}
     }
 
+    if let Some(caller) = repo_root.filter(|_| entry.repo_identity.is_some()) {
+        let matches = crate::workspace_init::try_repo_identity(caller)
+            .ok()
+            .flatten()
+            .is_some_and(|identity| entry.repo_identity.as_deref() == Some(identity.as_str()));
+        if !matches {
+            return Err(no_such_sidequest(&name));
+        }
+    }
     let caller = repo_root.ok_or_else(|| {
         SidequestFoldError::InvalidInput(
             "sidequest finish must run from the origin worktree or from inside the sidequest"
@@ -251,7 +297,7 @@ fn finish(
     let merged_commit = repository.commit_object(
         merge.partial_tree,
         &[origin_tip, stream_tip],
-        &fold_message(&name, bypass.as_deref()),
+        &fold_message(&name, options.description.as_deref(), bypass.as_deref()),
         &signature,
         &signature,
     )?;
@@ -472,11 +518,42 @@ fn current_signature() -> Result<GitSignature, SidequestFoldError> {
 fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldError> {
     let mut name = None;
     let mut force = false;
+    let mut all = false;
+    let mut owner = None;
+    let mut description = None;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
             "-f" => {
                 force = true;
+                index += 1;
+            }
+            "-a" => {
+                all = true;
+                index += 1;
+            }
+            "-o" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    SidequestFoldError::InvalidInput("finish -o needs an owner".to_owned())
+                })?;
+                if value.is_empty() || owner.replace(value.clone()).is_some() {
+                    return Err(SidequestFoldError::InvalidInput(
+                        "finish -o needs one owner".to_owned(),
+                    ));
+                }
+                index += 1;
+            }
+            "-d" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    SidequestFoldError::InvalidInput("finish -d needs a description".to_owned())
+                })?;
+                if value.trim().is_empty() || description.replace(value.clone()).is_some() {
+                    return Err(SidequestFoldError::InvalidInput(
+                        "finish -d needs one description".to_owned(),
+                    ));
+                }
                 index += 1;
             }
             other if other.starts_with('-') => {
@@ -494,17 +571,90 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
             }
         }
     }
-    match name.filter(|value| !value.trim().is_empty()) {
-        Some(name) => Ok(FinishOptions { name, force }),
-        None => Err(SidequestFoldError::InvalidInput(
-            "sidequest finish requires a name".to_owned(),
-        )),
-    }
+    Ok(FinishOptions {
+        name: name.filter(|value| !value.trim().is_empty()),
+        force,
+        all,
+        owner,
+        description,
+    })
 }
 
 struct FinishOptions {
-    name: String,
+    name: Option<String>,
     force: bool,
+    all: bool,
+    owner: Option<String>,
+    description: Option<String>,
+}
+
+fn finish_batch(
+    options: &FinishOptions,
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestFoldError> {
+    let caller = repo_root.ok_or_else(|| {
+        SidequestFoldError::InvalidInput("sidequest finish must run from a repository".to_owned())
+    })?;
+    let identity = match crate::workspace_init::try_repo_identity(caller) {
+        Ok(Some(identity)) => identity.into_inner(),
+        _ => {
+            return Err(SidequestFoldError::InvalidInput(
+                "no sidequests to finish in this repo".to_owned(),
+            ))
+        }
+    };
+    let registry = read_global_sidequests(home_dir)?;
+    let mut names = registry
+        .sidequests
+        .values()
+        .filter(|entry| entry.repo_identity.as_deref() == Some(identity.as_str()))
+        .filter(|entry| {
+            options
+                .owner
+                .as_deref()
+                .is_none_or(|owner| entry.owner.as_deref() == Some(owner))
+        })
+        .map(|entry| entry.name.clone())
+        .collect::<Vec<_>>();
+    names.sort();
+    if names.is_empty() {
+        let message = match &options.owner {
+            Some(owner) => format!("no sidequests found for owner {owner}"),
+            None => "no sidequests to finish in this repo".to_owned(),
+        };
+        return Err(SidequestFoldError::InvalidInput(message));
+    }
+
+    let mut records = Vec::new();
+    for name in names {
+        let Some(entry) = read_global_sidequests(home_dir)?
+            .sidequests
+            .get(&name)
+            .cloned()
+        else {
+            continue;
+        };
+        if entry.state == "active" {
+            let repository = GitRepository::discover(&entry.repo_root)?;
+            let origin_tip = reference_target(&repository, &entry.origin_ref)?;
+            if origin_tip.to_string() != entry.base_sha {
+                let refreshed = refresh(&[String::from("refresh"), name.clone()], home_dir)?;
+                if refreshed["status"] == "conflicted" {
+                    let mut receipt = refreshed;
+                    receipt["status"] = json!("needs-refresh");
+                    records.push(receipt);
+                    continue;
+                }
+            }
+        }
+        let mut args = vec![String::from("finish"), name];
+        if options.force {
+            args.push(String::from("-f"));
+        }
+        records.push(finish(&args, repo_root, home_dir)?);
+    }
+    Ok(Value::Array(records))
 }
 
 fn finish_check_bypass(
@@ -584,11 +734,28 @@ fn record_finish_bypass(
     Ok(())
 }
 
-fn fold_message(name: &str, bypass: Option<&str>) -> String {
-    match bypass {
-        Some(note) => format!("Fold sidequest {name}\n\n{note}"),
-        None => format!("Fold sidequest {name}"),
+fn fold_message(name: &str, description: Option<&str>, bypass: Option<&str>) -> String {
+    let subject = description
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("Fold sidequest");
+    let mut message = if description.is_some() {
+        format!("{subject}\n\nSidequest-Name: {name}")
+    } else {
+        format!("Fold sidequest {name}")
+    };
+    if let Some(note) = bypass {
+        message.push_str("\n\n");
+        message.push_str(note);
     }
+    message
+}
+
+pub(crate) fn complete_refresh_after_merge(
+    home_dir: &Path,
+    name: &str,
+    base_sha: &str,
+) -> Result<(), SidequestFoldError> {
+    update_base_sha(home_dir, name, base_sha)
 }
 
 fn required_name(args: &[String], verb: &str) -> Result<String, SidequestFoldError> {
@@ -795,6 +962,80 @@ mod tests {
     }
 
     #[test]
+    fn batch_finish_refuses_one_description() {
+        let error = run(
+            &[
+                "finish".to_owned(),
+                "-a".to_owned(),
+                "-d".to_owned(),
+                "one fold".to_owned(),
+            ],
+            None,
+            Path::new("."),
+        )
+        .expect_err("batch description");
+        assert!(error.to_string().contains("batch finish"));
+    }
+
+    #[test]
+    fn named_finish_refuses_an_owner_mismatch() {
+        let fixture = Fixture::new("owner");
+        mutate_global_sidequests(&fixture.home, |registry| {
+            registry
+                .sidequests
+                .get_mut(&fixture.name)
+                .expect("entry")
+                .owner = Some("alice".to_owned());
+        })
+        .expect("owner");
+
+        let error = run(
+            &[
+                "finish".to_owned(),
+                fixture.name.clone(),
+                "-o".to_owned(),
+                "bob".to_owned(),
+            ],
+            Some(&fixture.repo),
+            &fixture.home,
+        )
+        .expect_err("owner mismatch");
+
+        assert!(error.to_string().contains("owner does not match"));
+        assert!(read_global_sidequests(&fixture.home)
+            .expect("registry")
+            .sidequests
+            .contains_key(&fixture.name));
+    }
+
+    #[test]
+    fn batch_finish_folds_only_the_matching_owner() {
+        let fixture = Fixture::new("batch");
+        let identity = crate::workspace_init::ensure_repo_identity(&fixture.repo)
+            .expect("identity")
+            .into_inner();
+        mutate_global_sidequests(&fixture.home, |registry| {
+            let entry = registry.sidequests.get_mut(&fixture.name).expect("entry");
+            entry.repo_identity = Some(identity);
+            entry.owner = Some("alice".to_owned());
+        })
+        .expect("scope");
+
+        let result = run(
+            &["finish".to_owned(), "-o".to_owned(), "alice".to_owned()],
+            Some(&fixture.repo),
+            &fixture.home,
+        )
+        .expect("batch finish");
+
+        assert_eq!(result[0]["status"], "finished");
+        assert!(read_global_sidequests(&fixture.home)
+            .expect("registry")
+            .sidequests
+            .is_empty());
+    }
+
+    #[test]
     fn stale_finish_fails_before_registry_delete() {
         let fixture = Fixture::new("stale");
         let origin_tip = child_commit(&fixture.repo, fixture.base, "origin.txt", "origin\n");
@@ -884,6 +1125,49 @@ mod tests {
             .sidequests
             .is_empty());
         assert!(!fixture.sidequest.exists());
+    }
+
+    #[test]
+    fn conflicted_refresh_records_a_continue_transaction() {
+        let fixture = Fixture::new("conflict");
+        let origin_tip = child_commit(&fixture.repo, fixture.base, "README.md", "origin\n");
+        let stream_tip = child_commit(&fixture.repo, fixture.base, "README.md", "side\n");
+        fixture.set_origin_tip(origin_tip);
+        fixture.set_stream_tip(stream_tip);
+
+        let result = run(
+            &args("refresh", &fixture.name),
+            Some(&fixture.repo),
+            &fixture.home,
+        )
+        .expect("conflicted refresh");
+
+        assert_eq!(result["status"], "conflicted");
+        let transaction = walkdir_transaction(&fixture.repo);
+        let text = fs::read_to_string(&transaction).expect("transaction text");
+        assert!(text.contains("sidequest-refresh"));
+        assert!(text.contains(&fixture.name));
+    }
+
+    fn walkdir_transaction(root: &Path) -> PathBuf {
+        fn visit(path: &Path) -> Option<PathBuf> {
+            let entries = fs::read_dir(path).ok()?;
+            for entry in entries.flatten() {
+                let child = entry.path();
+                if child.file_name().and_then(|name| name.to_str())
+                    == Some("merge-transaction.json")
+                {
+                    return Some(child);
+                }
+                if child.is_dir() {
+                    if let Some(found) = visit(&child) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        visit(root).expect("sidequest refresh transaction")
     }
 
     #[test]

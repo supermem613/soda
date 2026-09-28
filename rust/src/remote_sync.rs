@@ -768,6 +768,7 @@ fn merge_remote(
         source_stream: Some(remote_ref.clone()),
         touched_paths: result.touched_paths.clone(),
         created_at: timestamp.to_owned(),
+        sidequest_name: None,
     };
     let mut conflict_records = Vec::new();
     for conflict in &result.conflicts {

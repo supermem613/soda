@@ -64,21 +64,17 @@ fn list_sidequests(
 ) -> Result<Value, SidequestQueryError> {
     let owner = parse_list_owner(args)?;
     let registry = read_global_sidequests(home_dir)?;
-    let repo_root_text = repo_root.map(path_text);
+    let scope = caller_scope(repo_root)?;
     let records = registry
         .sidequests
         .values()
-        .filter(|entry| {
-            repo_root_text
-                .as_deref()
-                .is_none_or(|root| entry.repo_root == root)
-        })
+        .filter(|entry| entry_in_scope(entry, &scope))
         .filter(|entry| {
             owner
                 .as_deref()
                 .is_none_or(|owner| entry.owner.as_deref() == Some(owner))
         })
-        .map(|entry| list_record(entry, repo_root_text.as_deref()))
+        .map(|entry| list_record(entry, &scope))
         .collect();
     Ok(Value::Array(records))
 }
@@ -212,15 +208,11 @@ fn history_sidequests(
         ));
     }
     let registry = read_global_sidequests(home_dir)?;
-    let repo_root_text = repo_root.map(path_text);
+    let scope = caller_scope(repo_root)?;
     let records = registry
         .sidequests
         .values()
-        .filter(|entry| {
-            repo_root_text
-                .as_deref()
-                .is_none_or(|root| entry.repo_root == root)
-        })
+        .filter(|entry| entry_in_scope(entry, &scope))
         .filter(|entry| entry.merged_commit.is_some() || entry.state == "finished")
         .map(history_record)
         .collect();
@@ -234,15 +226,13 @@ fn inspect_sidequest(
 ) -> Result<Value, SidequestQueryError> {
     let target = required_name(args, "inspect")?;
     let registry = read_global_sidequests(home_dir)?;
-    let repo_root_text = repo_root.map(path_text);
+    let scope = caller_scope(repo_root)?;
     let entry = registry
         .sidequests
         .values()
         .find(|entry| {
             (entry.name == target || entry.merged_commit.as_deref() == Some(target))
-                && repo_root_text
-                    .as_deref()
-                    .is_none_or(|root| entry.repo_root == root)
+                && entry_in_scope(entry, &scope)
         })
         .ok_or_else(|| no_such_sidequest(target))?;
     Ok(history_record(entry))
@@ -259,27 +249,47 @@ fn selected_entries<'a>(
             "{verb} accepts at most one sidequest name"
         )));
     }
-    let repo_root_text = repo_root.map(path_text);
-    let visible = |entry: &&SidequestEntry| {
-        repo_root_text
-            .as_deref()
-            .is_none_or(|root| entry.repo_root == root)
-    };
+    let scope = caller_scope(repo_root)?;
+    let visible = |entry: &&SidequestEntry| entry_in_scope(entry, &scope);
     if let Some(name) = args.first() {
         return entries
             .get(name)
-            .filter(|entry| {
-                repo_root_text
-                    .as_deref()
-                    .is_none_or(|root| entry.repo_root == root)
-            })
+            .filter(|entry| entry_in_scope(entry, &scope))
             .map(|entry| vec![entry])
             .ok_or_else(|| no_such_sidequest(name));
     }
     Ok(entries.values().filter(visible).collect())
 }
 
-fn list_record(entry: &SidequestEntry, repo_root: Option<&str>) -> Value {
+enum CallerScope {
+    Global,
+    Repo { identity: String },
+    Hidden,
+}
+
+fn caller_scope(repo_root: Option<&Path>) -> Result<CallerScope, SidequestQueryError> {
+    let Some(root) = repo_root else {
+        return Ok(CallerScope::Global);
+    };
+    match crate::workspace_init::try_repo_identity(root) {
+        Ok(Some(identity)) => Ok(CallerScope::Repo {
+            identity: identity.into_inner(),
+        }),
+        Ok(None) => Ok(CallerScope::Hidden),
+        Err(crate::workspace_init::WorkspaceInitError::Discovery(_)) => Ok(CallerScope::Hidden),
+        Err(error) => Err(SidequestQueryError::Invalid(error.to_string())),
+    }
+}
+
+fn entry_in_scope(entry: &SidequestEntry, scope: &CallerScope) -> bool {
+    match scope {
+        CallerScope::Global => true,
+        CallerScope::Hidden => false,
+        CallerScope::Repo { identity } => entry.repo_identity.as_deref() == Some(identity.as_str()),
+    }
+}
+
+fn list_record(entry: &SidequestEntry, scope: &CallerScope) -> Value {
     json!({
         "name": entry.name,
         "path": entry.path,
@@ -289,7 +299,7 @@ fn list_record(entry: &SidequestEntry, repo_root: Option<&str>) -> Value {
         "state": entry.state,
         "mergedCommit": entry.merged_commit,
         "repoRoot": entry.repo_root,
-        "scope": if repo_root == Some(entry.repo_root.as_str()) {
+        "scope": if matches!(scope, CallerScope::Repo { identity } if entry.repo_identity.as_deref() == Some(identity.as_str())) {
             "repo-local"
         } else {
             "global"
@@ -448,10 +458,6 @@ fn metadata_value(metadata: &BTreeMap<String, String>) -> Option<Value> {
     Some(Value::Object(object))
 }
 
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,17 +512,39 @@ mod tests {
     }
 
     #[test]
-    fn list_scopes_entries_and_emits_nullable_fields() {
+    fn list_hides_entries_when_the_caller_has_no_repo_identity() {
         let home = temp_home("list");
         write_sample(&home);
         let output =
             run(&[String::from("list")], Some(Path::new("C:\\repo")), &home).expect("list");
+        assert!(output.as_array().expect("array").is_empty());
+    }
+
+    #[test]
+    fn list_scopes_by_stored_repo_identity_not_repo_root() {
+        let home = temp_home("identity");
+        let repo = home.join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        git2::Repository::init(&repo).expect("git init");
+        let identity = crate::workspace_init::ensure_repo_identity(&repo)
+            .expect("identity")
+            .into_inner();
+        let mut matched = sample("alpha", "D:\\moved-root");
+        matched.repo_identity = Some(identity);
+        let mut other = sample("other", "D:\\moved-root");
+        other.repo_identity = Some("repo:other".to_owned());
+        mutate_global_sidequests(&home, |registry| {
+            registry.sidequests.insert(matched.name.clone(), matched);
+            registry.sidequests.insert(other.name.clone(), other);
+        })
+        .expect("seed");
+
+        let output = run(&[String::from("list")], Some(&repo), &home).expect("list");
         let records = output.as_array().expect("array");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["name"], "alpha");
         assert_eq!(records[0]["scope"], "repo-local");
-        assert!(records[0]["owner"].is_null());
-        assert!(records[0]["metadata"].is_null());
+        assert_eq!(records[0]["repoRoot"], "D:\\moved-root");
     }
 
     #[test]
@@ -534,13 +562,14 @@ mod tests {
                 String::from("-o"),
                 String::from("alice"),
             ],
-            Some(Path::new("C:\\repo")),
+            None,
             &home,
         )
         .expect("list");
         let records = output.as_array().expect("array");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["owner"], "alice");
+        assert_eq!(records[0]["scope"], "global");
 
         let empty = run(
             &[
@@ -548,7 +577,7 @@ mod tests {
                 String::from("-o"),
                 String::from("bob"),
             ],
-            Some(Path::new("C:\\repo")),
+            None,
             &home,
         )
         .expect("empty list");

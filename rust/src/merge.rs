@@ -60,6 +60,12 @@ pub struct MergeTransaction {
     pub touched_paths: Vec<String>,
     #[serde(rename = "createdAt")]
     pub created_at: String,
+    #[serde(
+        rename = "sidequestName",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sidequest_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -119,6 +125,70 @@ pub fn assert_no_active_merge(context: &WorkspaceContext) -> Result<(), MergeErr
 
 pub fn continue_from_submit(context: &WorkspaceContext) -> Result<Value, MergeError> {
     run_locked(context, || continue_merge_locked(context))
+}
+
+pub fn record_sidequest_refresh(
+    sidequest_path: &Path,
+    name: &str,
+    stream_ref: &str,
+    current: Oid,
+    incoming: Oid,
+    base: Oid,
+    partial_tree: Oid,
+    conflict_list: &[GitMergeConflict],
+) -> Result<(), MergeError> {
+    let timestamp = timestamp_now()?;
+    let context = crate::workspace_init::cli_workspace(sidequest_path, timestamp.clone())
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let transaction_path = paths.merge_transaction_path(&context.worktree);
+    if transaction_path.exists() {
+        return Err(MergeError::Failed(
+            "a merge transaction is already in progress".to_owned(),
+        ));
+    }
+    let records = conflict_list
+        .iter()
+        .map(|conflict| {
+            conflict_record(
+                conflict,
+                &current.to_string(),
+                &incoming.to_string(),
+                String::new(),
+            )
+        })
+        .collect();
+    conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), records)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let transaction = MergeTransaction {
+        version: MERGE_TRANSACTION_VERSION,
+        id: Uuid::new_v4().to_string(),
+        origin: "sidequest-refresh".to_owned(),
+        current_commit: current.to_string(),
+        incoming_commit: incoming.to_string(),
+        base: base.to_string(),
+        partial_tree: partial_tree.to_string(),
+        conflict_paths: conflict_list
+            .iter()
+            .map(|conflict| conflict.path.clone())
+            .collect(),
+        target_ref: stream_ref.to_owned(),
+        source_stream: None,
+        touched_paths: Vec::new(),
+        created_at: timestamp,
+        sidequest_name: Some(name.to_owned()),
+    };
+    sidecar::write_json_atomic(&transaction_path, &transaction)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    for conflict in conflict_list {
+        materialize_write(
+            &context.repo_root,
+            &conflict.path,
+            Some(&conflict.marker_bytes),
+            conflict.ours.mode.or(conflict.theirs.mode),
+        )?;
+    }
+    Ok(())
 }
 
 pub fn validate_restart_transaction(
@@ -261,6 +331,7 @@ fn start_locked(
         source_stream: Some(source.to_owned()),
         touched_paths: result.touched_paths.clone(),
         created_at: timestamp,
+        sidequest_name: None,
     };
 
     let cache = resolution_cache::read_workspace_resolution_cache(&paths)
@@ -406,11 +477,19 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
         .write_tree()
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     let signature = configured_signature(context)?;
-    let message = transaction
-        .source_stream
-        .as_deref()
-        .map(|source| format!("Merge stream {source}"))
-        .unwrap_or_else(|| "Merge stream".to_owned());
+    let message = if transaction.origin == "sidequest-refresh" {
+        transaction
+            .sidequest_name
+            .as_deref()
+            .map(|name| format!("Refresh sidequest {name}"))
+            .unwrap_or_else(|| "Refresh sidequest".to_owned())
+    } else {
+        transaction
+            .source_stream
+            .as_deref()
+            .map(|source| format!("Merge stream {source}"))
+            .unwrap_or_else(|| "Merge stream".to_owned())
+    };
     let commit = context
         .repository
         .commit_object(tree, &[current, incoming], &message, &signature, &signature)
@@ -419,6 +498,22 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
         .repository
         .update_reference_cas(&transaction.target_ref, commit, Some(current))
         .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if transaction.origin == "sidequest-refresh" {
+        context
+            .repository
+            .checkout_detached(commit)
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        if let Some(name) = transaction.sidequest_name.as_deref() {
+            let home = crate::config::platform_home_dir()
+                .map_err(|error| MergeError::Failed(error.to_string()))?;
+            crate::sidequest_fold::complete_refresh_after_merge(
+                &home,
+                name,
+                &transaction.incoming_commit,
+            )
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        }
+    }
     clear_state(&paths, &context.worktree, &transaction_path)?;
     Ok(json!([{
         "status": "completed",
@@ -503,6 +598,7 @@ fn read_transaction(path: &Path) -> Result<Option<MergeTransaction>, MergeError>
         source_stream: None,
         touched_paths: Vec::new(),
         created_at: String::new(),
+        sidequest_name: None,
     };
     let (transaction, existed) = sidecar::read_json_strict(path, fallback)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
@@ -518,7 +614,10 @@ fn read_transaction(path: &Path) -> Result<Option<MergeTransaction>, MergeError>
         )));
     }
     if transaction.id.trim().is_empty()
-        || transaction.origin != "stream-merge"
+        || !matches!(
+            transaction.origin.as_str(),
+            "stream-merge" | "sidequest-refresh"
+        )
         || transaction.current_commit.trim().is_empty()
         || transaction.incoming_commit.trim().is_empty()
         || transaction.base.trim().is_empty()

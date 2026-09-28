@@ -61,7 +61,7 @@ pub fn run(
     })?;
 
     match verb.as_str() {
-        "abandon" => abandon(args, home_dir),
+        "abandon" => abandon(args, repo_root, home_dir),
         "reclaim" => reclaim(home_dir),
         "recover" => recover(args, home_dir),
         "close" => close(args, home_dir),
@@ -72,14 +72,32 @@ pub fn run(
     }
 }
 
-fn abandon(args: &[String], home_dir: &Path) -> Result<Value, SidequestLifecycleError> {
-    let name = required_name(args, "abandon")?;
+fn abandon(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestLifecycleError> {
+    let options = parse_abandon_args(args)?;
+    if options.name.is_none() {
+        let Some(owner) = options.owner else {
+            return Err(no_such_sidequest(""));
+        };
+        return abandon_owner(&owner, repo_root, home_dir);
+    }
+    let name = options.name.expect("name");
     let registry = read_global_sidequests(home_dir)?;
     let entry = registry
         .sidequests
         .get(&name)
         .cloned()
         .ok_or_else(|| no_such_sidequest(&name))?;
+    if let Some(owner) = &options.owner {
+        if entry.owner.as_deref() != Some(owner.as_str()) {
+            return Err(SidequestLifecycleError::InvalidInput(format!(
+                "sidequest {name} owner does not match {owner}"
+            )));
+        }
+    }
 
     if path_exists(Path::new(&entry.path))? {
         let repository = GitRepository::discover(&entry.repo_root)?;
@@ -187,6 +205,96 @@ fn fold(
             SidequestLifecycleError::InvalidInput(message)
         }
     })
+}
+
+struct AbandonOptions {
+    name: Option<String>,
+    owner: Option<String>,
+}
+
+fn parse_abandon_args(args: &[String]) -> Result<AbandonOptions, SidequestLifecycleError> {
+    let mut name = None;
+    let mut owner = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-f" => index += 1,
+            "-o" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    SidequestLifecycleError::InvalidInput("abandon -o needs an owner".to_owned())
+                })?;
+                if value.is_empty() || owner.replace(value.clone()).is_some() {
+                    return Err(SidequestLifecycleError::InvalidInput(
+                        "abandon -o needs one owner".to_owned(),
+                    ));
+                }
+                index += 1;
+            }
+            other if other.starts_with('-') => {
+                return Err(SidequestLifecycleError::InvalidInput(format!(
+                    "unknown abandon option {other}"
+                )));
+            }
+            other => {
+                if name.replace(other.to_owned()).is_some() {
+                    return Err(SidequestLifecycleError::InvalidInput(
+                        "sidequest abandon accepts one name".to_owned(),
+                    ));
+                }
+                index += 1;
+            }
+        }
+    }
+    Ok(AbandonOptions {
+        name: name.filter(|value| !value.trim().is_empty()),
+        owner,
+    })
+}
+
+fn abandon_owner(
+    owner: &str,
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestLifecycleError> {
+    let identity = match repo_root {
+        Some(root) => match crate::workspace_init::try_repo_identity(root) {
+            Ok(Some(identity)) => Some(identity.into_inner()),
+            _ => {
+                return Err(SidequestLifecycleError::InvalidInput(format!(
+                    "no sidequests found for owner {owner}"
+                )))
+            }
+        },
+        None => None,
+    };
+    let registry = read_global_sidequests(home_dir)?;
+    let mut names = registry
+        .sidequests
+        .values()
+        .filter(|entry| entry.owner.as_deref() == Some(owner))
+        .filter(|entry| {
+            identity
+                .as_deref()
+                .is_none_or(|identity| entry.repo_identity.as_deref() == Some(identity))
+        })
+        .map(|entry| entry.name.clone())
+        .collect::<Vec<_>>();
+    names.sort();
+    if names.is_empty() {
+        return Err(SidequestLifecycleError::InvalidInput(format!(
+            "no sidequests found for owner {owner}"
+        )));
+    }
+    let mut records = Vec::new();
+    for name in names {
+        records.push(abandon(
+            &[String::from("abandon"), name],
+            repo_root,
+            home_dir,
+        )?);
+    }
+    Ok(Value::Array(records))
 }
 
 fn required_name(args: &[String], verb: &str) -> Result<String, SidequestLifecycleError> {
@@ -340,6 +448,42 @@ mod tests {
             read_global_sidequests(&home).expect("registry").sidequests["alpha"].state,
             "orphaned"
         );
+    }
+
+    #[test]
+    fn named_abandon_refuses_an_owner_mismatch() {
+        let home = temp_home("owner-mismatch");
+        let mut owned = entry("alpha", &home.join("missing"), "active");
+        owned.owner = Some("alice".to_owned());
+        seed(&home, vec![owned]);
+
+        let error = run(&args(&["abandon", "alpha", "-o", "bob"]), None, &home)
+            .expect_err("owner mismatch");
+
+        assert!(error.to_string().contains("owner does not match"));
+        assert!(read_global_sidequests(&home)
+            .expect("registry")
+            .sidequests
+            .contains_key("alpha"));
+    }
+
+    #[test]
+    fn abandon_owner_removes_only_matching_entries() {
+        let home = temp_home("owner-batch");
+        let mut alice = entry("alpha", &home.join("missing-alpha"), "active");
+        alice.owner = Some("alice".to_owned());
+        let mut bob = entry("beta", &home.join("missing-beta"), "active");
+        bob.owner = Some("bob".to_owned());
+        seed(&home, vec![alice, bob]);
+
+        let result = run(&args(&["abandon", "-o", "alice"]), None, &home).expect("batch abandon");
+
+        let records = result.as_array().expect("records");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["name"], "alpha");
+        let registry = read_global_sidequests(&home).expect("registry");
+        assert!(!registry.sidequests.contains_key("alpha"));
+        assert!(registry.sidequests.contains_key("beta"));
     }
 
     #[test]
