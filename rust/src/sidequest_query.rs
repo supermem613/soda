@@ -62,11 +62,7 @@ fn list_sidequests(
     repo_root: Option<&Path>,
     home_dir: &Path,
 ) -> Result<Value, SidequestQueryError> {
-    if !args.is_empty() {
-        return Err(SidequestQueryError::Invalid(
-            "list does not accept positional arguments".to_owned(),
-        ));
-    }
+    let owner = parse_list_owner(args)?;
     let registry = read_global_sidequests(home_dir)?;
     let repo_root_text = repo_root.map(path_text);
     let records = registry
@@ -76,6 +72,11 @@ fn list_sidequests(
             repo_root_text
                 .as_deref()
                 .is_none_or(|root| entry.repo_root == root)
+        })
+        .filter(|entry| {
+            owner
+                .as_deref()
+                .is_none_or(|owner| entry.owner.as_deref() == Some(owner))
         })
         .map(|entry| list_record(entry, repo_root_text.as_deref()))
         .collect();
@@ -102,7 +103,9 @@ fn update_sidequest_metadata(
         .filter(|name| !name.is_empty() && !name.starts_with('-'))
         .map(String::as_str)
         .ok_or_else(|| {
-            SidequestQueryError::Invalid("'sd sidequest metadata' needs a sidequest name".to_owned())
+            SidequestQueryError::Invalid(
+                "'sd sidequest metadata' needs a sidequest name".to_owned(),
+            )
         })?;
     let mut set = Vec::new();
     let mut unset = Vec::new();
@@ -181,7 +184,9 @@ fn status_sidequests(
 ) -> Result<Value, SidequestQueryError> {
     let registry = read_global_sidequests(home_dir)?;
     let entries = selected_entries(args, repo_root, &registry.sidequests, "status")?;
-    Ok(Value::Array(entries.into_iter().map(status_record).collect()))
+    Ok(Value::Array(
+        entries.into_iter().map(status_record).collect(),
+    ))
 }
 
 fn diagnose_sidequests(
@@ -191,7 +196,9 @@ fn diagnose_sidequests(
 ) -> Result<Value, SidequestQueryError> {
     let registry = read_global_sidequests(home_dir)?;
     let entries = selected_entries(args, repo_root, &registry.sidequests, "diagnose")?;
-    Ok(Value::Array(entries.into_iter().map(diagnose_record).collect()))
+    Ok(Value::Array(
+        entries.into_iter().map(diagnose_record).collect(),
+    ))
 }
 
 fn history_sidequests(
@@ -341,10 +348,7 @@ fn history_record(entry: &SidequestEntry) -> Value {
     })
 }
 
-fn required_name<'a>(
-    args: &'a [String],
-    verb: &str,
-) -> Result<&'a str, SidequestQueryError> {
+fn required_name<'a>(args: &'a [String], verb: &str) -> Result<&'a str, SidequestQueryError> {
     match args {
         [name] if !name.is_empty() => Ok(name),
         [] => Err(SidequestQueryError::Invalid(format!(
@@ -375,6 +379,33 @@ fn next_flag_value<'a>(
     Ok(value)
 }
 
+fn parse_list_owner(args: &[String]) -> Result<Option<String>, SidequestQueryError> {
+    let mut owner = None;
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] != "-o" {
+            return Err(SidequestQueryError::Invalid(
+                "list does not accept positional arguments".to_owned(),
+            ));
+        }
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| SidequestQueryError::Invalid("-o requires a value".to_owned()))?;
+        if value.is_empty() {
+            return Err(SidequestQueryError::Invalid(
+                "owner must not be empty".to_owned(),
+            ));
+        }
+        if owner.replace(value.clone()).is_some() {
+            return Err(SidequestQueryError::Invalid(
+                "-o may be specified only once".to_owned(),
+            ));
+        }
+        index += 2;
+    }
+    Ok(owner)
+}
+
 fn parse_assignment(raw: &str) -> Result<(String, String), SidequestQueryError> {
     let Some((key, value)) = raw.split_once('=') else {
         return Err(SidequestQueryError::Invalid(format!(
@@ -397,7 +428,9 @@ fn find_entry<'a>(
 }
 
 fn entry_exists(home_dir: &Path, name: &str) -> Result<bool, SidequestQueryError> {
-    Ok(read_global_sidequests(home_dir)?.sidequests.contains_key(name))
+    Ok(read_global_sidequests(home_dir)?
+        .sidequests
+        .contains_key(name))
 }
 
 fn no_such_sidequest(name: &str) -> SidequestQueryError {
@@ -476,18 +509,50 @@ mod tests {
     fn list_scopes_entries_and_emits_nullable_fields() {
         let home = temp_home("list");
         write_sample(&home);
-        let output = run(
-            &[String::from("list")],
-            Some(Path::new("C:\\repo")),
-            &home,
-        )
-        .expect("list");
+        let output =
+            run(&[String::from("list")], Some(Path::new("C:\\repo")), &home).expect("list");
         let records = output.as_array().expect("array");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["name"], "alpha");
         assert_eq!(records[0]["scope"], "repo-local");
         assert!(records[0]["owner"].is_null());
         assert!(records[0]["metadata"].is_null());
+    }
+
+    #[test]
+    fn list_filters_by_owner() {
+        let home = temp_home("owner");
+        write_sample(&home);
+        mutate_global_sidequests(&home, |registry| {
+            registry.sidequests.get_mut("alpha").expect("alpha").owner = Some("alice".to_owned());
+        })
+        .expect("set owner");
+
+        let output = run(
+            &[
+                String::from("list"),
+                String::from("-o"),
+                String::from("alice"),
+            ],
+            Some(Path::new("C:\\repo")),
+            &home,
+        )
+        .expect("list");
+        let records = output.as_array().expect("array");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["owner"], "alice");
+
+        let empty = run(
+            &[
+                String::from("list"),
+                String::from("-o"),
+                String::from("bob"),
+            ],
+            Some(Path::new("C:\\repo")),
+            &home,
+        )
+        .expect("empty list");
+        assert!(empty.as_array().expect("array").is_empty());
     }
 
     #[test]
@@ -508,32 +573,24 @@ mod tests {
         assert_eq!(updated["metadata"]["run.host"], "claude");
 
         run(
-            &[
-                "metadata".to_owned(),
-                "alpha".to_owned(),
-                "-x".to_owned(),
-            ],
+            &["metadata".to_owned(), "alpha".to_owned(), "-x".to_owned()],
             None,
             &home,
         )
         .expect("metadata clear");
-        assert!(read_global_sidequests(&home)
-            .expect("read")
-            .sidequests["alpha"]
-            .metadata
-            .is_none());
+        assert!(
+            read_global_sidequests(&home).expect("read").sidequests["alpha"]
+                .metadata
+                .is_none()
+        );
     }
 
     #[test]
     fn metadata_requires_a_mutation_flag() {
         let home = temp_home("metadata-flags");
         write_sample(&home);
-        let error = run(
-            &["metadata".to_owned(), "alpha".to_owned()],
-            None,
-            &home,
-        )
-        .expect_err("missing metadata flags");
+        let error = run(&["metadata".to_owned(), "alpha".to_owned()], None, &home)
+            .expect_err("missing metadata flags");
         assert!(error.to_string().contains("needs -p, -u, and/or -x"));
         assert!(!error.to_string().starts_with("soda:"));
     }

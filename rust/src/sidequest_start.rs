@@ -206,7 +206,7 @@ pub fn run(
         origin_stream: origin_stream.clone(),
         origin_ref,
         base_sha: base_sha.clone(),
-        owner: None,
+        owner: options.owner.clone(),
         state,
         created_at: timestamp,
         merged_commit: None,
@@ -238,6 +238,7 @@ pub fn run(
         "stream": result_stream,
         "state": result_state,
         "baseSha": base_sha,
+        "owner": options.owner,
         "setup": setup_status,
         "setupReason": setup_reason,
     }]))
@@ -249,6 +250,7 @@ struct StartOptions {
     sparse_paths: Vec<String>,
     from_stream: Option<String>,
     setup_mode: Option<String>,
+    owner: Option<String>,
 }
 
 fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
@@ -262,6 +264,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
     let mut sparse_paths = Vec::new();
     let mut from_stream = None;
     let mut setup_mode = None;
+    let mut owner = None;
     let mut index = 2;
     while index < args.len() {
         let option = &args[index];
@@ -287,6 +290,18 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                     ));
                 }
                 sparse_paths.push(value.to_owned());
+            }
+            "-o" => {
+                if value.is_empty() {
+                    return Err(SidequestStartError::Invalid(
+                        "owner must not be empty".to_owned(),
+                    ));
+                }
+                if owner.replace(value.to_owned()).is_some() {
+                    return Err(SidequestStartError::Invalid(
+                        "-o may be specified only once".to_owned(),
+                    ));
+                }
             }
             "-s" => {
                 if setup_mode.replace(value.to_owned()).is_some() {
@@ -321,6 +336,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
         sparse_paths,
         from_stream,
         setup_mode,
+        owner,
     })
 }
 
@@ -896,5 +912,20 @@ mod tests {
             .join("sidequests")
             .join("setup")
             .exists());
+    }
+
+    #[test]
+    fn start_records_the_requested_owner() {
+        let fixture = Fixture::new("owner");
+        let mut start_args = args("owner");
+        start_args.extend(["-o".to_owned(), "alice".to_owned()]);
+
+        let result = run(&start_args, &fixture.repo, &fixture.home).expect("start");
+
+        assert_eq!(result[0]["owner"], "alice");
+        let entry = &read_global_sidequests(&fixture.home)
+            .expect("registry")
+            .sidequests["owner"];
+        assert_eq!(entry.owner.as_deref(), Some("alice"));
     }
 }

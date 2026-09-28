@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use git2::Oid;
 use serde_json::{json, Value};
 
+use crate::config::{ConfigKey, ConfigResolver};
 use crate::git_engine::{GitRepository, GitRepositoryError, GitSignature, WorktreeEntry};
 use crate::sidequest_registry::{
     mutate_global_sidequests, read_global_sidequests, SidequestEntry, SidequestStoreError,
@@ -146,7 +148,8 @@ fn finish(
     repo_root: Option<&Path>,
     home_dir: &Path,
 ) -> Result<Value, SidequestFoldError> {
-    let name = required_name(args, "finish")?;
+    let options = parse_finish_args(args)?;
+    let name = options.name;
     let registry = read_global_sidequests(home_dir)?;
     let entry = registry
         .sidequests
@@ -183,6 +186,12 @@ fn finish(
         ));
     }
 
+    let bypass = finish_check_bypass(
+        Path::new(&entry.repo_root),
+        home_dir,
+        Path::new(&entry.path),
+        options.force,
+    )?;
     let repository = GitRepository::discover(&entry.repo_root)?;
     let origin_tip = reference_target(&repository, &entry.origin_ref)?;
     let stream_ref = stream_reference(&entry.stream);
@@ -204,6 +213,7 @@ fn finish(
 
     if stream_tip == origin_tip || repository.is_ancestor(stream_tip, origin_tip)? {
         ensure_origin_fold_is_clean(&repository, &name, from_inside, &[])?;
+        record_finish_bypass(home_dir, &name, bypass.as_deref())?;
         let status = prune_sidequest(
             &repository,
             &stream_ref,
@@ -215,11 +225,12 @@ fn finish(
             origin_tip.to_string(),
             from_inside,
         )?;
-        return Ok(json!({
-            "mergedCommit": origin_tip.to_string(),
-            "name": name,
-            "status": status,
-        }));
+        return Ok(finish_receipt(
+            &name,
+            origin_tip.to_string(),
+            status,
+            bypass.as_deref(),
+        ));
     }
 
     let merge = repository.merge_commits(base, origin_tip, stream_tip)?;
@@ -240,12 +251,13 @@ fn finish(
     let merged_commit = repository.commit_object(
         merge.partial_tree,
         &[origin_tip, stream_tip],
-        &format!("Fold sidequest {name}"),
+        &fold_message(&name, bypass.as_deref()),
         &signature,
         &signature,
     )?;
     repository.update_reference_cas(&entry.origin_ref, merged_commit, Some(origin_tip))?;
     repository.checkout_detached(merged_commit)?;
+    record_finish_bypass(home_dir, &name, bypass.as_deref())?;
     let status = prune_sidequest(
         &repository,
         &stream_ref,
@@ -258,11 +270,12 @@ fn finish(
         from_inside,
     )?;
 
-    Ok(json!({
-        "mergedCommit": merged_commit.to_string(),
-        "name": name,
-        "status": status,
-    }))
+    Ok(finish_receipt(
+        &name,
+        merged_commit.to_string(),
+        status,
+        bypass.as_deref(),
+    ))
 }
 
 fn prune_sidequest(
@@ -454,6 +467,128 @@ fn current_signature() -> Result<GitSignature, SidequestFoldError> {
         timestamp_seconds,
         offset_minutes: 0,
     })
+}
+
+fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldError> {
+    let mut name = None;
+    let mut force = false;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-f" => {
+                force = true;
+                index += 1;
+            }
+            other if other.starts_with('-') => {
+                return Err(SidequestFoldError::InvalidInput(format!(
+                    "unknown finish option {other}"
+                )));
+            }
+            other => {
+                if name.replace(other.to_owned()).is_some() {
+                    return Err(SidequestFoldError::InvalidInput(
+                        "sidequest finish accepts one name".to_owned(),
+                    ));
+                }
+                index += 1;
+            }
+        }
+    }
+    match name.filter(|value| !value.trim().is_empty()) {
+        Some(name) => Ok(FinishOptions { name, force }),
+        None => Err(SidequestFoldError::InvalidInput(
+            "sidequest finish requires a name".to_owned(),
+        )),
+    }
+}
+
+struct FinishOptions {
+    name: String,
+    force: bool,
+}
+
+fn finish_check_bypass(
+    repo_root: &Path,
+    home_dir: &Path,
+    sidequest_path: &Path,
+    force: bool,
+) -> Result<Option<String>, SidequestFoldError> {
+    let resolved = ConfigResolver::new(home_dir, Some(repo_root.to_path_buf()), BTreeMap::new())
+        .resolve(ConfigKey::SidequestFinishCheck)
+        .map_err(|error| SidequestFoldError::InvalidInput(error.to_string()))?;
+    let configured = resolved
+        .as_ref()
+        .map(|item| item.value.as_str())
+        .filter(|value| !value.is_empty() && *value != "off");
+    let Some(configured) = configured else {
+        return Ok(None);
+    };
+    let needs_process = if configured == "auto" {
+        has_test_script(sidequest_path)
+    } else {
+        true
+    };
+    if !needs_process {
+        return Ok(None);
+    }
+    if force {
+        return Ok(Some(
+            "Finish check bypassed because product code cannot launch a child process.".to_owned(),
+        ));
+    }
+    Err(SidequestFoldError::InvalidInput(
+        "finish check cannot run without a child process".to_owned(),
+    ))
+}
+
+fn has_test_script(sidequest_path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(sidequest_path.join("package.json")) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    value
+        .get("scripts")
+        .and_then(|scripts| scripts.get("test"))
+        .and_then(Value::as_str)
+        .is_some_and(|script| !script.is_empty())
+}
+
+fn finish_receipt(name: &str, merged_commit: String, status: &str, bypass: Option<&str>) -> Value {
+    let mut receipt = json!({
+        "mergedCommit": merged_commit,
+        "name": name,
+        "status": status,
+    });
+    if let Some(note) = bypass {
+        receipt["finishCheck"] = json!(note);
+    }
+    receipt
+}
+
+fn record_finish_bypass(
+    home_dir: &Path,
+    name: &str,
+    bypass: Option<&str>,
+) -> Result<(), SidequestFoldError> {
+    let Some(note) = bypass else {
+        return Ok(());
+    };
+    mutate_global_sidequests(home_dir, |registry| {
+        if let Some(entry) = registry.sidequests.get_mut(name) {
+            let metadata = entry.metadata.get_or_insert_with(BTreeMap::new);
+            metadata.insert("finishCheck.bypass".to_owned(), note.to_owned());
+        }
+    })?;
+    Ok(())
+}
+
+fn fold_message(name: &str, bypass: Option<&str>) -> String {
+    match bypass {
+        Some(note) => format!("Fold sidequest {name}\n\n{note}"),
+        None => format!("Fold sidequest {name}"),
+    }
 }
 
 fn required_name(args: &[String], verb: &str) -> Result<String, SidequestFoldError> {
@@ -833,5 +968,41 @@ mod tests {
             .expect("registry")
             .sidequests
             .contains_key(&fixture.name));
+    }
+
+    #[test]
+    fn finish_refuses_a_configured_check_without_a_child_process() {
+        let fixture = Fixture::new("check");
+        fs::create_dir_all(fixture.repo.join(".sd")).expect("config dir");
+        fs::write(
+            fixture.repo.join(".sd").join("config.json"),
+            r#"{"version":1,"sidequest":{"finishCheck":"cargo test"}}"#,
+        )
+        .expect("config");
+
+        let error = run(
+            &args("finish", &fixture.name),
+            Some(&fixture.repo),
+            &fixture.home,
+        )
+        .expect_err("configured check");
+
+        assert!(error.to_string().contains("child process"));
+        assert_eq!(
+            read_global_sidequests(&fixture.home)
+                .expect("registry")
+                .sidequests[&fixture.name]
+                .state,
+            "active"
+        );
+
+        let mut forced = args("finish", &fixture.name);
+        forced.push("-f".to_owned());
+        let result = run(&forced, Some(&fixture.repo), &fixture.home).expect("forced finish");
+        assert_eq!(result["status"], "finished");
+        assert_eq!(
+            result["finishCheck"],
+            "Finish check bypassed because product code cannot launch a child process."
+        );
     }
 }
