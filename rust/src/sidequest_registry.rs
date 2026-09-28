@@ -307,12 +307,11 @@ fn legacy_from_entry(entry: &SidequestEntry) -> LegacyEntry {
 }
 
 fn parse_registry(path: &Path, text: &str) -> Result<SidequestRegistry, SidequestStoreError> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
-        SidequestStoreError::Corrupt {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| SidequestStoreError::Corrupt {
             path: path.to_path_buf(),
             detail: error.to_string(),
-        }
-    })?;
+        })?;
     let version = value.get("version").and_then(serde_json::Value::as_u64);
     match version {
         Some(version) if version == u64::from(REGISTRY_VERSION) => {}
@@ -413,7 +412,9 @@ mod tests {
         let mut entry = sample("alpha");
         entry.metadata = Some(BTreeMap::new());
         mutate_global_sidequests(&home, |registry| {
-            registry.sidequests.insert(entry.name.clone(), entry.clone());
+            registry
+                .sidequests
+                .insert(entry.name.clone(), entry.clone());
         })
         .expect("write registry");
         let restored = read_global_sidequests(&home).expect("read registry");

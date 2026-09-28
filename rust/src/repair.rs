@@ -18,8 +18,8 @@ pub enum RepairError {
 
 pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
     let options = parse_args(args)?;
-    let repository =
-        GitRepository::discover(repo_root).map_err(|error| RepairError::Failed(error.to_string()))?;
+    let repository = GitRepository::discover(repo_root)
+        .map_err(|error| RepairError::Failed(error.to_string()))?;
     let branch = current_branch(&repository);
     let ours = match repository.info().head.as_deref() {
         Some(head) => Oid::from_str(head).map_err(|error| {
@@ -32,12 +32,9 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
         }
     };
 
-    let paths = WorkspacePaths::from_common_git_dir(&repository.info().common_git_dir)
-        .ok_or_else(|| {
-            RepairError::Failed(
-                "repository common Git directory has no parent".to_owned(),
-            )
-        })?;
+    let paths = WorkspacePaths::from_common_git_dir(&repository.info().common_git_dir).ok_or_else(
+        || RepairError::Failed("repository common Git directory has no parent".to_owned()),
+    )?;
     let timestamp = timestamp_now()?;
     let (remote, target) = read_binding(&paths.streams_path(), &branch)?;
     let upstream = format!("{remote}/{target}");
@@ -68,16 +65,18 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
         )));
     }
 
-    let previous_remote_tip = optional_reference(
-        &repository,
-        &format!("refs/remotes/{remote}/{target}"),
-    )?;
+    let previous_remote_tip =
+        optional_reference(&repository, &format!("refs/remotes/{remote}/{target}"))?;
     let theirs = fetch_target(&repository, &remote, &target)?;
     let Some(theirs) = theirs else {
         let ahead = repository
             .count_commits(None)
             .map_err(|error| RepairError::Failed(error.to_string()))?;
-        let status = if options.preview { "preview" } else { "refused" };
+        let status = if options.preview {
+            "preview"
+        } else {
+            "refused"
+        };
         return Ok(data(record_with_details(
             status,
             &branch,
@@ -181,11 +180,11 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
     }
 
     let tip = if action == RepairAction::FastForward {
-        repository
-            .reset_hard(theirs)
-            .map_err(|error| RepairError::Failed(format!(
+        repository.reset_hard(theirs).map_err(|error| {
+            RepairError::Failed(format!(
                 "cannot fast-forward {branch} to {upstream}: {error}"
-            )))?;
+            ))
+        })?;
         theirs
     } else {
         ours
@@ -362,10 +361,7 @@ fn fetch_target(
             "git fetch {remote} {branch} failed: {error}"
         )));
     }
-    optional_reference(
-        repository,
-        &format!("refs/remotes/{remote}/{branch}"),
-    )
+    optional_reference(repository, &format!("refs/remotes/{remote}/{branch}"))
 }
 
 fn is_missing_remote_target(error: &GitRepositoryError) -> bool {
@@ -528,12 +524,7 @@ fn worktree_is_dirty(repository: &GitRepository) -> Result<bool, RepairError> {
     Ok(dirty)
 }
 
-fn publish_plan(
-    publish: bool,
-    action: RepairAction,
-    branch: &str,
-    upstream: &str,
-) -> String {
+fn publish_plan(publish: bool, action: RepairAction, branch: &str, upstream: &str) -> String {
     match action {
         RepairAction::UpToDate => {
             format!("{branch} already matches {upstream}; no repair or publish is needed.")
@@ -640,7 +631,11 @@ fn record_with_details(
     add_field(
         &mut record,
         "current",
-        detail.current.clone().map(Value::String).unwrap_or(Value::Null),
+        detail
+            .current
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null),
     );
     add_field(
         &mut record,
@@ -758,9 +753,7 @@ fn update_streams(
                 path.display()
             ))
         })?;
-    stream
-        .entry("name")
-        .or_insert_with(|| json!("default"));
+    stream.entry("name").or_insert_with(|| json!("default"));
     stream
         .entry("createdAt")
         .or_insert_with(|| json!(timestamp));
@@ -795,13 +788,9 @@ fn update_streams(
     pr.entry("boundAt").or_insert_with(|| json!(timestamp));
     pr.insert("updatedAt".to_owned(), json!(timestamp));
     if published {
-        stream.insert(
-            "lastPushedTip".to_owned(),
-            json!(observed_tip.to_string()),
-        );
+        stream.insert("lastPushedTip".to_owned(), json!(observed_tip.to_string()));
     }
-    sidecar::write_json_atomic(path, &value)
-        .map_err(|error| RepairError::Failed(error.to_string()))
+    sidecar::write_json_atomic(path, &value).map_err(|error| RepairError::Failed(error.to_string()))
 }
 
 fn update_workspace_state(
@@ -873,14 +862,7 @@ mod tests {
         let tree = repository.find_tree(tree_id).expect("find test tree");
         let signature = Signature::now("Soda Test", "soda@example.test").expect("test signature");
         let commit = repository
-            .commit(
-                Some("HEAD"),
-                &signature,
-                &signature,
-                "initial",
-                &tree,
-                &[],
-            )
+            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
             .expect("create test commit");
         drop(tree);
         drop(index);
@@ -901,10 +883,7 @@ mod tests {
         assert_eq!(records[0]["status"], Value::String("preview".to_owned()));
         assert_eq!(records[0]["branch"], Value::String("main".to_owned()));
         assert_eq!(records[0]["remote"], Value::String("origin".to_owned()));
-        assert_eq!(
-            records[0]["current"],
-            Value::String(commit.to_string())
-        );
+        assert_eq!(records[0]["current"], Value::String(commit.to_string()));
         cleanup(&root);
     }
 

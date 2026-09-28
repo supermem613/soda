@@ -105,7 +105,9 @@ fn run_perf(args: &[String], repo_root: &Path) -> Result<Value, HooksCommandErro
         "on" => {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|error| {
-                    HooksCommandError::Failed(format!("could not create perf marker directory: {error}"))
+                    HooksCommandError::Failed(format!(
+                        "could not create perf marker directory: {error}"
+                    ))
                 })?;
             }
             let body = serde_json::to_string_pretty(&json!({ "version": 1, "enabled": true }))
@@ -290,16 +292,16 @@ pub(crate) mod tests {
         assert_eq!(on_value["data"]["enabled"], true);
 
         let marker = root.join(".sd").join("dev").join("perf.json");
-        let marker_value: Value = serde_json::from_str(
-            &fs::read_to_string(&marker).required("read perf marker"),
-        )
-        .required("parse perf marker");
+        let marker_value: Value =
+            serde_json::from_str(&fs::read_to_string(&marker).required("read perf marker"))
+                .required("parse perf marker");
         assert_eq!(marker_value["version"], 1);
         assert_eq!(marker_value["enabled"], true);
 
         let status = crate::render_at(&root, ["dev", "perf", "status"]);
         assert_eq!(status.exit_code, crate::SUCCESS_EXIT_CODE);
-        let status_value: Value = serde_json::from_str(&status.stdout).required("parse perf status");
+        let status_value: Value =
+            serde_json::from_str(&status.stdout).required("parse perf status");
         assert_eq!(status_value["data"]["enabled"], true);
 
         fs::write(&marker, "{").required("corrupt perf marker");

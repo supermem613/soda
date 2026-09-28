@@ -79,11 +79,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     let fix = match args {
         [] => false,
         [arg] if arg == "fix" => true,
-        _ => {
-            return Err(DoctorError::Invalid(
-                "usage: sd doctor [fix]".to_owned(),
-            ))
-        }
+        _ => return Err(DoctorError::Invalid("usage: sd doctor [fix]".to_owned())),
     };
 
     let mut checks = Vec::new();
@@ -126,7 +122,10 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
                 false,
                 None,
                 &check.detail,
-                check.hint.as_deref().unwrap_or("inspect and repair manually"),
+                check
+                    .hint
+                    .as_deref()
+                    .unwrap_or("inspect and repair manually"),
                 None,
             ));
         }
@@ -150,14 +149,14 @@ fn record(
     path: Option<&Path>,
 ) -> Value {
     let mut value = Map::new();
-    value.insert("recordType".to_owned(), Value::String(record_type.to_owned()));
+    value.insert(
+        "recordType".to_owned(),
+        Value::String(record_type.to_owned()),
+    );
     value.insert("name".to_owned(), Value::String(name.to_owned()));
     value.insert("ok".to_owned(), Value::Bool(ok));
     if let Some(issue_kind) = issue_kind {
-        value.insert(
-            "issueKind".to_owned(),
-            Value::String(issue_kind.to_owned()),
-        );
+        value.insert("issueKind".to_owned(), Value::String(issue_kind.to_owned()));
     }
     if let Some(path) = path {
         value.insert(
@@ -180,10 +179,7 @@ fn fixed_record(
 ) -> Value {
     let mut value = record("fix", name, true, issue_kind, detail, action, path);
     if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "fixStatus".to_owned(),
-            Value::String(fix_status.to_owned()),
-        );
+        object.insert("fixStatus".to_owned(), Value::String(fix_status.to_owned()));
     }
     value
 }
@@ -283,9 +279,7 @@ fn repo_rel(repo_root: &Path, workspace_path: &str) -> Option<String> {
 
 fn pending_state(context: &RepoContext) -> Result<(WorkspaceStore, PendingState), String> {
     let store = WorkspaceStore::new(context.workspace.clone(), &context.worktree);
-    let state = store
-        .read(timestamp())
-        .map_err(|error| error.to_string())?;
+    let state = store.read(timestamp()).map_err(|error| error.to_string())?;
     Ok((store, state))
 }
 
@@ -327,8 +321,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
             "streams-schema",
             format!(
                 "workspace streams.json uses unsupported schema version {}",
-                schema_version
-                    .map_or_else(|| "missing".to_owned(), |version| version.to_string())
+                schema_version.map_or_else(|| "missing".to_owned(), |version| version.to_string())
             ),
             "run `sd doctor fix` to migrate the stream store",
             record(
@@ -343,10 +336,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
         ));
     }
 
-    let streams = object
-        .get("streams")
-        .and_then(Value::as_object)
-        .cloned();
+    let streams = object.get("streams").and_then(Value::as_object).cloned();
     let current = object
         .get("current")
         .and_then(Value::as_object)
@@ -357,7 +347,11 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
         .and_then(Value::as_str)
         .map(str::to_owned);
     if current_name.is_none() {
-        if fix && streams.as_ref().is_some_and(|streams| streams.contains_key("default")) {
+        if fix
+            && streams
+                .as_ref()
+                .is_some_and(|streams| streams.contains_key("default"))
+        {
             if let Some(object) = state.as_object_mut() {
                 let current_object = object
                     .entry("current")
@@ -461,7 +455,10 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
                 Some(&path),
             ),
         ));
-    } else if current_name.as_deref().is_some_and(|name| name != "default") {
+    } else if current_name
+        .as_deref()
+        .is_some_and(|name| name != "default")
+    {
         checks.push(Check::issue(
             "streams-named-attached-head",
             "a named stream is attached to a branch",
@@ -481,7 +478,10 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
 }
 
 fn profile_sd_structure_check(_repo_root: &Path, _fix: bool) -> Check {
-    Check::ok("profile-sd-structure", "profile sd layout not present; skipped")
+    Check::ok(
+        "profile-sd-structure",
+        "profile sd layout not present; skipped",
+    )
 }
 
 fn known_workspace_entries() -> BTreeSet<&'static str> {
@@ -514,7 +514,10 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
     };
     let root = context.workspace.root();
     if !root.exists() {
-        return Check::ok("repo-sd-structure", "repo sd workspace not present; skipped");
+        return Check::ok(
+            "repo-sd-structure",
+            "repo sd workspace not present; skipped",
+        );
     }
     let known = known_workspace_entries();
     let mut entries = match fs::read_dir(root) {
@@ -580,7 +583,10 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
         name: "repo-sd-structure",
         ok: retained == 0,
         detail: if fix {
-            format!("repo sd structure: removed {}, retained {retained}", records.len() - retained)
+            format!(
+                "repo sd structure: removed {}, retained {retained}",
+                records.len() - retained
+            )
         } else {
             format!("{} repo sd structure issue(s)", records.len())
         },
@@ -592,8 +598,18 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
 fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
-        Ok(_) => return Check::ok("registered-temp-residue", "no registered atomic temp residue"),
-        Err(_) => return Check::ok("registered-temp-residue", "no registered atomic temp residue"),
+        Ok(_) => {
+            return Check::ok(
+                "registered-temp-residue",
+                "no registered atomic temp residue",
+            )
+        }
+        Err(_) => {
+            return Check::ok(
+                "registered-temp-residue",
+                "no registered atomic temp residue",
+            )
+        }
     };
     let mut residue = Vec::new();
     collect_temp_files(context.workspace.root(), &mut residue);
@@ -611,7 +627,10 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
             records.push(fixed_record(
                 "registered-temp-residue",
                 Some("registered-temp-residue"),
-                &format!("removed registered atomic temp residue at {}", path.display()),
+                &format!(
+                    "removed registered atomic temp residue at {}",
+                    path.display()
+                ),
                 "removed",
                 Some(&path),
                 "removed",
@@ -637,7 +656,10 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
         name: "registered-temp-residue",
         ok: unresolved == 0,
         detail: if fix {
-            format!("removed {} registered atomic temp residue file(s)", records.len() - unresolved)
+            format!(
+                "removed {} registered atomic temp residue file(s)",
+                records.len() - unresolved
+            )
         } else {
             format!("{unresolved} registered atomic temp residue file(s) to reclaim")
         },
@@ -667,12 +689,25 @@ fn collect_temp_files(root: &Path, output: &mut Vec<PathBuf>) {
 fn review_sessions_check(repo_root: &Path, fix: bool) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
-        Ok(_) => return Check::ok("review-sessions", "no soda workspace in scope for review sessions"),
-        Err(_) => return Check::ok("review-sessions", "no soda workspace in scope for review sessions"),
+        Ok(_) => {
+            return Check::ok(
+                "review-sessions",
+                "no soda workspace in scope for review sessions",
+            )
+        }
+        Err(_) => {
+            return Check::ok(
+                "review-sessions",
+                "no soda workspace in scope for review sessions",
+            )
+        }
     };
     let root = context.workspace.review_sessions_root();
     if !root.exists() {
-        return Check::ok("review-sessions", "no soda workspace in scope for review sessions");
+        return Check::ok(
+            "review-sessions",
+            "no soda workspace in scope for review sessions",
+        );
     }
     let mut records = Vec::new();
     let mut unresolved = 0;
@@ -810,7 +845,12 @@ fn persistent_state_schema_check(repo_root: &Path, _fix: bool) -> Check {
         }
     };
     let mut problems = Vec::new();
-    inspect_version_file(&context.workspace.meta_path(), 1, "repo-meta", &mut problems);
+    inspect_version_file(
+        &context.workspace.meta_path(),
+        1,
+        "repo-meta",
+        &mut problems,
+    );
     let worktrees = context.workspace.worktrees_root();
     if let Ok(entries) = fs::read_dir(worktrees) {
         for entry in entries.flatten() {
@@ -824,7 +864,12 @@ fn persistent_state_schema_check(repo_root: &Path, _fix: bool) -> Check {
                 "pending-state",
                 &mut problems,
             );
-            inspect_version_file(&path.join("state.json"), 1, "workspace-state", &mut problems);
+            inspect_version_file(
+                &path.join("state.json"),
+                1,
+                "workspace-state",
+                &mut problems,
+            );
         }
     }
     if problems.is_empty() {
@@ -850,7 +895,10 @@ fn persistent_state_schema_check(repo_root: &Path, _fix: bool) -> Check {
     Check {
         name: "persistent-state-schema",
         ok: false,
-        detail: format!("{} registered persistent store(s) need schema attention", records.len()),
+        detail: format!(
+            "{} registered persistent store(s) need schema attention",
+            records.len()
+        ),
         hint: Some("inspect the reported persistent state before repair".to_owned()),
         records,
     }
@@ -911,7 +959,9 @@ fn repo_meta_check(repo_root: &Path, fix: bool) -> Check {
                 issues.push("repo meta originUrl does not match the live originUrl".to_owned());
             }
             if meta.first_commit_sha != first_commit {
-                issues.push("repo meta firstCommitSha does not match the live first commit".to_owned());
+                issues.push(
+                    "repo meta firstCommitSha does not match the live first commit".to_owned(),
+                );
             }
         }
     }
@@ -1014,7 +1064,12 @@ fn workspace_fs_parity_check(repo_root: &Path, fix: bool) -> Check {
         Ok(_) => return Check::ok("workspace-fs-parity", "no soda workspace yet; skipped"),
         Err(_) => return Check::ok("workspace-fs-parity", "not in a repo; skipped"),
     };
-    let exclude = context.repository.info().git_dir.join("info").join("exclude");
+    let exclude = context
+        .repository
+        .info()
+        .git_dir
+        .join("info")
+        .join("exclude");
     let contents = fs::read_to_string(&exclude).unwrap_or_default();
     if contents.lines().any(|line| line.trim() == "/.sd/") {
         return Check::ok(
@@ -1073,12 +1128,7 @@ fn profile_store_path(repo_root: &Path) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn profile_json_check(
-    repo_root: &Path,
-    name: &'static str,
-    relative: &str,
-    _fix: bool,
-) -> Check {
+fn profile_json_check(repo_root: &Path, name: &'static str, relative: &str, _fix: bool) -> Check {
     let Some(profile) = profile_store_path(repo_root) else {
         return Check::ok(name, "profile store not present; skipped");
     };
@@ -1102,7 +1152,10 @@ fn sidequest_identity_check(repo_root: &Path, fix: bool) -> Check {
         return Check::ok("sidequest-identity", "sidequest store not present; skipped");
     };
     let Some(sidequests) = value.get_mut("sidequests").and_then(Value::as_object_mut) else {
-        return Check::ok("sidequest-identity", "sidequest store has no active sidequests");
+        return Check::ok(
+            "sidequest-identity",
+            "sidequest store has no active sidequests",
+        );
     };
     let identity = fs::read_to_string(WorkspacePaths::from_repo_root(repo_root).repo_id_path())
         .ok()
@@ -1119,7 +1172,10 @@ fn sidequest_identity_check(repo_root: &Path, fix: bool) -> Check {
         if fix {
             if let Some(identity) = identity.as_deref() {
                 if let Some(entry) = entry.as_object_mut() {
-                    entry.insert("repoIdentity".to_owned(), Value::String(identity.to_owned()));
+                    entry.insert(
+                        "repoIdentity".to_owned(),
+                        Value::String(identity.to_owned()),
+                    );
                 }
                 records.push(fixed_record(
                     "sidequest-identity",
@@ -1142,7 +1198,11 @@ fn sidequest_identity_check(repo_root: &Path, fix: bool) -> Check {
             Some(&path),
         ));
     }
-    if fix && records.iter().all(|record| record["ok"] == Value::Bool(true)) {
+    if fix
+        && records
+            .iter()
+            .all(|record| record["ok"] == Value::Bool(true))
+    {
         if let Err(error) = write_json(&path, &value) {
             return error_check("sidequest-identity", error);
         }
@@ -1156,7 +1216,10 @@ fn sidequest_identity_check(repo_root: &Path, fix: bool) -> Check {
         Check {
             name: "sidequest-identity",
             ok: fix,
-            detail: format!("{} active sidequest(s) missing a repo identity backlink", records.len()),
+            detail: format!(
+                "{} active sidequest(s) missing a repo identity backlink",
+                records.len()
+            ),
             hint: Some("run `sd doctor fix` to backfill the repo identity".to_owned()),
             records,
         }
@@ -1182,7 +1245,11 @@ fn sidequest_metadata_check(repo_root: &Path, fix: bool) -> Check {
     };
     let invalid = sidequests
         .iter()
-        .filter(|(_, entry)| entry.get("metadata").is_some_and(|metadata| !metadata.is_object()))
+        .filter(|(_, entry)| {
+            entry
+                .get("metadata")
+                .is_some_and(|metadata| !metadata.is_object())
+        })
         .map(|(name, _)| name.clone())
         .collect::<Vec<_>>();
     if invalid.is_empty() {
@@ -1213,16 +1280,27 @@ fn sidequest_metadata_check(repo_root: &Path, fix: bool) -> Check {
 
 fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
     let Some(profile) = profile_store_path(repo_root) else {
-        return Check::ok("sidequest-integrity", "sidequest store not present; skipped");
+        return Check::ok(
+            "sidequest-integrity",
+            "sidequest store not present; skipped",
+        );
     };
     let path = profile.join("sidequests.json");
     let value = match read_json(&path) {
         Ok(Some(value)) => value,
-        Ok(None) => return Check::ok("sidequest-integrity", "sidequest store not present; skipped"),
+        Ok(None) => {
+            return Check::ok(
+                "sidequest-integrity",
+                "sidequest store not present; skipped",
+            )
+        }
         Err(error) => return error_check("sidequest-integrity", error),
     };
     let Some(sidequests) = value.get("sidequests").and_then(Value::as_object) else {
-        return Check::ok("sidequest-integrity", "no broken active sidequest worktree bookkeeping");
+        return Check::ok(
+            "sidequest-integrity",
+            "no broken active sidequest worktree bookkeeping",
+        );
     };
     let broken = sidequests
         .iter()
@@ -1342,7 +1420,10 @@ fn perf_reports_check(repo_root: &Path, fix: bool) -> Check {
         .flatten()
         .filter(|entry| {
             entry.file_type().is_ok_and(|kind| kind.is_file())
-                && entry.path().extension().is_some_and(|extension| extension == "json")
+                && entry
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
         })
         .map(|entry| entry.path())
         .collect::<Vec<_>>();
@@ -1433,7 +1514,10 @@ fn stale_opened_check(repo_root: &Path, fix: bool) -> Check {
     let mut seen = BTreeSet::new();
     for (cl_name, changelist) in &state.changelists {
         for file in &changelist.files {
-            let key = format!("{cl_name}:{}", normalize_workspace_path(&file.workspace_path));
+            let key = format!(
+                "{cl_name}:{}",
+                normalize_workspace_path(&file.workspace_path)
+            );
             if !seen.insert(key) {
                 duplicates.push((cl_name.clone(), file.workspace_path.clone()));
             }
@@ -1446,9 +1530,9 @@ fn stale_opened_check(repo_root: &Path, fix: bool) -> Check {
         let result = store.with_pending_lock(&timestamp(), |state| {
             let mut seen = BTreeSet::new();
             for changelist in state.changelists.values_mut() {
-                changelist.files.retain(|file| {
-                    seen.insert(normalize_workspace_path(&file.workspace_path))
-                });
+                changelist
+                    .files
+                    .retain(|file| seen.insert(normalize_workspace_path(&file.workspace_path)));
             }
             Ok(())
         });
@@ -1458,7 +1542,10 @@ fn stale_opened_check(repo_root: &Path, fix: bool) -> Check {
         return Check {
             name: "stale-opened",
             ok: true,
-            detail: format!("removed {} duplicate stale opened record(s)", duplicates.len()),
+            detail: format!(
+                "removed {} duplicate stale opened record(s)",
+                duplicates.len()
+            ),
             hint: None,
             records: duplicates
                 .iter()
@@ -1572,7 +1659,8 @@ fn missing_workspace_opened_check(repo_root: &Path, fix: bool) -> Check {
         Ok(value) => value,
         Err(error) => return error_check("missing-workspace-opened", error),
     };
-    let audit = match workspace_repair::audit_missing_workspace_opened(&state, &context.repository) {
+    let audit = match workspace_repair::audit_missing_workspace_opened(&state, &context.repository)
+    {
         Ok(audit) => audit,
         Err(error) => return error_check("missing-workspace-opened", error),
     };
@@ -1655,7 +1743,10 @@ fn missing_workspace_opened_check(repo_root: &Path, fix: bool) -> Check {
         Check {
             name: "missing-workspace-opened",
             ok: false,
-            detail: format!("{} opened file(s) missing from workspace", audit.records.len()),
+            detail: format!(
+                "{} opened file(s) missing from workspace",
+                audit.records.len()
+            ),
             hint: Some("run `sd doctor fix` to repair missing workspace opened files".to_owned()),
             records,
         }
@@ -1731,7 +1822,10 @@ fn phantom_dirty_check(repo_root: &Path, fix: bool) -> Check {
     Check {
         name: "phantom-dirty",
         ok: unresolved == 0,
-        detail: format!("restored {} phantom-dirty path(s)", records.len() - unresolved),
+        detail: format!(
+            "restored {} phantom-dirty path(s)",
+            records.len() - unresolved
+        ),
         hint: Some("manual action is required for paths that could not be restored".to_owned()),
         records,
     }
@@ -1771,7 +1865,10 @@ fn case_collision_check(repo_root: &Path, _fix: bool) -> Check {
                 "case-collision",
                 false,
                 Some("case-collision"),
-                &format!("the index tracks case-only siblings {}", paths.join(" and ")),
+                &format!(
+                    "the index tracks case-only siblings {}",
+                    paths.join(" and ")
+                ),
                 "resolve with `sd revert <path> -f`",
                 Some(Path::new(&paths[0])),
             )
@@ -1780,7 +1877,10 @@ fn case_collision_check(repo_root: &Path, _fix: bool) -> Check {
     Check {
         name: "case-collision",
         ok: false,
-        detail: format!("{} case-only path collision(s) in the index", collisions.len()),
+        detail: format!(
+            "{} case-only path collision(s) in the index",
+            collisions.len()
+        ),
         hint: Some("resolve each collision with `sd revert <path> -f`".to_owned()),
         records,
     }
@@ -1869,8 +1969,9 @@ fn ignored_opened_check(repo_root: &Path, fix: bool) -> Check {
         if let Err(error) = store.with_pending_lock(&timestamp(), |state| {
             for changelist in state.changelists.values_mut() {
                 changelist.files.retain(|file| {
-                    repo_rel(repo_root, &file.workspace_path)
-                        .is_none_or(|relative| !is_ignored_path(repo_root, &relative) || file.auto != Some(true))
+                    repo_rel(repo_root, &file.workspace_path).is_none_or(|relative| {
+                        !is_ignored_path(repo_root, &relative) || file.auto != Some(true)
+                    })
                 });
             }
             Ok(())
@@ -1918,12 +2019,15 @@ fn is_ignored_path(repo_root: &Path, relative: &str) -> bool {
     if relative == ".sd" || relative.starts_with(".sd/") {
         return true;
     }
-    [repo_root.join(".gitignore"), repo_root.join(".git").join("info").join("exclude")]
-        .iter()
-        .filter_map(|path| fs::read_to_string(path).ok())
-        .flat_map(|contents| contents.lines().map(str::to_owned).collect::<Vec<_>>())
-        .map(|line| line.trim().trim_end_matches('/').to_owned())
-        .any(|pattern| !pattern.is_empty() && !pattern.starts_with('#') && relative == pattern)
+    [
+        repo_root.join(".gitignore"),
+        repo_root.join(".git").join("info").join("exclude"),
+    ]
+    .iter()
+    .filter_map(|path| fs::read_to_string(path).ok())
+    .flat_map(|contents| contents.lines().map(str::to_owned).collect::<Vec<_>>())
+    .map(|line| line.trim().trim_end_matches('/').to_owned())
+    .any(|pattern| !pattern.is_empty() && !pattern.starts_with('#') && relative == pattern)
 }
 
 fn git_interlock_check(repo_root: &Path, fix: bool) -> Check {
@@ -1957,7 +2061,10 @@ fn git_interlock_check(repo_root: &Path, fix: bool) -> Check {
             },
             Ok(repaired) => error_check(
                 "git-interlock",
-                format!("git interlock repair could not be applied: {:?}", repaired.status),
+                format!(
+                    "git interlock repair could not be applied: {:?}",
+                    repaired.status
+                ),
             ),
             Err(error) => error_check("git-interlock", error),
         };
@@ -1988,7 +2095,10 @@ fn semantic_recovery_check(repo_root: &Path, _fix: bool) -> Check {
     }
     let scan = match crate::recovery::run(&["scan".to_owned()], repo_root) {
         Ok(scan) => scan,
-        Err(crate::recovery::RecoveryError::Invalid(message) | crate::recovery::RecoveryError::Failed(message)) => {
+        Err(
+            crate::recovery::RecoveryError::Invalid(message)
+            | crate::recovery::RecoveryError::Failed(message),
+        ) => {
             return error_check("semantic-recovery", message);
         }
     };
@@ -2012,7 +2122,8 @@ fn semantic_recovery_check(repo_root: &Path, _fix: bool) -> Check {
                 .unwrap_or("unknown");
             let from = marker.get("from").and_then(Value::as_str).unwrap_or("");
             let to = marker.get("to").and_then(Value::as_str).unwrap_or("");
-            let detail = format!("stale checkout marker from {from} to {to} in worktree {worktree}");
+            let detail =
+                format!("stale checkout marker from {from} to {to} in worktree {worktree}");
             record(
                 "issue",
                 "semantic-recovery",
@@ -2051,10 +2162,8 @@ mod tests {
 
     fn test_repo(label: &str) -> PathBuf {
         let id = NEXT_TEST_REPO.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "soda-doctor-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("soda-doctor-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("create doctor test repository");
         let repository = Repository::init(&root).expect("initialize doctor test repository");
@@ -2065,7 +2174,9 @@ mod tests {
             .expect("stage doctor test file");
         let tree_id = index.write_tree().expect("write doctor test tree");
         index.write().expect("persist doctor test index");
-        let tree = repository.find_tree(tree_id).expect("find doctor test tree");
+        let tree = repository
+            .find_tree(tree_id)
+            .expect("find doctor test tree");
         let signature =
             Signature::now("Soda Doctor Test", "doctor@example.invalid").expect("doctor signature");
         repository

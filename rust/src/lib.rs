@@ -32,17 +32,17 @@ pub mod repair;
 pub mod report;
 pub mod resolution_cache;
 pub mod resolve;
+pub mod restore;
 pub mod schema;
+pub mod shelf;
+pub mod shelf_manifest;
+pub mod shelf_restore;
+pub mod sidecar;
 pub mod sidequest_fold;
 pub mod sidequest_lifecycle;
 pub mod sidequest_query;
 pub mod sidequest_registry;
 pub mod sidequest_start;
-pub mod restore;
-pub mod shelf;
-pub mod shelf_manifest;
-pub mod shelf_restore;
-pub mod sidecar;
 pub mod snapshot;
 pub mod status;
 pub mod stream;
@@ -665,12 +665,18 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
     let result = match verb {
         "list" | "path" | "metadata" | "status" | "diagnose" | "history" | "inspect" => {
             crate::sidequest_query::run(args, Some(repo_root), &home_dir).map_err(|error| {
-                let invalid = matches!(error, crate::sidequest_query::SidequestQueryError::Invalid(_));
+                let invalid = matches!(
+                    error,
+                    crate::sidequest_query::SidequestQueryError::Invalid(_)
+                );
                 (invalid, error.to_string())
             })
         }
         "start" => crate::sidequest_start::run(args, repo_root, &home_dir).map_err(|error| {
-            let invalid = matches!(error, crate::sidequest_start::SidequestStartError::Invalid(_));
+            let invalid = matches!(
+                error,
+                crate::sidequest_start::SidequestStartError::Invalid(_)
+            );
             (invalid, error.to_string())
         }),
         "abandon" | "reclaim" | "recover" | "close" | "refresh" | "finish" => {
@@ -682,10 +688,7 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                 (invalid, error.to_string())
             })
         }
-        "" => Err((
-            true,
-            "missing sidequest verb".to_owned(),
-        )),
+        "" => Err((true, "missing sidequest verb".to_owned())),
         other => Err((true, format!("unknown sidequest verb {other}"))),
     };
     match result {

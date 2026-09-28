@@ -32,10 +32,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, ReportError> {
 
     match operation {
         "create" => {
-            if args
-                .get(1)
-                .is_some_and(|zip| !zip.trim().is_empty())
-            {
+            if args.get(1).is_some_and(|zip| !zip.trim().is_empty()) {
                 return Err(ReportError::Invalid(
                     "report create writes to a generated temp zip path".to_owned(),
                 ));
@@ -48,9 +45,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, ReportError> {
                 .map(|zip| zip.trim())
                 .filter(|zip| !zip.is_empty())
                 .ok_or_else(|| {
-                    ReportError::Invalid(
-                        "report inspect requires a zip archive path".to_owned(),
-                    )
+                    ReportError::Invalid("report inspect requires a zip archive path".to_owned())
                 })?;
             inspect_report(repo_root, zip)
         }
@@ -101,10 +96,7 @@ fn create_report(repo_root: &Path) -> Result<Value, ReportError> {
         "path".to_owned(),
         Value::String(output_path.to_string_lossy().into_owned()),
     );
-    data.insert(
-        "entries".to_owned(),
-        json!(journal_entries.len() + 1),
-    );
+    data.insert("entries".to_owned(), json!(journal_entries.len() + 1));
     data.insert("records".to_owned(), json!(journal_entries.len()));
     data.insert("manifest".to_owned(), manifest);
     if let Some(last_error) = last_error {
@@ -132,9 +124,7 @@ fn inspect_report(repo_root: &Path, zip: &str) -> Result<Value, ReportError> {
     let mut manifest_bytes = None;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| {
-            ReportError::Failed(format!(
-                "report inspect cannot read archive entry: {error}"
-            ))
+            ReportError::Failed(format!("report inspect cannot read archive entry: {error}"))
         })?;
         let name = entry.name().to_owned();
         if name.ends_with('/') {
@@ -154,14 +144,11 @@ fn inspect_report(repo_root: &Path, zip: &str) -> Result<Value, ReportError> {
         .ok_or_else(|| ReportError::Failed("report inspect requires manifest.json".to_owned()))?;
     let manifest: Value = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| ReportError::Failed("report inspect manifest.json is invalid".to_owned()))?;
-    if !manifest
-        .as_object()
-        .is_some_and(|object| {
-            object.get("kind").is_some_and(Value::is_string)
-                && object.get("version").is_some_and(Value::is_number)
-                && object.get("command").is_some_and(Value::is_string)
-        })
-    {
+    if !manifest.as_object().is_some_and(|object| {
+        object.get("kind").is_some_and(Value::is_string)
+            && object.get("version").is_some_and(Value::is_number)
+            && object.get("command").is_some_and(Value::is_string)
+    }) {
         return Err(ReportError::Failed(
             "report inspect manifest.json is invalid".to_owned(),
         ));
@@ -183,7 +170,10 @@ fn inspect_report(repo_root: &Path, zip: &str) -> Result<Value, ReportError> {
     let archive_path = archive_path.to_string_lossy().into_owned();
     data.insert("ok".to_owned(), Value::Bool(true));
     data.insert("op".to_owned(), Value::String("inspect".to_owned()));
-    data.insert("archivePath".to_owned(), Value::String(archive_path.clone()));
+    data.insert(
+        "archivePath".to_owned(),
+        Value::String(archive_path.clone()),
+    );
     data.insert("file".to_owned(), Value::String(archive_path.clone()));
     data.insert("path".to_owned(), Value::String(archive_path));
     data.insert("entries".to_owned(), json!(entry_names));
@@ -193,10 +183,7 @@ fn inspect_report(repo_root: &Path, zip: &str) -> Result<Value, ReportError> {
         "journalEntries".to_owned(),
         Value::Array(journal_entries.clone()),
     );
-    data.insert(
-        "journalEntryCount".to_owned(),
-        json!(journal_entries.len()),
-    );
+    data.insert("journalEntryCount".to_owned(), json!(journal_entries.len()));
     data.insert(
         "journalEntrySummary".to_owned(),
         Value::String(journal_entry_summary),
@@ -310,10 +297,7 @@ fn derive_last_error(journal_dir: &Path) -> Option<Value> {
         last_error.insert("recordedAt".to_owned(), Value::String(begin_ts.clone()));
     }
     last_error.insert("status".to_owned(), Value::String("error".to_owned()));
-    last_error.insert(
-        "exitCode".to_owned(),
-        json!(exit_code.unwrap_or(1)),
-    );
+    last_error.insert("exitCode".to_owned(), json!(exit_code.unwrap_or(1)));
     if let Some(error_message) = error_message {
         last_error.insert(
             "errorMessage".to_owned(),
@@ -390,10 +374,14 @@ fn write_report_archive(
     );
     writer
         .start_file("manifest.json", options)
-        .map_err(|error| ReportError::Failed(format!("report archive cannot write manifest: {error}")))?;
+        .map_err(|error| {
+            ReportError::Failed(format!("report archive cannot write manifest: {error}"))
+        })?;
     writer
         .write_all(manifest_text.as_bytes())
-        .map_err(|error| ReportError::Failed(format!("report archive cannot write manifest: {error}")))?;
+        .map_err(|error| {
+            ReportError::Failed(format!("report archive cannot write manifest: {error}"))
+        })?;
 
     for entry in journal_entries {
         let contents = fs::read(&entry.path).map_err(|error| {
@@ -402,14 +390,12 @@ fn write_report_archive(
                 entry.path.display()
             ))
         })?;
-        writer
-            .start_file(&entry.name, options)
-            .map_err(|error| {
-                ReportError::Failed(format!(
-                    "report archive cannot write {}: {error}",
-                    entry.name
-                ))
-            })?;
+        writer.start_file(&entry.name, options).map_err(|error| {
+            ReportError::Failed(format!(
+                "report archive cannot write {}: {error}",
+                entry.name
+            ))
+        })?;
         writer.write_all(&contents).map_err(|error| {
             ReportError::Failed(format!(
                 "report archive cannot write {}: {error}",
@@ -545,11 +531,8 @@ mod tests {
         let repo_root = temp_repo("inspect");
         let created = run(&[String::from("create")], &repo_root).expect("report is created");
         let archive_path = created["path"].as_str().expect("report path").to_owned();
-        let inspected = run(
-            &[String::from("inspect"), archive_path.clone()],
-            &repo_root,
-        )
-        .expect("report is inspected");
+        let inspected = run(&[String::from("inspect"), archive_path.clone()], &repo_root)
+            .expect("report is inspected");
 
         assert_eq!(inspected["ok"], true);
         assert_eq!(inspected["op"], "inspect");

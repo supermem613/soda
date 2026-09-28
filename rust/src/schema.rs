@@ -52,7 +52,9 @@ pub fn run(args: &[String], cli_version: &str, timing_ms: u128) -> Result<String
 fn catalog() -> Result<&'static Value, SchemaError> {
     use std::sync::OnceLock;
     static CATALOG: OnceLock<Result<Value, String>> = OnceLock::new();
-    match CATALOG.get_or_init(|| serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string())) {
+    match CATALOG
+        .get_or_init(|| serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string()))
+    {
         Ok(value) => Ok(value),
         Err(error) => Err(SchemaError::Invalid(format!(
             "schema catalog is invalid: {error}"
@@ -64,7 +66,9 @@ fn filter_commands(catalog: &Value, prefix: &[String]) -> Result<Vec<Value>, Sch
     let commands = required_field(catalog, "commands")?
         .as_array()
         .cloned()
-        .ok_or_else(|| SchemaError::Invalid("schema catalog commands must be an array".to_owned()))?;
+        .ok_or_else(|| {
+            SchemaError::Invalid("schema catalog commands must be an array".to_owned())
+        })?;
     Ok(commands
         .into_iter()
         .filter(|command| path_matches(command, prefix))
@@ -75,9 +79,10 @@ fn path_matches(command: &Value, prefix: &[String]) -> bool {
     let Some(path) = command.get("path").and_then(Value::as_array) else {
         return false;
     };
-    prefix.iter().enumerate().all(|(index, part)| {
-        path.get(index).and_then(Value::as_str) == Some(part.as_str())
-    })
+    prefix
+        .iter()
+        .enumerate()
+        .all(|(index, part)| path.get(index).and_then(Value::as_str) == Some(part.as_str()))
 }
 
 fn command_paths(commands: &[Value]) -> Result<Value, SchemaError> {
@@ -92,9 +97,10 @@ fn command_paths(commands: &[Value]) -> Result<Value, SchemaError> {
 }
 
 fn required_field(catalog: &Value, key: &str) -> Result<Value, SchemaError> {
-    catalog.get(key).cloned().ok_or_else(|| {
-        SchemaError::Invalid(format!("schema catalog is missing '{key}'"))
-    })
+    catalog
+        .get(key)
+        .cloned()
+        .ok_or_else(|| SchemaError::Invalid(format!("schema catalog is missing '{key}'")))
 }
 
 fn ordered_object(fields: &[(&str, Value)]) -> String {
@@ -130,12 +136,8 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn schema_path_filter_returns_matching_commands() {
-        let stdout = run(
-            &["doctor".to_owned(), "--summary".to_owned()],
-            "0.1.0",
-            1,
-        )
-        .expect("schema doctor summary");
+        let stdout = run(&["doctor".to_owned(), "--summary".to_owned()], "0.1.0", 1)
+            .expect("schema doctor summary");
         let value: Value = serde_json::from_str(&stdout).expect("parse filtered schema");
         assert_eq!(value["commandCount"], 1);
         assert_eq!(value["commandPaths"][0][0], "doctor");

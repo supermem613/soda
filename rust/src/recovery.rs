@@ -59,7 +59,9 @@ fn parse_path(args: &[String], flag: &str, operation: &str) -> Result<PathBuf, R
         )));
     }
     let working_dir = std::env::current_dir().map_err(|error| {
-        RecoveryError::Failed(format!("soda: could not determine the current directory: {error}"))
+        RecoveryError::Failed(format!(
+            "soda: could not determine the current directory: {error}"
+        ))
     })?;
     Ok(working_dir.join(&args[2]))
 }
@@ -462,9 +464,10 @@ fn pending_worktree_files(
             let Ok(relative) = source.strip_prefix(repo_root) else {
                 continue;
             };
-            if relative.components().any(|component| {
-                matches!(component, std::path::Component::ParentDir)
-            }) {
+            if relative
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+            {
                 continue;
             }
             files.push((path_to_archive_name(relative), source));
@@ -473,10 +476,7 @@ fn pending_worktree_files(
     Ok(files)
 }
 
-fn write_archive(
-    output: &Path,
-    entries: &[(String, Vec<u8>, bool)],
-) -> Result<(), RecoveryError> {
+fn write_archive(output: &Path, entries: &[(String, Vec<u8>, bool)]) -> Result<(), RecoveryError> {
     let file = File::create(output).map_err(|error| failed_write(output, error))?;
     let mut archive = ZipWriter::new(file);
     for (name, data, compress) in entries {
@@ -486,16 +486,16 @@ fn write_archive(
             CompressionMethod::Stored
         };
         let options = SimpleFileOptions::default().compression_method(method);
-        archive
-            .start_file(name, options)
-            .map_err(|error| RecoveryError::Failed(format!("soda: cannot write {name}: {error}")))?;
-        archive
-            .write_all(data)
-            .map_err(|error| RecoveryError::Failed(format!("soda: cannot write {name}: {error}")))?;
+        archive.start_file(name, options).map_err(|error| {
+            RecoveryError::Failed(format!("soda: cannot write {name}: {error}"))
+        })?;
+        archive.write_all(data).map_err(|error| {
+            RecoveryError::Failed(format!("soda: cannot write {name}: {error}"))
+        })?;
     }
-    archive
-        .finish()
-        .map_err(|error| RecoveryError::Failed(format!("soda: cannot write {}: {error}", output.display())))?;
+    archive.finish().map_err(|error| {
+        RecoveryError::Failed(format!("soda: cannot write {}: {error}", output.display()))
+    })?;
     Ok(())
 }
 
@@ -507,21 +507,22 @@ fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> 
         )));
     }
     let file = File::open(input).map_err(|error| failed_read(input, error))?;
-    let mut archive = ZipArchive::new(file)
-        .map_err(|error| RecoveryError::Failed(format!("soda: cannot open {}: {error}", input.display())))?;
+    let mut archive = ZipArchive::new(file).map_err(|error| {
+        RecoveryError::Failed(format!("soda: cannot open {}: {error}", input.display()))
+    })?;
     let mut entries = BTreeMap::new();
     for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|error| RecoveryError::Failed(format!("soda: cannot read archive: {error}")))?;
+        let mut entry = archive.by_index(index).map_err(|error| {
+            RecoveryError::Failed(format!("soda: cannot read archive: {error}"))
+        })?;
         let name = entry.name().to_owned();
         if name.ends_with('/') {
             continue;
         }
         let mut data = Vec::new();
-        entry
-            .read_to_end(&mut data)
-            .map_err(|error| RecoveryError::Failed(format!("soda: cannot read archive entry {name}: {error}")))?;
+        entry.read_to_end(&mut data).map_err(|error| {
+            RecoveryError::Failed(format!("soda: cannot read archive entry {name}: {error}"))
+        })?;
         entries.insert(name, data);
     }
     if !entries.contains_key("manifest.json") {
@@ -593,9 +594,8 @@ fn fix(repo_root: &Path) -> Result<Value, RecoveryError> {
     let from = parse_oid("stale checkout from", &marker.from)?;
     let to = parse_oid("stale checkout to", &marker.to)?;
     let head = repository.info().head.as_deref().map(|value| {
-        Oid::from_str(value).map_err(|error| {
-            RecoveryError::Failed(format!("soda: invalid HEAD {value}: {error}"))
-        })
+        Oid::from_str(value)
+            .map_err(|error| RecoveryError::Failed(format!("soda: invalid HEAD {value}: {error}")))
     });
     let head = head.transpose()?;
     if head != Some(to) {
@@ -622,17 +622,10 @@ fn fix(repo_root: &Path) -> Result<Value, RecoveryError> {
         .reset_hard(to)
         .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
     clear_stale_checkout(&state_path, state.value)?;
-    Ok(fix_result(
-        &worktree,
-        true,
-        Some((marker.from, marker.to)),
-    ))
+    Ok(fix_result(&worktree, true, Some((marker.from, marker.to))))
 }
 
-fn clear_stale_checkout(
-    state_path: &Path,
-    mut state: WorkspaceState,
-) -> Result<(), RecoveryError> {
+fn clear_stale_checkout(state_path: &Path, mut state: WorkspaceState) -> Result<(), RecoveryError> {
     state.stale_checkout = None;
     sidecar::write_state(state_path, &state)
         .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))
@@ -677,15 +670,12 @@ fn required_string(value: &Value, field: &str, path: &Path) -> Result<String, Re
 }
 
 fn required_u64(value: &Value, field: &str, path: &Path) -> Result<u64, RecoveryError> {
-    value
-        .get(field)
-        .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            RecoveryError::Failed(format!(
-                "soda: {} is missing numeric field {field}.",
-                path.display()
-            ))
-        })
+    value.get(field).and_then(Value::as_u64).ok_or_else(|| {
+        RecoveryError::Failed(format!(
+            "soda: {} is missing numeric field {field}.",
+            path.display()
+        ))
+    })
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>, RecoveryError> {
@@ -759,10 +749,12 @@ mod tests {
         let tree = repository
             .find_tree(tree_id)
             .required("find recovery test tree");
-        let signature =
-            Signature::now("Soda Recovery Test", "soda-recovery@example.invalid")
-                .required("create recovery test signature");
-        let parent = repository.head().ok().and_then(|head| head.peel_to_commit().ok());
+        let signature = Signature::now("Soda Recovery Test", "soda-recovery@example.invalid")
+            .required("create recovery test signature");
+        let parent = repository
+            .head()
+            .ok()
+            .and_then(|head| head.peel_to_commit().ok());
         let parents = parent.iter().collect::<Vec<_>>();
         repository
             .commit(
@@ -850,8 +842,7 @@ mod tests {
             "-i".to_owned(),
             archive.to_string_lossy().into_owned(),
         ];
-        let imported =
-            run(&import_args, &destination).required("recovery import should succeed");
+        let imported = run(&import_args, &destination).required("recovery import should succeed");
         assert!(imported["workspaceFiles"].as_u64().unwrap_or_default() > 0);
         assert_eq!(imported["sidequests"], 0);
 
