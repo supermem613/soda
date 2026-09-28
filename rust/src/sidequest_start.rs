@@ -220,12 +220,26 @@ pub fn run(
     })
     .map_err(|error| SidequestStartError::Registry(error.to_string()))?;
 
+    // Setup runs only after the registry write. A skipped or failed bootstrap
+    // must not delete the worktree or the registry entry. Package-manager
+    // install is not available because product code cannot launch a child process.
+    let (setup_status, setup_reason) = setup_outcome(&worktree_path, options.setup_mode.as_deref());
+    let _ = mutate_global_sidequests(home_dir, |registry| {
+        if let Some(entry) = registry.sidequests.get_mut(name) {
+            entry.setup = Some(setup_status.clone());
+            let metadata = entry.metadata.get_or_insert_with(BTreeMap::new);
+            metadata.insert("setup.reason".to_owned(), setup_reason.clone());
+        }
+    });
+
     Ok(json!([{
         "name": name,
         "path": worktree_path.to_string_lossy(),
         "stream": result_stream,
         "state": result_state,
         "baseSha": base_sha,
+        "setup": setup_status,
+        "setupReason": setup_reason,
     }]))
 }
 
@@ -234,6 +248,7 @@ struct StartOptions {
     metadata: BTreeMap<String, String>,
     sparse_paths: Vec<String>,
     from_stream: Option<String>,
+    setup_mode: Option<String>,
 }
 
 fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
@@ -246,6 +261,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
     let mut metadata = BTreeMap::new();
     let mut sparse_paths = Vec::new();
     let mut from_stream = None;
+    let mut setup_mode = None;
     let mut index = 2;
     while index < args.len() {
         let option = &args[index];
@@ -272,6 +288,18 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                 }
                 sparse_paths.push(value.to_owned());
             }
+            "-s" => {
+                if setup_mode.replace(value.to_owned()).is_some() {
+                    return Err(SidequestStartError::Invalid(
+                        "-s may be specified only once".to_owned(),
+                    ));
+                }
+                if !matches!(value.as_str(), "auto" | "install" | "off") {
+                    return Err(SidequestStartError::Invalid(
+                        "setup mode must be auto, install, or off".to_owned(),
+                    ));
+                }
+            }
             "--from-stream" => {
                 if from_stream.replace(value.to_owned()).is_some() {
                     return Err(SidequestStartError::Invalid(
@@ -292,7 +320,30 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
         metadata,
         sparse_paths,
         from_stream,
+        setup_mode,
     })
+}
+
+fn setup_outcome(worktree_path: &Path, mode: Option<&str>) -> (String, String) {
+    match mode {
+        Some("off") => ("skipped".to_owned(), "sidequest.setup is off".to_owned()),
+        Some("install") if !worktree_path.join("package.json").is_file() => (
+            "failed".to_owned(),
+            "sidequest.setup=install but no supported Node project was detected".to_owned(),
+        ),
+        Some("install") => (
+            "failed".to_owned(),
+            "dependency bootstrap is not available without a child process".to_owned(),
+        ),
+        _ if !worktree_path.join("package.json").is_file() => (
+            "skipped".to_owned(),
+            "no supported Node project detected".to_owned(),
+        ),
+        _ => (
+            "skipped".to_owned(),
+            "dependency bootstrap is not available without a child process".to_owned(),
+        ),
+    }
 }
 
 fn configure_sparse_worktree(
@@ -824,5 +875,26 @@ mod tests {
             entry.metadata.as_ref().expect("metadata")["pr.sourceRef"],
             "refs/heads/review"
         );
+    }
+
+    #[test]
+    fn failed_setup_keeps_the_registered_sidequest() {
+        let fixture = Fixture::new("setup");
+        let mut start_args = args("setup");
+        start_args.extend(["-s".to_owned(), "install".to_owned()]);
+
+        let result = run(&start_args, &fixture.repo, &fixture.home).expect("start");
+
+        assert_eq!(result[0]["setup"], "failed");
+        let entry = &read_global_sidequests(&fixture.home)
+            .expect("registry")
+            .sidequests["setup"];
+        assert_eq!(entry.setup.as_deref(), Some("failed"));
+        assert!(fixture
+            .home
+            .join(".sd")
+            .join("sidequests")
+            .join("setup")
+            .exists());
     }
 }

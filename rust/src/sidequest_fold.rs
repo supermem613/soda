@@ -58,7 +58,7 @@ impl From<GitRepositoryError> for SidequestFoldError {
 
 pub fn run(
     args: &[String],
-    _repo_root: Option<&Path>,
+    repo_root: Option<&Path>,
     home_dir: &Path,
 ) -> Result<Value, SidequestFoldError> {
     let verb = args.first().ok_or_else(|| {
@@ -67,7 +67,7 @@ pub fn run(
 
     match verb.as_str() {
         "refresh" => refresh(args, home_dir),
-        "finish" => finish(args, home_dir),
+        "finish" => finish(args, repo_root, home_dir),
         other => Err(SidequestFoldError::InvalidInput(format!(
             "unknown sidequest fold verb: {other}"
         ))),
@@ -141,7 +141,11 @@ fn refresh(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError
     }))
 }
 
-fn finish(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError> {
+fn finish(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestFoldError> {
     let name = required_name(args, "finish")?;
     let registry = read_global_sidequests(home_dir)?;
     let entry = registry
@@ -164,6 +168,21 @@ fn finish(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError>
         _ => {}
     }
 
+    let caller = repo_root.ok_or_else(|| {
+        SidequestFoldError::InvalidInput(
+            "sidequest finish must run from the origin worktree or from inside the sidequest"
+                .to_owned(),
+        )
+    })?;
+    let from_inside = same_path(caller, Path::new(&entry.path));
+    let from_origin = same_path(caller, Path::new(&entry.repo_root));
+    if !from_inside && !from_origin {
+        return Err(SidequestFoldError::InvalidInput(
+            "sidequest finish must run from the origin worktree or from inside the sidequest"
+                .to_owned(),
+        ));
+    }
+
     let repository = GitRepository::discover(&entry.repo_root)?;
     let origin_tip = reference_target(&repository, &entry.origin_ref)?;
     let stream_ref = stream_reference(&entry.stream);
@@ -184,7 +203,8 @@ fn finish(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError>
     }
 
     if stream_tip == origin_tip || repository.is_ancestor(stream_tip, origin_tip)? {
-        prune_sidequest(
+        ensure_origin_fold_is_clean(&repository, &name, from_inside, &[])?;
+        let status = prune_sidequest(
             &repository,
             &stream_ref,
             stream_tip,
@@ -192,11 +212,13 @@ fn finish(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError>
             sidequest_path,
             home_dir,
             &name,
+            origin_tip.to_string(),
+            from_inside,
         )?;
         return Ok(json!({
             "mergedCommit": origin_tip.to_string(),
             "name": name,
-            "status": "finished",
+            "status": status,
         }));
     }
 
@@ -212,6 +234,7 @@ fn finish(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError>
             "status": "conflicted",
         }));
     }
+    ensure_origin_fold_is_clean(&repository, &name, from_inside, &merge.touched_paths)?;
 
     let signature = current_signature()?;
     let merged_commit = repository.commit_object(
@@ -223,7 +246,7 @@ fn finish(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError>
     )?;
     repository.update_reference_cas(&entry.origin_ref, merged_commit, Some(origin_tip))?;
     repository.checkout_detached(merged_commit)?;
-    prune_sidequest(
+    let status = prune_sidequest(
         &repository,
         &stream_ref,
         stream_tip,
@@ -231,12 +254,14 @@ fn finish(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError>
         sidequest_path,
         home_dir,
         &name,
+        merged_commit.to_string(),
+        from_inside,
     )?;
 
     Ok(json!({
         "mergedCommit": merged_commit.to_string(),
         "name": name,
-        "status": "finished",
+        "status": status,
     }))
 }
 
@@ -248,15 +273,132 @@ fn prune_sidequest(
     sidequest_path: &Path,
     home_dir: &Path,
     name: &str,
-) -> Result<(), SidequestFoldError> {
+    merged_commit: String,
+    from_inside: bool,
+) -> Result<&'static str, SidequestFoldError> {
     repository.delete_reference(stream_ref, Some(stream_tip))?;
-    if sidequest_exists {
-        repository.worktree_remove_force(sidequest_path)?;
+    if !sidequest_exists {
+        remove_registry_entry(home_dir, name)?;
+        return Ok("finished");
     }
+    // A finish started inside the sidequest cannot delete its own cwd. Empty the
+    // checkout, keep `.git`, and leave an orphaned husk for a later reclaim.
+    if from_inside {
+        hollow_worktree(sidequest_path);
+        mark_orphaned(home_dir, name, merged_commit)?;
+        return Ok("orphaned");
+    }
+    if repository.worktree_remove_force(sidequest_path).is_err() || path_exists(sidequest_path)? {
+        mark_orphaned(home_dir, name, merged_commit)?;
+        return Ok("orphaned");
+    }
+    remove_registry_entry(home_dir, name)?;
+    Ok("finished")
+}
+
+fn remove_registry_entry(home_dir: &Path, name: &str) -> Result<(), SidequestFoldError> {
     mutate_global_sidequests(home_dir, |registry| {
         registry.sidequests.remove(name);
     })?;
     Ok(())
+}
+
+fn mark_orphaned(
+    home_dir: &Path,
+    name: &str,
+    merged_commit: String,
+) -> Result<(), SidequestFoldError> {
+    mutate_global_sidequests(home_dir, |registry| {
+        if let Some(entry) = registry.sidequests.get_mut(name) {
+            entry.state = "orphaned".to_owned();
+            entry.merged_commit = Some(merged_commit);
+        }
+    })?;
+    Ok(())
+}
+
+fn hollow_worktree(path: &Path) {
+    let Ok(entries) = fs::read_dir(path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        remove_best_effort(&entry.path());
+    }
+}
+
+fn remove_best_effort(path: &Path) {
+    clear_readonly(path);
+    if fs::remove_dir_all(path).is_err() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn clear_readonly(path: &Path) {
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        let mut permissions = metadata.permissions();
+        if permissions.readonly() {
+            permissions.set_readonly(false);
+            let _ = fs::set_permissions(path, permissions);
+        }
+        if metadata.is_dir() {
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    clear_readonly(&entry.path());
+                }
+            }
+        }
+    }
+}
+
+fn ensure_origin_fold_is_clean(
+    repository: &GitRepository,
+    name: &str,
+    from_inside: bool,
+    footprint: &[String],
+) -> Result<(), SidequestFoldError> {
+    let dirty_paths = repository
+        .worktree_status()?
+        .into_iter()
+        .filter(real_worktree_change)
+        .map(|entry| entry.path)
+        .collect::<Vec<_>>();
+    if dirty_paths.is_empty() {
+        return Ok(());
+    }
+    let blocks = if from_inside {
+        true
+    } else {
+        dirty_paths.iter().any(|dirty| {
+            footprint
+                .iter()
+                .any(|candidate| paths_collide(dirty, candidate))
+        })
+    };
+    if blocks {
+        return Err(SidequestFoldError::InvalidInput(format!(
+            "the origin worktree has uncommitted changes in {}. Finishing sidequest {name} would fold over them",
+            dirty_paths.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+fn paths_collide(left: &str, right: &str) -> bool {
+    let left = left.replace('\\', "/");
+    let right = right.replace('\\', "/");
+    left == right
+        || left.starts_with(&(right.clone() + "/"))
+        || right.starts_with(&(left.clone() + "/"))
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
 }
 
 fn update_base_sha(home_dir: &Path, name: &str, base_sha: &str) -> Result<(), SidequestFoldError> {
@@ -644,5 +786,52 @@ mod tests {
                 .as_deref(),
             Some(origin_tip.to_string().as_str())
         );
+    }
+
+    #[test]
+    fn finish_from_inside_hollows_the_worktree_and_leaves_an_orphaned_entry() {
+        let fixture = Fixture::new("hollow");
+        Repository::open(&fixture.repo)
+            .expect("open origin")
+            .checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
+            .expect("clean origin checkout");
+
+        let result = run(
+            &args("finish", &fixture.name),
+            Some(&fixture.sidequest),
+            &fixture.home,
+        )
+        .expect("inside finish");
+
+        assert_eq!(result["status"], "orphaned");
+        let entry = &read_global_sidequests(&fixture.home)
+            .expect("registry")
+            .sidequests[&fixture.name];
+        let merged = fixture.base.to_string();
+        assert_eq!(entry.state, "orphaned");
+        assert_eq!(entry.merged_commit.as_deref(), Some(merged.as_str()));
+        assert!(fixture.sidequest.join(".git").exists());
+        assert!(!fixture.sidequest.join("README.md").exists());
+    }
+
+    #[test]
+    fn finish_refuses_origin_dirt_that_collides_with_the_fold() {
+        let fixture = Fixture::new("overlap");
+        let stream_tip = child_commit(&fixture.repo, fixture.base, "shared.txt", "side\n");
+        fixture.set_stream_tip(stream_tip);
+        fs::write(fixture.repo.join("shared.txt"), "dirty\n").expect("origin dirt");
+
+        let error = run(
+            &args("finish", &fixture.name),
+            Some(&fixture.repo),
+            &fixture.home,
+        )
+        .expect_err("colliding dirt");
+
+        assert!(error.to_string().contains("uncommitted changes"));
+        assert!(read_global_sidequests(&fixture.home)
+            .expect("registry")
+            .sidequests
+            .contains_key(&fixture.name));
     }
 }
