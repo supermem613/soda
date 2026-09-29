@@ -115,6 +115,22 @@ async function bundleFromWorkspaceDiff(repo: TestRepo): Promise<JsonObject[]> {
     });
 }
 
+interface PackEnvelopeRef {
+  kind?: string;
+  ref?: string;
+}
+
+interface PackEnvelopeRow {
+  kind?: string;
+  previewKind?: string;
+  readOnly?: boolean;
+  orig?: PackEnvelopeRef;
+  changed?: PackEnvelopeRef;
+  bundleStore?: {
+    entries?: Record<string, PackEnvelopeRef>;
+  };
+}
+
 describe("diff bundle / DPK round trip", () => {
   it("round-trips a DPK through a canonical diff bundle back into an applyable DPK", async () => {
     const source = new TestRepo({ seed: [["a.txt", "before\n", "init"]] });
@@ -164,6 +180,56 @@ describe("diff bundle / DPK round trip", () => {
       assert.ok(manifestText, "packed DPK has a manifest");
       const manifest = decodeManifest(manifestText);
       assert.equal(manifest.records[0].ocd, "oc_");
+    } finally {
+      source.destroy();
+      target.destroy();
+    }
+  });
+
+  it("packs a read-only revrange envelope with bundle references without modifying its input", async () => {
+    const baseContent = `base\n${"b".repeat(16 * 1024)}`;
+    const changedContent = `changed\n${"c".repeat(16 * 1024)}`;
+    const source = new TestRepo({ seed: [["large.txt", baseContent, "base"]] });
+    const target = new TestRepo({ seed: [["large.txt", baseContent, "base"]] });
+    try {
+      const base = source.runGit(["rev-parse", "HEAD"]).stdout.trim();
+      const tip = source.externalCommit("large.txt", changedContent, "large range change");
+
+      const diff = await source.runSd(["diff", "-i", base, "-t", tip]);
+      assert.equal(diff.status, 0, `${diff.stdout}\n${diff.stderr}`);
+      const envelope = /* SAFETY: sd diff stdout is a JSON result envelope. Later asserts check ok, command, and row fields. */ JSON.parse(diff.stdout) as {
+        ok: boolean;
+        command: string;
+        data: PackEnvelopeRow[];
+      };
+      assert.equal(envelope.ok, true);
+      assert.equal(envelope.command, "diff");
+      const meta = envelope.data.find((record) => record.kind === "meta");
+      assert.equal(meta?.previewKind, "revrange");
+      assert.equal(meta?.readOnly, true);
+      const file = envelope.data.find((record) => record.kind === "file");
+      assert.equal(file?.readOnly, true);
+      const orig = file?.orig;
+      const changed = file?.changed;
+      assert.equal(orig?.kind, "bundleRef");
+      assert.equal(changed?.kind, "bundleRef");
+      assert.ok(orig?.ref);
+      assert.ok(changed?.ref);
+
+      const inputPath = path.join(source.cwd, "revrange.json");
+      const inputBytes = Buffer.from(diff.stdout, "utf8");
+      fs.writeFileSync(inputPath, inputBytes);
+      const inputBeforePack = fs.readFileSync(inputPath);
+      const dpkPath = path.join(source.cwd, "revrange.dpk");
+      const pack = await source.runSd(["pack", "-p", inputPath, "-o", dpkPath]);
+      assert.equal(pack.status, 0, `${pack.stdout}\n${pack.stderr}`);
+      const bundleStore = meta?.bundleStore;
+      assert.deepEqual(Object.keys(bundleStore?.entries ?? {}).sort(), [orig.ref, changed.ref].sort());
+      assert.deepEqual(fs.readFileSync(inputPath), inputBeforePack);
+
+      const apply = await target.runSd(["apply", dpkPath]);
+      assert.equal(apply.status, 0, `${apply.stdout}\n${apply.stderr}`);
+      assert.equal(target.readFile("large.txt"), changedContent);
     } finally {
       source.destroy();
       target.destroy();

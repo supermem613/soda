@@ -63,6 +63,7 @@ export interface UnsubmitRangeResult {
     delete: number;
     total: number;
   };
+  previewBlockers?: UnsubmitPreviewBlocker[];
 }
 
 export interface UnsubmitOptions {
@@ -75,6 +76,11 @@ interface UnsubmitRangePlan {
   oldTip: string;
   removedCommits: string[];
   expected: UnsubmitExpectedPath[];
+}
+
+interface UnsubmitPreviewBlocker {
+  kind: "staged-index";
+  path: string;
 }
 
 export function registerUnsubmit(globals: SdGlobalOpts) {
@@ -106,7 +112,12 @@ export async function unsubmitCurrentHead(
     return new StructuredResult("unsubmit", await applyTransaction(ctx, existing));
   }
 
-  assertCleanStart(ctx);
+  const previewBlockers = options.dryRun && options.all
+    ? inspectPreviewStart(ctx)
+    : null;
+  if (!previewBlockers) {
+    assertCleanStart(ctx);
+  }
   if (mergeTransactionExists(ctx.workspaceDir, ctx.wtName)) {
     throw new SodaError({
       sdMessage: "soda: a merge transaction is in progress; unsubmit is blocked.",
@@ -156,7 +167,7 @@ export async function unsubmitCurrentHead(
     if (options.dryRun) {
       return new StructuredResult(
         "unsubmit",
-        rangeResult(plan, operationId, true, null, null),
+        rangeResult(plan, operationId, true, null, null, previewBlockers ?? []),
       );
     }
 
@@ -453,6 +464,69 @@ function rangeValidationUnknown(detail: string): SodaError {
     sdMessage: `soda: cannot safely derive the authoritative unsubmit range; ${detail}.`,
     hint: "Restore authoritative remote access and retry. There is no override.",
   });
+}
+
+function inspectPreviewStart(ctx: SdContext): UnsubmitPreviewBlocker[] {
+  const pending = readPending(ctx.workspaceDir, ctx.wtName);
+  const opened = Object.values(pending.changelists).reduce((total, changelist) => total + changelist.files.length, 0);
+  if (opened > 0) {
+    throw new SodaError({
+      sdMessage: `soda: ${opened} opened file(s) block unsubmit.`,
+      hint: "Submit, revert, or shelf all pending changelists first.",
+    });
+  }
+
+  const status = pal.index.statusFull(ctx.repoRoot);
+  if (status.status !== 0) {
+    throw new SodaError({ sdMessage: `soda: cannot inspect the worktree before unsubmit: ${status.stderr.trim()}` });
+  }
+  const entries = statusRecordsWithoutPhantoms(ctx.repoRoot, status.stdout);
+  const blockers: UnsubmitPreviewBlocker[] = [];
+  let hasUntracked = false;
+  let hasUnstaged = false;
+  for (const entry of entries) {
+    const xy = entry.slice(0, 2);
+    const repoRel = entry.slice(3);
+    const staleDelete = isVerifiedAutomaticStaleDelete(ctx, xy, repoRel);
+    const orphanedIndex = isOrphanedIndexEntry(ctx, xy, repoRel);
+    if (xy === "??") {
+      hasUntracked = true;
+    } else {
+      if (xy[0] !== " " && !staleDelete) {
+        blockers.push({ kind: "staged-index", path: repoRel });
+      }
+      if (xy[1] !== " " && !orphanedIndex) {
+        hasUnstaged = true;
+      }
+    }
+  }
+  if (hasUnstaged) {
+    throw new SodaError({
+      sdMessage: "soda: unstaged worktree changes block unsubmit.",
+      hint: "Submit, revert, or shelf the changes first.",
+    });
+  }
+  if (hasUntracked) {
+    throw new SodaError({
+      sdMessage: "soda: untracked files block unsubmit.",
+      hint: "Move, clean, or commit the untracked files first.",
+    });
+  }
+  return blockers;
+}
+
+function isVerifiedAutomaticStaleDelete(ctx: SdContext, xy: string, repoRel: string): boolean {
+  return xy[0] === "D"
+    && xy[1] === " "
+    && lookupBlobAt("HEAD", repoRel, ctx.repoRoot) === null
+    && !worktreePathExistsExact(ctx.repoRoot, repoRel);
+}
+
+function isOrphanedIndexEntry(ctx: SdContext, xy: string, repoRel: string): boolean {
+  return xy[0] !== " "
+    && xy[1] === "D"
+    && !worktreePathExistsExact(ctx.repoRoot, repoRel)
+    && lookupBlobAt("HEAD", repoRel, ctx.repoRoot) === null;
 }
 
 function assertCleanStart(ctx: SdContext): void {
@@ -1000,12 +1074,13 @@ function rangeResult(
   dryRun: boolean,
   changelist: string | null,
   recoveryRef: string | null,
+  previewBlockers?: UnsubmitPreviewBlocker[],
 ): UnsubmitRangeResult {
   const reopened = { add: 0, edit: 0, delete: 0, total: plan.expected.length };
   for (const entry of plan.expected) {
     reopened[entry.action] += 1;
   }
-  return {
+  const result: UnsubmitRangeResult = {
     operationId,
     mode: "range",
     dryRun,
@@ -1017,6 +1092,10 @@ function rangeResult(
     recoveryRef,
     reopened,
   };
+  if (dryRun) {
+    result.previewBlockers = previewBlockers ?? [];
+  }
+  return result;
 }
 
 function resultFor(transaction: UnsubmitTransaction): UnsubmitResult | UnsubmitRangeResult {

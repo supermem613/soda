@@ -149,6 +149,11 @@ async function buildFromRangeDiffResultSet(
   const diffTargets = await buildRevRangeDiffTargets(ctx, fromSha, toSha);
   const selected = selectRangeTargetsByPathspec(diffTargets, files, ctx);
   if (bundle) {
+    const renderedTargets = renderClDiffTargets(
+      selected.map((target) => ({ ...target, readOnly: true })),
+      ctx.repoRoot,
+      opts,
+    );
     rs.addRecord(
       [
         { tag: "kind", value: "meta" },
@@ -157,9 +162,15 @@ async function buildFromRangeDiffResultSet(
         { tag: "to", value: toSha },
         { tag: "previewKind", value: "revrange" },
         { tag: "readOnly", value: true },
+        { tag: "bundleStore", value: asResultValue(renderedTargets[0]?.bundleStore ?? { entries: {} }) },
       ],
       `range ${fromSha}..${toSha}`,
     );
+    for (const rendered of renderedTargets) {
+      const recordFields = recordToResultFields(renderedClDiffToRecord(rendered, bundle));
+      rs.addRecord(recordFields, rendered.display);
+    }
+    return rs;
   }
   const readOnlyTargets = selected.map((target) => ({ ...target, readOnly: true }));
   for (const rendered of renderClDiffTargets(readOnlyTargets, ctx.repoRoot, opts)) {
