@@ -8,6 +8,7 @@
 import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEncoding } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { fs } from "./hostFs.js";
 import { readInterlockMeta } from "../git/interlockMeta.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
@@ -51,6 +52,184 @@ export interface CommandResult {
   status: number;
   stdout: string;
   stderr: string;
+}
+
+export interface IndependentLockOutcome {
+  compromise: NodeJS.ErrnoException | null;
+  releaseError: NodeJS.ErrnoException | null;
+}
+
+export interface IndependentLockLease {
+  release(): Promise<IndependentLockOutcome>;
+}
+
+interface SerializedWorkerError {
+  message: string;
+  code?: string;
+  stack?: string;
+}
+
+interface IndependentLockWorkerData {
+  sodaIndependentLockWorker: true;
+  lockTarget: string;
+  staleMs: number;
+}
+
+interface IndependentLockReleaseMessage {
+  type: "release";
+}
+
+type IndependentLockWorkerMessage =
+  | { type: "acquired" }
+  | { type: "acquire-error"; error: SerializedWorkerError }
+  | {
+      type: "released";
+      compromise: SerializedWorkerError | null;
+      releaseError: SerializedWorkerError | null;
+    };
+
+function serializeWorkerError<TUnparsed>(err: TUnparsed): SerializedWorkerError {
+  const error = err instanceof Error ? err : new Error(String(err));
+  const code = (/* SAFETY: every Error can carry Node's optional code field. */ error as NodeJS.ErrnoException).code;
+  return {
+    message: error.message,
+    code: isRuntimeString(code) ? code : undefined,
+    stack: error.stack,
+  };
+}
+
+function deserializeWorkerError(error: SerializedWorkerError): NodeJS.ErrnoException {
+  const restored = Object.assign(new Error(error.message), { code: error.code });
+  if (error.stack) {
+    restored.stack = error.stack;
+  }
+  return restored;
+}
+
+function isIndependentLockWorkerData<TUnparsed>(value: TUnparsed): value is TUnparsed & IndependentLockWorkerData {
+  if (!isObjectOrNull(value) || value === null) {
+    return false;
+  }
+  const record = /* SAFETY: the object shape is checked field by field below. */ value as {
+    sodaIndependentLockWorker?: unknown;
+    lockTarget?: unknown;
+    staleMs?: unknown;
+  };
+  return record.sodaIndependentLockWorker === true && isRuntimeString(record.lockTarget) && isRuntimeNumber(record.staleMs);
+}
+
+async function runIndependentLockWorker(data: IndependentLockWorkerData): Promise<void> {
+  if (!parentPort) {
+    return;
+  }
+  const port = parentPort;
+  const { default: lockfile } = await import("proper-lockfile");
+  let compromise: SerializedWorkerError | null = null;
+  let release: (() => Promise<void>) | null = null;
+  try {
+    release = await lockfile.lock(data.lockTarget, {
+      retries: { retries: 50, factor: 1.2, minTimeout: 20, maxTimeout: 200 },
+      stale: data.staleMs,
+      onCompromised: (err: Error) => {
+        compromise = serializeWorkerError(err);
+      },
+    });
+  } catch (err) {
+    port.postMessage({ type: "acquire-error", error: serializeWorkerError(err) } satisfies IndependentLockWorkerMessage);
+    port.close();
+    return;
+  }
+  port.postMessage({ type: "acquired" } satisfies IndependentLockWorkerMessage);
+  port.once("message", async (message: IndependentLockReleaseMessage) => {
+    if (message.type !== "release") {
+      return;
+    }
+    let releaseError: SerializedWorkerError | null = null;
+    try {
+      await release!();
+    } catch (err) {
+      releaseError = serializeWorkerError(err);
+    }
+    port.postMessage({ type: "released", compromise, releaseError } satisfies IndependentLockWorkerMessage);
+    port.close();
+  });
+}
+
+if (!isMainThread && isIndependentLockWorkerData(workerData)) {
+  void runIndependentLockWorker(workerData);
+}
+
+/**
+ * Acquire a proper-lockfile lease in an independent event loop. The worker owns
+ * the only lock and its update timer, so synchronous work on the main thread
+ * cannot stop the heartbeat. A process exit also ends the worker and leaves the
+ * marker to the normal stale-lock recovery window.
+ */
+export function acquireIndependentLock(lockTarget: string, staleMs: number): Promise<IndependentLockLease> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), {
+      // A file-backed worker cannot inherit --input-type from an embedding
+      // `node -e` process. The module URL already defines how Node loads it.
+      execArgv: process.execArgv.filter((arg) => !arg.startsWith("--input-type")),
+      workerData: { sodaIndependentLockWorker: true, lockTarget, staleMs } satisfies IndependentLockWorkerData,
+    });
+    let acquired = false;
+    let finished = false;
+    let settleRelease: ((outcome: IndependentLockOutcome) => void) | null = null;
+    let terminalCompromise: NodeJS.ErrnoException | null = null;
+
+    const unexpectedExit = (message: string): NodeJS.ErrnoException =>
+      Object.assign(new Error(message), { code: "ECOMPROMISED" });
+
+    worker.on("message", (message: IndependentLockWorkerMessage) => {
+      if (message.type === "acquire-error") {
+        finished = true;
+        reject(deserializeWorkerError(message.error));
+        return;
+      }
+      if (message.type === "acquired") {
+        acquired = true;
+        resolve({
+          release: () => {
+            if (terminalCompromise) {
+              return Promise.resolve({ compromise: terminalCompromise, releaseError: null });
+            }
+            return new Promise<IndependentLockOutcome>((releaseResolve) => {
+              settleRelease = releaseResolve;
+              worker.postMessage({ type: "release" });
+            });
+          },
+        });
+        return;
+      }
+      finished = true;
+      settleRelease?.({
+        compromise: message.compromise ? deserializeWorkerError(message.compromise) : null,
+        releaseError: message.releaseError ? deserializeWorkerError(message.releaseError) : null,
+      });
+    });
+    worker.on("error", (err) => {
+      finished = true;
+      if (!acquired) {
+        reject(err);
+      } else {
+        terminalCompromise = unexpectedExit(`independent lock worker failed: ${err.message}`);
+        settleRelease?.({ compromise: terminalCompromise, releaseError: null });
+      }
+    });
+    worker.on("exit", (code) => {
+      if (finished) {
+        return;
+      }
+      const err = unexpectedExit(`independent lock worker exited before release completed (code ${code})`);
+      if (!acquired) {
+        reject(err);
+      } else {
+        terminalCompromise = err;
+        settleRelease?.({ compromise: terminalCompromise, releaseError: null });
+      }
+    });
+  });
 }
 
 export interface WindowLaunch {

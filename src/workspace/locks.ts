@@ -1,4 +1,5 @@
 import { fs, getHostFs } from "../platform/hostFs.js";
+import { acquireIndependentLock } from "../platform/proc.js";
 import path from "node:path";
 import { isRuntimeString } from "../domain/runtime-type.js";
 
@@ -166,6 +167,37 @@ export async function withLock<T>(
     throw lockAcquireError(dir, /* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException);
   }
   return runGuarded(dir, release, () => compromise, fn);
+}
+
+/**
+ * Hold a real-filesystem lock whose heartbeat stays live while the main thread
+ * performs synchronous work. The worker owns the only proper-lockfile lease.
+ */
+export async function withIndependentHeartbeatLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  ensureDir(dir);
+  const lockTarget = path.join(dir, ".lock");
+  if (!fs.existsSync(lockTarget)) {
+    fs.writeFileSync(lockTarget, "");
+  }
+  let lease;
+  try {
+    lease = await acquireIndependentLock(lockTarget, LOCK_STALE_MS);
+  } catch (err) {
+    throw lockAcquireError(dir, /* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException);
+  }
+  let compromise: Error | null = null;
+  return runGuarded(
+    dir,
+    async () => {
+      const outcome = await lease.release();
+      compromise = outcome.compromise;
+      if (outcome.releaseError) {
+        throw outcome.releaseError;
+      }
+    },
+    () => compromise,
+    fn,
+  );
 }
 
 /**
