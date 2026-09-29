@@ -1,7 +1,7 @@
-import { fs } from "../platform/hostFs.js";
+import { fs, isRealHostFs } from "../platform/hostFs.js";
 import { carryJournalPath, carryGuardDir, unsubmitGuardDir } from "./paths.js";
 import { writeJsonAtomic } from "./pending.js";
-import { withLock } from "./locks.js";
+import { withIndependentHeartbeatLock, withLock } from "./locks.js";
 import { SodaError } from "../errors.js";
 
 /**
@@ -97,6 +97,9 @@ export function withCarryGuard<T>(workspaceDir: string, wtName: string, fn: () =
 }
 
 export function withUnsubmitGuard<T>(workspaceDir: string, fn: () => Promise<T>): Promise<T> {
+  if (isRealHostFs()) {
+    return withIndependentHeartbeatLock(unsubmitGuardDir(workspaceDir), fn);
+  }
   return withLock(unsubmitGuardDir(workspaceDir), fn);
 }
 
