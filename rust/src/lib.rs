@@ -518,6 +518,87 @@ where
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let started_at = Instant::now();
+    let args = match preprocess_public_args(&raw_args) {
+        Ok(args) => args,
+        Err(error) => return public_flag_error(&raw_args, &error, started_at),
+    };
+    render_preprocessed_at(repo_root, args, started_at)
+}
+
+fn render_preprocessed_at<P: AsRef<Path>>(
+    repo_root: P,
+    args: Vec<String>,
+    started_at: Instant,
+) -> CliOutput {
+    if let Some(command) = args.first() {
+        let global_text_command = matches!(command.as_str(), "-h" | "-V");
+        if !global_text_command && !is_public_dispatch_command(command) {
+            let help_requested = args
+                .iter()
+                .take_while(|arg| arg.as_str() != "--")
+                .any(|arg| arg == "-h");
+            if help_requested {
+                return CliOutput {
+                    stdout: crate::help::render_top_level()
+                        .unwrap_or_else(|error| format!("soda: internal error: {error}\n")),
+                    exit_code: SUCCESS_EXIT_CODE,
+                };
+            }
+            return unknown_command_output(command, started_at);
+        }
+    }
+    if let Some(help) = crate::command_contract::render_help(&args) {
+        return CliOutput {
+            stdout: help.to_owned(),
+            exit_code: SUCCESS_EXIT_CODE,
+        };
+    }
+    if let Err(error) = crate::command_contract::validate(&args) {
+        return CliOutput {
+            stdout: commander_error_envelope(
+                &error.command,
+                &error.message,
+                error.missing_parameter.as_deref(),
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: INVALID_INPUT_EXIT_CODE,
+        };
+    }
+    if args.first().is_some_and(|command| command == "vdiff") {
+        return render_vdiff_at(repo_root.as_ref(), &args[1..], None);
+    }
+    if args.first().is_some_and(|command| command == "tdiff") {
+        return render_tdiff_at(repo_root.as_ref(), &args[1..], None);
+    }
+    if args.first().is_some_and(|command| command == "review") {
+        match crate::review_sessions::is_workspace_initialized(repo_root.as_ref()) {
+            Ok(true) => {}
+            Ok(false) => {
+                let repo_root = repo_root.as_ref().display();
+                return CliOutput {
+                    stdout: error_envelope(
+                        "review",
+                        &format!("soda: {repo_root} - not a soda workspace."),
+                        Some("Run sd init to initialize soda in this repository."),
+                        started_at.elapsed().as_millis(),
+                    ),
+                    exit_code: COMMAND_ERROR_EXIT_CODE,
+                };
+            }
+
+            Err(error) => {
+                return CliOutput {
+                    stdout: error_envelope(
+                        "review",
+                        &format!("soda: {error}"),
+                        Some(USAGE_HINT),
+                        started_at.elapsed().as_millis(),
+                    ),
+                    exit_code: COMMAND_ERROR_EXIT_CODE,
+                };
+            }
+        }
+    }
     let mut hook_journal = Vec::new();
     let mut runtime_journal = if args.first().is_some_and(|command| {
         is_workspace_command(command) && !matches!(command.as_str(), "journal" | "uninit")
@@ -671,7 +752,13 @@ fn without_soda_prefix(message: String) -> String {
         .to_owned()
 }
 
+enum SidequestCommandFailure {
+    Invalid { message: String, hint: &'static str },
+    Failed(String),
+}
+
 fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
+    const SIDEQUEST_USAGE_HINT: &str = "Use: sd sidequest start <name> | sd sidequest list | sd sidequest metadata <name> | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]. Use ordinary 'sd sync' inside bound sidequests for remote updates.";
     let home_dir = match crate::config::platform_home_dir() {
         Ok(home_dir) => home_dir,
         Err(error) => {
@@ -702,7 +789,14 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                 error,
                 crate::sidequest_start::SidequestStartError::Invalid(_)
             );
-            (invalid, error.to_string())
+            if invalid {
+                SidequestCommandFailure::Invalid {
+                    message: error.to_string(),
+                    hint: USAGE_HINT,
+                }
+            } else {
+                SidequestCommandFailure::Failed(error.to_string())
+            }
         }),
         "abandon" | "reclaim" | "recover" | "close" | "refresh" | "finish" => {
             crate::sidequest_lifecycle::run(args, Some(repo_root), &home_dir).map_err(|error| {
@@ -713,24 +807,30 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                 (invalid, error.to_string())
             })
         }
-        "" => Err((true, "missing sidequest verb".to_owned())),
-        other => Err((true, format!("unknown sidequest verb {other}"))),
+        "" => Err(SidequestCommandFailure::Invalid {
+            message: "missing sidequest verb".to_owned(),
+            hint: USAGE_HINT,
+        }),
+        other => Err(SidequestCommandFailure::Invalid {
+            message: format!("unknown 'sd sidequest' subcommand '{other}'."),
+            hint: SIDEQUEST_USAGE_HINT,
+        }),
     };
     match result {
         Ok(data) => CliOutput {
             stdout: success_envelope("sidequest", &data, started_at.elapsed().as_millis()),
             exit_code: SUCCESS_EXIT_CODE,
         },
-        Err((true, message)) => CliOutput {
+        Err(SidequestCommandFailure::Invalid { message, hint }) => CliOutput {
             stdout: error_envelope(
                 "sidequest",
                 &format!("soda: {message}"),
-                Some(USAGE_HINT),
+                Some(hint),
                 started_at.elapsed().as_millis(),
             ),
             exit_code: INVALID_INPUT_EXIT_CODE,
         },
-        Err((false, message)) => CliOutput {
+        Err(SidequestCommandFailure::Failed(message)) => CliOutput {
             stdout: error_envelope(
                 "sidequest",
                 &format!("soda: {message}"),

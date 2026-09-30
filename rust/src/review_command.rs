@@ -20,11 +20,14 @@ use crate::task_journal::threads::{
 
 const USAGE: &str =
     "usage: review [list|show|inbox|note|navigate|claim|release|reply|resolve|abandon]";
+const SUBCOMMAND_HINT: &str =
+    "Use: sd review list | show | inbox | note | navigate | claim | release | reply | resolve | abandon | mcp";
 const REVIEW_NAVIGATION_TIMEOUT: Duration = Duration::from_millis(750);
 
 #[derive(Debug)]
 pub enum ReviewCommandError {
     Invalid(String),
+    InvalidSubcommand { message: String, hint: &'static str },
     Failed(String),
 }
 
@@ -150,9 +153,10 @@ fn execute(parsed: ParsedReviewArgs, workspace_dir: &Path) -> Result<Value, Revi
         "reply" => run_owned_mutation(workspace_dir, "reply", target, options),
         "resolve" => run_terminal_mutation(workspace_dir, "resolve", target, options),
         "abandon" => run_terminal_mutation(workspace_dir, "abandon", target, options),
-        other => Err(ReviewCommandError::Invalid(format!(
-            "unknown 'sd review' subcommand '{other}'."
-        ))),
+        other => Err(ReviewCommandError::InvalidSubcommand {
+            message: format!("unknown 'sd review' subcommand '{other}'."),
+            hint: SUBCOMMAND_HINT,
+        }),
     }
 }
 

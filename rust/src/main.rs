@@ -77,6 +77,14 @@ fn main() -> ExitCode {
         };
         return run_vdiff_worker(ready_path, mode);
     }
+    if args
+        .iter()
+        .take_while(|argument| argument.as_str() != "--")
+        .any(|argument| argument == "-h")
+    {
+        let write_to_stderr = output_to_stderr(&args);
+        return write_cli_output(render(args), write_to_stderr);
+    }
     if args.first().is_some_and(|command| command == "vdiff")
         && args[1..].iter().any(|argument| argument == "-i")
     {
@@ -210,6 +218,9 @@ fn run_review_mcp() -> ExitCode {
             soda_rs::review_command::run(&args, &repo_root).map_err(|error| match error {
                 soda_rs::review_command::ReviewCommandError::Invalid(message)
                 | soda_rs::review_command::ReviewCommandError::Failed(message) => message,
+                soda_rs::review_command::ReviewCommandError::InvalidSubcommand {
+                    message, ..
+                } => message,
             })
         };
     match soda_rs::review_mcp::run_review_mcp_stdio(stdin.lock(), stdout.lock(), &mut runner) {
