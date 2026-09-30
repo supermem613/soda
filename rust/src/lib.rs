@@ -1,6 +1,7 @@
 pub mod annotate;
 pub mod checkout_form;
 pub mod chunks;
+mod command_contract;
 pub mod config;
 pub mod conflicts;
 pub mod describe;
