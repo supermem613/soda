@@ -32,6 +32,49 @@ export { LOCK_STALE_MS };
  * a real stale lock directory behind and must surface rather than be hidden.
  */
 const EXPECTED_RELEASE_CODES = new Set(["ERELEASED", "ECOMPROMISED", "ENOENT"]);
+const RUST_LOCK_OWNER = "owner";
+const RUST_LOCK_HEARTBEAT = "heartbeat";
+
+function rustLeaseFresh(lockTarget: string, staleMs: number): boolean | null {
+  const lease = `${lockTarget}.lock`;
+  const ownerPath = path.join(lease, RUST_LOCK_OWNER);
+  const heartbeatPath = path.join(lease, RUST_LOCK_HEARTBEAT);
+  if (!fs.existsSync(ownerPath) || !fs.existsSync(heartbeatPath)) {
+    return null;
+  }
+  try {
+    const owner = fs.readFileSync(ownerPath, "utf8");
+    const heartbeat = Number(fs.readFileSync(heartbeatPath, "utf8").trim());
+    if (owner.length === 0 || !Number.isFinite(heartbeat)) {
+      return null;
+    }
+    return Date.now() - heartbeat <= staleMs;
+  } catch {
+    return null;
+  }
+}
+
+function reclaimStaleRustLease(lockTarget: string, staleMs: number): void {
+  if (rustLeaseFresh(lockTarget, staleMs) !== false) {
+    return;
+  }
+  const lease = `${lockTarget}.lock`;
+  const heartbeatPath = path.join(lease, RUST_LOCK_HEARTBEAT);
+  try {
+    const observedHeartbeat = fs.readFileSync(heartbeatPath, "utf8");
+    if (rustLeaseFresh(lockTarget, staleMs) !== false) {
+      return;
+    }
+    if (fs.readFileSync(heartbeatPath, "utf8") !== observedHeartbeat) {
+      return;
+    }
+    fs.rmSync(lease, { recursive: true });
+  } catch (err) {
+    if ((/* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw err;
+    }
+  }
+}
 
 /**
  * Wrap a proper-lockfile acquisition failure (typically ELOCKED) in a structured
@@ -137,6 +180,7 @@ export async function withLock<T>(
   if (!fs.existsSync(lockTarget)) {
     fs.writeFileSync(lockTarget, "");
   }
+  reclaimStaleRustLease(lockTarget, opts.stale ?? LOCK_STALE_MS);
   let compromise: Error | null = null;
   const lockOptions = /* SAFETY: asserted as Parameters<typeof lockfile.lock>[1]. */ {
     retries: { retries: 50, factor: 1.2, minTimeout: 20, maxTimeout: 200 },
@@ -182,6 +226,10 @@ export async function isLockHeld(dir: string, staleMs: number = LOCK_STALE_MS): 
   const lockTarget = path.join(dir, ".lock");
   if (!fs.existsSync(lockTarget)) {
     return false;
+  }
+  const rustLease = rustLeaseFresh(lockTarget, staleMs);
+  if (rustLease !== null) {
+    return rustLease;
   }
   try {
     const { default: lockfile } = await import("proper-lockfile");

@@ -4,7 +4,12 @@ import path from "node:path";
 import { test } from "node:test";
 
 import { fs } from "../../src/platform/hostFs.js";
-import { isLockHeld, LOCK_STALE_MS, SUBMIT_LOCK_STALE_MS } from "../../src/workspace/locks.js";
+import {
+  isLockHeld,
+  LOCK_STALE_MS,
+  SUBMIT_LOCK_STALE_MS,
+  withLock,
+} from "../../src/workspace/locks.js";
 
 // A submit that hashes gigabytes holds submit-atomic for minutes. The default
 // 30s stale window let a concurrent submit steal the lock and corrupt the
@@ -46,6 +51,31 @@ test("isLockHeld measures staleness against the window it is given", async () =>
       true,
       "a 5s-old lock must read as held under a 10s stale window",
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("withLock reclaims a stale Rust lease before proper-lockfile acquisition", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "submit-lock-rust-lease-"));
+  try {
+    fs.writeFileSync(path.join(dir, ".lock"), "");
+    const lease = path.join(dir, ".lock.lock");
+    fs.mkdirSync(lease);
+    fs.writeFileSync(path.join(lease, "owner"), "rust-owner");
+    fs.writeFileSync(path.join(lease, "heartbeat"), String(Date.now() - 10_000));
+
+    let acquired = false;
+    await withLock(
+      dir,
+      async () => {
+        acquired = true;
+      },
+      { stale: 1_000 },
+    );
+
+    assert.equal(acquired, true);
+    assert.equal(fs.existsSync(lease), false, "release removes the replacement TypeScript lease");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
