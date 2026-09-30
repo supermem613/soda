@@ -12,6 +12,7 @@ pub mod dpk_ops;
 pub mod dpk_transform;
 pub mod filelog;
 pub mod files;
+pub mod git_compatibility;
 pub mod git_engine;
 pub mod history;
 pub mod hook_protocol;
