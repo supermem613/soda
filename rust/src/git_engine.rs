@@ -5100,6 +5100,7 @@ mod tests {
         build::CheckoutBuilder, IndexEntryExtendedFlag, IndexEntryFlag, Oid, Repository, Signature,
         StatusOptions,
     };
+    use sha2::{Digest, Sha256};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -9449,6 +9450,100 @@ mod tests {
                 .required("read complete blob object"),
             payload
         );
+        drop(repository);
+    }
+
+    #[test]
+    fn large_repository_native_tree_diff_and_blob_visit_exceed_measured_repo() {
+        // Measured on 2026-09-30: this repository had 1,515 tracked files and
+        // its largest tracked file was 558,056 bytes. These workloads exceed
+        // both observed sizes. They are proof fixtures, not product limits.
+        const FILE_COUNT: usize = 2_048;
+        const BLOB_BYTES: usize = 2 * 1024 * 1024;
+        const CHUNK_BYTES: usize = 558_056;
+
+        let test_repository = TestRepository::new("large-repository-native");
+        let repository =
+            Repository::init(test_repository.path()).required("initialize large repository");
+        commit(&repository);
+        let parent = repository
+            .head()
+            .required("read large repository parent")
+            .peel_to_commit()
+            .required("resolve large repository parent");
+        let shared_blob = repository
+            .blob(b"native large-repository fixture\n")
+            .required("create shared large-repository blob");
+        let large_payload = (0..BLOB_BYTES)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        let large_blob = repository
+            .blob(&large_payload)
+            .required("create measured large blob");
+        let mut tree_builder = repository
+            .treebuilder(None)
+            .required("create large repository tree");
+        for index in 0..FILE_COUNT {
+            tree_builder
+                .insert(&format!("entry-{index:04}.txt"), shared_blob, 0o100644)
+                .required("insert large repository tree entry");
+        }
+        tree_builder
+            .insert("large.bin", large_blob, 0o100644)
+            .required("insert measured large blob");
+        let tree_id = tree_builder.write().required("write large repository tree");
+        drop(tree_builder);
+        let tree = repository
+            .find_tree(tree_id)
+            .required("read large repository tree");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create large repository signature");
+        let head = repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "large repository",
+                &tree,
+                &[&parent],
+            )
+            .required("commit large repository tree");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let mut expected_paths = (0..FILE_COUNT)
+            .map(|index| format!("entry-{index:04}.txt"))
+            .chain(["large.bin".to_owned()])
+            .collect::<Vec<_>>();
+        expected_paths.sort();
+        let tree_paths = discovered
+            .list_tree(head)
+            .required("list large repository tree")
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        assert_eq!(tree_paths, expected_paths);
+        let diff_paths = discovered
+            .diff_commits(parent.id(), head)
+            .required("diff large repository commits")
+            .into_iter()
+            .map(|entry| entry.new_path.required("read added large repository path"))
+            .collect::<Vec<_>>();
+        assert_eq!(diff_paths, expected_paths);
+        let mut visited = 0;
+        let mut chunks = 0;
+        let mut digest = Sha256::new();
+        discovered
+            .visit_blob_chunks(large_blob, CHUNK_BYTES, |chunk| {
+                visited += chunk.len();
+                chunks += 1;
+                digest.update(chunk);
+            })
+            .required("visit measured large blob");
+        assert_eq!(visited, BLOB_BYTES);
+        assert!(chunks > 1);
+        assert_eq!(digest.finalize(), Sha256::digest(&large_payload));
+        drop(tree);
+        drop(parent);
         drop(repository);
     }
 
