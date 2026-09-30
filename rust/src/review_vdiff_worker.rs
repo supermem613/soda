@@ -42,6 +42,14 @@ pub enum ReviewVdiffWorkerMode {
     Captured { path: PathBuf },
 }
 
+struct RunWithSourceOptions {
+    history_mode: bool,
+    options: ReviewProviderOptions,
+    active_source: ReviewActiveSource,
+    offline_records: Option<Vec<Value>>,
+    captured_input: bool,
+}
+
 fn load_captured_records(path: &Path) -> Result<Vec<Value>, String> {
     let diagnostics_dir = std::env::temp_dir().join("soda-vdiff");
     let Some(capture_dir) = path.parent() else {
@@ -286,21 +294,6 @@ fn idle_expired(armed: bool, last_seen: Instant, now: Instant) -> bool {
     armed && now.duration_since(last_seen) >= REVIEW_IDLE_GRACE
 }
 
-#[cfg(test)]
-mod idle_tests {
-    use super::idle_expired;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn inactive_review_worker_exits_only_after_a_page_was_opened_and_the_idle_grace_elapsed() {
-        let now = Instant::now();
-        let last_seen = now - Duration::from_secs(90);
-        assert!(idle_expired(true, last_seen, now));
-        assert!(!idle_expired(false, last_seen, now));
-        assert!(!idle_expired(true, now - Duration::from_secs(89), now));
-    }
-}
-
 fn note_error(error: ReviewThreadError) -> (u16, String) {
     let status = match error {
         ReviewThreadError::InvalidInput(_) => 400,
@@ -464,11 +457,13 @@ pub fn run(
                     working_dir,
                     readiness,
                     ready_path,
-                    history_mode,
-                    options,
-                    active_source,
-                    Some(captured.records),
-                    false,
+                    RunWithSourceOptions {
+                        history_mode,
+                        options,
+                        active_source,
+                        offline_records: Some(captured.records),
+                        captured_input: false,
+                    },
                 );
             }
             let (mut options, active_source) =
@@ -493,11 +488,13 @@ pub fn run(
                 working_dir,
                 readiness,
                 ready_path,
-                history_mode,
-                options,
-                ReviewActiveSource::Captured,
-                Some(records),
-                true,
+                RunWithSourceOptions {
+                    history_mode,
+                    options,
+                    active_source: ReviewActiveSource::Captured,
+                    offline_records: Some(records),
+                    captured_input: true,
+                },
             );
         }
     };
@@ -505,11 +502,13 @@ pub fn run(
         working_dir,
         readiness,
         ready_path,
-        history_mode,
-        options,
-        active_source,
-        offline_records,
-        false,
+        RunWithSourceOptions {
+            history_mode,
+            options,
+            active_source,
+            offline_records,
+            captured_input: false,
+        },
     )
 }
 
@@ -517,12 +516,15 @@ fn run_with_source(
     working_dir: &Path,
     readiness: &mut impl Write,
     ready_path: Option<&Path>,
-    history_mode: bool,
-    options: ReviewProviderOptions,
-    active_source: ReviewActiveSource,
-    offline_records: Option<Vec<Value>>,
-    captured_input: bool,
+    source: RunWithSourceOptions,
 ) -> Result<(), String> {
+    let RunWithSourceOptions {
+        history_mode,
+        options,
+        active_source,
+        offline_records,
+        captured_input,
+    } = source;
     let offline_mode = offline_records.is_some();
     let providers = (!offline_mode).then(|| create_vdiff_providers(options.clone()));
     let records = current_records(providers.as_ref(), offline_records.as_deref())?;
@@ -1158,5 +1160,20 @@ fn run_with_source(
         (Err(error), Ok(_)) => Err(error),
         (Ok(()), Err(error)) => Err(error),
         (Err(error), Err(cleanup_error)) => Err(format!("{error}; {cleanup_error}")),
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::idle_expired;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn inactive_review_worker_exits_only_after_a_page_was_opened_and_the_idle_grace_elapsed() {
+        let now = Instant::now();
+        let last_seen = now - Duration::from_secs(90);
+        assert!(idle_expired(true, last_seen, now));
+        assert!(!idle_expired(false, last_seen, now));
+        assert!(!idle_expired(true, now - Duration::from_secs(89), now));
     }
 }

@@ -219,7 +219,7 @@ fn remove_dir_after_worker_shutdown(root: &Path) {
 #[test]
 fn source_selector_pending_changelist_keeps_mutation_authority() {
     let root = fixture();
-    let result = (|| {
+    {
         let store = opened_store(&root);
         store
             .assign_files(&["tracked.txt".to_owned()], "selected", "fixture")
@@ -251,15 +251,14 @@ fn source_selector_pending_changelist_keeps_mutation_authority() {
             .iter()
             .any(|file| file.workspace_path == "tracked.txt"));
         shutdown_worker(url, query);
-    })();
+    };
     fs::remove_dir_all(root).expect("remove pending source fixture");
-    result
 }
 
 #[test]
 fn source_selector_commit_is_read_only() {
     let root = fixture();
-    let result = (|| {
+    {
         let store = opened_store(&root);
         let commit = Repository::open(&root)
             .expect("open commit fixture")
@@ -301,15 +300,14 @@ fn source_selector_commit_is_read_only() {
             pending_before
         );
         shutdown_worker(url, query);
-    })();
+    };
     fs::remove_dir_all(root).expect("remove commit source fixture");
-    result
 }
 
 #[test]
 fn source_selector_stream_and_dot_are_read_only() {
     let root = fixture();
-    let result = (|| {
+    {
         let store = opened_store(&root);
         let pending_before = fs::read(store.pending_path()).expect("read pending before stream");
 
@@ -345,15 +343,14 @@ fn source_selector_stream_and_dot_are_read_only() {
             );
             shutdown_worker(url, query);
         }
-    })();
+    };
     fs::remove_dir_all(root).expect("remove stream source fixture");
-    result
 }
 
 #[test]
 fn source_selector_dpk_is_offline_and_read_only() {
     let root = std::env::temp_dir().join(format!("soda-vdiff-dpk-{}", Uuid::new_v4()));
-    let result = (|| {
+    {
         fs::create_dir_all(&root).expect("create DPK fixture");
         let archive = DpkManifest::new(
             "soda",
@@ -400,15 +397,14 @@ fn source_selector_dpk_is_offline_and_read_only() {
         assert_ne!(status, 200, "DPK source mutated: {response}");
         assert!(response.contains("read-only"), "DPK authority: {response}");
         shutdown_worker(url, query);
-    })();
+    };
     remove_dir_after_worker_shutdown(&root);
-    result
 }
 
 #[test]
 fn native_vdiff_worker_serves_authorized_data_and_cleans_up_its_session() {
     let root = fixture();
-    let result = (|| {
+    {
         let mut worker = Worker(
             Command::new(env!("CARGO_BIN_EXE_sd"))
                 .args(["vdiff", "--__vdiff-worker"])
@@ -470,7 +466,7 @@ fn native_vdiff_worker_serves_authorized_data_and_cleans_up_its_session() {
             404
         );
 
-        let sessions = soda_rs::review_sessions::list_review_sessions(&root.join(".sd"))
+        let sessions = soda_rs::review_sessions::list_review_sessions(root.join(".sd"))
             .expect("list active sessions");
         assert!(sessions
             .iter()
@@ -483,21 +479,20 @@ fn native_vdiff_worker_serves_authorized_data_and_cleans_up_its_session() {
             .expect("wait for clean worker exit")
             .success());
         assert!(
-            soda_rs::review_sessions::list_review_sessions(&root.join(".sd"))
+            soda_rs::review_sessions::list_review_sessions(root.join(".sd"))
                 .expect("list sessions after shutdown")
                 .iter()
                 .all(|session| session.session_id != session_id),
             "the worker must dispose its session after shutdown"
         );
-    })();
+    };
     fs::remove_dir_all(&root).expect("remove fixture directory");
-    result
 }
 
 #[test]
 fn no_window_vdiff_launches_one_detached_native_worker() {
     let root = fixture();
-    let result = (|| {
+    {
         let output = Command::new(env!("CARGO_BIN_EXE_sd"))
             .args(["vdiff", "-w"])
             .current_dir(&root)
@@ -522,7 +517,7 @@ fn no_window_vdiff_launches_one_detached_native_worker() {
 
         // The worker test's observed startup and shutdown took under 0.5 s locally.
         let deadline = Instant::now() + Duration::from_secs(5);
-        while soda_rs::review_sessions::list_review_sessions(&root.join(".sd"))
+        while soda_rs::review_sessions::list_review_sessions(root.join(".sd"))
             .expect("read session cleanup")
             .iter()
             .any(|session| session.session_id == session_id)
@@ -534,15 +529,14 @@ fn no_window_vdiff_launches_one_detached_native_worker() {
             std::thread::yield_now();
         }
         assert_eq!(details["window"], "skipped");
-    })();
+    };
     fs::remove_dir_all(&root).expect("remove fixture directory");
-    result
 }
 
 #[test]
 fn history_vdiff_keeps_tabs_independent_and_advertises_new_commits() {
     let root = fixture();
-    let result = (|| {
+    {
         let selected_commit = commit_worktree(&root, "after");
         fs::write(root.join("tracked.txt"), "working tree\n").expect("write live worktree");
         fs::write(root.join("working-only.txt"), "tab working set\n")
@@ -609,7 +603,7 @@ fn history_vdiff_keeps_tabs_independent_and_advertises_new_commits() {
         let session_id = details["sessionId"].as_str().expect("review session");
         let (_, query) = url.split_once("/?").expect("token URL");
         let initial_structure =
-            soda_rs::review_sessions::read_review_session_structure(&root.join(".sd"), session_id)
+            soda_rs::review_sessions::read_review_session_structure(root.join(".sd"), session_id)
                 .expect("read initial review structure")
                 .expect("initial review structure");
         assert_eq!(initial_structure.files.len(), 2);
@@ -651,7 +645,7 @@ fn history_vdiff_keeps_tabs_independent_and_advertises_new_commits() {
                     && record["sourceId"] == selected_commit
             }));
         assert_eq!(
-            soda_rs::review_sessions::read_review_session_structure(&root.join(".sd"), session_id)
+            soda_rs::review_sessions::read_review_session_structure(root.join(".sd"), session_id)
                 .expect("read structure after commit selection")
                 .expect("structure after commit selection"),
             initial_structure
@@ -693,7 +687,7 @@ fn history_vdiff_keeps_tabs_independent_and_advertises_new_commits() {
             pending_after_working
         );
         let structure_after_working =
-            soda_rs::review_sessions::read_review_session_structure(&root.join(".sd"), session_id)
+            soda_rs::review_sessions::read_review_session_structure(root.join(".sd"), session_id)
                 .expect("read structure after working action")
                 .expect("structure after working action");
 
@@ -710,22 +704,21 @@ fn history_vdiff_keeps_tabs_independent_and_advertises_new_commits() {
         let (status, _, body) = request(url, "GET", &format!("/source?{query}&id={fresh_commit}"));
         assert_eq!(status, 200, "select newly advertised source: {body}");
         assert_eq!(
-            soda_rs::review_sessions::read_review_session_structure(&root.join(".sd"), session_id)
+            soda_rs::review_sessions::read_review_session_structure(root.join(".sd"), session_id)
                 .expect("read structure after fresh source")
                 .expect("structure after fresh source"),
             structure_after_working
         );
 
         assert_eq!(request(url, "POST", &format!("/shutdown?{query}")).0, 200);
-    })();
+    };
     fs::remove_dir_all(root).expect("remove history fixture");
-    result
 }
 
 #[test]
 fn browser_action_uses_the_same_bound_review_app_and_requires_the_token() {
     let root = fixture();
-    let result = (|| {
+    {
         let status = soda_rs::render_at(&root, ["status"]);
         assert_eq!(
             status.exit_code, 0,
@@ -1016,7 +1009,6 @@ fn browser_action_uses_the_same_bound_review_app_and_requires_the_token() {
         );
         assert_eq!(request(url, "POST", &format!("/shutdown?{query}")).0, 200);
         assert!(worker.0.wait().expect("reap review worker").success());
-    })();
+    };
     fs::remove_dir_all(root).expect("remove review fixture");
-    result
 }

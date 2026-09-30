@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -15,7 +16,7 @@ pub const STATE_VERSION: u32 = 1;
 #[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PendingState {
     pub version: u32,
-    pub changelists: BTreeMap<String, PendingChangelist>,
+    pub changelists: IndexMap<String, PendingChangelist>,
     #[serde(rename = "chunkOwnership", skip_serializing_if = "Option::is_none")]
     pub chunk_ownership: Option<BTreeMap<String, Vec<ChunkAssignment>>>,
 }
@@ -380,7 +381,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn sample_pending() -> PendingState {
-        let mut changelists = BTreeMap::new();
+        let mut changelists = IndexMap::new();
         changelists.insert(
             "default".to_owned(),
             PendingChangelist {
@@ -583,7 +584,7 @@ mod tests {
 
     #[test]
     fn optional_fields_are_omitted_when_absent() {
-        let mut changelists = BTreeMap::new();
+        let mut changelists = IndexMap::new();
         changelists.insert(
             "default".to_owned(),
             PendingChangelist {

@@ -128,16 +128,28 @@ pub fn continue_from_submit(context: &WorkspaceContext) -> Result<Value, MergeEr
     run_locked(context, || continue_merge_locked(context))
 }
 
-pub fn record_sidequest_refresh(
-    sidequest_path: &Path,
-    name: &str,
-    stream_ref: &str,
-    current: Oid,
-    incoming: Oid,
-    base: Oid,
-    partial_tree: Oid,
-    conflict_list: &[GitMergeConflict],
-) -> Result<(), MergeError> {
+pub struct SidequestRefreshInput<'a> {
+    pub sidequest_path: &'a Path,
+    pub name: &'a str,
+    pub stream_ref: &'a str,
+    pub current: Oid,
+    pub incoming: Oid,
+    pub base: Oid,
+    pub partial_tree: Oid,
+    pub conflict_list: &'a [GitMergeConflict],
+}
+
+pub fn record_sidequest_refresh(input: SidequestRefreshInput<'_>) -> Result<(), MergeError> {
+    let SidequestRefreshInput {
+        sidequest_path,
+        name,
+        stream_ref,
+        current,
+        incoming,
+        base,
+        partial_tree,
+        conflict_list,
+    } = input;
     let timestamp = timestamp_now()?;
     let context = crate::workspace_init::cli_workspace(sidequest_path, timestamp.clone())
         .map_err(|error| MergeError::Failed(error.to_string()))?;

@@ -17,7 +17,7 @@ fn temporary_directory() -> PathBuf {
 #[test]
 fn multi_root_watch_reports_invalid_root_and_coalesces_valid_roots_after_debounce() {
     let directory = temporary_directory();
-    let result = (|| {
+    {
         let first_root = directory.join("first");
         let second_root = directory.join("second");
         let invalid_root = directory.join("missing");
@@ -92,7 +92,6 @@ fn multi_root_watch_reports_invalid_root_and_coalesces_valid_roots_after_debounc
         );
 
         handle.close().expect("multi-root watcher should close");
-    })();
+    };
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
-    result
 }

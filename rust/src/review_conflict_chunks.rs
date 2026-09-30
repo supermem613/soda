@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::chunks::{join_lines, split_lines};
 use crate::conflicts::{conflict_chunk_id, ChunkDecision};
 
-const MARKER_BYTES: [u8; 4] = [b'<', b'|', b'=', b'>'];
+const MARKER_BYTES: [u8; 4] = *b"<|=>";
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ConflictChunk {
@@ -141,7 +141,7 @@ pub(crate) fn chunks_of(
     let result = git2::merge_file(&ancestor, &ours_input, &theirs_input, Some(&mut options))
         .map_err(|error| error.to_string())?;
 
-    parse_diff3(&result.content(), marker_size).map(|chunks| ConflictChunks {
+    parse_diff3(result.content(), marker_size).map(|chunks| ConflictChunks {
         chunks,
         marker_size,
     })

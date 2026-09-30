@@ -163,7 +163,7 @@ fn review_watch_debouncer_waits_for_measured_quiet_window_and_merges_events() {
 fn filesystem_watch_delivers_file_change_after_debounce_and_close_is_idempotent() {
     let directory = temporary_directory();
     let file = directory.join("review.txt");
-    let result = (|| {
+    {
         fs::write(&file, "before").expect("watch fixture should be written");
         let mut handle = watch_review_path(&directory).expect("review path should be watched");
         fs::write(&file, "after").expect("watched file should be changed");
@@ -194,15 +194,14 @@ fn filesystem_watch_delivers_file_change_after_debounce_and_close_is_idempotent(
         );
         handle.close().expect("first close should succeed");
         handle.close().expect("second close should be idempotent");
-    })();
+    };
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
-    result
 }
 
 #[test]
 fn navigation_acknowledgements_record_file_backed_applied_and_failed_results() {
     let directory = temporary_directory();
-    let result = (|| {
+    {
         seed_navigation_command(&directory, "command-applied");
         let applied = acknowledge_review_navigation(
             &directory,
@@ -292,17 +291,16 @@ fn navigation_acknowledgements_record_file_backed_applied_and_failed_results() {
         assert_eq!(failed_event["target"]["hunkId"], "h1");
         assert_eq!(failed_event["error"], "file was not found");
         fs::remove_dir_all(&failed_directory).expect("failed fixture should be removed");
-    })();
+    };
     if directory.exists() {
         fs::remove_dir_all(&directory).expect("navigation fixture should be removed");
     }
-    result
 }
 
 #[test]
 fn navigation_acknowledgement_requires_matching_command_id() {
     let directory = temporary_directory();
-    let result = (|| {
+    {
         seed_navigation_command(&directory, "command-current");
         let command_path = directory.join("runtime").join("command.json");
         let journal_path = directory.join("journal.ndjson");
@@ -332,15 +330,14 @@ fn navigation_acknowledgement_requires_matching_command_id() {
             _acknowledgement.is_none(),
             "stale navigation command ID must be rejected"
         );
-    })();
+    };
     fs::remove_dir_all(&directory).expect("stale navigation fixture should be removed");
-    result
 }
 
 #[test]
 fn navigation_acknowledgement_missing_command_is_a_noop() {
     let directory = temporary_directory();
-    let result = (|| {
+    {
         let acknowledgement = acknowledge_review_navigation(
             &directory,
             "command-missing",
@@ -353,7 +350,6 @@ fn navigation_acknowledgement_missing_command_is_a_noop() {
             acknowledgement.is_none(),
             "missing navigation command should return no acknowledgement"
         );
-    })();
+    };
     fs::remove_dir_all(&directory).expect("missing command fixture should be removed");
-    result
 }

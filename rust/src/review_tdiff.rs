@@ -197,8 +197,10 @@ pub(crate) fn read_source_state(
         crate::workspace::default_pending_state("0"),
     )
     .map_err(|error| ReviewTdiffError::Live(error.to_string()))?;
-    let mut state = ReviewSourceState::default();
-    state.changelists = pending.changelists.keys().cloned().collect();
+    let mut state = ReviewSourceState {
+        changelists: pending.changelists.keys().cloned().collect(),
+        ..ReviewSourceState::default()
+    };
     let streams_path = paths.streams_path();
     match fs::read_to_string(&streams_path) {
         Ok(text) => {

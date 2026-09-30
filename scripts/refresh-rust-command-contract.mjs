@@ -61,7 +61,7 @@ const commands = schemaCommands.map((command) => {
     throw new Error(`could not locate usage for ${command.path.join(" ")}`);
   }
   const key = command.path.join(" ");
-  const argumentContracts = argumentsByPath.has(key)
+  const rawArgumentContracts = argumentsByPath.has(key)
     ? argumentsByPath.get(key)
     : command.input.positionals.map((argument) => {
         const requiredToken = `<${argument.name}>`;
@@ -82,6 +82,18 @@ const commands = schemaCommands.map((command) => {
           variadic: usage.includes(requiredVariadicToken) || usage.includes(optionalVariadicToken),
         };
       });
+  const argumentContracts = rawArgumentContracts.map((argument) => {
+    const requiredToken = argument.variadic ? `<${argument.name}...>` : `<${argument.name}>`;
+    const optionalToken = argument.variadic ? `[${argument.name}...]` : `[${argument.name}]`;
+    return {
+      ...argument,
+      required: usage.includes(requiredToken)
+        ? true
+        : usage.includes(optionalToken)
+          ? false
+          : argument.required,
+    };
+  });
   return {
     path: command.path,
     help: result.stderr,

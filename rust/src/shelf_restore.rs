@@ -585,11 +585,7 @@ fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
     }
     conflict_entries.sort_by(|left, right| left.path.cmp(&right.path));
 
-    if let Err(error) =
-        write_conflicts_if_changed(conflicts_path, &conflicts_before, &conflict_entries)
-    {
-        return Err(error);
-    }
+    write_conflicts_if_changed(conflicts_path, &conflicts_before, &conflict_entries)?;
     if let Err(error) = apply_worktree_files(context, &plan.files) {
         let rollback = rollback_files(&snapshots);
         return Err(combine_failure(

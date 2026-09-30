@@ -21,7 +21,7 @@ cargo fmt --manifest-path rust\tools\soda-lints\Cargo.toml -- --check
 cargo clippy --manifest-path rust\tools\soda-lints\Cargo.toml --all-targets --all-features -- -D warnings
 cargo test --manifest-path rust\tools\soda-lints\Cargo.toml
 $sources = Get-ChildItem rust\src -Recurse -Filter *.rs | ForEach-Object { $_.FullName }
-cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check $sources
+cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check --baseline rust\soda-lints-baseline.tsv $sources
 ```
 
 ## Current policy
@@ -60,6 +60,17 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check $sou
 - CI applies the semantic checker to every Rust source file under `rust/src`,
   including test modules. The standalone checker source under `rust/tools` is
   covered by its own fmt, Clippy, and test gates.
+- The semantic checker compares those files against
+  `rust/soda-lints-baseline.tsv`. The baseline captured 835 existing diagnostics
+  across 38 files on September 30, 2026. It is keyed by path, rule, and the
+  trimmed source line, so unrelated line shifts do not create false positives.
+  CI fails for a new diagnostic and for a stale entry after debt is removed.
+  Refresh it only after review of the complete diagnostic delta:
+
+```text
+$sources = Get-ChildItem rust\src -Recurse -Filter *.rs | ForEach-Object { $_.FullName }
+cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- baseline rust\soda-lints-baseline.tsv $sources
+```
 
 ## Anti-slop provenance and license boundary
 

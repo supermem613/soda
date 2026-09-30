@@ -62,7 +62,7 @@ fn assert_single_append(
 #[test]
 fn review_thread_anchor_and_conflict_contract() {
     let workspace_dir = temporary_workspace();
-    let result = (|| {
+    {
         let normalized = normalize_review_task_anchor(Some(json!({
             "file": "\u{FEFF} src/a.ts \u{FEFF}",
             "line": "\u{FEFF} 12 \u{FEFF}",
@@ -119,15 +119,14 @@ fn review_thread_anchor_and_conflict_contract() {
             now: None,
         });
         assert!(matches!(conflict, Err(ReviewThreadError::Conflict)));
-    })();
+    };
     fs::remove_dir_all(&workspace_dir).expect("temporary workspace should be removed");
-    result
 }
 
 #[test]
 fn review_thread_invalid_anchor_has_actionable_error() {
     let workspace_dir = temporary_workspace();
-    let result = (|| {
+    {
         let line_error = normalize_review_task_anchor(Some(json!({
             "file": "src/a.ts",
             "line": 0
@@ -145,9 +144,8 @@ fn review_thread_invalid_anchor_has_actionable_error() {
         assert!(file_error
             .to_string()
             .contains("review note -l/-k require -f <file>"));
-    })();
+    };
     fs::remove_dir_all(&workspace_dir).expect("temporary workspace should be removed");
-    result
 }
 
 #[test]
@@ -156,7 +154,7 @@ fn review_thread_lifecycle_preserves_transcript_queue_and_reopens() {
     let session_id = "sess-threads";
     let timestamp = "2026-08-14T10:01:00.000Z".to_owned();
 
-    let result = (|| {
+    {
         create_review_session(CreateReviewSessionInput::new(
             &workspace_dir,
             &workspace_dir,
@@ -370,8 +368,7 @@ fn review_thread_lifecycle_preserves_transcript_queue_and_reopens() {
         })))
         .expect("review anchor should normalize");
         assert_eq!(normalized, Some(json!({"file": "src/a.ts", "line": 12})));
-    })();
+    };
 
     fs::remove_dir_all(&workspace_dir).expect("temporary workspace should be removed");
-    result
 }

@@ -309,6 +309,18 @@ struct Snake {
     b_end: usize,
 }
 
+struct MiddleSnakeInput<'a> {
+    old: &'a [String],
+    new: &'a [String],
+    a_lo: usize,
+    a_hi: usize,
+    b_lo: usize,
+    b_hi: usize,
+    forward: &'a mut [isize],
+    backward: &'a mut [isize],
+    offset: usize,
+}
+
 enum DiffWorkItem {
     Split {
         a_lo: usize,
@@ -326,17 +338,18 @@ fn frontier_index(offset: usize, diagonal: isize) -> usize {
     (offset as isize + diagonal) as usize
 }
 
-fn middle_snake(
-    old: &[String],
-    new: &[String],
-    a_lo: usize,
-    a_hi: usize,
-    b_lo: usize,
-    b_hi: usize,
-    forward: &mut [isize],
-    backward: &mut [isize],
-    offset: usize,
-) -> Snake {
+fn middle_snake(input: MiddleSnakeInput<'_>) -> Snake {
+    let MiddleSnakeInput {
+        old,
+        new,
+        a_lo,
+        a_hi,
+        b_lo,
+        b_hi,
+        forward,
+        backward,
+        offset,
+    } = input;
     let n = a_hi - a_lo;
     let m = b_hi - b_lo;
     let delta = n as isize - m as isize;
@@ -388,7 +401,7 @@ fn middle_snake(
             let back = delta - k;
             if odd
                 && back >= -(d - 1)
-                && back <= d - 1
+                && back < d
                 && x + backward[frontier_index(offset, back)] >= n as isize
             {
                 return Snake {
@@ -515,17 +528,17 @@ fn diff_minimal(old: &[String], new: &[String]) -> Vec<DiffOp> {
                     continue;
                 }
 
-                let snake = middle_snake(
+                let snake = middle_snake(MiddleSnakeInput {
                     old,
                     new,
                     a_lo,
                     a_hi,
                     b_lo,
                     b_hi,
-                    &mut forward,
-                    &mut backward,
+                    forward: &mut forward,
+                    backward: &mut backward,
                     offset,
-                );
+                });
                 stack.push(DiffWorkItem::Split {
                     a_lo: snake.a_end,
                     a_hi,

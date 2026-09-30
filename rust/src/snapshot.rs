@@ -597,7 +597,7 @@ mod tests {
     use crate::test_support::Required;
     use crate::undo::read_snapshot_manifest;
     use git2::{Repository, Signature};
-    use std::collections::BTreeMap;
+    use indexmap::IndexMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -642,7 +642,7 @@ mod tests {
         fs::write(&inside, b"main").required("write main");
         let pending = PendingState {
             version: 2,
-            changelists: BTreeMap::from([(
+            changelists: IndexMap::from([(
                 "default".to_owned(),
                 PendingChangelist {
                     description: "test".to_owned(),
@@ -721,7 +721,7 @@ mod tests {
         fs::write(repo.join("src").join("main.rs"), b"fn main() {}").required("write source");
         let pending = PendingState {
             version: 2,
-            changelists: BTreeMap::from([(
+            changelists: IndexMap::from([(
                 "default".to_owned(),
                 PendingChangelist {
                     description: "test".to_owned(),
@@ -798,7 +798,7 @@ mod tests {
             .required("write streams");
         let pending = PendingState {
             version: 2,
-            changelists: BTreeMap::new(),
+            changelists: IndexMap::new(),
             chunk_ownership: None,
         };
         let sidequests = br#"{"version":1,"sidequests":{}}"#;
@@ -873,7 +873,7 @@ mod tests {
 
         let pending = PendingState {
             version: 2,
-            changelists: BTreeMap::new(),
+            changelists: IndexMap::new(),
             chunk_ownership: None,
         };
         let manifest = capture_snapshot(
@@ -943,7 +943,7 @@ mod tests {
             .required("read scoped sidequests");
         let pending = PendingState {
             version: 2,
-            changelists: BTreeMap::new(),
+            changelists: IndexMap::new(),
             chunk_ownership: None,
         };
 

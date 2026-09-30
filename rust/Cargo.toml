@@ -20,6 +20,7 @@ gix-path = "=0.12.6"
 git2 = { version = "0.21", features = ["unstable", "https"] }
 icu_collator = { version = "=2.2.1", features = ["compiled_data"] }
 icu_locale = { package = "icu_locale_core", version = "=2.2.0" }
+indexmap = { version = "2", features = ["serde"] }
 notify = "=8.2.0"
 opener = "=0.8.5"
 ryu-js = "=1.0.3"

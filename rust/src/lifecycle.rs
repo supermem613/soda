@@ -417,7 +417,7 @@ fn failed(message: impl Into<String>) -> LifecycleError {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::{render_at, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SUCCESS_EXIT_CODE};
+    use crate::{render_at, INVALID_INPUT_EXIT_CODE, SUCCESS_EXIT_CODE};
     use git2::{Repository, Signature};
     use serde_json::Value;
 
@@ -531,10 +531,7 @@ pub(crate) mod tests {
         let metadata =
             crate::interlock_meta::read_interlock_meta(&workspace.git_interlock_meta_path())
                 .expect("read interlock metadata");
-        assert_eq!(
-            metadata.prior_hooks_path.as_deref(),
-            Some(Path::new("custom-hooks"))
-        );
+        assert_eq!(metadata.prior_hooks_path, "custom-hooks");
 
         let uninitialized = render_at(&repository.root, ["uninit"]);
         assert_eq!(
@@ -666,6 +663,5 @@ pub(crate) mod tests {
         assert_eq!(failed.exit_code, INVALID_INPUT_EXIT_CODE);
         assert_eq!(output_value(&failed)["command"], "connect");
         assert_eq!(output_value(&failed)["ok"], false);
-        assert_ne!(failed.exit_code, COMMAND_ERROR_EXIT_CODE);
     }
 }

@@ -4,7 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use git2::{Repository, Status, StatusOptions};
-use serde_json::{json, Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::git_engine::{rel_repo_path, repository_from_remote_url, GitRepository};
@@ -37,6 +38,80 @@ struct NativeFile {
     conflicted: bool,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+struct StatusStreamsState {
+    #[serde(default)]
+    streams: BTreeMap<String, StatusStreamEntry>,
+    #[serde(default)]
+    current: BTreeMap<String, String>,
+    #[serde(rename = "defaultBranch")]
+    default_branch: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct StatusStreamEntry {
+    remote: Option<String>,
+    #[serde(rename = "remoteBranch")]
+    remote_branch: Option<String>,
+    pr: Option<StatusPrBinding>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct StatusPrBinding {
+    #[serde(rename = "sourceRef")]
+    source_ref: Option<String>,
+    #[serde(rename = "targetRef")]
+    target_ref: Option<String>,
+    #[serde(rename = "targetSource")]
+    target_source: Option<String>,
+    #[serde(rename = "lastSeenRemoteTip")]
+    last_seen_remote_tip: Option<String>,
+}
+
+#[derive(Serialize)]
+struct StatusTokenCounts {
+    opened: usize,
+    #[serde(rename = "defaultOpened")]
+    default_opened: usize,
+    changelists: usize,
+    added: usize,
+    changed: usize,
+    deleted: usize,
+    #[serde(rename = "staleOpened")]
+    stale_opened: usize,
+    conflicts: usize,
+    shelves: usize,
+}
+
+#[derive(Serialize)]
+struct StatusStateToken<'a> {
+    counts: StatusTokenCounts,
+    conflicts: &'a [Value],
+    #[serde(rename = "caseCollisions")]
+    case_collisions: &'a [Value],
+    stream: &'a str,
+    remote: &'a str,
+    #[serde(rename = "remoteBranch")]
+    remote_branch: &'a str,
+    #[serde(rename = "prSourceRef")]
+    pr_source_ref: &'a str,
+    #[serde(rename = "prTargetRef")]
+    pr_target_ref: &'a str,
+    #[serde(rename = "prTargetSource")]
+    pr_target_source: &'a str,
+    #[serde(rename = "prLastSeenRemoteTip")]
+    pr_last_seen_remote_tip: &'a str,
+    #[serde(rename = "blockedSubmit")]
+    blocked_submit: &'a [String],
+}
+
+#[derive(Serialize)]
+struct StatusSnapshotToken<'a> {
+    head: &'a str,
+    #[serde(rename = "sodaState")]
+    soda_state: &'a str,
+}
+
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError> {
     let summary_only = match args {
         [] => false,
@@ -67,6 +142,13 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         read_repo_meta(&repo_root).map_err(|error| StatusError::Failed(error.to_string()))?;
     let pending = read_pending(&workspace, &worktree)?;
     let state = read_state(&workspace, &worktree);
+    let streams = read_streams(&workspace)?;
+    let stream = streams
+        .current
+        .get(&worktree)
+        .map(String::as_str)
+        .unwrap_or("default");
+    let binding = streams.streams.get(stream);
 
     let mut diagnostics = Vec::new();
     if let Some(warning) = state.warning {
@@ -86,17 +168,21 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         .and_then(|name| name.strip_prefix("refs/heads/"))
         .unwrap_or_default()
         .to_owned();
-    let attached_ref = repo_info.head_name.clone().unwrap_or_default();
+    let attached_ref = repo_info
+        .head_name
+        .as_deref()
+        .and_then(|name| name.strip_prefix("refs/heads/"))
+        .map(str::to_owned);
     let remote_info = read_remote_info(&repository, &branch)?;
     let files = project_files(&pending, &native_files, &repo_root);
     let conflicts = project_conflicts(&native_files);
     let case_collisions = case_collisions(&files);
     let initialized = meta.is_some();
     let default_opened = if initialized {
-        pending
-            .changelists
-            .get("default")
-            .map_or(0, |changelist| changelist.files.len())
+        files
+            .iter()
+            .filter(|file| file["cl"].as_str() == Some("default"))
+            .count()
     } else {
         files.len()
     };
@@ -111,20 +197,64 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         .count();
     let (added, changed, deleted) = count_actions(&files);
     let shelves = count_shelves(&workspace);
-    let state_input = json!({
-        "meta": meta.clone(),
-        "pending": pending.clone(),
-        "state": state.value,
-    });
-    let snapshot_input = json!({
-        "head": head.clone(),
-        "upstream": remote_info.upstream.clone(),
-        "files": files.clone(),
-        "conflicts": conflicts.clone(),
-        "caseCollisions": case_collisions.clone(),
-    });
-    let snapshot_token = sha256_json(&snapshot_input)?;
-    let soda_state_token = sha256_json(&state_input)?;
+    let changelists = if initialized {
+        files
+            .iter()
+            .filter_map(|file| file["cl"].as_str())
+            .collect::<BTreeSet<_>>()
+            .len()
+    } else if !files.is_empty() {
+        1
+    } else {
+        0
+    };
+    let blocked_submit = blocked_submit_changelists(&pending);
+    let remote = binding
+        .and_then(|entry| entry.remote.as_deref())
+        .unwrap_or("");
+    let remote_branch = binding
+        .and_then(|entry| entry.remote_branch.as_deref())
+        .unwrap_or("");
+    let pr = binding.and_then(|entry| entry.pr.as_ref());
+    let pr_source_ref = pr
+        .and_then(|value| value.source_ref.as_deref())
+        .unwrap_or("");
+    let pr_target_ref = pr
+        .and_then(|value| value.target_ref.as_deref())
+        .unwrap_or("");
+    let pr_target_source = pr
+        .and_then(|value| value.target_source.as_deref())
+        .unwrap_or("");
+    let pr_last_seen_remote_tip = pr
+        .and_then(|value| value.last_seen_remote_tip.as_deref())
+        .unwrap_or("");
+    let soda_state_token = sha256_serialized(&StatusStateToken {
+        counts: StatusTokenCounts {
+            opened: files.len(),
+            default_opened,
+            changelists,
+            added,
+            changed,
+            deleted,
+            stale_opened,
+            conflicts: conflicts.len(),
+            shelves,
+        },
+        conflicts: &conflicts,
+        case_collisions: &case_collisions,
+        stream,
+        remote,
+        remote_branch,
+        pr_source_ref,
+        pr_target_ref,
+        pr_target_source,
+        pr_last_seen_remote_tip,
+        blocked_submit: &blocked_submit,
+    })?;
+    let snapshot_token = sha256_serialized(&StatusSnapshotToken {
+        head: &head,
+        soda_state: &soda_state_token,
+    })?;
     let display_repo_root = display_path(&repo_root);
     let display_workspace_root = display_path(&workspace_root);
     let main_repo = json!({
@@ -133,22 +263,19 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         "repository": remote_info.repository.clone(),
         "remoteUrl": remote_info.remote_url.clone(),
     });
+    let default_branch = streams.default_branch.as_deref().unwrap_or("main");
     let summary = json!({
         "repoRoot": display_repo_root,
         "worktree": worktree,
         "initialized": initialized,
         "branch": branch,
-        "stream": "main",
-        "defaultBranch": remote_info.default_branch,
-        "identity": if initialized {
-            meta.as_ref().map_or("main", |value| value.repo_id.as_str())
-        } else {
-            "main"
-        },
-        "streamIdentity": "main",
+        "stream": stream,
+        "defaultBranch": default_branch,
+        "identity": stream,
+        "streamIdentity": stream,
         "attachedRef": attached_ref,
-        "remote": remote_info.remote,
-        "remoteBranch": remote_info.remote_branch,
+        "remote": remote,
+        "remoteBranch": remote_branch,
         "head": head,
         "upstream": remote_info.upstream,
         "remoteUrl": remote_info.remote_url,
@@ -156,14 +283,8 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         "mainRepo": main_repo,
         "ahead": remote_info.ahead,
         "behind": remote_info.behind,
-        "clean": files.is_empty() && conflicts.is_empty(),
-        "changelists": if initialized {
-            pending.changelists.len()
-        } else if !files.is_empty() {
-            1
-        } else {
-            0
-        },
+        "clean": files.is_empty() && conflicts.is_empty() && case_collisions.is_empty(),
+        "changelists": changelists,
         "defaultOpened": default_opened,
         "staleOpened": stale_opened,
         "opened": files.len(),
@@ -191,12 +312,9 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
 
 #[derive(Debug, Default)]
 struct RemoteInfo {
-    remote: String,
-    remote_branch: String,
     upstream: String,
-    remote_url: String,
-    repository: String,
-    default_branch: String,
+    remote_url: Option<String>,
+    repository: Option<String>,
     ahead: usize,
     behind: usize,
 }
@@ -243,21 +361,14 @@ fn read_remote_info(repository: &Repository, branch: &str) -> Result<RemoteInfo,
         .map(|target| target.to_string())
         .unwrap_or_default();
     let remote_url = if remote.is_empty() {
-        String::new()
+        None
     } else {
         repository
             .find_remote(&remote)
             .ok()
             .and_then(|remote| remote.url().ok().map(str::to_owned))
-            .unwrap_or_default()
     };
-    let repository_name = repository_from_remote_url(if remote_url.is_empty() {
-        None
-    } else {
-        Some(remote_url.as_str())
-    })
-    .unwrap_or_default();
-    let default_branch = remote_default_branch(repository, &remote);
+    let repository_name = repository_from_remote_url(remote_url.as_deref());
     let (ahead, behind) = match (
         repository
             .head()
@@ -274,38 +385,12 @@ fn read_remote_info(repository: &Repository, branch: &str) -> Result<RemoteInfo,
         _ => (0, 0),
     };
     Ok(RemoteInfo {
-        remote,
-        remote_branch,
         upstream,
         remote_url,
         repository: repository_name,
-        default_branch,
         ahead,
         behind,
     })
-}
-
-fn remote_default_branch(repository: &Repository, remote: &str) -> String {
-    if remote.is_empty() {
-        return String::new();
-    }
-    let reference_name = format!("refs/remotes/{remote}/HEAD");
-    repository
-        .find_reference(&reference_name)
-        .ok()
-        .and_then(|reference| {
-            reference
-                .symbolic_target()
-                .ok()
-                .flatten()
-                .map(str::to_owned)
-        })
-        .and_then(|target| {
-            target
-                .strip_prefix(&format!("refs/remotes/{remote}/"))
-                .map(str::to_owned)
-        })
-        .unwrap_or_default()
 }
 
 fn read_pending(workspace: &WorkspacePaths, worktree: &str) -> Result<PendingState, StatusError> {
@@ -315,6 +400,40 @@ fn read_pending(workspace: &WorkspacePaths, worktree: &str) -> Result<PendingSta
     )
     .map(|(state, _)| state)
     .map_err(|error| StatusError::Failed(error.to_string()))
+}
+
+fn read_streams(workspace: &WorkspacePaths) -> Result<StatusStreamsState, StatusError> {
+    let path = workspace.streams_path();
+    match fs::read_to_string(&path) {
+        Ok(contents) => serde_json::from_str(&contents).map_err(|error| {
+            StatusError::Failed(format!(
+                "could not parse stream state {}: {error}",
+                path.display()
+            ))
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(StatusStreamsState::default())
+        }
+        Err(error) => Err(StatusError::Failed(format!(
+            "could not read stream state {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn blocked_submit_changelists(pending: &PendingState) -> Vec<String> {
+    pending
+        .changelists
+        .iter()
+        .filter(|(_, changelist)| {
+            changelist.blocks.as_ref().is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .any(|block| block.op.eq_ignore_ascii_case("submit"))
+            })
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 fn read_state(workspace: &WorkspacePaths, worktree: &str) -> sidecar::LenientRead<WorkspaceState> {
@@ -525,27 +644,10 @@ fn common_repository_root(common_git_dir: &Path) -> Option<PathBuf> {
     common_git_dir.parent().map(Path::to_path_buf)
 }
 
-fn sha256_json(value: &Value) -> Result<String, StatusError> {
-    let canonical = canonical_json(value);
-    let bytes = serde_json::to_vec(&canonical).map_err(|error| {
+fn sha256_serialized<T: Serialize>(value: &T) -> Result<String, StatusError> {
+    let bytes = serde_json::to_vec(value).map_err(|error| {
         StatusError::Failed(format!("could not serialize status token: {error}"))
     })?;
     let digest = Sha256::digest(bytes);
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-fn canonical_json(value: &Value) -> Value {
-    match value {
-        Value::Array(values) => Value::Array(values.iter().map(canonical_json).collect()),
-        Value::Object(object) => {
-            let mut sorted = Map::new();
-            let mut entries: Vec<_> = object.iter().collect();
-            entries.sort_by(|left, right| left.0.cmp(right.0));
-            for (key, value) in entries {
-                sorted.insert(key.clone(), canonical_json(value));
-            }
-            Value::Object(sorted)
-        }
-        value => value.clone(),
-    }
 }

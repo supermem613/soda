@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::config::{ConfigKey, ConfigResolver};
 use crate::git_engine::{GitRepository, GitRepositoryError, GitSignature, WorktreeEntry};
 use crate::sidequest_registry::{
-    mutate_global_sidequests, read_global_sidequests, SidequestEntry, SidequestStoreError,
+    mutate_global_sidequests, read_global_sidequests, SidequestStoreError,
 };
 
 #[derive(Debug)]
@@ -119,16 +119,16 @@ fn refresh(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError
     let base = parse_commit(&entry.base_sha, "baseSha")?;
     let merge = repository.merge_commits(base, stream_tip, origin_tip)?;
     if !merge.conflicts.is_empty() {
-        crate::merge::record_sidequest_refresh(
-            Path::new(&entry.path),
-            &name,
-            &stream_ref,
-            stream_tip,
-            origin_tip,
+        crate::merge::record_sidequest_refresh(crate::merge::SidequestRefreshInput {
+            sidequest_path: Path::new(&entry.path),
+            name: &name,
+            stream_ref: &stream_ref,
+            current: stream_tip,
+            incoming: origin_tip,
             base,
-            merge.partial_tree,
-            &merge.conflicts,
-        )?;
+            partial_tree: merge.partial_tree,
+            conflict_list: &merge.conflicts,
+        })?;
         return Ok(json!({
             "conflicts": merge
                 .conflicts
@@ -260,17 +260,17 @@ fn finish(
     if stream_tip == origin_tip || repository.is_ancestor(stream_tip, origin_tip)? {
         ensure_origin_fold_is_clean(&repository, &name, from_inside, &[])?;
         record_finish_bypass(home_dir, &name, bypass.as_deref())?;
-        let status = prune_sidequest(
-            &repository,
-            &stream_ref,
+        let status = prune_sidequest(PruneSidequestInput {
+            repository: &repository,
+            stream_ref: &stream_ref,
             stream_tip,
             sidequest_exists,
             sidequest_path,
             home_dir,
-            &name,
-            origin_tip.to_string(),
+            name: &name,
+            merged_commit: origin_tip.to_string(),
             from_inside,
-        )?;
+        })?;
         return Ok(finish_receipt(
             &name,
             origin_tip.to_string(),
@@ -304,17 +304,17 @@ fn finish(
     repository.update_reference_cas(&entry.origin_ref, merged_commit, Some(origin_tip))?;
     repository.checkout_detached(merged_commit)?;
     record_finish_bypass(home_dir, &name, bypass.as_deref())?;
-    let status = prune_sidequest(
-        &repository,
-        &stream_ref,
+    let status = prune_sidequest(PruneSidequestInput {
+        repository: &repository,
+        stream_ref: &stream_ref,
         stream_tip,
         sidequest_exists,
         sidequest_path,
         home_dir,
-        &name,
-        merged_commit.to_string(),
+        name: &name,
+        merged_commit: merged_commit.to_string(),
         from_inside,
-    )?;
+    })?;
 
     Ok(finish_receipt(
         &name,
@@ -324,17 +324,30 @@ fn finish(
     ))
 }
 
-fn prune_sidequest(
-    repository: &GitRepository,
-    stream_ref: &str,
+struct PruneSidequestInput<'a> {
+    repository: &'a GitRepository,
+    stream_ref: &'a str,
     stream_tip: Oid,
     sidequest_exists: bool,
-    sidequest_path: &Path,
-    home_dir: &Path,
-    name: &str,
+    sidequest_path: &'a Path,
+    home_dir: &'a Path,
+    name: &'a str,
     merged_commit: String,
     from_inside: bool,
-) -> Result<&'static str, SidequestFoldError> {
+}
+
+fn prune_sidequest(input: PruneSidequestInput<'_>) -> Result<&'static str, SidequestFoldError> {
+    let PruneSidequestInput {
+        repository,
+        stream_ref,
+        stream_tip,
+        sidequest_exists,
+        sidequest_path,
+        home_dir,
+        name,
+        merged_commit,
+        from_inside,
+    } = input;
     repository.delete_reference(stream_ref, Some(stream_tip))?;
     if !sidequest_exists {
         remove_registry_entry(home_dir, name)?;
@@ -399,7 +412,16 @@ fn clear_readonly(path: &Path) {
     if let Ok(metadata) = fs::symlink_metadata(path) {
         let mut permissions = metadata.permissions();
         if permissions.readonly() {
-            permissions.set_readonly(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+
+                permissions.set_mode(permissions.mode() | 0o200);
+            }
+            #[cfg(not(unix))]
+            {
+                permissions.set_readonly(!permissions.readonly());
+            }
             let _ = fs::set_permissions(path, permissions);
         }
         if metadata.is_dir() {
@@ -785,6 +807,7 @@ fn path_exists(path: &Path) -> Result<bool, SidequestFoldError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sidequest_registry::SidequestEntry;
     use git2::{IndexAddOption, Repository, Signature};
     use std::sync::atomic::{AtomicU64, Ordering};
 

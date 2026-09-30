@@ -390,7 +390,7 @@ fn append_string_section(
     )
 }
 
-fn append_section<'a>(
+fn append_section(
     lines: &mut Vec<String>,
     title: &str,
     values: impl Iterator<Item = Result<String, String>>,

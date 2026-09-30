@@ -334,7 +334,7 @@ fn read_lock_compromises(paths: &WorkspacePaths) -> Result<Vec<Value>, RecoveryE
 }
 
 fn continue_record(
-    groups: &mut Vec<(String, Option<JournalRecord>, Option<JournalRecord>)>,
+    groups: &mut [(String, Option<JournalRecord>, Option<JournalRecord>)],
     record: JournalRecord,
 ) {
     let index = groups.len() - 1;

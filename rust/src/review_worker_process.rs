@@ -327,7 +327,7 @@ fn launch_worker_and_wait(
     let pid = child.id();
     let deadline = Instant::now() + WORKER_READY_TIMEOUT;
     let ready = loop {
-        match fs::read_to_string(&ready_path) {
+        match fs::read_to_string(ready_path) {
             Ok(text) => break text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -350,7 +350,7 @@ fn launch_worker_and_wait(
         }
         std::thread::sleep(WORKER_READY_POLL);
     };
-    if let Err(error) = fs::remove_file(&ready_path) {
+    if let Err(error) = fs::remove_file(ready_path) {
         return stop_worker(
             &mut child,
             &format!("cannot remove VDiff worker readiness: {error}"),

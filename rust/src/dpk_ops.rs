@@ -386,9 +386,9 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
                 index += 1;
                 options.output = Some(PathBuf::from(option_value(args, index, "-o")?));
             }
-            "--from-diff" => {
+            "-p" | "--from-diff" => {
                 index += 1;
-                options.from_diff = Some(PathBuf::from(option_value(args, index, "--from-diff")?));
+                options.from_diff = Some(PathBuf::from(option_value(args, index, "-p")?));
             }
             "-i" | "--inspect" => {
                 index += 1;

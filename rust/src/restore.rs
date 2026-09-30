@@ -682,7 +682,7 @@ mod tests {
         UndoOperation, UndoSnapshotRef, UndoStatus, UNDO_VERSION,
     };
     use git2::{Oid, Repository, Signature};
-    use std::collections::BTreeMap;
+    use indexmap::IndexMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -703,7 +703,7 @@ mod tests {
     fn pending_with_delete(path: &Path) -> PendingState {
         PendingState {
             version: 2,
-            changelists: BTreeMap::from([(
+            changelists: IndexMap::from([(
                 "default".to_owned(),
                 PendingChangelist {
                     description: "restore".to_owned(),
@@ -1471,7 +1471,7 @@ mod tests {
             repo_root: &repo,
             pending: &PendingState {
                 version: 2,
-                changelists: BTreeMap::new(),
+                changelists: IndexMap::new(),
                 chunk_ownership: None,
             },
             sidequests_path: Some(&sidequests),
@@ -1577,7 +1577,7 @@ mod tests {
             repo_root: &root.join("repo"),
             pending: &PendingState {
                 version: 2,
-                changelists: BTreeMap::new(),
+                changelists: IndexMap::new(),
                 chunk_ownership: None,
             },
             sidequests_path: None,
@@ -1653,7 +1653,7 @@ mod tests {
     fn empty_pending() -> PendingState {
         PendingState {
             version: 2,
-            changelists: BTreeMap::new(),
+            changelists: IndexMap::new(),
             chunk_ownership: None,
         }
     }

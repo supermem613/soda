@@ -1213,7 +1213,8 @@ mod tests {
         let worker = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("navigation request");
             let mut request = [0_u8; 1024];
-            stream.read(&mut request).expect("navigation request bytes");
+            let bytes_read = stream.read(&mut request).expect("navigation request bytes");
+            assert!(bytes_read > 0, "navigation request must not be empty");
             let mut response = b"HTTP/1.1 204 ".to_vec();
             response.extend(vec![b'X'; 200]);
             stream.write_all(&response).expect("truncated status line");
@@ -1266,7 +1267,8 @@ mod tests {
         let worker = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("navigation request");
             let mut request = [0_u8; 1024];
-            stream.read(&mut request).expect("navigation request bytes");
+            let bytes_read = stream.read(&mut request).expect("navigation request bytes");
+            assert!(bytes_read > 0, "navigation request must not be empty");
             stream
                 .write_all(b"HTTP/1.1 204 ")
                 .expect("initial status line");

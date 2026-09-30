@@ -14,6 +14,8 @@ use crate::review_conflict_chunks::{chunks_of, ChunkProjection, ConflictChunk};
 use crate::workspace_init::cli_workspace;
 use crate::workspace_paths::WorkspacePaths;
 
+type StoredSelection = (String, Option<Vec<u8>>, Option<i32>);
+
 #[derive(Debug)]
 pub enum ResolveError {
     Invalid(String),
@@ -422,7 +424,7 @@ fn legacy_stored_selection(
     mode: Option<i32>,
     accepted: &str,
     relative: &str,
-) -> Result<(String, Option<Vec<u8>>, Option<i32>), ResolveError> {
+) -> Result<StoredSelection, ResolveError> {
     let Some(identity) = identity else {
         return Err(ResolveError::Invalid(format!(
             "{accepted:?} is not a stored side of the conflict in {relative}"

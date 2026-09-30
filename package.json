@@ -10,6 +10,8 @@
     "build": "npm run lint && npm run build:src && npm run build:bundle",
     "build:src": "node scripts/build-src.mjs",
     "build:bundle": "node scripts/bundle.mjs",
+    "refresh:typescript-reference": "npm run build:bundle && node scripts/refresh-typescript-reference.mjs",
+    "check:typescript-reference": "node scripts/refresh-typescript-reference.mjs --check",
     "prepare-tests": "node scripts/prepare-compiled-tests.mjs",
     "perf-gate": "node scripts/perf-gate.mjs",
     "refresh:rust-schema": "npm run build:src && node scripts/refresh-rust-schema-catalog.mjs",

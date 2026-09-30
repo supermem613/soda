@@ -257,12 +257,10 @@ pub fn normalize_review_task_anchor(
     let file = string_field(object, "file")?;
     let hunk_id = string_field(object, "hunkId")?;
     let line = line_field(object)?;
-    if line.is_some() || hunk_id.is_some() {
-        if file.is_none() {
-            return Err(ReviewThreadError::InvalidInput(
-                "review note -l/-k require -f <file>".to_owned(),
-            ));
-        }
+    if (line.is_some() || hunk_id.is_some()) && file.is_none() {
+        return Err(ReviewThreadError::InvalidInput(
+            "review note -l/-k require -f <file>".to_owned(),
+        ));
     }
     if file.is_none() && line.is_none() && hunk_id.is_none() {
         return Ok(None);

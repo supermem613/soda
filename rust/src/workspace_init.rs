@@ -398,7 +398,8 @@ pub fn initialize(
     let timestamp = timestamp.into();
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
     let paths = paths_for_repository(&repository)?;
-    let identity = ensure_identity_at(&paths)?;
+    ensure_workspace_excluded(&repository)?;
+    ensure_identity_at(&paths)?;
 
     let first_commit = match repository.first_commit() {
         Ok(commit) => commit,
@@ -407,6 +408,7 @@ pub fn initialize(
         {
             None
         }
+
         Err(error) => return Err(WorkspaceInitError::Discovery(error)),
     };
     let origin_url = repository
@@ -418,15 +420,6 @@ pub fn initialize(
     create_layout(&paths, &worktree_name)?;
     let metadata = match read_meta_at(&paths)? {
         Some(mut metadata) => {
-            if metadata.repo_id != identity.as_str() {
-                return Err(WorkspaceInitError::Metadata(
-                    MetadataError::IdentityMismatch {
-                        path: paths.meta_path(),
-                        metadata_identity: metadata.repo_id,
-                        identity: identity.as_str().to_owned(),
-                    },
-                ));
-            }
             metadata.repo_path = repo_root.to_string_lossy().into_owned();
             metadata.origin_url = origin_url;
             if let Some(first_commit) = first_commit {
@@ -438,7 +431,7 @@ pub fn initialize(
         None => {
             let metadata = RepoMeta {
                 version: META_VERSION,
-                repo_id: identity.as_str().to_owned(),
+                repo_id: clone_prefix.clone(),
                 repo_path: repo_root.to_string_lossy().into_owned(),
                 origin_url,
                 first_commit_sha: first_commit.map(|commit| commit.to_string()),
@@ -456,6 +449,39 @@ pub fn initialize(
     }
     initialize_counter(&paths)?;
     Ok(metadata)
+}
+
+fn ensure_workspace_excluded(repository: &GitRepository) -> Result<(), WorkspaceInitError> {
+    let path = repository
+        .info()
+        .common_git_dir
+        .join("info")
+        .join("exclude");
+    let mut contents = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(source) => {
+            return Err(WorkspaceInitError::Filesystem(FilesystemError {
+                operation: "read Git exclude file".to_owned(),
+                path,
+                source,
+            }));
+        }
+    };
+    if contents.lines().any(|line| line.trim() == "/.sd/") {
+        return Ok(());
+    }
+    if !contents.is_empty() && !contents.ends_with('\n') {
+        contents.push('\n');
+    }
+    contents.push_str("/.sd/\n");
+    fs::write(&path, contents).map_err(|source| {
+        WorkspaceInitError::Filesystem(FilesystemError {
+            operation: "write Git exclude file".to_owned(),
+            path,
+            source,
+        })
+    })
 }
 
 pub fn initialize_workspace(
@@ -522,13 +548,14 @@ fn cli_workspace_impl(
             message: "the current repository has no worktree".to_owned(),
         }))
     })?;
-    let metadata = initialize(&repo_root, timestamp.clone())?;
+    initialize(&repo_root, timestamp.clone())?;
     let paths = paths_for_repository(&repository)?;
+    let identity = read_identity_at(&paths)?.ok_or_else(|| stale_workspace(&paths))?;
     let worktree = worktree_name(&repository)?;
     let store = WorkspaceStore::new(paths, &worktree);
     let profile_dir = read_optional_profile_dir(store.workspace_root());
     if let Ok(Some(profile_dir)) = profile_dir.as_ref() {
-        repair_profile_sidequest_identities(profile_dir, &RepoIdentity(metadata.repo_id))?;
+        repair_profile_sidequest_identities(profile_dir, &identity)?;
     }
     recover_workspace_transactions(&store)?;
     if !store.unsubmit_transaction_path().exists()
@@ -986,12 +1013,10 @@ fn ensure_identity_at(paths: &WorkspacePaths) -> Result<RepoIdentity, WorkspaceI
             }
             return Ok(RepoIdentity(identity.to_owned()));
         }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            if workspace_existed {
-                let metadata = read_meta_at(paths)?.ok_or_else(|| stale_workspace(paths))?;
-                return create_identity_at(paths, &metadata.repo_id);
-            }
+        Err(source) if source.kind() == io::ErrorKind::NotFound && workspace_existed => {
+            return Err(stale_workspace(paths));
         }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
         Err(source) => {
             return Err(WorkspaceInitError::Identity(IdentityError::Read {
                 path,
@@ -1160,8 +1185,8 @@ fn clone_prefix(first_commit: Option<git2::Oid>, repo_root: &Path) -> String {
 mod tests {
     use super::{
         cli_workspace, initialize, read_profile_dir, read_repo_identity, read_repo_meta,
-        try_repo_identity, MetadataError, RepoIdentity, RepoMeta, SidequestRegistryError,
-        WorkspaceConfigError, WorkspaceInitError,
+        try_repo_identity, RepoMeta, SidequestRegistryError, WorkspaceConfigError,
+        WorkspaceInitError,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{Repository, Signature};
@@ -1243,7 +1268,8 @@ mod tests {
         let workspace = repository.workspace();
         let repo_id =
             fs::read_to_string(workspace.join("repo-id")).required("read repository identity");
-        assert_eq!(repo_id.trim(), metadata.repo_id);
+        assert_ne!(repo_id.trim(), metadata.repo_id);
+        assert_eq!(metadata.repo_id, metadata.clone_prefix);
         let serialized = fs::read_to_string(workspace.join("meta.json")).required("read metadata");
         let parsed: RepoMeta = serde_json::from_str(&serialized).required("parse metadata JSON");
         assert_eq!(parsed, metadata);
@@ -1266,7 +1292,7 @@ mod tests {
         let second = initialize(repository.path(), "2026-01-03T03:04:05.000Z")
             .required("re-adopt workspace");
 
-        assert_eq!(second.repo_id, identity.trim());
+        assert_eq!(second.repo_id, first.repo_id);
         assert_eq!(second.created_at, first.created_at);
         assert_eq!(second.last_used, "2026-01-03T03:04:05.000Z");
         assert_eq!(
@@ -1301,39 +1327,27 @@ mod tests {
     }
 
     #[test]
-    fn missing_identity_backfills_from_metadata_and_is_idempotent() {
+    fn missing_identity_requires_explicit_workspace_repair() {
         let repository = TestRepository::new("backfill");
-        let initialized = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
-            .required("initialize workspace");
+        initialize(repository.path(), "2026-01-02T03:04:05.000Z").required("initialize workspace");
         let workspace = repository.workspace();
         let identity_path = workspace.join("repo-id");
         fs::remove_file(&identity_path).required("remove identity for backfill");
         let metadata_before = fs::read_to_string(workspace.join("meta.json"))
             .required("read metadata before backfill");
 
-        let recovered =
-            initialize(repository.path(), "2026-01-03T03:04:05.000Z").required("backfill identity");
-        let identity_after =
-            fs::read_to_string(&identity_path).required("read backfilled identity");
-        assert_eq!(recovered.repo_id, initialized.repo_id);
-        assert_eq!(identity_after.trim(), initialized.repo_id);
-
-        let identity_snapshot = identity_after.clone();
-        crate::workspace_init::ensure_repo_identity(repository.path())
-            .required("repeat identity recovery");
+        let error = initialize(repository.path(), "2026-01-03T03:04:05.000Z")
+            .required_err("stale workspace identity must fail");
+        assert!(matches!(error, WorkspaceInitError::StaleWorkspace(_)));
         assert_eq!(
-            fs::read_to_string(identity_path).required("read idempotent identity"),
-            identity_snapshot
-        );
-        assert_ne!(
-            metadata_before,
             fs::read_to_string(workspace.join("meta.json"))
-                .required("read metadata after backfill")
+                .required("read metadata after failed initialization"),
+            metadata_before
         );
     }
 
     #[test]
-    fn mismatched_metadata_identity_is_rejected_without_overwrite() {
+    fn metadata_clone_prefix_is_independent_from_repository_identity() {
         let repository = TestRepository::new("identity-mismatch");
         initialize(repository.path(), "2026-01-02T03:04:05.000Z").required("initialize workspace");
         let workspace = repository.workspace();
@@ -1350,12 +1364,9 @@ mod tests {
         )
         .required("write mismatched metadata");
 
-        let error = initialize(repository.path(), "2026-01-03T03:04:05.000Z")
-            .required_err("mismatched identity must fail");
-        assert!(matches!(
-            error,
-            WorkspaceInitError::Metadata(MetadataError::IdentityMismatch { .. })
-        ));
+        let refreshed = initialize(repository.path(), "2026-01-03T03:04:05.000Z")
+            .required("metadata clone prefix must remain independent");
+        assert_eq!(refreshed.repo_id, "different-repository");
         assert_eq!(
             fs::read_to_string(identity_path).required("read preserved identity"),
             identity
@@ -1363,7 +1374,7 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_metadata_is_rejected_during_identity_backfill() {
+    fn incomplete_metadata_without_identity_is_rejected_as_stale_workspace() {
         let repository = TestRepository::new("incomplete-metadata");
         let workspace = repository.workspace();
         fs::create_dir_all(&workspace).required("create workspace");
@@ -1375,10 +1386,7 @@ mod tests {
 
         let error = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
             .required_err("incomplete metadata must fail");
-        assert!(matches!(
-            error,
-            WorkspaceInitError::Metadata(MetadataError::Parse { .. })
-        ));
+        assert!(matches!(error, WorkspaceInitError::StaleWorkspace(_)));
         assert!(!workspace.join("repo-id").exists());
     }
 
@@ -1400,8 +1408,7 @@ mod tests {
     fn profile_sidequest_identity_backfill_matches_only_the_same_clone() {
         let repository = TestRepository::new("sidequest-identity-match");
         let other_repository = TestRepository::new("sidequest-identity-other");
-        let initialized = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
-            .required("initialize repository");
+        initialize(repository.path(), "2026-01-02T03:04:05.000Z").required("initialize repository");
         initialize(other_repository.path(), "2026-01-02T03:04:05.000Z")
             .required("initialize other repository");
         let profile = repository.path().join("profile");
@@ -1451,22 +1458,22 @@ mod tests {
         )
         .required("write sidequest registry");
 
-        super::repair_profile_sidequest_identities(
-            &profile,
-            &RepoIdentity(initialized.repo_id.clone()),
-        )
-        .required("backfill sidequest identities");
+        let identity = read_repo_identity(repository.path())
+            .required("read identity")
+            .required("identity exists");
+        super::repair_profile_sidequest_identities(&profile, &identity)
+            .required("backfill sidequest identities");
 
         let repaired: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).required("read repaired registry"))
                 .required("parse repaired registry");
         assert_eq!(
             repaired["sidequests"]["active-same"]["repoIdentity"],
-            format!("repo:{}", initialized.repo_id)
+            format!("repo:{}", identity.as_str())
         );
         assert_eq!(
             repaired["sidequests"]["finishing-same"]["repoIdentity"],
-            format!("repo:{}", initialized.repo_id)
+            format!("repo:{}", identity.as_str())
         );
         assert!(repaired["sidequests"]["active-other"]["repoIdentity"].is_null());
         assert_eq!(
@@ -1480,12 +1487,13 @@ mod tests {
     #[test]
     fn profile_sidequest_identity_backfill_rejects_invalid_registry_evidence() {
         let repository = TestRepository::new("sidequest-identity-invalid");
-        let initialized = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
-            .required("initialize repository");
+        initialize(repository.path(), "2026-01-02T03:04:05.000Z").required("initialize repository");
         let profile = repository.path().join("profile");
         let path = profile.join("sidequests.json");
         fs::create_dir_all(&profile).required("create profile directory");
-        let current_identity = RepoIdentity(initialized.repo_id);
+        let current_identity = read_repo_identity(repository.path())
+            .required("read identity")
+            .required("identity exists");
 
         for (contents, expected) in [
             (
@@ -1521,8 +1529,7 @@ mod tests {
     #[test]
     fn profile_sidequest_identity_backfill_is_idempotent_and_runs_at_startup() {
         let repository = TestRepository::new("sidequest-identity-startup");
-        let initialized = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
-            .required("initialize repository");
+        initialize(repository.path(), "2026-01-02T03:04:05.000Z").required("initialize repository");
         let profile = repository.path().join("profile");
         let path = profile.join("sidequests.json");
         let workspace = repository.workspace();
@@ -1560,9 +1567,12 @@ mod tests {
         assert_eq!(after_first_startup, after_second_startup);
         let repaired: serde_json::Value =
             serde_json::from_slice(&after_second_startup).required("parse startup registry");
+        let identity = read_repo_identity(repository.path())
+            .required("read identity")
+            .required("identity exists");
         assert_eq!(
             repaired["sidequests"]["startup-entry"]["repoIdentity"],
-            format!("repo:{}", initialized.repo_id)
+            format!("repo:{}", identity.as_str())
         );
     }
 

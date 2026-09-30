@@ -104,15 +104,14 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
             }
         }
     }
-    let positionals = args[contract.path.len()..]
-        .iter()
-        .take_while(|argument| argument.as_str() != "--")
-        .filter(|argument| !argument.starts_with('-'))
-        .count();
+    let positionals = positional_count(
+        &args[contract.path.len()..],
+        option_value_flags(&contract.help),
+    );
     let required = contract
         .arguments
         .iter()
-        .take_while(|argument| argument.required)
+        .take_while(|argument| argument_is_required(argument, &contract.help))
         .count();
     if positionals < required {
         let missing = &contract.arguments[positionals].name;
@@ -121,6 +120,26 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
             message: format!("soda: missing required argument '{missing}'"),
             missing_parameter: Some(missing.clone()),
         });
+    }
+
+    fn argument_is_required(argument: &ArgumentContract, help: &str) -> bool {
+        let required = if argument.variadic {
+            format!("<{}...>", argument.name)
+        } else {
+            format!("<{}>", argument.name)
+        };
+        let optional = if argument.variadic {
+            format!("[{}...]", argument.name)
+        } else {
+            format!("[{}]", argument.name)
+        };
+        if help.contains(&required) {
+            true
+        } else if help.contains(&optional) {
+            false
+        } else {
+            argument.required
+        }
     }
     let variadic = contract
         .arguments
@@ -138,4 +157,39 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
         });
     }
     Ok(())
+}
+
+fn option_value_flags(help: &str) -> Vec<&str> {
+    help.lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('-'))
+        .filter_map(|line| {
+            let signature = line.split_once("  ").map_or(line, |(value, _)| value);
+            signature
+                .contains('<')
+                .then(|| signature.split_whitespace().next())
+                .flatten()
+        })
+        .collect()
+}
+
+fn positional_count(args: &[String], value_flags: Vec<&str>) -> usize {
+    let mut positionals = 0;
+    let mut index = 0;
+    while index < args.len() {
+        let argument = &args[index];
+        if argument == "--" {
+            positionals += args.len().saturating_sub(index + 1);
+            break;
+        }
+        if argument.starts_with('-') {
+            if value_flags.contains(&argument.as_str()) {
+                index += 1;
+            }
+        } else {
+            positionals += 1;
+        }
+        index += 1;
+    }
+    positionals
 }

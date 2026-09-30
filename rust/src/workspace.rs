@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use indexmap::IndexMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -113,7 +113,7 @@ impl std::error::Error for ChangelistError {}
 
 pub fn default_pending_state(timestamp: impl Into<String>) -> PendingState {
     let timestamp = timestamp.into();
-    let mut changelists = BTreeMap::new();
+    let mut changelists = IndexMap::new();
     changelists.insert(
         DEFAULT_CHANGELIST.to_owned(),
         PendingChangelist {
@@ -214,7 +214,7 @@ pub fn prune_empty_named_changelists(state: &mut PendingState) -> Vec<String> {
         .collect();
 
     for name in &removed {
-        state.changelists.remove(name);
+        state.changelists.shift_remove(name);
         remove_chunk_assignments(state, name);
     }
     removed
@@ -230,7 +230,7 @@ pub fn drain_changelist(state: &mut PendingState, name: &str) -> Vec<OpenedFile>
     } else {
         state
             .changelists
-            .remove(name)
+            .shift_remove(name)
             .map(|changelist| changelist.files)
             .unwrap_or_default()
     };
@@ -261,6 +261,7 @@ mod tests {
     use super::*;
     use crate::sidecar::ChunkAssignment;
     use crate::test_support::Required;
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 

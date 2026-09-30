@@ -48,21 +48,21 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
             .and_then(|name| name.strip_prefix("refs/heads/"))
             != Some(expected_branch.as_str())
     {
-        return Ok(data(refused_record(
-            &branch,
-            &remote,
-            &target,
-            &upstream,
-            "branch-safety",
-            &branch,
-            None,
-            0,
-            0,
-            branch_safety_plan(&branch, &expected_branch, repository.info().detached),
-            None,
-            None,
-            None,
-        )));
+        return Ok(data(refused_record(RefusedRecordInput {
+            branch: &branch,
+            remote: &remote,
+            target: &target,
+            upstream: &upstream,
+            reason: "branch-safety",
+            current: &branch,
+            incoming: None,
+            ahead: 0,
+            behind: 0,
+            publish_plan: branch_safety_plan(&branch, &expected_branch, repository.info().detached),
+            merge_base: None,
+            unioned_paths: None,
+            integrated_paths: None,
+        })));
     }
 
     let previous_remote_tip =
@@ -77,17 +77,17 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
         } else {
             "refused"
         };
-        return Ok(data(record_with_details(
+        return Ok(data(record_with_details(RepairRecordInput {
             status,
-            &branch,
-            &remote,
-            &target,
-            &upstream,
-            None,
-            false,
-            false,
-            false,
-            &RepairDetail {
+            branch: &branch,
+            remote: &remote,
+            target: &target,
+            upstream: &upstream,
+            tip: None,
+            worktree_updated: false,
+            published: false,
+            pushed: false,
+            detail: &RepairDetail {
                 reason: "default-stream-divergence".to_owned(),
                 current: Some(ours.to_string()),
                 incoming: None,
@@ -101,72 +101,72 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
                 integrated_paths: Vec::new(),
                 conflict_paths: Vec::new(),
             },
-        )));
+        })));
     };
 
     let detail = inspect_detail(&repository, ours, theirs)?;
     let action = repair_action(&repository, ours, theirs, previous_remote_tip)?;
 
     if options.preview {
-        return Ok(data(record_with_details(
-            "preview",
-            &branch,
-            &remote,
-            &target,
-            &upstream,
-            None,
-            false,
-            false,
-            false,
-            &RepairDetail {
+        return Ok(data(record_with_details(RepairRecordInput {
+            status: "preview",
+            branch: &branch,
+            remote: &remote,
+            target: &target,
+            upstream: &upstream,
+            tip: None,
+            worktree_updated: false,
+            published: false,
+            pushed: false,
+            detail: &RepairDetail {
                 publish_plan: publish_plan(options.publish, action, &branch, &upstream),
                 binding_remote: remote.clone(),
                 binding_remote_branch: target.clone(),
                 ..detail
             },
-        )));
+        })));
     }
 
     if worktree_is_dirty(&repository)? {
-        return Ok(data(refused_record(
-            &branch,
-            &remote,
-            &target,
-            &upstream,
-            "default-stream-divergence",
-            &ours.to_string(),
-            Some(theirs),
-            detail.ahead,
-            detail.behind,
-            publish_plan(options.publish, RepairAction::Refuse, &branch, &upstream),
-            detail
+        return Ok(data(refused_record(RefusedRecordInput {
+            branch: &branch,
+            remote: &remote,
+            target: &target,
+            upstream: &upstream,
+            reason: "default-stream-divergence",
+            current: &ours.to_string(),
+            incoming: Some(theirs),
+            ahead: detail.ahead,
+            behind: detail.behind,
+            publish_plan: publish_plan(options.publish, RepairAction::Refuse, &branch, &upstream),
+            merge_base: detail
                 .merge_base
                 .as_deref()
                 .and_then(|value| Oid::from_str(value).ok()),
-            Some(detail.unioned_paths),
-            Some(detail.integrated_paths),
-        )));
+            unioned_paths: Some(detail.unioned_paths),
+            integrated_paths: Some(detail.integrated_paths),
+        })));
     }
 
     if action == RepairAction::Refuse {
-        return Ok(data(refused_record(
-            &branch,
-            &remote,
-            &target,
-            &upstream,
-            "default-stream-divergence",
-            &ours.to_string(),
-            Some(theirs),
-            detail.ahead,
-            detail.behind,
-            publish_plan(options.publish, action, &branch, &upstream),
-            detail
+        return Ok(data(refused_record(RefusedRecordInput {
+            branch: &branch,
+            remote: &remote,
+            target: &target,
+            upstream: &upstream,
+            reason: "default-stream-divergence",
+            current: &ours.to_string(),
+            incoming: Some(theirs),
+            ahead: detail.ahead,
+            behind: detail.behind,
+            publish_plan: publish_plan(options.publish, action, &branch, &upstream),
+            merge_base: detail
                 .merge_base
                 .as_deref()
                 .and_then(|value| Oid::from_str(value).ok()),
-            Some(detail.unioned_paths),
-            Some(detail.integrated_paths),
-        )));
+            unioned_paths: Some(detail.unioned_paths),
+            integrated_paths: Some(detail.integrated_paths),
+        })));
     }
 
     let published = options.publish && action == RepairAction::Ahead;
@@ -201,21 +201,21 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
     )?;
     update_workspace_state(&paths, &worktree_name(&repository), &tip, &timestamp)?;
 
-    Ok(data(record_with_details(
-        action.as_str(),
-        &branch,
-        &remote,
-        &target,
-        &upstream,
-        Some(tip),
-        action == RepairAction::FastForward,
+    Ok(data(record_with_details(RepairRecordInput {
+        status: action.as_str(),
+        branch: &branch,
+        remote: &remote,
+        target: &target,
+        upstream: &upstream,
+        tip: Some(tip),
+        worktree_updated: action == RepairAction::FastForward,
         published,
-        published,
-        &RepairDetail {
+        pushed: published,
+        detail: &RepairDetail {
             publish_plan: publish_plan(options.publish, action, &branch, &upstream),
             ..detail
         },
-    )))
+    })))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -446,12 +446,14 @@ fn inspect_detail(
     })
 }
 
+type PathClassification = (Vec<String>, Vec<String>, Vec<String>);
+
 fn classify_paths(
     repository: &GitRepository,
     base: Oid,
     ours: Oid,
     theirs: Oid,
-) -> Result<(Vec<String>, Vec<String>, Vec<String>), RepairError> {
+) -> Result<PathClassification, RepairError> {
     let base_map = tree_map(
         repository
             .list_tree(base)
@@ -492,12 +494,12 @@ fn classify_paths(
             if changed_theirs {
                 integrated.push(path);
             }
-        } else if !changed_theirs {
-        } else if ours_oid == theirs_oid {
-        } else if conflicts.contains(&path) {
-            conflict_paths.push(path);
-        } else {
-            unioned.push(path);
+        } else if changed_theirs && ours_oid != theirs_oid {
+            if conflicts.contains(&path) {
+                conflict_paths.push(path);
+            } else {
+                unioned.push(path);
+            }
         }
     }
     Ok((unioned, integrated, conflict_paths))
@@ -561,13 +563,13 @@ fn branch_safety_plan(branch: &str, expected_branch: &str, detached: bool) -> St
     }
 }
 
-fn refused_record(
-    branch: &str,
-    remote: &str,
-    target: &str,
-    upstream: &str,
-    reason: &str,
-    current: &str,
+struct RefusedRecordInput<'a> {
+    branch: &'a str,
+    remote: &'a str,
+    target: &'a str,
+    upstream: &'a str,
+    reason: &'a str,
+    current: &'a str,
     incoming: Option<Oid>,
     ahead: usize,
     behind: usize,
@@ -575,18 +577,35 @@ fn refused_record(
     merge_base: Option<Oid>,
     unioned_paths: Option<Vec<String>>,
     integrated_paths: Option<Vec<String>>,
-) -> Value {
-    record_with_details(
-        "refused",
+}
+
+fn refused_record(input: RefusedRecordInput<'_>) -> Value {
+    let RefusedRecordInput {
         branch,
         remote,
         target,
         upstream,
-        None,
-        false,
-        false,
-        false,
-        &RepairDetail {
+        reason,
+        current,
+        incoming,
+        ahead,
+        behind,
+        publish_plan,
+        merge_base,
+        unioned_paths,
+        integrated_paths,
+    } = input;
+    record_with_details(RepairRecordInput {
+        status: "refused",
+        branch,
+        remote,
+        target,
+        upstream,
+        tip: None,
+        worktree_updated: false,
+        published: false,
+        pushed: false,
+        detail: &RepairDetail {
             reason: reason.to_owned(),
             current: Some(current.to_owned()),
             incoming: incoming.map(|value| value.to_string()),
@@ -600,21 +619,35 @@ fn refused_record(
             integrated_paths: integrated_paths.unwrap_or_default(),
             conflict_paths: Vec::new(),
         },
-    )
+    })
 }
 
-fn record_with_details(
-    status: &str,
-    branch: &str,
-    remote: &str,
-    target: &str,
-    upstream: &str,
+struct RepairRecordInput<'a> {
+    status: &'a str,
+    branch: &'a str,
+    remote: &'a str,
+    target: &'a str,
+    upstream: &'a str,
     tip: Option<Oid>,
     worktree_updated: bool,
     published: bool,
     pushed: bool,
-    detail: &RepairDetail,
-) -> Value {
+    detail: &'a RepairDetail,
+}
+
+fn record_with_details(input: RepairRecordInput<'_>) -> Value {
+    let RepairRecordInput {
+        status,
+        branch,
+        remote,
+        target,
+        upstream,
+        tip,
+        worktree_updated,
+        published,
+        pushed,
+        detail,
+    } = input;
     let mut record = Map::new();
     add_field(&mut record, "status", json!(status));
     add_field(&mut record, "branch", json!(branch));

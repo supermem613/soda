@@ -514,11 +514,10 @@ pub fn register_sidequest_stream(
             extra: BTreeMap::new(),
         },
     );
-    write_state(&loaded).map_err(|error| {
+    write_state(&loaded).inspect_err(|_| {
         let _ = context
             .repository
             .delete_reference(&named_ref(name), Some(head));
-        error
     })?;
     Ok(tip)
 }

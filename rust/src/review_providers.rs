@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::{Delta, ObjectType, Oid};
 use serde_json::{json, Map, Value};
@@ -98,6 +97,14 @@ pub struct ReviewProviders {
     options: ReviewProviderOptions,
 }
 
+struct DiffEntriesOptions<'a> {
+    revision: Option<Oid>,
+    requested_path: Option<&'a str>,
+    changelist: Option<&'a str>,
+    read_only: bool,
+    manifest_only: bool,
+}
+
 pub fn create_review_providers(options: ReviewProviderOptions) -> ReviewProviders {
     ReviewProviders { options }
 }
@@ -114,7 +121,7 @@ impl ReviewProviders {
             self.source_records(None, false)?
         };
         records.extend(self.merge_records()?);
-        Ok(self.decorate_records(records)?)
+        self.decorate_records(records)
     }
 
     pub fn get_manifest(&self) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
@@ -135,7 +142,7 @@ impl ReviewProviders {
                 record.get("kind") == Some(&Value::String("meta".to_owned()))
                     || record.get("kind") == Some(&Value::String("file".to_owned()))
             });
-            return Ok(self.decorate_records(records)?);
+            return self.decorate_records(records);
         }
 
         let pending = self.read_pending()?;
@@ -316,7 +323,7 @@ impl ReviewProviders {
             })
         });
 
-        if let Some(cl) = selected_cl.as_deref() {
+        if let Some(cl) = selected_cl {
             let source_is_selected_changelist = source.is_some_and(|source| {
                 source.kind == ReviewSourceKind::Changelist && source.id == cl
             });
@@ -354,11 +361,13 @@ impl ReviewProviders {
         self.diff_entries(
             &repository,
             &entries,
-            None,
-            requested_path,
-            Some(DEFAULT_CHANGELIST),
-            false,
-            manifest_only,
+            DiffEntriesOptions {
+                revision: None,
+                requested_path,
+                changelist: Some(DEFAULT_CHANGELIST),
+                read_only: false,
+                manifest_only,
+            },
         )
     }
 
@@ -393,14 +402,17 @@ impl ReviewProviders {
                 })
                 .collect()
         };
+        let changelist = commit.to_string();
         self.diff_entries(
             repository,
             &entries,
-            Some(commit),
-            requested_path,
-            Some(&commit.to_string()),
-            true,
-            manifest_only,
+            DiffEntriesOptions {
+                revision: Some(commit),
+                requested_path,
+                changelist: Some(&changelist),
+                read_only: true,
+                manifest_only,
+            },
         )
     }
 
@@ -449,11 +461,13 @@ impl ReviewProviders {
         let records = self.diff_entries(
             &repository,
             &entries,
-            Some(tip),
-            requested_path,
-            Some(DEFAULT_CHANGELIST),
-            true,
-            manifest_only,
+            DiffEntriesOptions {
+                revision: Some(tip),
+                requested_path,
+                changelist: Some(DEFAULT_CHANGELIST),
+                read_only: true,
+                manifest_only,
+            },
         )?;
         if self.should_overlay_pending(&repository, &stream_name, tip, default_tip)? {
             self.overlay_pending_stream_records(
@@ -472,12 +486,15 @@ impl ReviewProviders {
         &self,
         repository: &GitRepository,
         entries: &[GitDiffEntry],
-        revision: Option<Oid>,
-        requested_path: Option<&str>,
-        changelist: Option<&str>,
-        read_only: bool,
-        manifest_only: bool,
+        options: DiffEntriesOptions<'_>,
     ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
+        let DiffEntriesOptions {
+            revision,
+            requested_path,
+            changelist,
+            read_only,
+            manifest_only,
+        } = options;
         let mut records = Vec::new();
         for entry in entries {
             let path = entry
@@ -591,10 +608,7 @@ impl ReviewProviders {
             let conflict_chunks = chunks
                 .chunks
                 .iter()
-                .filter_map(|chunk| match chunk {
-                    ConflictChunk::Conflict { .. } => Some(chunk),
-                    ConflictChunk::Stable { .. } => None,
-                })
+                .filter(|chunk| matches!(chunk, ConflictChunk::Conflict { .. }))
                 .collect::<Vec<_>>();
             let unresolved = conflict_chunks
                 .iter()
@@ -920,7 +934,7 @@ fn pending_records(
                 .read_worktree_bytes(&path)
                 .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
         };
-        let mut value = render_pending_file(
+        let value = render_pending_file(
             &path,
             file,
             old_bytes,
@@ -1388,7 +1402,7 @@ mod tests {
     use crate::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkRecord};
     use crate::review_source::{ResolvedReviewSource, ReviewSourceKind};
     use git2::{Repository, Signature};
-    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct Fixture {
         root: PathBuf,
@@ -1577,7 +1591,7 @@ mod tests {
         }));
 
         let repository = GitRepository::discover(&fixture.root).expect("discover fixture");
-        let stream_ref = format!("refs/sd/streams/topic");
+        let stream_ref = "refs/sd/streams/topic".to_string();
         repository
             .update_reference_cas(&stream_ref, fixture.second, None)
             .expect("create stream ref");

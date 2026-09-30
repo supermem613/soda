@@ -1,5 +1,5 @@
 use serde_json::{json, Map, Value};
-use soda_rs::review_mcp::{handle_review_mcp_message, run_review_mcp_stdio, ReviewMcpRunner};
+use soda_rs::review_mcp::{handle_review_mcp_message, run_review_mcp_stdio};
 use std::io::{self, Cursor, Write};
 
 fn noop_runner() -> impl FnMut(&str, Option<&str>, &Map<String, Value>) -> Result<Value, String> {

@@ -241,10 +241,13 @@ pub fn migrate_repo_sidequests(
     if !folded.is_empty() {
         mutate_global_sidequests(home_dir, |registry| {
             for (name, entry) in folded {
-                if registry.sidequests.contains_key(&name) {
-                    remaining.insert(name, legacy_from_entry(&entry));
-                } else {
-                    registry.sidequests.insert(name, entry);
+                match registry.sidequests.entry(name) {
+                    std::collections::btree_map::Entry::Occupied(existing) => {
+                        remaining.insert(existing.key().clone(), legacy_from_entry(&entry));
+                    }
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(entry);
+                    }
                 }
             }
         })?;

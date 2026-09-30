@@ -314,12 +314,11 @@ pub fn uninstall_git_interlock<P: AsRef<Path>>(
         let metadata_path = workspace.git_interlock_meta_path();
         match read_interlock_meta(&metadata_path) {
             Ok(metadata) if valid_metadata(&metadata, &root, &managed_path) => {
-                match metadata.prior_hooks_path {
-                    Some(prior_hooks_path) => repository.set_local_config_value(
-                        "core.hooksPath",
-                        &prior_hooks_path.to_string_lossy(),
-                    )?,
-                    None => repository.unset_local_config_value("core.hooksPath")?,
+                if metadata.prior_hooks_path.is_empty() {
+                    repository.unset_local_config_value("core.hooksPath")?;
+                } else {
+                    repository
+                        .set_local_config_value("core.hooksPath", &metadata.prior_hooks_path)?;
                 }
                 None
             }
@@ -488,13 +487,14 @@ fn capture_prior_hooks_path(
             managed_config_value,
         );
         let metadata = InterlockMetadata {
-            prior_hooks_path: prior_hooks_path.map(PathBuf::from),
+            version: 1,
+            prior_hooks_path: prior_hooks_path.unwrap_or("").to_owned(),
             resolved_managed_path: managed_path.to_path_buf(),
             repository_root: repo_root.to_path_buf(),
             scope: "install-adopt-prior-hooks".to_owned(),
             generation,
             captured_at,
-            current_configured_path: Some(PathBuf::from(managed_config_value)),
+            current_config: managed_config_value.to_owned(),
             restoration_token,
         };
         write_interlock_meta(&metadata_path, &metadata)?;
@@ -507,15 +507,8 @@ fn capture_prior_hooks_path(
     };
 
     if existing_metadata_needs_pointer(&metadata, workspace) {
-        let prior_path = metadata
-            .prior_hooks_path
-            .as_deref()
-            .map(|path| normalize_configured_path(repo_root, &path.to_string_lossy()))
-            .ok_or_else(|| {
-                GitInterlockError::Invalid(
-                    "interlock metadata has no prior hooks path for an adopted config".to_owned(),
-                )
-            })?;
+        let prior_path = metadata.prior_hooks_path.as_str();
+        let prior_path = normalize_configured_path(repo_root, prior_path);
         let pointer_path = workspace.git_interlock_hooks_dir().join("prior.path");
         let pointer = format!("{}\n", slash_path(&prior_path));
         fs::write(&pointer_path, pointer).map_err(|source| io_error(&pointer_path, source))?;
@@ -526,31 +519,20 @@ fn capture_prior_hooks_path(
 fn valid_metadata(metadata: &InterlockMetadata, repo_root: &Path, managed_path: &Path) -> bool {
     if !paths_equal(&metadata.repository_root, repo_root)
         || !paths_equal(&metadata.resolved_managed_path, managed_path)
-        || metadata
-            .current_configured_path
-            .as_deref()
-            .is_none_or(|path| !paths_equal(path, managed_path))
+        || !paths_equal(Path::new(&metadata.current_config), managed_path)
         || metadata.scope != "install-adopt-prior-hooks"
         || metadata.generation == 0
     {
         return false;
     }
 
-    let prior_hooks_path = metadata
-        .prior_hooks_path
-        .as_deref()
-        .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
-    let current_configured_path = metadata
-        .current_configured_path
-        .as_deref()
-        .map_or_else(String::new, slash_path);
     restoration_token(
-        &prior_hooks_path,
+        &metadata.prior_hooks_path,
         managed_path,
         &metadata.scope,
         metadata.generation,
         &metadata.captured_at,
-        &current_configured_path,
+        &metadata.current_config,
     ) == metadata.restoration_token
 }
 
@@ -558,7 +540,7 @@ fn existing_metadata_needs_pointer(
     metadata: &InterlockMetadata,
     workspace: &WorkspacePaths,
 ) -> bool {
-    metadata.prior_hooks_path.is_some()
+    !metadata.prior_hooks_path.is_empty()
         && !workspace
             .git_interlock_hooks_dir()
             .join("prior.path")

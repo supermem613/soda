@@ -234,7 +234,7 @@ fn default_vdiff_requires_a_workspace_before_opening_a_browser() {
 fn vdiff_dpk_writes_static_html_without_a_repository() {
     let root = std::env::temp_dir().join(format!("soda-vdiff-dpk-html-{}", Uuid::new_v4()));
     let output = root.join("review.html");
-    let result = (|| {
+    {
         fs::create_dir_all(&root).expect("create offline DPK fixture");
         let archive = DpkManifest::new(
             "soda",
@@ -270,9 +270,8 @@ fn vdiff_dpk_writes_static_html_without_a_repository() {
         assert!(html.starts_with("<!doctype html>"));
         assert!(html.contains("tracked.txt"));
         assert!(html.contains("+after"));
-    })();
+    };
     fs::remove_dir_all(root).expect("remove offline DPK fixture");
-    result
 }
 
 #[test]
@@ -280,7 +279,7 @@ fn vdiff_captured_file_writes_self_contained_review_html() {
     let id = Uuid::new_v4();
     let input = std::env::temp_dir().join(format!("soda-vdiff-{id}.json"));
     let output = std::env::temp_dir().join(format!("soda-vdiff-{id}.html"));
-    let result = (|| {
+    {
         fs::write(
             &input,
             json!({
@@ -348,18 +347,17 @@ fn vdiff_captured_file_writes_self_contained_review_html() {
         assert!(html.contains("\"currentName\":\"main\""));
         assert!(html.contains("\"other\":\"theirs\\n\""));
         assert!(html.contains("Content-Security-Policy"));
-    })();
+    };
     fs::remove_file(&input).expect("remove captured fixture");
     if output.exists() {
         fs::remove_file(&output).expect("remove HTML artifact");
     }
-    result
 }
 
 #[test]
 fn vdiff_captured_stdin_writes_empty_review_html() {
     let output = std::env::temp_dir().join(format!("soda-vdiff-{}.html", Uuid::new_v4()));
-    let result = (|| {
+    {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sd"))
             .args([
                 "vdiff",
@@ -395,17 +393,16 @@ fn vdiff_captured_stdin_writes_empty_review_html() {
         assert_eq!(envelope["data"][0]["recordCount"], 1);
         let html = fs::read_to_string(&output).expect("read empty HTML artifact");
         assert!(html.contains("No changed files"));
-    })();
+    };
     if output.exists() {
         fs::remove_file(&output).expect("remove HTML artifact");
     }
-    result
 }
 
 #[test]
 fn vdiff_captured_file_serves_read_only_live_review_without_a_repository() {
     let root = std::env::temp_dir().join(format!("soda-vdiff-live-file-{}", Uuid::new_v4()));
-    let result = (|| {
+    {
         fs::create_dir_all(&root).expect("create captured file fixture");
         fs::write(root.join("diff.json"), captured_diff().to_string())
             .expect("write captured file fixture");
@@ -421,17 +418,16 @@ fn vdiff_captured_file_serves_read_only_live_review_without_a_repository() {
         );
         let launch: Value = serde_json::from_slice(&run.stdout).expect("captured file launch JSON");
         assert_captured_worker_contract(&launch, &root);
-    })();
+    };
     if root.exists() {
         fs::remove_dir_all(root).expect("remove captured file fixture");
     }
-    result
 }
 
 #[test]
 fn vdiff_captured_stdin_serves_read_only_live_review_without_a_repository() {
     let root = std::env::temp_dir().join(format!("soda-vdiff-live-stdin-{}", Uuid::new_v4()));
-    let result = (|| {
+    {
         fs::create_dir_all(&root).expect("create captured stdin fixture");
         let mut child = Command::new(env!("CARGO_BIN_EXE_sd"))
             .args(["vdiff", "-i", "-w"])
@@ -457,18 +453,17 @@ fn vdiff_captured_stdin_serves_read_only_live_review_without_a_repository() {
         let launch: Value =
             serde_json::from_slice(&run.stdout).expect("captured stdin launch JSON");
         assert_captured_worker_contract(&launch, &root);
-    })();
+    };
     if root.exists() {
         fs::remove_dir_all(root).expect("remove captured stdin fixture");
     }
-    result
 }
 
 #[test]
 fn malformed_captured_file_fails_before_worker_handoff() {
     let root =
         std::env::temp_dir().join(format!("soda-vdiff-malformed-capture-{}", Uuid::new_v4()));
-    let result = (|| {
+    {
         fs::create_dir_all(&root).expect("create malformed captured fixture");
         fs::write(root.join("diff.json"), "{not json").expect("write malformed captured fixture");
         let run = Command::new(env!("CARGO_BIN_EXE_sd"))
@@ -483,7 +478,6 @@ fn malformed_captured_file_fails_before_worker_handoff() {
             !stdout.contains("Worker log:"),
             "malformed capture reached the detached worker: {stdout}"
         );
-    })();
+    };
     fs::remove_dir_all(root).expect("remove malformed captured fixture");
-    result
 }

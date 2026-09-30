@@ -9485,7 +9485,7 @@ mod tests {
             .required("create large repository tree");
         for index in 0..FILE_COUNT {
             tree_builder
-                .insert(&format!("entry-{index:04}.txt"), shared_blob, 0o100644)
+                .insert(format!("entry-{index:04}.txt"), shared_blob, 0o100644)
                 .required("insert large repository tree entry");
         }
         tree_builder

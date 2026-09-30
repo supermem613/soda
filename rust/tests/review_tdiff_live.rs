@@ -9,7 +9,7 @@ use uuid::Uuid;
 #[test]
 fn tdiff_non_interactive_worktree_uses_live_review_provider() {
     let root = std::env::temp_dir().join(format!("soda-tdiff-live-{}", Uuid::new_v4()));
-    let result = (|| {
+    {
         fs::create_dir_all(&root).expect("create fixture directory");
         let repository = Repository::init(&root).expect("initialize git repository");
         fs::write(root.join("tracked.txt"), "before\n").expect("write committed content");
@@ -137,7 +137,6 @@ fn tdiff_non_interactive_worktree_uses_live_review_provider() {
             !missing_stream.status.success(),
             "unknown stream must not use the current stream"
         );
-    })();
+    };
     fs::remove_dir_all(&root).expect("remove fixture directory");
-    result
 }

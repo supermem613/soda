@@ -571,7 +571,10 @@ fn lifecycle_hooks_dir(repo_root: &Path) -> PathBuf {
     let workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(repo_root);
     crate::interlock_meta::read_interlock_meta(&workspace.git_interlock_meta_path())
         .ok()
-        .and_then(|metadata| metadata.prior_hooks_path)
+        .and_then(|metadata| {
+            (!metadata.prior_hooks_path.is_empty())
+                .then(|| PathBuf::from(metadata.prior_hooks_path))
+        })
         .map(|path| {
             if path.is_absolute() {
                 path

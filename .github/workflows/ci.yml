@@ -35,6 +35,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:bundle
+      - run: npm run check:typescript-reference
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -49,4 +56,4 @@ jobs:
           cargo fmt --manifest-path rust\tools\soda-lints\Cargo.toml -- --check
           cargo clippy --manifest-path rust\tools\soda-lints\Cargo.toml --all-targets --all-features -- -D warnings
           cargo test --manifest-path rust\tools\soda-lints\Cargo.toml
-          cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check $sources
+          cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check --baseline rust\soda-lints-baseline.tsv $sources

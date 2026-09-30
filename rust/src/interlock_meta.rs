@@ -7,9 +7,10 @@ use crate::sidecar::{self, SidecarError};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct InterlockMetadata {
+    pub version: u8,
     #[serde(rename = "priorHooksPath")]
-    pub prior_hooks_path: Option<PathBuf>,
-    #[serde(rename = "resolvedManagedPath")]
+    pub prior_hooks_path: String,
+    #[serde(rename = "resolvedHooksPath")]
     pub resolved_managed_path: PathBuf,
     #[serde(rename = "repositoryRoot")]
     pub repository_root: PathBuf,
@@ -17,8 +18,8 @@ pub struct InterlockMetadata {
     pub generation: u64,
     #[serde(rename = "capturedAt")]
     pub captured_at: String,
-    #[serde(rename = "currentConfiguredPath")]
-    pub current_configured_path: Option<PathBuf>,
+    #[serde(rename = "currentConfig")]
+    pub current_config: String,
     #[serde(rename = "restorationToken")]
     pub restoration_token: String,
 }

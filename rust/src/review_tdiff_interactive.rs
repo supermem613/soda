@@ -934,15 +934,15 @@ fn run_loop(
             if let Some(outcome) = sigterm_outcome(sigterm) {
                 break Ok(outcome);
             }
-            terminal.draw(
+            terminal.draw(ReviewDrawInput {
                 review,
                 selection,
                 navigation,
                 viewport,
-                &status,
-                &live.snapshot(),
-                &thread_panel,
-            )?;
+                status: &status,
+                live: &live.snapshot(),
+                thread_panel: &thread_panel,
+            })?;
             let command = terminal.next_command(REVIEW_WATCH_DEBOUNCE)?;
             if let Some(outcome) = sigterm_outcome(sigterm) {
                 break Ok(outcome);
@@ -954,26 +954,26 @@ fn run_loop(
                             Ok(true) => {
                                 live.mark_stale("workspace changed");
                                 status = "workspace changed".to_owned();
-                                terminal.draw(
+                                terminal.draw(ReviewDrawInput {
                                     review,
                                     selection,
                                     navigation,
                                     viewport,
-                                    &status,
-                                    &live.snapshot(),
-                                    &thread_panel,
-                                )?;
-                                status = reload_review(
+                                    status: &status,
+                                    live: &live.snapshot(),
+                                    thread_panel: &thread_panel,
+                                })?;
+                                status = reload_review(ReloadReviewInput {
                                     terminal,
                                     review,
                                     selection,
                                     navigation,
                                     viewport,
                                     bound,
-                                    &mut live,
-                                    &mut thread_panel,
-                                    "Live updated",
-                                )?;
+                                    live: &mut live,
+                                    thread_panel: &mut thread_panel,
+                                    success_status: "Live updated",
+                                })?;
                             }
                             Ok(false) => {}
                             Err(error) => {
@@ -1030,17 +1030,17 @@ fn run_loop(
                     status = format!("scroll {}", viewport.offset());
                 }
                 InteractiveCommand::Reload => {
-                    status = reload_review(
+                    status = reload_review(ReloadReviewInput {
                         terminal,
                         review,
                         selection,
                         navigation,
                         viewport,
                         bound,
-                        &mut live,
-                        &mut thread_panel,
-                        "reloaded",
-                    )?;
+                        live: &mut live,
+                        thread_panel: &mut thread_panel,
+                        success_status: "reloaded",
+                    })?;
                 }
                 InteractiveCommand::ToggleLive => {
                     if live.snapshot().mode == ReviewLiveMode::On {
@@ -1062,17 +1062,17 @@ fn run_loop(
                         match watch_review_path(root) {
                             Ok(handle) => {
                                 watcher = Some(handle);
-                                status = reload_review(
+                                status = reload_review(ReloadReviewInput {
                                     terminal,
                                     review,
                                     selection,
                                     navigation,
                                     viewport,
                                     bound,
-                                    &mut live,
-                                    &mut thread_panel,
-                                    "Live on",
-                                )?;
+                                    live: &mut live,
+                                    thread_panel: &mut thread_panel,
+                                    success_status: "Live on",
+                                })?;
                             }
                             Err(error) => {
                                 let error = format!("soda: {error}");
@@ -1546,12 +1546,11 @@ fn apply_pending_navigation_inner(
         Some(format!(
             "hunk navigation is unavailable in terminal review: {hunk_id}"
         ))
-    } else if target.line.is_some() && target_offset.flatten().is_none() {
-        Some(format!(
-            "line not in review diff: {}:{}",
-            target.file,
-            target.line.expect("line presence was checked")
-        ))
+    } else if let Some(line) = target.line {
+        target_offset
+            .flatten()
+            .is_none()
+            .then(|| format!("line not in review diff: {}:{line}", target.file))
     } else {
         None
     };
@@ -1849,27 +1848,40 @@ fn selected_diff_line_count(
         .unwrap_or(0))
 }
 
-fn reload_review(
-    terminal: &mut CrosstermTerminal,
-    review: &mut InteractiveReview,
-    selection: &mut ReviewSelection,
-    navigation: &ReviewFileNavigation,
-    viewport: &mut ReviewViewport,
-    bound: Option<&BoundReviewSession>,
-    live: &mut ReviewLiveSession,
-    thread_panel: &mut ReviewThreadPanel,
-    success_status: &str,
-) -> Result<String, String> {
-    live.begin_refresh();
-    terminal.draw(
+struct ReloadReviewInput<'a> {
+    terminal: &'a mut CrosstermTerminal,
+    review: &'a mut InteractiveReview,
+    selection: &'a mut ReviewSelection,
+    navigation: &'a ReviewFileNavigation,
+    viewport: &'a mut ReviewViewport,
+    bound: Option<&'a BoundReviewSession>,
+    live: &'a mut ReviewLiveSession,
+    thread_panel: &'a mut ReviewThreadPanel,
+    success_status: &'a str,
+}
+
+fn reload_review(input: ReloadReviewInput<'_>) -> Result<String, String> {
+    let ReloadReviewInput {
+        terminal,
         review,
         selection,
         navigation,
         viewport,
-        "refreshing",
-        &live.snapshot(),
+        bound,
+        live,
         thread_panel,
-    )?;
+        success_status,
+    } = input;
+    live.begin_refresh();
+    terminal.draw(ReviewDrawInput {
+        review,
+        selection,
+        navigation,
+        viewport,
+        status: "refreshing",
+        live: &live.snapshot(),
+        thread_panel,
+    })?;
     let result = review.reload().and_then(|()| {
         selection.reconcile(&review.records)?;
         navigation.reconcile_selection(&review.records, selection)?;
@@ -1942,6 +1954,16 @@ struct CrosstermTerminal {
     session: TerminalSessionState,
 }
 
+struct ReviewDrawInput<'a> {
+    review: &'a InteractiveReview,
+    selection: &'a ReviewSelection,
+    navigation: &'a ReviewFileNavigation,
+    viewport: &'a mut ReviewViewport,
+    status: &'a str,
+    live: &'a ReviewLiveSnapshot,
+    thread_panel: &'a ReviewThreadPanel,
+}
+
 impl CrosstermTerminal {
     fn new() -> Self {
         Self {
@@ -1950,16 +1972,16 @@ impl CrosstermTerminal {
         }
     }
 
-    fn draw(
-        &mut self,
-        review: &InteractiveReview,
-        selection: &ReviewSelection,
-        navigation: &ReviewFileNavigation,
-        viewport: &mut ReviewViewport,
-        status: &str,
-        live: &ReviewLiveSnapshot,
-        thread_panel: &ReviewThreadPanel,
-    ) -> Result<(), String> {
+    fn draw(&mut self, input: ReviewDrawInput<'_>) -> Result<(), String> {
+        let ReviewDrawInput {
+            review,
+            selection,
+            navigation,
+            viewport,
+            status,
+            live,
+            thread_panel,
+        } = input;
         let (width, height) = terminal::size()
             .map_err(|error| format!("soda: cannot read terminal size: {error}"))?;
         queue!(self.stdout, MoveTo(0, 0), Clear(ClearType::All))

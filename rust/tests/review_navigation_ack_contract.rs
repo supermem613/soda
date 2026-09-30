@@ -33,7 +33,7 @@ fn seed_navigation_command(session_dir: &Path, schema_version: u64, command_type
 
 fn assert_invalid_navigation_fixture(schema_version: u64, command_type: &str, reason: &str) {
     let directory = temporary_directory();
-    let result = (|| {
+    {
         seed_navigation_command(&directory, schema_version, command_type);
         let command_path = directory.join("runtime").join("command.json");
         let journal_path = directory.join("journal.ndjson");
@@ -69,9 +69,8 @@ fn assert_invalid_navigation_fixture(schema_version: u64, command_type: &str, re
             fs::read(&journal_path).expect("journal should remain readable"),
             "invalid navigation command must not update journal file"
         );
-    })();
+    };
     fs::remove_dir_all(&directory).expect("navigation fixture should be removed");
-    result
 }
 
 #[test]
