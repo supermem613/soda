@@ -49,7 +49,7 @@ pub fn run(args: &[String], cli_version: &str, timing_ms: u128) -> Result<String
     Ok(format!("{body}\n"))
 }
 
-fn catalog() -> Result<&'static Value, SchemaError> {
+pub(crate) fn catalog() -> Result<&'static Value, SchemaError> {
     use std::sync::OnceLock;
     static CATALOG: OnceLock<Result<Value, String>> = OnceLock::new();
     match CATALOG

@@ -2,7 +2,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 use serde_json::{Map, Value};
-use soda_rs::render;
+use soda_rs::{output_to_stderr, render};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -121,7 +121,8 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     }
 
-    write_output(render(args))
+    let write_to_stderr = output_to_stderr(&args);
+    write_cli_output(render(args), write_to_stderr)
 }
 
 fn run_vdiff_stdin(args: &[String]) -> ExitCode {
@@ -290,6 +291,17 @@ fn review_option_value(value: &Value) -> String {
 fn write_output(output: soda_rs::CliOutput) -> ExitCode {
     let exit_code = output.exit_code;
     match io::stdout().lock().write_all(output.stdout.as_bytes()) {
+        Ok(()) => ExitCode::from(exit_code),
+        Err(_) => ExitCode::from(1),
+    }
+}
+
+fn write_cli_output(output: soda_rs::CliOutput, write_to_stderr: bool) -> ExitCode {
+    if !write_to_stderr {
+        return write_output(output);
+    }
+    let exit_code = output.exit_code;
+    match io::stderr().lock().write_all(output.stdout.as_bytes()) {
         Ok(()) => ExitCode::from(exit_code),
         Err(_) => ExitCode::from(1),
     }
