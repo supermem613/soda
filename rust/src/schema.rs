@@ -62,6 +62,26 @@ fn catalog() -> Result<&'static Value, SchemaError> {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn top_level_command_names() -> Result<Vec<String>, SchemaError> {
+    let commands = required_field(catalog()?, "commands")?;
+    let commands = commands.as_array().ok_or_else(|| {
+        SchemaError::Invalid("schema catalog commands must be an array".to_owned())
+    })?;
+    let mut names = commands
+        .iter()
+        .filter_map(|command| {
+            let path = command.get("path")?.as_array()?;
+            (path.len() == 1)
+                .then(|| path.first()?.as_str().map(str::to_owned))
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 fn filter_commands(catalog: &Value, prefix: &[String]) -> Result<Vec<Value>, SchemaError> {
     let commands = required_field(catalog, "commands")?
         .as_array()

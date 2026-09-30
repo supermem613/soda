@@ -654,15 +654,7 @@ where
                 }
             }
 
-            [command, ..] => CliOutput {
-                stdout: error_envelope(
-                    command,
-                    &format!("soda: unsupported command '{command}'"),
-                    Some(USAGE_HINT),
-                    started_at.elapsed().as_millis(),
-                ),
-                exit_code: INVALID_INPUT_EXIT_CODE,
-            },
+            [command, ..] => unknown_command_output(command, started_at),
         }
     })();
     if let Some(runtime_journal) = runtime_journal.take() {
@@ -1042,56 +1034,11 @@ impl RuntimeJournalCapture {
 }
 
 fn is_workspace_command(command: &str) -> bool {
-    matches!(
-        command,
-        "review"
-            | "change"
-            | "reword"
-            | "revert"
-            | "undo"
-            | "redo"
-            | "submit"
-            | "unsubmit"
-            | "assign"
-            | "annotate"
-            | "chunk"
-            | "chunks"
-            | "conflicts"
-            | "resolve"
-            | "merge"
-            | "describe"
-            | "diff"
-            | "pack"
-            | "apply"
-            | "materialize"
-            | "filelog"
-            | "files"
-            | "history"
-            | "hooks"
-            | "dev"
-            | "journal"
-            | "init"
-            | "connect"
-            | "clone"
-            | "uninit"
-            | "label"
-            | "labels"
-            | "opened"
-            | "print"
-            | "reopen"
-            | "shelf"
-            | "status"
-            | "stream"
-            | "pull"
-            | "push"
-            | "sync"
-            | "update"
-            | "rewind"
-            | "clean"
-            | "report"
-            | "recovery"
-            | "repair"
-    )
+    WORKSPACE_COMMANDS.contains(&command)
+}
+
+fn is_public_dispatch_command(command: &str) -> bool {
+    is_workspace_command(command) || SPECIAL_PUBLIC_COMMANDS.contains(&command)
 }
 
 fn run_workspace_command(
@@ -1108,6 +1055,8 @@ fn run_workspace_command(
         && !matches!(
             command,
             "merge"
+                | "abort"
+                | "continue"
                 | "unsubmit"
                 | "submit"
                 | "conflicts"
@@ -1159,6 +1108,15 @@ fn run_workspace_command(
             crate::resolve::ResolveError::Invalid(message) => CliCommandError::Invalid(message),
             crate::resolve::ResolveError::Failed(message) => CliCommandError::Failed(message),
         }),
+        "abort" | "continue" => {
+            if !args.is_empty() {
+                return Err(CliCommandError::Invalid(format!("usage: {command}")));
+            }
+            crate::merge::run(&[command.to_owned()], repo_root).map_err(|error| match error {
+                crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
+                crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
+            })
+        }
         "merge" => crate::merge::run(args, repo_root).map_err(|error| match error {
             crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
             crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
@@ -1240,7 +1198,6 @@ fn run_workspace_command(
             crate::print::PrintError::Invalid(message) => CliCommandError::Invalid(message),
             crate::print::PrintError::Failed(message) => CliCommandError::Failed(message),
         }),
-        "reopen" => run_reopen(args, repo_root),
         "shelf" => run_shelf(args, repo_root),
         "status" => crate::status::run(args, repo_root).map_err(|error| match error {
             crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
@@ -3336,55 +3293,6 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     }))
 }
 
-fn run_reopen(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
-    let [flag, target, argument] = args else {
-        return Err(CliCommandError::Invalid(
-            "usage: reopen -c <changelist> <path>".to_owned(),
-        ));
-    };
-    if flag != "-c" {
-        return Err(CliCommandError::Invalid(
-            "usage: reopen -c <changelist> <path>".to_owned(),
-        ));
-    }
-    crate::workspace::validate_changelist_name(target)
-        .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
-
-    let context = workspace_context(repo_root)?;
-    let requested_path = repo_relative_argument(repo_root, argument)?;
-    let state = context
-        .store
-        .read(timestamp_now()?)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    if !state.changelists.contains_key(target) {
-        return Err(CliCommandError::Invalid(format!(
-            "changelist '{target}' does not exist"
-        )));
-    }
-    let Some((source, stored_path, _depot_path)) = opened_entry(&state, repo_root, &requested_path)
-    else {
-        return Err(CliCommandError::Invalid(format!(
-            "file is not opened: {requested_path}"
-        )));
-    };
-    if source == *target {
-        return Err(CliCommandError::Invalid(format!(
-            "file is already in changelist '{target}'"
-        )));
-    }
-    let timestamp = timestamp_now()?;
-    context
-        .store
-        .reopen_file(&stored_path, target, &timestamp)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    Ok(json!([{
-        "path": requested_path,
-        "action": "reopened",
-        "cl": target,
-        "from": source,
-    }]))
-}
-
 fn run_shelf(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
     let Some((subcommand, subcommand_args)) = args.split_first() else {
         return Err(CliCommandError::Invalid(
@@ -3967,10 +3875,11 @@ mod tests {
     mod config_error_envelope_contract_tests;
 
     use super::{
-        attach_lifecycle_hook, classify, map_submit_lock_error, read_repository_head, render,
-        render_at, workspace_context, Classification, CliOutput, GitRepository, LifecycleDispatch,
-        RuntimeJournalCapture, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION,
-        SUCCESS_EXIT_CODE, VERSION,
+        attach_lifecycle_hook, classify, is_public_dispatch_command, map_submit_lock_error,
+        read_repository_head, render, render_at, workspace_context, Classification, CliOutput,
+        GitRepository, LifecycleDispatch, RuntimeJournalCapture, COMMAND_ERROR_EXIT_CODE,
+        INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SPECIAL_PUBLIC_COMMANDS, SUCCESS_EXIT_CODE,
+        VERSION, WORKSPACE_COMMANDS,
     };
     use crate::dpk::{read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
     use crate::journal::{
@@ -3994,7 +3903,7 @@ mod tests {
     use crate::workspace_store::WorkspaceStoreError;
     use git2::{IndexEntry, IndexTime, Oid, Repository, Signature, Time};
     use serde_json::{json, Value};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::io::{self, ErrorKind};
     use std::path::{Path, PathBuf};
@@ -6266,7 +6175,7 @@ mod tests {
             .contains("\"command\":\"bad\\\"command\\\\line\\n\""));
         assert!(output
             .stdout
-            .contains("\"error\":\"soda: unsupported command 'bad\\\"command\\\\line\\n'\""));
+            .contains("\"error\":\"soda: unknown command 'bad\\\"command\\\\line\\n'\""));
     }
 
     #[test]
@@ -6301,8 +6210,8 @@ mod tests {
         );
         assert_success(&render_at(root, ["change", "other"]), "change");
         assert_success(
-            &render_at(root, ["reopen", "-c", "other", "src/main.rs"]),
-            "reopen",
+            &render_at(root, ["assign", "-c", "other", "src/main.rs"]),
+            "assign",
         );
         let chunk = assert_success(
             &render_at(root, ["chunk", "-c", "feature", "src/main.rs:2-2"]),
@@ -10532,12 +10441,15 @@ mod tests {
         );
         assert_invalid(&render_at(root, ["chunks", "a", "b"]), "chunks");
         assert_invalid(&render_at(root, ["opened", "--all"]), "opened");
-        assert_invalid(&render_at(root, ["reopen", "-c", "feature"]), "reopen");
+        assert_invalid(&render_at(root, ["abort", "extra"]), "abort");
+        assert_invalid(&render_at(root, ["continue", "extra"]), "continue");
 
-        let help = render_at(root, ["--help"]);
+        let help = render_at(root, ["-h"]);
         assert_eq!(help.exit_code, SUCCESS_EXIT_CODE);
         for command in [
+            "abort",
             "change",
+            "continue",
             "assign",
             "chunk",
             "chunks",
@@ -10546,7 +10458,6 @@ mod tests {
             "files",
             "history",
             "opened",
-            "reopen",
         ] {
             assert!(help.stdout.contains(command), "missing {command} help");
         }
