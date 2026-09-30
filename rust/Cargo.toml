@@ -21,6 +21,7 @@ git2 = { version = "0.21", features = ["unstable", "https"] }
 icu_collator = { version = "=2.2.1", features = ["compiled_data"] }
 icu_locale = { package = "icu_locale_core", version = "=2.2.0" }
 notify = "=8.2.0"
+opener = "=0.8.5"
 ryu-js = "=1.0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
@@ -39,7 +40,6 @@ rcgen = "0.13"
 tiny_http = { version = "0.12", features = ["ssl-rustls"] }
 
 [target.'cfg(windows)'.dependencies]
-opener = "=0.8.5"
 windows-spawn = "=0.1.0"
 
 [target."cfg(unix)".dependencies]

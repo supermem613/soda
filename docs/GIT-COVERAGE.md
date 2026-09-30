@@ -312,7 +312,11 @@ workspace metadata is unaffected.
 `git clone` · `git config` · `git remote` · `git merge` · `git rebase` ·
 `git cherry-pick` · `git reset` · `git grep` · `git bisect` · `git reflog` ·
 `git worktree` · `git sparse-checkout` · `git submodule` · `git lfs` ·
-`git filter-repo` · `git gc`
+`git filter-repo` · `git gc` · `git difftool` · `git mergetool`
+
+Configured editors, diff tools, merge tools, and other external Git tools are
+also raw-Git bypasses. `sd` does not launch them. Use the corresponding plain
+Git workflow when that configured integration is required.
 
 Unpushed tip-tree collapse is not on this list: use `sd stream compact` (see the
 matrix above). Path-preserving history filters stay raw `git filter-repo`.

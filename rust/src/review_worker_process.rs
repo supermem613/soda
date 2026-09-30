@@ -426,36 +426,8 @@ fn launch_browser_for_worker(
     Ok(result)
 }
 
-#[cfg(windows)]
 fn open_default_browser(url: &str) -> Result<(), String> {
     opener::open(url).map_err(|error| error.to_string())
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn open_default_browser(url: &str) -> Result<(), String> {
-    use std::process::{Command, Stdio};
-
-    #[cfg(target_os = "macos")]
-    let launcher = "open";
-    #[cfg(target_os = "linux")]
-    let launcher = "xdg-open";
-
-    let status = Command::new(launcher)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|error| format!("cannot run {launcher}: {error}"))?;
-    if !status.success() {
-        return Err(format!("{launcher} exited with {status}"));
-    }
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-fn open_default_browser(_url: &str) -> Result<(), String> {
-    Err("no fixed browser launcher is available for this platform".to_owned())
 }
 
 #[cfg(test)]
