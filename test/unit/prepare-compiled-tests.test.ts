@@ -12,19 +12,23 @@ describe("prepare compiled tests", () => {
       fs.mkdirSync(path.join(fixture, "src"), { recursive: true });
       fs.mkdirSync(path.join(fixture, "test"), { recursive: true });
       fs.mkdirSync(path.join(fixture, "dist"), { recursive: true });
+      fs.mkdirSync(path.join(fixture, "rust", "target", "debug"), { recursive: true });
       fs.mkdirSync(path.join(fixture, ".sd", "journal"), { recursive: true });
       fs.writeFileSync(path.join(fixture, "src", "sample.ts"), "export const value: number = 1;\n");
       fs.writeFileSync(path.join(fixture, "test", "run.mjs"), "export {};\n");
       fs.writeFileSync(path.join(fixture, "dist", "cli.js"), "export {};\n");
+      fs.writeFileSync(path.join(fixture, "rust", "target", "debug", "sd.exe"), "generated\n");
       fs.writeFileSync(path.join(fixture, ".sd", "journal", "state.json"), "{}\n");
 
       const { prepareCompiledTests } = await import(pathToFileURL(path.resolve("scripts", "prepare-compiled-tests.mjs")).href);
       const output = await prepareCompiledTests(fixture, { log: () => undefined });
       assert.equal(output.ok, true);
       assert.equal(output.skipped.includes(".sd"), true);
+      assert.equal(output.skipped.includes("rust/target"), true);
       assert.equal(fs.existsSync(path.join(fixture, "test-results", "compiled", "src", "sample.js")), true);
       assert.equal(fs.existsSync(path.join(fixture, "test-results", "compiled", "test", "run.mjs")), true);
       assert.equal(fs.existsSync(path.join(fixture, "test-results", "compiled", "dist", "cli.js")), true);
+      assert.equal(fs.existsSync(path.join(fixture, "test-results", "compiled", "rust", "target")), false);
     } finally {
       fs.rmSync(fixture, { recursive: true, force: true });
     }

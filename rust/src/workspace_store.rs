@@ -1330,13 +1330,112 @@ impl WorkspaceStore {
         })
     }
 
+    pub fn assign_files(
+        &self,
+        workspace_paths: &[String],
+        destination: &str,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.assign_files_from_source(workspace_paths, destination, None, timestamp)
+    }
+
+    pub fn assign_files_from_source(
+        &self,
+        workspace_paths: &[String],
+        destination: &str,
+        source: Option<&str>,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        if workspace_paths.is_empty() {
+            return Err(WorkspaceStoreError::Workspace(
+                WorkspaceOpError::AssignRequiresFiles,
+            ));
+        }
+
+        self.mutate(timestamp, |state| {
+            if let Some(source) = source {
+                let selected = state
+                    .changelists
+                    .get(source)
+                    .ok_or_else(|| WorkspaceOpError::MissingChangelist(source.to_owned()))?;
+                for workspace_path in workspace_paths {
+                    let normalized = normalize_workspace_path(workspace_path);
+                    if !selected
+                        .files
+                        .iter()
+                        .any(|file| normalize_workspace_path(&file.workspace_path) == normalized)
+                    {
+                        return Err(WorkspaceOpError::FileNotInSourceChangelist {
+                            path: workspace_path.clone(),
+                            source: source.to_owned(),
+                        });
+                    }
+                }
+            }
+            for workspace_path in workspace_paths {
+                workspace_ops::assign_file(state, workspace_path, destination, timestamp)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn assign_chunk(
         &self,
         request: ChunkAssignmentRequest<'_>,
     ) -> Result<ChunkView, WorkspaceStoreError> {
+        self.assign_chunk_from_source(request, None)
+    }
+
+    pub fn assign_chunk_from_source(
+        &self,
+        request: ChunkAssignmentRequest<'_>,
+        source: Option<&str>,
+    ) -> Result<ChunkView, WorkspaceStoreError> {
         self.mutate(request.timestamp, |state| {
+            if let Some(source) = source {
+                Self::check_chunk_source(state, &request, source)?;
+            }
+            if !state.changelists.contains_key(request.changelist) {
+                workspace_ops::create_changelist(state, request.changelist, "", request.timestamp)?;
+            }
             workspace_ops::assign_chunk(state, request)
         })
+    }
+
+    fn check_chunk_source(
+        state: &crate::sidecar::PendingState,
+        request: &ChunkAssignmentRequest<'_>,
+        source: &str,
+    ) -> Result<(), WorkspaceOpError> {
+        let selected = state
+            .changelists
+            .get(source)
+            .ok_or_else(|| WorkspaceOpError::MissingChangelist(source.to_owned()))?;
+        if !selected
+            .files
+            .iter()
+            .any(|file| file.depot_path == request.depot_path)
+        {
+            return Err(WorkspaceOpError::FileNotInSourceChangelist {
+                path: request.depot_path.to_owned(),
+                source: source.to_owned(),
+            });
+        }
+        let chunk = workspace_ops::chunk_for_file(
+            state,
+            request.depot_path,
+            request.head,
+            request.work,
+            request.index,
+            request.fallback_cl,
+        )?;
+        if chunk.cl != source && chunk.cl != request.fallback_cl {
+            return Err(WorkspaceOpError::FileNotInSourceChangelist {
+                path: request.depot_path.to_owned(),
+                source: source.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     pub fn assign_chunks(
@@ -1369,7 +1468,34 @@ impl WorkspaceStore {
         index: usize,
         timestamp: &str,
     ) -> Result<(), WorkspaceStoreError> {
+        self.unassign_chunk_from_source(depot_path, head, work, index, None, timestamp)
+    }
+
+    pub fn unassign_chunk_from_source(
+        &self,
+        depot_path: &str,
+        head: &[u8],
+        work: &[u8],
+        index: usize,
+        source: Option<&str>,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
         self.mutate(timestamp, |state| {
+            if let Some(source) = source {
+                Self::check_chunk_source(
+                    state,
+                    &ChunkAssignmentRequest {
+                        depot_path,
+                        head,
+                        work,
+                        index,
+                        changelist: crate::workspace::DEFAULT_CHANGELIST,
+                        fallback_cl: crate::workspace::DEFAULT_CHANGELIST,
+                        timestamp,
+                    },
+                    source,
+                )?;
+            }
             workspace_ops::unassign_chunk(state, depot_path, head, work, index, timestamp)
         })
     }
@@ -1545,6 +1671,105 @@ mod tests {
         );
         assert_eq!(state.changelists["feature"].files[0].auto, Some(false));
         assert_eq!(state.changelists["feature"].updated_at, "assigned");
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn assign_files_moves_two_opened_files_in_one_batch() {
+        let (store, root) = test_store("assign-files-success");
+        let mut second_file = opened_file();
+        second_file.workspace_path = "src/lib.rs".to_owned();
+        second_file.depot_path = "//depot/src/lib.rs".to_owned();
+
+        store
+            .open_file(DEFAULT_CHANGELIST, opened_file(), "opened-first")
+            .required("open first file");
+        store
+            .open_file(DEFAULT_CHANGELIST, second_file, "opened-second")
+            .required("open second file");
+
+        let paths = vec!["src/main.rs".to_owned(), "src/lib.rs".to_owned()];
+        store
+            .assign_files(&paths, "feature", "assigned")
+            .required("assign files");
+
+        let state = store.read("ignored").required("read assigned files");
+        assert_eq!(state.changelists[DEFAULT_CHANGELIST].files.len(), 0);
+        assert_eq!(
+            state.changelists["feature"]
+                .files
+                .iter()
+                .map(|file| file.workspace_path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["src/main.rs", "src/lib.rs"]
+        );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn assign_files_rejects_unopened_member_without_mutating_pending_state() {
+        let (store, root) = test_store("assign-files-rejected");
+        let mut second_file = opened_file();
+        second_file.workspace_path = "src/lib.rs".to_owned();
+        second_file.depot_path = "//depot/src/lib.rs".to_owned();
+
+        store
+            .open_file(DEFAULT_CHANGELIST, opened_file(), "opened-first")
+            .required("open first file");
+        store
+            .open_file(DEFAULT_CHANGELIST, second_file, "opened-second")
+            .required("open second file");
+        let before_bytes = fs::read(store.pending_path()).required("read pending before rejection");
+        let before_state = store
+            .read("ignored")
+            .required("read state before rejection");
+
+        let paths = vec!["src/main.rs".to_owned(), "src/missing.rs".to_owned()];
+        let result = store.assign_files(&paths, "feature", "rejected");
+        assert!(matches!(
+            result,
+            Err(WorkspaceStoreError::Workspace(
+                WorkspaceOpError::FileNotOpened(path)
+            )) if path == "src/missing.rs"
+        ));
+        assert_eq!(
+            fs::read(store.pending_path()).required("read pending after rejection"),
+            before_bytes
+        );
+        assert_eq!(
+            store.read("ignored").required("read state after rejection"),
+            before_state
+        );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn assign_files_rejects_empty_list_without_mutating_pending_state() {
+        let (store, root) = test_store("assign-files-empty");
+        store
+            .open_file(DEFAULT_CHANGELIST, opened_file(), "opened")
+            .required("open file");
+        let before_bytes = fs::read(store.pending_path()).required("read pending before rejection");
+        let before_state = store
+            .read("ignored")
+            .required("read state before rejection");
+        let paths = Vec::new();
+
+        let result = store.assign_files(&paths, "feature", "rejected");
+        assert!(matches!(
+            result,
+            Err(WorkspaceStoreError::Workspace(
+                WorkspaceOpError::AssignRequiresFiles
+            ))
+        ));
+        assert_eq!(
+            fs::read(store.pending_path()).required("read pending after rejection"),
+            before_bytes
+        );
+        assert_eq!(
+            store.read("ignored").required("read state after rejection"),
+            before_state
+        );
         remove_test_workspace(root);
     }
 

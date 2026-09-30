@@ -20,6 +20,8 @@ pub enum WorkspaceOpError {
     MissingChangelist(String),
     AlreadyOpened(String),
     FileNotOpened(String),
+    FileNotInSourceChangelist { path: String, source: String },
+    AssignRequiresFiles,
     AlreadyInChangelist(String),
     DefaultChangelistCannotBeDeleted,
     ChangelistHasOpenedFiles { name: String, count: usize },
@@ -46,6 +48,15 @@ impl fmt::Display for WorkspaceOpError {
             }
             Self::AlreadyOpened(path) => write!(formatter, "file is already opened: {path}"),
             Self::FileNotOpened(path) => write!(formatter, "file is not opened: {path}"),
+            Self::FileNotInSourceChangelist { path, source } => {
+                write!(
+                    formatter,
+                    "{path} is not in review source changelist '{source}'"
+                )
+            }
+            Self::AssignRequiresFiles => {
+                formatter.write_str("assign requires at least one file path")
+            }
             Self::AlreadyInChangelist(name) => {
                 write!(formatter, "file is already in changelist '{name}'")
             }

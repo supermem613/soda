@@ -47,6 +47,7 @@ pub mod snapshot;
 pub mod status;
 pub mod stream;
 pub mod stream_ops;
+pub mod task_journal;
 pub mod undo;
 pub mod unsubmit;
 mod update;
@@ -1012,7 +1013,8 @@ impl RuntimeJournalCapture {
 fn is_workspace_command(command: &str) -> bool {
     matches!(
         command,
-        "change"
+        "review"
+            | "change"
             | "reword"
             | "revert"
             | "undo"

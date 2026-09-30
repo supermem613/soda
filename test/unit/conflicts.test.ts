@@ -150,6 +150,143 @@ describe("conflicts workspace store (versioned)", () => {
     }
   });
 
+  it("reads a canonical v3 record unchanged, including side refs, modes, and additive fields", () => {
+    const dir = tmpWorkspace();
+    try {
+      const record = {
+        path: "canonical.txt",
+        cls: ["default", "42"],
+        base: null,
+        ours: "b3Vycw==",
+        theirs: "dGhlaXJz",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        materialized: null,
+        viewFlushed: true,
+        origin: "stream-rebase",
+        currentRef: {
+          ref: "feature-a",
+          name: "stream feature-a",
+          kind: "stream",
+          location: "local",
+          current: true,
+          commit: "aaa",
+        },
+        otherRef: {
+          ref: "origin/main",
+          name: "origin/main",
+          kind: "remote-branch",
+          location: "remote",
+          current: false,
+          commit: "bbb",
+        },
+        tripleHash: "deadbeef",
+        baseMode: "120000",
+        oursMode: "100644",
+        theirsMode: "160000",
+        decisions: { chunk1: { kind: "take-ref", ref: "ours" } },
+        additiveMetadata: { preserved: true },
+      };
+      const p = conflictsPath(dir, "wt");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, JSON.stringify({ version: 3, conflicts: [record] }));
+
+      const read = readConflicts(dir, "wt");
+      assert.deepEqual(read.conflicts[0], record);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects malformed v3 records with the invalid path and field", () => {
+    const malformed = [
+      {
+        name: "legacy string side ref",
+        record: {
+          path: "legacy-ref.txt",
+          cls: ["default"],
+          base: null,
+          ours: "bw==",
+          theirs: "dA==",
+          createdAt: "t",
+          currentRef: "feature-a",
+        },
+        field: "currentRef",
+      },
+      {
+        name: "integer mode",
+        record: {
+          path: "integer-mode.txt",
+          cls: ["default"],
+          base: null,
+          ours: "bw==",
+          theirs: "dA==",
+          createdAt: "t",
+          oursMode: 100644,
+        },
+        field: "oursMode",
+      },
+      {
+        name: "missing cls",
+        record: {
+          path: "missing-cls.txt",
+          base: null,
+          ours: "bw==",
+          theirs: "dA==",
+          createdAt: "t",
+        },
+        field: "cls",
+      },
+      {
+        name: "missing createdAt",
+        record: {
+          path: "missing-created-at.txt",
+          cls: ["default"],
+          base: null,
+          ours: "bw==",
+          theirs: "dA==",
+        },
+        field: "createdAt",
+      },
+      {
+        name: "incomplete side ref",
+        record: {
+          path: "incomplete-ref.txt",
+          cls: ["default"],
+          base: null,
+          ours: "bw==",
+          theirs: "dA==",
+          createdAt: "t",
+          currentRef: {
+            ref: "feature-a",
+            name: "stream feature-a",
+            kind: "stream",
+            location: "local",
+            current: true,
+          },
+        },
+        field: "currentRef.commit",
+      },
+    ];
+
+    for (const item of malformed) {
+      const dir = tmpWorkspace();
+      try {
+        const p = conflictsPath(dir, "wt");
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, JSON.stringify({ version: 3, conflicts: [item.record] }));
+
+        assert.throws(
+          () => readConflicts(dir, "wt"),
+          <TUnparsed>(error: TUnparsed) =>
+            error instanceof Error && error.message.includes(`conflicts[0].${item.field}`),
+          item.name,
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
   it("requires doctor fix for a legacy v2 record before reading it", () => {
     const dir = tmpWorkspace();
     try {

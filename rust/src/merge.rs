@@ -9,12 +9,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::conflicts::{self, CarriedConflict};
+use crate::conflicts::{self, CarriedConflict, SideRef};
 use crate::git_engine::{GitMergeConflict, GitMergeResult, GitRepository, GitSignature};
 use crate::locks::{self, GuardedError};
 use crate::resolution_cache::{self, ResolutionCacheEntry};
 use crate::sidecar;
 use crate::stream::DEFAULT_STREAM;
+use crate::workspace::DEFAULT_CHANGELIST;
 use crate::workspace_init::WorkspaceContext;
 use crate::workspace_paths::WorkspacePaths;
 
@@ -152,12 +153,30 @@ pub fn record_sidequest_refresh(
         .map(|conflict| {
             conflict_record(
                 conflict,
-                &current.to_string(),
-                &incoming.to_string(),
+                SideRef {
+                    r#ref: current.to_string(),
+                    name: current.to_string(),
+                    kind: "commit".to_owned(),
+                    location: "local".to_owned(),
+                    current: true,
+                    commit: current.to_string(),
+                    extra: BTreeMap::new(),
+                },
+                SideRef {
+                    r#ref: incoming.to_string(),
+                    name: incoming.to_string(),
+                    kind: "commit".to_owned(),
+                    location: "local".to_owned(),
+                    current: false,
+                    commit: incoming.to_string(),
+                    extra: BTreeMap::new(),
+                },
                 String::new(),
+                "sidequest-refresh",
+                &timestamp,
             )
         })
-        .collect();
+        .collect::<Result<Vec<_>, MergeError>>()?;
     conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), records)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     let transaction = MergeTransaction {
@@ -175,7 +194,7 @@ pub fn record_sidequest_refresh(
         target_ref: stream_ref.to_owned(),
         source_stream: None,
         touched_paths: Vec::new(),
-        created_at: timestamp,
+        created_at: timestamp.clone(),
         sidequest_name: Some(name.to_owned()),
     };
     sidecar::write_json_atomic(&transaction_path, &transaction)
@@ -187,6 +206,16 @@ pub fn record_sidequest_refresh(
             Some(&conflict.marker_bytes),
             conflict.ours.mode.or(conflict.theirs.mode),
         )?;
+    }
+    let conflict_path = paths.conflicts_path(&context.worktree);
+    let (mut stored, existed) = conflicts::read_conflict_store(&conflict_path)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if existed {
+        for record in &mut stored.conflicts {
+            record.view_flushed = Some(true);
+        }
+        conflicts::write_conflict_store(&conflict_path, stored.conflicts)
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
     }
     Ok(())
 }
@@ -330,7 +359,7 @@ fn start_locked(
         target_ref: current_ref,
         source_stream: Some(source.to_owned()),
         touched_paths: result.touched_paths.clone(),
-        created_at: timestamp,
+        created_at: timestamp.clone(),
         sidequest_name: None,
     };
 
@@ -349,7 +378,30 @@ fn start_locked(
         if let Some(entry) = resolution_cache::lookup_in_cache(&cache, Some(&triple_hash)) {
             apply_cached_resolution(context, conflict, entry, &triple_hash)?;
         } else {
-            conflict_records.push(conflict_record(conflict, current, source, triple_hash));
+            conflict_records.push(conflict_record(
+                conflict,
+                SideRef {
+                    r#ref: current.to_owned(),
+                    name: current.to_owned(),
+                    kind: "stream".to_owned(),
+                    location: "local".to_owned(),
+                    current: true,
+                    commit: current_target.to_string(),
+                    extra: BTreeMap::new(),
+                },
+                SideRef {
+                    r#ref: source.to_owned(),
+                    name: source.to_owned(),
+                    kind: "stream".to_owned(),
+                    location: "local".to_owned(),
+                    current: false,
+                    commit: source_target.to_string(),
+                    extra: BTreeMap::new(),
+                },
+                triple_hash,
+                "stream-merge",
+                &timestamp,
+            )?);
         }
     }
     let unresolved_count = conflict_records.len();
@@ -380,6 +432,18 @@ fn start_locked(
             Some(&conflict.marker_bytes),
             conflict.ours.mode.or(conflict.theirs.mode),
         )?;
+    }
+    if unresolved_count != 0 {
+        let conflict_path = paths.conflicts_path(&context.worktree);
+        let (mut stored, existed) = conflicts::read_conflict_store(&conflict_path)
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        if existed {
+            for record in &mut stored.conflicts {
+                record.view_flushed = Some(true);
+            }
+            conflicts::write_conflict_store(&conflict_path, stored.conflicts)
+                .map_err(|error| MergeError::Failed(error.to_string()))?;
+        }
     }
 
     let status_name = if unresolved_count == 0 {
@@ -837,24 +901,42 @@ fn direct_reference_target(
 
 pub(crate) fn conflict_record(
     conflict: &GitMergeConflict,
-    current: &str,
-    source: &str,
+    current: SideRef,
+    source: SideRef,
     triple_hash: String,
-) -> CarriedConflict {
-    CarriedConflict {
+    origin: &str,
+    created_at: &str,
+) -> Result<CarriedConflict, MergeError> {
+    let base_mode = conflicts::mode_from_git(conflict.base.mode).map_err(|error| {
+        MergeError::Failed(format!("cannot serialize base conflict file mode: {error}"))
+    })?;
+    let ours_mode = conflicts::mode_from_git(conflict.ours.mode).map_err(|error| {
+        MergeError::Failed(format!("cannot serialize ours conflict file mode: {error}"))
+    })?;
+    let theirs_mode = conflicts::mode_from_git(conflict.theirs.mode).map_err(|error| {
+        MergeError::Failed(format!(
+            "cannot serialize theirs conflict file mode: {error}"
+        ))
+    })?;
+    Ok(CarriedConflict {
         path: conflict.path.clone(),
-        current_ref: Some(current.to_owned()),
-        other_ref: Some(source.to_owned()),
+        current_ref: Some(current),
+        other_ref: Some(source),
+        cls: vec![DEFAULT_CHANGELIST.to_owned()],
         base: encode_optional(conflict.base.bytes.as_deref()),
         ours: encode_optional(conflict.ours.bytes.as_deref()),
         theirs: encode_optional(conflict.theirs.bytes.as_deref()),
-        base_mode: conflict.base.mode,
-        ours_mode: conflict.ours.mode,
-        theirs_mode: conflict.theirs.mode,
-        marker_bytes: Some(encode_base64(&conflict.marker_bytes)),
+        base_mode,
+        ours_mode,
+        theirs_mode,
+        materialized: Some(encode_base64(&conflict.marker_bytes)),
+        view_flushed: Some(false),
+        created_at: created_at.to_owned(),
+        origin: Some(origin.to_owned()),
         triple_hash: Some(triple_hash),
         decisions: None,
-    }
+        extra: BTreeMap::new(),
+    })
 }
 
 fn apply_cached_resolution(
@@ -867,15 +949,9 @@ fn apply_cached_resolution(
     let bytes = entry
         .decoded_resolution(&key)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
-    let mode = entry
-        .mode
-        .as_deref()
-        .map(|value| {
-            value.parse::<i32>().map_err(|_| {
-                MergeError::Failed(format!("invalid cached file mode {value:?} for {key}"))
-            })
-        })
-        .transpose()?;
+    let mode = conflicts::mode_to_git(entry.mode.as_deref()).map_err(|error| {
+        MergeError::Failed(format!("invalid cached file mode for {key}: {error}"))
+    })?;
 
     match bytes {
         Some(bytes) => {
@@ -1135,4 +1211,62 @@ fn parse_mode(args: &[String]) -> Result<MergeMode, MergeError> {
                 "usage: merge <stream> [-f] | merge continue | merge abort".to_owned(),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{conflict_record, MergeError};
+    use crate::conflicts::SideRef;
+    use crate::git_engine::{GitMergeConflict, GitMergeSide};
+    use std::collections::BTreeMap;
+
+    fn side_ref(name: &str, current: bool) -> SideRef {
+        SideRef {
+            r#ref: format!("refs/heads/{name}"),
+            name: name.to_owned(),
+            kind: "branch".to_owned(),
+            location: "local".to_owned(),
+            current,
+            commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            extra: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn conflict_record_reports_unsupported_mode_before_serialization() {
+        let conflict = GitMergeConflict {
+            path: "tracked.txt".to_owned(),
+            base: GitMergeSide {
+                oid: None,
+                mode: Some(0o100664),
+                bytes: Some(b"base\n".to_vec()),
+            },
+            ours: GitMergeSide {
+                oid: None,
+                mode: Some(0o100644),
+                bytes: Some(b"ours\n".to_vec()),
+            },
+            theirs: GitMergeSide {
+                oid: None,
+                mode: Some(0o100644),
+                bytes: Some(b"theirs\n".to_vec()),
+            },
+            marker_bytes: b"markers\n".to_vec(),
+        };
+
+        let error = conflict_record(
+            &conflict,
+            side_ref("main", true),
+            side_ref("topic", false),
+            "triple".to_owned(),
+            "stream-merge",
+            "2026-09-29T00:00:00.000Z",
+        )
+        .expect_err("unsupported mode must not produce a conflict record");
+        assert!(matches!(
+            error,
+            MergeError::Failed(message)
+                if message == "cannot serialize base conflict file mode: unsupported Git file mode 100664"
+        ));
+    }
 }

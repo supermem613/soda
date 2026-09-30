@@ -314,6 +314,14 @@ describe("test runner", () => {
     assert.doesNotMatch(plain, /(^|\n)# tests\s+\d+/m);
   });
 
+  it("discovers a Windows-style test selector", async () => {
+    const run = await runRunner([String.raw`test\unit\conflicts.test.ts`], {}, {
+      runFileInProcess: async (file: string) => passResult(file, "selected test"),
+    });
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.match(stripAnsi(run.stdout), /^PASS tests=1 files=1 pass=1 fail=0 /m);
+  });
+
   it("writes report JSON with totals and per-file details for default runs", async () => {
     const tempDir = fs.mkdtempSync(path.join(REPO_ROOT, "test", "unit", ".runner-report-"));
     const reportFile = path.join(tempDir, "report.json");

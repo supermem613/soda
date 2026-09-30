@@ -286,9 +286,10 @@ function discoverFiles(patterns) {
   const files = new Set();
   for (const pattern of patterns) {
     const baseDir = pattern.split(/[/\\]/)[0] || ".";
+    const normalizedPattern = pattern.split("\\").join("/");
     for (const f of readdirSync(baseDir, { recursive: true })) {
       const normalized = join(baseDir, f).split("\\").join("/");
-      if (minimatch(normalized, pattern)) {
+      if (minimatch(normalized, normalizedPattern)) {
         files.add(normalized);
       }
     }

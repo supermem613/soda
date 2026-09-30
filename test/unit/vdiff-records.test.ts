@@ -61,11 +61,10 @@ test("vdiff records union > classifies every recorded golden record to the kind 
         {
           path: stringField(conflictEntry, "path"),
           cls: Array.isArray(conflictEntry.cls) ? conflictEntry.cls : [],
-          currentRef: conflictEntry.currentRef ?? null,
-          otherRef: conflictEntry.otherRef ?? null,
           base: stringField(conflictEntry, "base"),
           ours: stringField(conflictEntry, "ours"),
           theirs: stringField(conflictEntry, "theirs"),
+          createdAt: "t",
           decisions: {},
         },
       ],

@@ -181,7 +181,12 @@ pub fn record_whole_file_resolution(
     mode: Option<i32>,
     provenance: &str,
 ) -> Result<(), ResolutionCacheError> {
-    let mode = mode.map(|value| value.to_string());
+    let mode = crate::conflicts::mode_from_git(mode).map_err(|reason| {
+        ResolutionCacheError::InvalidEntry {
+            key: triple_hash.unwrap_or("unkeyed resolution").to_owned(),
+            reason,
+        }
+    })?;
     let resolution = resolution.map(encode_base64);
     record_resolution(
         paths,
@@ -256,7 +261,7 @@ pub fn triple_hash(
         }
         hash.update(b"m:");
         match mode {
-            Some(mode) => hash.update(mode.to_string().as_bytes()),
+            Some(mode) => hash.update(format!("{mode:o}").as_bytes()),
             None => hash.update(b"none"),
         }
         hash.update([0]);
@@ -437,7 +442,7 @@ fn encode_base64(bytes: &[u8]) -> String {
     encoded
 }
 
-fn decode_base64(encoded: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_base64(encoded: &str) -> Result<Vec<u8>, String> {
     if !encoded.len().is_multiple_of(4) {
         return Err("length is not a multiple of four".to_owned());
     }
@@ -602,6 +607,44 @@ mod tests {
             .required("whole-file namespace lookup")
             .is_none());
         fs::remove_dir_all(root).required("remove resolution cache test directory");
+    }
+
+    #[test]
+    fn whole_file_resolution_writes_typescript_file_mode() {
+        let (paths, root) = test_paths();
+        record_whole_file_resolution(
+            &paths,
+            Some("mode-parity"),
+            Some(b"resolved\n"),
+            Some(0o100755),
+            "take-ref:topic",
+        )
+        .required("record whole-file resolution");
+        let cache = read_workspace_resolution_cache(&paths).required("read resolution cache");
+        let entry = cache
+            .entries
+            .get("file:mode-parity")
+            .required("find stored whole-file resolution");
+        assert!(matches!(
+            entry,
+            ResolutionCacheValue::Whole(value) if value.mode.as_deref() == Some("100755")
+        ));
+        fs::remove_dir_all(root).required("remove resolution cache test directory");
+    }
+
+    #[test]
+    fn triple_hash_matches_typescript_string_mode_contract() {
+        assert_eq!(
+            triple_hash(
+                Some(b"base\n"),
+                Some(b"ours\n"),
+                Some(b"theirs\n"),
+                Some(0o100644),
+                Some(0o100755),
+                Some(0o100644),
+            ),
+            "df1d233139327bd0caac5d28f1b55744ccf8aea5a17a67ce827a44d182929804"
+        );
     }
 
     #[test]

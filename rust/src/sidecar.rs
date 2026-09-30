@@ -185,6 +185,7 @@ pub fn read_json_strict<T: DeserializeOwned>(
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
             return Ok((fallback, false));
         }
+
         Err(source) => {
             return Err(SidecarError::Read {
                 path: path.to_path_buf(),
@@ -199,6 +200,16 @@ pub fn read_json_strict<T: DeserializeOwned>(
             path: path.to_path_buf(),
             source,
         })
+}
+
+pub fn parse_json_value<T: DeserializeOwned>(
+    path: &Path,
+    value: &serde_json::Value,
+) -> Result<T, SidecarError> {
+    serde_json::from_value(value.clone()).map_err(|source| SidecarError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 pub fn read_json_lenient<T: DeserializeOwned>(path: &Path, fallback: T) -> LenientRead<T> {

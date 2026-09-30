@@ -5,6 +5,7 @@ import ts from "typescript";
 import { withCompiledOutputLock } from "./compiled-output-lock.mjs";
 
 const skip = new Set([".git", ".sd", ".soda", "node_modules", "test-results", "coverage"]);
+const skipPaths = new Set(["rust/target"]);
 const MAX_PREPARED_FILES = 10_000;
 
 export async function prepareCompiledTests(root = process.cwd(), { log } = {}) {
@@ -41,11 +42,11 @@ export async function prepareCompiledTests(root = process.cwd(), { log } = {}) {
     function prepareTree(src, dest) {
       mkdirSync(dest, { recursive: true });
       for (const entry of readdirSync(src, { withFileTypes: true })) {
-        if (skip.has(entry.name)) {
-          skipEntry(path.join(src, entry.name));
+        const srcPath = path.join(src, entry.name);
+        if (skip.has(entry.name) || skipPaths.has(repoRelative(srcPath))) {
+          skipEntry(srcPath);
           continue;
         }
-        const srcPath = path.join(src, entry.name);
         const destPath = path.join(dest, entry.name);
         if (entry.isDirectory()) {
           prepareTree(srcPath, destPath);

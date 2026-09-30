@@ -163,7 +163,7 @@ pub struct TagSignature {
     pub offset_minutes: i32,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct GitSignature {
     pub name: String,
     pub email: String,
@@ -1926,6 +1926,106 @@ impl GitRepository {
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
             let author = signature_value(hunk.final_commit_id(), "author", &commit.author())?;
             let summary = commit_summary(&commit)?;
+            for line in hunk.final_start_line()..hunk.final_start_line() + hunk.lines_in_hunk() {
+                entries.push(GitBlameEntry {
+                    line,
+                    commit: hunk.final_commit_id(),
+                    author: author.clone(),
+                    summary: summary.clone(),
+                });
+            }
+        }
+        Ok(entries)
+    }
+
+    pub fn blame_buffer<P: AsRef<Path>>(
+        &self,
+        path: P,
+        revision: Option<Oid>,
+        content: &[u8],
+    ) -> Result<Vec<GitBlameEntry>, GitRepositoryError> {
+        let path = path.as_ref();
+        let path_string = path
+            .to_str()
+            .ok_or(GitRepositoryError::NonUtf8Path)?
+            .to_owned();
+        let revision = match revision {
+            Some(revision) => revision,
+            None => self
+                ._repository
+                .head()
+                .map_err(|error| {
+                    if error.code() == ErrorCode::UnbornBranch {
+                        unborn_blame_head_error()
+                    } else {
+                        GitRepositoryError::Reference(error_details(error))
+                    }
+                })?
+                .target()
+                .ok_or_else(unborn_blame_head_error)?,
+        };
+        let object = self
+            ._repository
+            .find_object(revision, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_commit_start_error(revision)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(non_commit_start_error(revision));
+        }
+
+        let commit = self
+            ._repository
+            .find_commit(revision)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let entry = match tree.get_path(path) {
+            Ok(entry) => entry,
+            Err(error) if error.code() == ErrorCode::NotFound => {
+                return Err(missing_blame_path_error(&path_string));
+            }
+            Err(error) => {
+                return Err(GitRepositoryError::Reference(error_details(error)));
+            }
+        };
+        if entry.kind() != Some(git2::ObjectType::Blob) {
+            return Err(non_blob_object_error(entry.id()));
+        }
+        let mut options = git2::BlameOptions::new();
+        options.newest_commit(revision);
+        let blame = self
+            ._repository
+            .blame_file(path, Some(&mut options))
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let blame = blame
+            .blame_buffer(content)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut entries = Vec::new();
+        for hunk in blame.iter() {
+            let (author, summary) = if hunk.final_commit_id().is_zero() {
+                (
+                    GitSignature::default(),
+                    hunk.summary()
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            } else {
+                let commit = self
+                    ._repository
+                    .find_commit(hunk.final_commit_id())
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                let author_signature = commit.author();
+                let author = signature_value(hunk.final_commit_id(), "author", &author_signature)?;
+                let summary = commit_summary(&commit)?;
+                (author, summary)
+            };
             for line in hunk.final_start_line()..hunk.final_start_line() + hunk.lines_in_hunk() {
                 entries.push(GitBlameEntry {
                     line,

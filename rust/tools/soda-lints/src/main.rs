@@ -391,10 +391,13 @@ fn lint_source(source: &str) -> Result<Vec<Diagnostic>, String> {
 
 fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, String> {
     let update_process_path = Path::new("rust").join("src").join("update_process.rs");
+    let review_worker_process_path = Path::new("rust")
+        .join("src")
+        .join("review_worker_process.rs");
     let git_engine_path = Path::new("rust").join("src").join("git_engine.rs");
     lint_source_with_policy(
         source,
-        path.ends_with(update_process_path),
+        path.ends_with(update_process_path) || path.ends_with(review_worker_process_path),
         path.ends_with(git_engine_path),
     )
 }
@@ -592,6 +595,23 @@ mod tests {
         )
         .expect("update process source parses");
         assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn dedicated_review_worker_process_source_passes_the_process_exception() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/src/review_worker_process.rs"),
+            r#"
+            use std::process::Command;
+            fn launch() -> std::io::Result<()> {
+                let child = Command::new(std::env::current_exe()?).spawn()?;
+                drop(child);
+                Ok(())
+            }
+            "#,
+        )
+        .expect("review worker process source parses");
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[test]

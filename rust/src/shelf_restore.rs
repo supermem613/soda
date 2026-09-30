@@ -60,6 +60,9 @@ struct PlannedFile {
     outcome: &'static str,
     reason: String,
     conflict: bool,
+    conflict_base: Option<Vec<u8>>,
+    conflict_ours: Option<Vec<u8>>,
+    conflict_theirs: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +107,7 @@ struct ApplyRequest<'a> {
     conflicts_path: &'a Path,
     keep: bool,
     description_override: Option<&'a str>,
+    created_at: &'a str,
 }
 
 pub fn run(args: &[String], repo_root: &Path) -> Result<Value, ShelfRestoreError> {
@@ -237,6 +241,7 @@ fn restore_locked(
         conflicts_path: &conflicts_path,
         keep: options.keep,
         description_override: options.description.as_deref(),
+        created_at: &timestamp,
     })
 }
 
@@ -361,6 +366,9 @@ fn preflight_file(
                 "clean delete".to_owned()
             },
             conflict: false,
+            conflict_base: None,
+            conflict_ours: None,
+            conflict_theirs: None,
         });
     }
 
@@ -393,14 +401,24 @@ fn preflight_file(
         return Err(local_wip_refusal(&path));
     }
 
-    let (content, conflict, reason) = if options.force {
-        (changed, false, "forced whole-file application".to_owned())
+    let (content, conflict, reason, conflict_sides) = if options.force {
+        (
+            changed,
+            false,
+            "forced whole-file application".to_owned(),
+            None,
+        )
     } else if current.as_deref() == Some(&changed) {
-        (changed, false, "shelved payload already present".to_owned())
+        (
+            changed,
+            false,
+            "shelved payload already present".to_owned(),
+            None,
+        )
     } else if effective_action == "add" || head_bytes.is_none() {
-        (changed, false, "clean add".to_owned())
+        (changed, false, "clean add".to_owned(), None)
     } else if original.as_deref() == head_bytes.as_deref() {
-        (changed, false, "clean write".to_owned())
+        (changed, false, "clean write".to_owned(), None)
     } else {
         let merged = merge_payload(
             path_ref,
@@ -413,9 +431,15 @@ fn preflight_file(
                 merged.bytes,
                 true,
                 "three-way merge conflict; carried conflict will block submit".to_owned(),
+                Some((original.clone(), Some(changed.clone()), head_bytes.clone())),
             )
         } else {
-            (merged.bytes, false, "three-way merge applied".to_owned())
+            (
+                merged.bytes,
+                false,
+                "three-way merge applied".to_owned(),
+                None,
+            )
         }
     };
 
@@ -440,6 +464,9 @@ fn preflight_file(
             reason
         },
         conflict,
+        conflict_base: conflict_sides.as_ref().and_then(|sides| sides.0.clone()),
+        conflict_ours: conflict_sides.as_ref().and_then(|sides| sides.1.clone()),
+        conflict_theirs: conflict_sides.as_ref().and_then(|sides| sides.2.clone()),
     })
 }
 
@@ -487,6 +514,7 @@ fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
         conflicts_path,
         keep,
         description_override,
+        created_at,
     } = request;
     let snapshots = plan
         .files
@@ -514,24 +542,54 @@ fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
         read_carried_conflicts(conflicts_path).map_err(|error| error.to_string())?;
     for file in &plan.files {
         if file.conflict && !conflict_entries.iter().any(|entry| entry.path == file.path) {
+            let base = file
+                .conflict_base
+                .as_deref()
+                .ok_or_else(|| format!("cannot prove the shelf conflict base for {}", file.path))?;
+            let ours = file.conflict_ours.as_deref().ok_or_else(|| {
+                format!(
+                    "cannot prove the shelf conflict ours side for {}",
+                    file.path
+                )
+            })?;
+            let theirs = file.conflict_theirs.as_deref().ok_or_else(|| {
+                format!(
+                    "cannot prove the shelf conflict theirs side for {}",
+                    file.path
+                )
+            })?;
+            let materialized = file
+                .content
+                .as_deref()
+                .ok_or_else(|| format!("cannot prove the shelf conflict view for {}", file.path))?;
             conflict_entries.push(CarriedConflict {
                 path: file.path.clone(),
                 current_ref: None,
                 other_ref: None,
-                base: None,
-                ours: None,
-                theirs: None,
+                cls: vec![plan.target_cl.clone()],
+                base: Some(crate::conflicts::encode_base64(base)),
+                ours: Some(crate::conflicts::encode_base64(ours)),
+                theirs: Some(crate::conflicts::encode_base64(theirs)),
                 base_mode: None,
                 ours_mode: None,
                 theirs_mode: None,
-                marker_bytes: None,
+                materialized: Some(crate::conflicts::encode_base64(materialized)),
+                view_flushed: Some(false),
+                created_at: created_at.to_owned(),
+                origin: Some("carry".to_owned()),
                 triple_hash: None,
                 decisions: None,
+                extra: BTreeMap::new(),
             });
         }
     }
     conflict_entries.sort_by(|left, right| left.path.cmp(&right.path));
 
+    if let Err(error) =
+        write_conflicts_if_changed(conflicts_path, &conflicts_before, &conflict_entries)
+    {
+        return Err(error);
+    }
     if let Err(error) = apply_worktree_files(context, &plan.files) {
         let rollback = rollback_files(&snapshots);
         return Err(combine_failure(
@@ -540,15 +598,26 @@ fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
             rollback,
         ));
     }
-    if let Err(error) =
-        write_conflicts_if_changed(conflicts_path, &conflicts_before, &conflict_entries)
-    {
-        let rollback = rollback_files(&snapshots);
-        return Err(combine_failure(
-            "conflict publication failed",
-            error,
-            rollback,
-        ));
+    if plan.files.iter().any(|file| file.conflict) {
+        for entry in &mut conflict_entries {
+            if plan
+                .files
+                .iter()
+                .any(|file| file.conflict && file.path == entry.path)
+            {
+                entry.view_flushed = Some(true);
+            }
+        }
+        if let Err(error) =
+            write_conflicts_if_changed(conflicts_path, &conflicts_before, &conflict_entries)
+        {
+            let rollback = rollback_files(&snapshots);
+            return Err(combine_failure(
+                "conflict publication failed",
+                error,
+                rollback,
+            ));
+        }
     }
     if let Err(error) = sidecar::write_pending(&pending_path, &pending_after) {
         let rollback_files_error = rollback_files(&snapshots);
@@ -699,17 +768,14 @@ fn apply_worktree_files(context: &WorkspaceContext, files: &[PlannedFile]) -> Re
 
 fn write_conflicts_if_changed(
     path: &Path,
-    before: &Option<Vec<u8>>,
+    _before: &Option<Vec<u8>>,
     entries: &[CarriedConflict],
 ) -> Result<(), String> {
-    if entries.is_empty() && before.is_none() {
+    if entries.is_empty() {
         return Ok(());
     }
-    let value = json!({
-        "version": crate::conflicts::CARRIED_CONFLICTS_VERSION,
-        "conflicts": entries.iter().map(|entry| json!({"path": entry.path})).collect::<Vec<_>>(),
-    });
-    sidecar::write_json_atomic(path, &value).map_err(|error| error.to_string())
+    crate::conflicts::write_conflict_store(path, entries.to_vec())
+        .map_err(|error| error.to_string())
 }
 
 fn consume_shelf(

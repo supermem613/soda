@@ -52,7 +52,11 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check $sou
   runner for `sd update`. It may launch the current `sd sync` command and the
   fixed `npm run build` command in the main Soda repository checkout. The
   semantic checker allows direct process APIs only at that exact source path;
-  other product and test code remains restricted.
+  `src/review_worker_process.rs` is a second, narrow exception. It may launch
+  only the current Rust `sd vdiff --__vdiff-worker` executable as a no-window
+  worker. On Windows it uses a named, handle-isolating process API so captured
+  caller output closes when the launcher exits. The browser launcher remains a
+  separate, unaudited boundary. Other product and test code remains restricted.
 - CI applies the semantic checker to every Rust source file under `rust/src`,
   including test modules. The standalone checker source under `rust/tools` is
   covered by its own fmt, Clippy, and test gates.

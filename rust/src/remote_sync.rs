@@ -6,7 +6,7 @@ use git2::{Oid, Reference};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::conflicts;
+use crate::conflicts::{self, SideRef};
 use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::journal::JournalLifecycleHook;
 use crate::merge::{self, MergeTransaction};
@@ -780,12 +780,37 @@ fn merge_remote(
             conflict.ours.mode,
             conflict.theirs.mode,
         );
-        conflict_records.push(merge::conflict_record(
-            conflict,
-            &target.ours.to_string(),
-            &remote_ref,
-            triple_hash,
-        ));
+        conflict_records.push(
+            merge::conflict_record(
+                conflict,
+                SideRef {
+                    r#ref: target.target_ref.clone(),
+                    name: target.stream.clone(),
+                    kind: if target.stream == DEFAULT_STREAM {
+                        "branch".to_owned()
+                    } else {
+                        "stream".to_owned()
+                    },
+                    location: "local".to_owned(),
+                    current: true,
+                    commit: target.ours.to_string(),
+                    extra: std::collections::BTreeMap::new(),
+                },
+                SideRef {
+                    r#ref: remote_ref.clone(),
+                    name: remote_ref.clone(),
+                    kind: "remote-branch".to_owned(),
+                    location: "remote".to_owned(),
+                    current: false,
+                    commit: theirs.to_string(),
+                    extra: std::collections::BTreeMap::new(),
+                },
+                triple_hash,
+                "pull",
+                timestamp,
+            )
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?,
+        );
     }
     conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), conflict_records)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
@@ -808,6 +833,18 @@ fn merge_remote(
             conflict.ours.mode.or(conflict.theirs.mode),
         )
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    }
+    if !result.conflicts.is_empty() {
+        let conflict_path = paths.conflicts_path(&context.worktree);
+        let (mut stored, existed) = conflicts::read_conflict_store(&conflict_path)
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        if existed {
+            for record in &mut stored.conflicts {
+                record.view_flushed = Some(true);
+            }
+            conflicts::write_conflict_store(&conflict_path, stored.conflicts)
+                .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        }
     }
     if result.conflicts.is_empty() {
         let signature = merge::configured_signature(context)
