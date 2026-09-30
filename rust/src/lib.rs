@@ -14,6 +14,7 @@ pub mod filelog;
 pub mod files;
 pub mod git_compatibility;
 pub mod git_engine;
+pub mod help;
 pub mod history;
 pub mod hook_protocol;
 pub mod hooks;
@@ -238,7 +239,7 @@ pub use git_engine::{
 pub const VERSION: &str = "0.1.0";
 pub const SCHEMA_VERSION: u8 = 2;
 pub const SUCCESS_EXIT_CODE: u8 = 0;
-pub const INVALID_INPUT_EXIT_CODE: u8 = 2;
+pub const INVALID_INPUT_EXIT_CODE: u8 = 1;
 pub const COMMAND_ERROR_EXIT_CODE: u8 = 1;
 
 use serde_json::{json, Value};
@@ -354,7 +355,7 @@ fn interlock_meta_round_trip() {
     std::fs::remove_dir_all(root).required("remove metadata test directory");
 }
 
-const HELP_TEXT: &str = "\
+const _LEGACY_HELP_TEXT: &str = "\
 sd v0.1.0 (soda-rs)
 
 Usage: sd <command> [options]
@@ -440,7 +441,8 @@ Commands:
   clean [-n] [-x]                         Archive and remove untracked files
 ";
 const VERSION_TEXT: &str = "sd v0.1.0\n";
-const USAGE_HINT: &str = "Run 'sd --help' for usage.";
+const USAGE_HINT: &str = "Run 'sd help' for usage.";
+const PUBLIC_FLAG_HINT: &str = "Matrix v5: no --name and no multi-character -word public flags.";
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Classification {
@@ -467,7 +469,7 @@ where
         .collect();
     match args.as_slice() {
         [] => Classification::MissingCommand,
-        [arg] if arg == "-h" || arg == "--help" => Classification::Help,
+        [arg] if arg == "-h" => Classification::Help,
         [arg] if arg == "-V" => Classification::Version,
         [arg, ..] => Classification::UnsupportedCommand(arg.clone()),
     }
@@ -478,11 +480,15 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let args: Vec<String> = args
+    let raw_args: Vec<String> = args
         .into_iter()
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let started_at = Instant::now();
+    let args = match preprocess_public_args(&raw_args) {
+        Ok(args) => args,
+        Err(error) => return public_flag_error(&raw_args, &error, started_at),
+    };
     let repo_root = match std::env::current_dir() {
         Ok(path) => path,
         Err(error) => {
@@ -506,7 +512,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let args: Vec<String> = args
+    let raw_args: Vec<String> = args
         .into_iter()
         .map(|arg| arg.as_ref().to_owned())
         .collect();
@@ -522,20 +528,25 @@ where
     let output = (|| -> CliOutput {
         match args.as_slice() {
             [] => CliOutput {
-                stdout: error_envelope(
-                    "sd",
-                    "soda: a command is required",
-                    Some(USAGE_HINT),
-                    started_at.elapsed().as_millis(),
+                stdout: format!(
+                    "sd v{VERSION} (soda)\n\n{}",
+                    crate::help::render_top_level()
+                        .unwrap_or_else(|error| format!("soda: internal error: {error}\n"))
                 ),
                 exit_code: INVALID_INPUT_EXIT_CODE,
             },
-            [arg] if arg == "-h" || arg == "--help" => CliOutput {
-                stdout: HELP_TEXT.to_owned(),
+            [arg] if arg == "-h" => CliOutput {
+                stdout: crate::help::render_top_level()
+                    .unwrap_or_else(|error| format!("soda: internal error: {error}\n")),
                 exit_code: SUCCESS_EXIT_CODE,
             },
             [arg] if arg == "-V" => CliOutput {
                 stdout: VERSION_TEXT.to_owned(),
+                exit_code: SUCCESS_EXIT_CODE,
+            },
+            [command] if command == "help" => CliOutput {
+                stdout: crate::help::render_top_level()
+                    .unwrap_or_else(|error| format!("soda: internal error: {error}\n")),
                 exit_code: SUCCESS_EXIT_CODE,
             },
             [command, rest @ ..] if command == "schema" => {
