@@ -854,6 +854,49 @@ impl GitRepository {
         let path = path.as_ref();
         validate_checkout_form_path(path)?;
 
+        let encoding = checkout_form_attribute(&self._repository, path, "working-tree-encoding")?;
+        match encoding {
+            AttrValue::Unspecified | AttrValue::False => {}
+            AttrValue::True => {
+                return Err(GitRepositoryError::CheckoutForm(
+                    CheckoutFormError::UnsupportedAttribute {
+                        attribute: "working-tree-encoding".to_owned(),
+                        value: "true".to_owned(),
+                    },
+                ));
+            }
+            AttrValue::String(encoding) => {
+                return Err(GitRepositoryError::CheckoutForm(
+                    CheckoutFormError::UnsupportedAttribute {
+                        attribute: "working-tree-encoding".to_owned(),
+                        value: encoding.to_owned(),
+                    },
+                ));
+            }
+            AttrValue::Bytes(encoding) => {
+                return Err(malformed_checkout_attribute_bytes(
+                    "working-tree-encoding",
+                    encoding,
+                ));
+            }
+        }
+
+        let diff = checkout_form_attribute(&self._repository, path, "diff")?;
+        match diff {
+            AttrValue::Unspecified | AttrValue::False | AttrValue::True => {}
+            AttrValue::String(diff) => {
+                return Err(GitRepositoryError::CheckoutForm(
+                    CheckoutFormError::UnsupportedAttribute {
+                        attribute: "diff".to_owned(),
+                        value: diff.to_owned(),
+                    },
+                ));
+            }
+            AttrValue::Bytes(diff) => {
+                return Err(malformed_checkout_attribute_bytes("diff", diff));
+            }
+        }
+
         let filter = checkout_form_attribute(&self._repository, path, "filter")?;
         match filter {
             AttrValue::Unspecified | AttrValue::False => {}
@@ -5551,7 +5594,7 @@ mod tests {
         commit_file(
             &repository,
             ".gitattributes",
-            "named.txt filter=lfs\ntrue.txt filter=true\n",
+            "named.txt filter=lfs\ntrue.txt filter=true\ndiff.txt diff=custom\nencoded.txt working-tree-encoding=UTF-16\n",
         );
         let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
@@ -5572,6 +5615,22 @@ mod tests {
             GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedFilter { filter })
                 if filter == "true"
         ));
+
+        for (path, expected_attribute, expected_value) in [
+            ("diff.txt", "diff", "custom"),
+            ("encoded.txt", "working-tree-encoding", "UTF-16"),
+        ] {
+            let error = discovered
+                .checkout_form_policy(Path::new(path))
+                .required_err("unsupported checkout integration must be rejected");
+            assert!(matches!(
+                error,
+                GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedAttribute {
+                    attribute,
+                    value
+                }) if attribute == expected_attribute && value == expected_value
+            ));
+        }
         drop(repository);
     }
 
