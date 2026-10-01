@@ -4,7 +4,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const {
-  decideRegression,
+  analyzePairedObservations,
+  conservativeInterval,
   npmCommand,
   resolveGateConfig,
   runGate,
@@ -50,178 +51,276 @@ describe("perf gate helpers", () => {
     });
   });
 
-  it("reports regression details", () => {
-    assert.deepStrictEqual(
-      decideRegression({ baseMin: 100, candMin: 106, tolerance: 1.05 }),
-      {
-        baseMin: 100,
-        candMin: 106,
-        ratio: 1.06,
-        tolerance: 1.05,
-        regressed: true,
-      }
-    );
-    assert.strictEqual(
-      decideRegression({ baseMin: 100, candMin: 104, tolerance: 1.05 }).regressed,
-      false
-    );
+  it("calculates a deterministic conservative interval", () => {
+    assert.deepStrictEqual(conservativeInterval([1.06, 1.02, 1.04]), {
+      lower: 1.02,
+      upper: 1.06,
+      method: "min-max",
+    });
   });
 
-  it("uses argv-only defaults and overrides", () => {
+  it("defaults to characterization and validates caller-supplied enforcement authority", () => {
     assert.deepStrictEqual(resolveGateConfig([]), {
       base: null,
       runs: 1,
       warmups: 0,
-      tolerance: 1.05,
       concurrency: 8,
       maxMs: 600_000,
+      mode: "characterization",
+      threshold: null,
+      minPairs: null,
     });
+    assert.throws(
+      () => resolveGateConfig(["--mode", "enforcement"]),
+      /requires an explicit threshold/
+    );
+    assert.throws(
+      () => resolveGateConfig(["--mode", "enforcement", "--threshold", "1.05"]),
+      /requires an explicit minPairs/
+    );
     assert.deepStrictEqual(
-      resolveGateConfig(["--base", "HEAD~1", "--runs", "2", "--warmups", "0", "--tolerance", "1.10", "--concurrency", "4", "--max-ms", "240000"]),
+      resolveGateConfig([
+        "--base",
+        "HEAD~1",
+        "--runs",
+        "2",
+        "--warmups",
+        "1",
+        "--mode",
+        "enforcement",
+        "--threshold",
+        "1.05",
+        "--min-pairs",
+        "2",
+        "--concurrency",
+        "4",
+        "--max-ms",
+        "240000",
+      ]),
       {
         base: "HEAD~1",
         runs: 2,
-        warmups: 0,
-        tolerance: 1.10,
+        warmups: 1,
         concurrency: 4,
         maxMs: 240_000,
+        mode: "enforcement",
+        threshold: 1.05,
+        minPairs: 2,
       }
     );
-    assert.throws(() => resolveGateConfig(["--max-ms", "600001"]), /at most 600000/);
-    assert.throws(() => resolveGateConfig(["--max-ms", "15000"]), /greater than 15000/);
+    assert.throws(() => resolveGateConfig(["--threshold", "0"]), /positive finite number/);
+    assert.throws(() => resolveGateConfig(["--min-pairs", "0"]), /positive integer/);
+  });
+});
+
+describe("paired perf analysis", () => {
+  const pair = (base: number, candidate: number) => ({
+    base: { elapsedMs: base, raw: `base-${base}` },
+    candidate: { elapsedMs: candidate, raw: `candidate-${candidate}` },
+  });
+
+  it("retains raw pairs and reports characterization evidence without enforcing", () => {
+    const observations = [pair(100, 104), pair(100, 105)];
+    const result = analyzePairedObservations(observations, {
+      mode: "characterization",
+    });
+
+    assert.strictEqual(result.status, "inconclusive");
+    assert.strictEqual(result.reason, "characterization-does-not-enforce");
+    assert.strictEqual(result.pairCount, 2);
+    assert.deepStrictEqual(result.evidence.observations, observations);
+    assert.deepStrictEqual(result.evidence.base.values, [100, 100]);
+    assert.deepStrictEqual(result.evidence.candidate.values, [104, 105]);
+    assert.deepStrictEqual(result.evidence.paired.ratios, [1.04, 1.05]);
+    assert.deepStrictEqual(result.evidence.paired.deltas, [4, 5]);
+    assert.deepStrictEqual(result.evidence.paired.ratioInterval, {
+      lower: 1.04,
+      upper: 1.05,
+      method: "min-max",
+    });
+    assert.strictEqual(result.evidence.threshold, null);
+  });
+
+  it("enforces only with a positive threshold and enough caller-supplied pairs", () => {
+    const passing = analyzePairedObservations(
+      [pair(100, 104), pair(100, 105)],
+      { mode: "enforcement", threshold: 1.05, minPairs: 2 }
+    );
+    assert.strictEqual(passing.status, "pass");
+    assert.strictEqual(passing.evidence.threshold, 1.05);
+    assert.strictEqual(passing.evidence.paired.ratioInterval.upper, 1.05);
+
+    const regressed = analyzePairedObservations(
+      [pair(100, 106), pair(100, 107)],
+      { mode: "enforcement", threshold: 1.05, minPairs: 2 }
+    );
+    assert.strictEqual(regressed.status, "regression");
+    assert.strictEqual(regressed.evidence.paired.ratioInterval.lower, 1.06);
+
+    const insufficient = analyzePairedObservations(
+      [pair(100, 106)],
+      { mode: "enforcement", threshold: 1.05, minPairs: 2 }
+    );
+    assert.strictEqual(insufficient.status, "inconclusive");
+    assert.strictEqual(insufficient.reason, "insufficient-paired-observations");
+    assert.strictEqual(insufficient.pairCount, 1);
+  });
+
+  it("rejects incomplete enforcement authority", () => {
+    assert.throws(
+      () => analyzePairedObservations([], { mode: "enforcement", minPairs: 2 }),
+      /requires an explicit threshold/
+    );
+    assert.throws(
+      () => analyzePairedObservations([], { mode: "enforcement", threshold: 1.05 }),
+      /requires an explicit minPairs/
+    );
   });
 });
 
 describe("perf gate orchestration", () => {
-  it("orchestration cases", async () => {
-    const createAdapters = ({
-      baseSamples,
-      candidateSamples,
-      cleanupResult,
-    }: {
-      baseSamples: number[];
-      candidateSamples: number[];
-      cleanupResult: { removed: boolean };
-    }) => {
-      const loggerLines: string[] = [];
-      let provisionCount = 0;
-      let buildCount = 0;
-      let cleanupCount = 0;
-      const measureOrder: string[] = [];
+  const createAdapters = ({
+    baseSamples,
+    candidateSamples,
+    cleanupResult,
+  }: {
+    baseSamples: number[];
+    candidateSamples: number[];
+    cleanupResult: { removed: boolean };
+  }) => {
+    const loggerLines: string[] = [];
+    let provisionCount = 0;
+    let buildCount = 0;
+    let cleanupCount = 0;
+    let activeMeasurements = 0;
+    let maxActiveMeasurements = 0;
+    const measureOrder: string[] = [];
+    const sampleIndex = { base: 0, candidate: 0 };
 
-      return {
-        logger: (line: string) => {
-          loggerLines.push(line);
-        },
-        resolveBaseline: async () => baseSamples,
-        provisionBaseline: async () => {
-          provisionCount += 1;
-        },
-        buildSide: async (side: string) => {
-          buildCount += 1;
-          return side;
-        },
-        measureSide: async (side: string) => {
-          measureOrder.push(side);
-          return { elapsedMs: side === "base" ? baseSamples[0] : candidateSamples[0] };
-        },
-        cleanup: async () => {
-          cleanupCount += 1;
-          return cleanupResult;
-        },
-        loggerLines,
-        get provisionCount() {
-          return provisionCount;
-        },
-        get buildCount() {
-          return buildCount;
-        },
-        get cleanupCount() {
-          return cleanupCount;
-        },
-        get measureOrder() {
-          return measureOrder;
-        },
-      };
+    return {
+      logger: (line: string) => {
+        loggerLines.push(line);
+      },
+      resolveBaseline: async () => ({ base: "base", repoRoot: process.cwd() }),
+      provisionBaseline: async () => {
+        provisionCount += 1;
+        return { directory: path.resolve("baseline") };
+      },
+      buildSide: async (side: string) => {
+        buildCount += 1;
+        return side;
+      },
+      measureSide: async (side: "base" | "candidate") => {
+        activeMeasurements += 1;
+        maxActiveMeasurements = Math.max(maxActiveMeasurements, activeMeasurements);
+        measureOrder.push(side);
+        await Promise.resolve();
+        const samples = side === "base" ? baseSamples : candidateSamples;
+        const value = samples[sampleIndex[side]];
+        sampleIndex[side] += 1;
+        activeMeasurements -= 1;
+        return { elapsedMs: value, side };
+      },
+      cleanup: async () => {
+        cleanupCount += 1;
+        return cleanupResult;
+      },
+      loggerLines,
+      get provisionCount() {
+        return provisionCount;
+      },
+      get buildCount() {
+        return buildCount;
+      },
+      get cleanupCount() {
+        return cleanupCount;
+      },
+      get maxActiveMeasurements() {
+        return maxActiveMeasurements;
+      },
+      get measureOrder() {
+        return measureOrder;
+      },
     };
+  };
 
-    const config = {
-      base: null,
-      runs: 3,
-      warmups: 0,
-      tolerance: 1.05,
-      concurrency: 8,
-      maxMs: 285_000,
-    };
-
-    const caseA = createAdapters({
-      baseSamples: [100, 101, 100],
-      candidateSamples: [104, 103, 105],
+  it("isolates alternating pairs, excludes warmups, and retains each raw observation", async () => {
+    const adapters = createAdapters({
+      baseSamples: [100, 100, 100],
+      candidateSamples: [104, 104, 104],
       cleanupResult: { removed: true },
     });
-    const exitA = await runGate({
-      config,
-      resolveBaseline: caseA.resolveBaseline,
-      provisionBaseline: caseA.provisionBaseline,
-      buildSide: caseA.buildSide,
-      measureSide: caseA.measureSide,
-      cleanup: caseA.cleanup,
-      logger: caseA.logger,
+    const result = await runGate({
+      config: {
+        base: null,
+        runs: 2,
+        warmups: 1,
+        concurrency: 8,
+        maxMs: 285_000,
+        mode: "enforcement",
+        threshold: 1.05,
+        minPairs: 2,
+      },
+      resolveBaseline: adapters.resolveBaseline,
+      provisionBaseline: adapters.provisionBaseline,
+      buildSide: adapters.buildSide,
+      measureSide: adapters.measureSide,
+      cleanup: adapters.cleanup,
+      logger: adapters.logger,
     });
-    assert.strictEqual(exitA, 0);
-    assert.strictEqual(caseA.provisionCount, 1);
-    assert.strictEqual(caseA.buildCount, 2);
-    assert.deepStrictEqual(caseA.measureOrder, ["base", "candidate", "base", "candidate", "base", "candidate"]);
-    assert.strictEqual(caseA.cleanupCount, 1);
 
-    const caseB = createAdapters({
-      baseSamples: [100, 101, 100],
-      candidateSamples: [106, 107, 108],
-      cleanupResult: { removed: true },
-    });
-    const exitB = await runGate({
-      config,
-      resolveBaseline: caseB.resolveBaseline,
-      provisionBaseline: caseB.provisionBaseline,
-      buildSide: caseB.buildSide,
-      measureSide: caseB.measureSide,
-      cleanup: caseB.cleanup,
-      logger: caseB.logger,
-    });
-    assert.strictEqual(exitB, 1);
-    assert.strictEqual(caseB.cleanupCount, 1);
+    assert.strictEqual(result.status, "pass");
+    assert.strictEqual(result.exitCode, 0);
+    assert.strictEqual(adapters.maxActiveMeasurements, 1);
+    assert.deepStrictEqual(adapters.measureOrder, [
+      "base",
+      "candidate",
+      "candidate",
+      "base",
+      "base",
+      "candidate",
+    ]);
+    assert.strictEqual(result.evidence.observations.length, 2);
+    assert.deepStrictEqual(
+      result.evidence.observations.map((observation: { base: { elapsedMs: number }; candidate: { elapsedMs: number } }) => [
+        observation.base.elapsedMs,
+        observation.candidate.elapsedMs,
+      ]),
+      [[100, 104], [100, 104]]
+    );
+    assert.strictEqual(adapters.provisionCount, 1);
+    assert.strictEqual(adapters.buildCount, 2);
+    assert.strictEqual(adapters.cleanupCount, 1);
+  });
 
-    const caseC = createAdapters({
-      baseSamples: [100, 101, 100],
-      candidateSamples: [104, 103, 105],
+  it("gives cleanup failure precedence over the measured outcome", async () => {
+    const adapters = createAdapters({
+      baseSamples: [100],
+      candidateSamples: [106],
       cleanupResult: { removed: false },
     });
-    const exitC = await runGate({
-      config,
-      resolveBaseline: caseC.resolveBaseline,
-      provisionBaseline: caseC.provisionBaseline,
-      buildSide: caseC.buildSide,
-      measureSide: caseC.measureSide,
-      cleanup: caseC.cleanup,
-      logger: caseC.logger,
+    const result = await runGate({
+      config: {
+        base: null,
+        runs: 1,
+        warmups: 0,
+        concurrency: 8,
+        maxMs: 285_000,
+        mode: "enforcement",
+        threshold: 1.05,
+        minPairs: 1,
+      },
+      resolveBaseline: adapters.resolveBaseline,
+      provisionBaseline: adapters.provisionBaseline,
+      buildSide: adapters.buildSide,
+      measureSide: adapters.measureSide,
+      cleanup: adapters.cleanup,
+      logger: adapters.logger,
     });
-    assert.strictEqual(exitC, 3);
 
-    const caseD = createAdapters({
-      baseSamples: [100, 101, 100],
-      candidateSamples: [106, 107, 108],
-      cleanupResult: { removed: false },
-    });
-    const exitD = await runGate({
-      config,
-      resolveBaseline: caseD.resolveBaseline,
-      provisionBaseline: caseD.provisionBaseline,
-      buildSide: caseD.buildSide,
-      measureSide: caseD.measureSide,
-      cleanup: caseD.cleanup,
-      logger: caseD.logger,
-    });
-    assert.strictEqual(exitD, 1);
-    assert.ok(caseD.loggerLines.some((line) => line.includes("SUITE-PERF-CLEANUP-FAILED")));
+    assert.strictEqual(result.status, "cleanup-failed");
+    assert.strictEqual(result.exitCode, 3);
+    assert.strictEqual(result.evidence.paired.ratioInterval.lower, 1.06);
+    assert.ok(adapters.loggerLines.some((line: string) => line.includes("SUITE-PERF-CLEANUP-FAILED")));
   });
 });

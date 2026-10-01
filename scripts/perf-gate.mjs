@@ -49,46 +49,137 @@ export function parseElapsedMs(text) {
   return elapsedMs;
 }
 
-export function minSample(nums) {
-  if (!Array.isArray(nums) || nums.length === 0) {
-    throw new Error('minSample requires at least one number');
+export function conservativeInterval(values) {
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new Error('conservativeInterval requires at least one number');
   }
 
-  const values = nums.map((num) => Number(num));
-  const minValue = Math.min(...values);
+  const numbers = values.map((value) => Number(value));
 
-  if (!Number.isFinite(minValue)) {
-    throw new Error('minSample requires finite numbers');
+  if (numbers.some((value) => !Number.isFinite(value))) {
+    throw new Error('conservativeInterval requires finite numbers');
   }
-
-  return minValue;
-}
-
-export function decideRegression({ baseMin, candMin, tolerance }) {
-  const base = Number(baseMin);
-  const candidate = Number(candMin);
-  const limit = Number(tolerance);
-
-  if (!Number.isFinite(base) || base <= 0) {
-    throw new Error('baseMin must be a positive finite number');
-  }
-
-  if (!Number.isFinite(candidate) || candidate <= 0) {
-    throw new Error('candMin must be a positive finite number');
-  }
-
-  if (!Number.isFinite(limit) || limit <= 0) {
-    throw new Error('tolerance must be a positive finite number');
-  }
-
-  const ratio = candidate / base;
 
   return {
-    baseMin: base,
-    candMin: candidate,
-    ratio,
-    tolerance: limit,
-    regressed: ratio > limit,
+    lower: Math.min(...numbers),
+    upper: Math.max(...numbers),
+    method: 'min-max',
+  };
+}
+
+function summarizeDistribution(values) {
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  const median = sorted.length === 0
+    ? null
+    : sorted.length % 2 === 1
+      ? sorted[middle]
+      : (sorted[middle - 1] + sorted[middle]) / 2;
+
+  return {
+    values: [...values],
+    count: values.length,
+    min: sorted.length === 0 ? null : sorted[0],
+    max: sorted.length === 0 ? null : sorted[sorted.length - 1],
+    mean: sorted.length === 0 ? null : values.reduce((sum, value) => sum + value, 0) / values.length,
+    median,
+  };
+}
+
+function validateAnalysisOptions({ mode, threshold, minPairs }) {
+  if (mode !== 'characterization' && mode !== 'enforcement') {
+    throw new Error('mode must be characterization or enforcement');
+  }
+
+  if (threshold !== null && threshold !== undefined) {
+    if (!Number.isFinite(Number(threshold)) || Number(threshold) <= 0) {
+      throw new Error('threshold must be a positive finite number');
+    }
+  }
+
+  if (minPairs !== null && minPairs !== undefined) {
+    if (!Number.isInteger(Number(minPairs)) || Number(minPairs) <= 0) {
+      throw new Error('minPairs must be a positive integer');
+    }
+  }
+
+  if (mode === 'enforcement' && (threshold === null || threshold === undefined)) {
+    throw new Error('enforcement mode requires an explicit threshold');
+  }
+
+  if (mode === 'enforcement' && (minPairs === null || minPairs === undefined)) {
+    throw new Error('enforcement mode requires an explicit minPairs');
+  }
+}
+
+export function analyzePairedObservations(observations, options = {}) {
+  if (!Array.isArray(observations)) {
+    throw new Error('observations must be an array');
+  }
+
+  const mode = options.mode ?? 'characterization';
+  const threshold = options.threshold ?? null;
+  const minPairs = options.minPairs ?? null;
+  validateAnalysisOptions({ mode, threshold, minPairs });
+
+  const pairs = observations.map((observation) => {
+    if (!observation || !Object.hasOwn(observation, 'base') || !Object.hasOwn(observation, 'candidate')) {
+      throw new Error('each observation must contain base and candidate');
+    }
+
+    const base = extractElapsedMs(observation.base);
+    const candidate = extractElapsedMs(observation.candidate);
+
+    if (base <= 0 || candidate <= 0) {
+      throw new Error('paired observations must contain positive elapsedMs values');
+    }
+
+    return observation;
+  });
+  const baseValues = pairs.map((pair) => extractElapsedMs(pair.base));
+  const candidateValues = pairs.map((pair) => extractElapsedMs(pair.candidate));
+  const ratios = pairs.map((pair) => extractElapsedMs(pair.candidate) / extractElapsedMs(pair.base));
+  const deltas = pairs.map((pair) => extractElapsedMs(pair.candidate) - extractElapsedMs(pair.base));
+  const ratioInterval = ratios.length > 0 ? conservativeInterval(ratios) : null;
+  const deltaInterval = deltas.length > 0 ? conservativeInterval(deltas) : null;
+  const enoughPairs = minPairs !== null && minPairs !== undefined && pairs.length >= minPairs;
+
+  let status = 'inconclusive';
+  let reason = 'characterization-does-not-enforce';
+
+  if (mode === 'enforcement') {
+    if (!enoughPairs) {
+      reason = 'insufficient-paired-observations';
+    } else if (ratioInterval.upper <= threshold) {
+      status = 'pass';
+      reason = 'paired-interval-within-threshold';
+    } else if (ratioInterval.lower > threshold) {
+      status = 'regression';
+      reason = 'paired-interval-exceeds-threshold';
+    } else {
+      reason = 'paired-interval-overlaps-threshold';
+    }
+  }
+
+  return {
+    status,
+    mode,
+    reason,
+    pairCount: pairs.length,
+    minPairs,
+    threshold,
+    evidence: {
+      observations: pairs,
+      base: summarizeDistribution(baseValues),
+      candidate: summarizeDistribution(candidateValues),
+      paired: {
+        ratios,
+        deltas,
+        ratioInterval,
+        deltaInterval,
+      },
+      threshold,
+    },
   };
 }
 
@@ -117,9 +208,11 @@ export function resolveGateConfig(argv = []) {
     base: null,
     runs: 1,
     warmups: 0,
-    tolerance: 1.05,
     concurrency: 8,
     maxMs: MAX_GATE_MS,
+    mode: 'characterization',
+    threshold: null,
+    minPairs: null,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -173,20 +266,54 @@ export function resolveGateConfig(argv = []) {
       continue;
     }
 
-    if (arg === '--tolerance') {
+    if (arg === '--threshold' || arg === '--tolerance') {
       const value = argv[index + 1];
 
       if (value === undefined || value.startsWith('--')) {
-        throw new Error('Missing value for --tolerance');
+        throw new Error(`Missing value for ${arg}`);
       }
 
-      const tolerance = Number(value);
+      const threshold = Number(value);
 
-      if (!Number.isFinite(tolerance) || tolerance <= 0) {
-        throw new Error('Invalid value for --tolerance');
+      if (!Number.isFinite(threshold) || threshold <= 0) {
+        throw new Error(`Invalid value for ${arg}; must be a positive finite number`);
       }
 
-      config.tolerance = tolerance;
+      config.threshold = threshold;
+      index += 1;
+      continue;
+    }
+
+    if (arg === '--mode') {
+      const value = argv[index + 1];
+
+      if (value === undefined || value.startsWith('--')) {
+        throw new Error('Missing value for --mode');
+      }
+
+      if (value !== 'characterization' && value !== 'enforcement') {
+        throw new Error('Invalid value for --mode');
+      }
+
+      config.mode = value;
+      index += 1;
+      continue;
+    }
+
+    if (arg === '--min-pairs') {
+      const value = argv[index + 1];
+
+      if (value === undefined || value.startsWith('--')) {
+        throw new Error('Missing value for --min-pairs');
+      }
+
+      const minPairs = Number(value);
+
+      if (!Number.isInteger(minPairs) || minPairs <= 0) {
+        throw new Error('Invalid value for --min-pairs; must be a positive integer');
+      }
+
+      config.minPairs = minPairs;
       index += 1;
       continue;
     }
@@ -228,6 +355,7 @@ export function resolveGateConfig(argv = []) {
     }
   }
 
+  validateAnalysisOptions(config);
   return config;
 }
 
@@ -521,15 +649,23 @@ export async function runGate({
   const cleanupAdapter = cleanup ?? createDefaultAdapters().cleanup;
   const operationDeadline = Date.now() + Math.min(gateConfig.maxMs ?? MAX_GATE_MS, MAX_GATE_MS);
   const workDeadline = operationDeadline - CLEANUP_RESERVE_MS;
+  const analysisMode = gateConfig.mode ?? 'characterization';
+  const analysisThreshold = gateConfig.threshold ?? gateConfig.tolerance ?? null;
+  const analysisMinPairs = gateConfig.minPairs ?? null;
+  validateAnalysisOptions({
+    mode: analysisMode,
+    threshold: analysisThreshold,
+    minPairs: analysisMinPairs,
+  });
 
   let pullRequest = null;
   let cleanupResult = null;
   let provisioned = false;
   let mainError = null;
   let cleanupError = null;
-  let regression = false;
   let cleanupRemoved = true;
   let cleanupDirectory = null;
+  let analysis = null;
 
   try {
     const resolvedBaseline = await baselineResolver({ base: gateConfig.base, cwd: process.cwd() }, workDeadline);
@@ -552,38 +688,49 @@ export async function runGate({
     await builder('base', baseDirectory, workDeadline);
     await builder('candidate', candidateDirectory, workDeadline);
 
-    const measurePair = async () => {
+    const measurePair = async (pairIndex) => {
       const sideConcurrency = Math.max(1, Math.floor(gateConfig.concurrency / 2));
-      const [base, candidate] = await Promise.all([
-        measurer('base', baseDirectory, sideConcurrency, workDeadline),
-        measurer('candidate', candidateDirectory, sideConcurrency, workDeadline),
-      ]);
+      const firstSide = pairIndex % 2 === 0 ? 'base' : 'candidate';
+      const secondSide = firstSide === 'base' ? 'candidate' : 'base';
+      const first = await measurer(
+        firstSide,
+        firstSide === 'base' ? baseDirectory : candidateDirectory,
+        sideConcurrency,
+        workDeadline,
+      );
+      const second = await measurer(
+        secondSide,
+        secondSide === 'base' ? baseDirectory : candidateDirectory,
+        sideConcurrency,
+        workDeadline,
+      );
+
       return {
-        base,
-        candidate,
+        base: firstSide === 'base' ? first : second,
+        candidate: firstSide === 'candidate' ? first : second,
       };
     };
 
+    let pairIndex = 0;
     for (let warmup = 0; warmup < gateConfig.warmups; warmup += 1) {
-      await measurePair();
+      await measurePair(pairIndex);
+      pairIndex += 1;
     }
 
-    const baseSamples = [];
-    const candidateSamples = [];
+    const observations = [];
 
     for (let run = 0; run < gateConfig.runs; run += 1) {
-      const pair = await measurePair();
-      baseSamples.push(pair.base);
-      candidateSamples.push(pair.candidate);
+      observations.push(await measurePair(pairIndex));
+      pairIndex += 1;
     }
 
-    const baseMin = minSample(baseSamples.map((sample) => extractElapsedMs(sample)));
-    const candidateMin = minSample(candidateSamples.map((sample) => extractElapsedMs(sample)));
-    const decision = decideRegression({ baseMin, candMin: candidateMin, tolerance: gateConfig.tolerance });
-    regression = decision.regressed;
-    const overPercent = (decision.ratio - gateConfig.tolerance) * 100;
-
-    log(`SUITE-PERF base=${decision.baseMin} candidate=${decision.candMin} ratio=${decision.ratio} limit=${decision.tolerance} over=${overPercent}%`);
+    analysis = analyzePairedObservations(observations, {
+      mode: analysisMode,
+      threshold: analysisThreshold,
+      minPairs: analysisMinPairs,
+    });
+    log(`SUITE-PERF status=${analysis.status} pairs=${analysis.pairCount} threshold=${analysis.threshold ?? 'unspecified'}`);
+    log(`SUITE-PERF-EVIDENCE ${JSON.stringify(analysis.evidence)}`);
   } catch (error) {
     mainError = error;
   } finally {
@@ -611,7 +758,38 @@ export async function runGate({
     throw cleanupError;
   }
 
-  return regression ? 1 : cleanupRemoved ? 0 : 3;
+  if (!cleanupRemoved) {
+    return {
+      status: 'cleanup-failed',
+      exitCode: 3,
+      mode: analysis?.mode ?? analysisMode,
+      reason: 'cleanup-verification-failed',
+      pairCount: analysis?.pairCount ?? 0,
+      minPairs: analysis?.minPairs ?? analysisMinPairs,
+      threshold: analysis?.threshold ?? analysisThreshold,
+      evidence: analysis?.evidence ?? null,
+    };
+  }
+
+  const result = analysis ?? {
+    status: 'inconclusive',
+    mode: analysisMode,
+    reason: 'no-analysis',
+    pairCount: 0,
+    minPairs: analysisMinPairs,
+    threshold: analysisThreshold,
+    evidence: null,
+  };
+  const exitCode = result.status === 'pass'
+    ? 0
+    : result.status === 'regression'
+      ? 1
+      : 2;
+
+  return {
+    ...result,
+    exitCode,
+  };
 }
 
 function extractElapsedMs(result) {
@@ -631,7 +809,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     try {
       const config = resolveGateConfig(process.argv.slice(2));
       const adapters = createDefaultAdapters();
-      const exitCode = await runGate({
+      const result = await runGate({
         config,
         resolveBaseline: adapters.resolveBaseline,
         provisionBaseline: adapters.provisionBaseline,
@@ -642,7 +820,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
           console.log(line);
         },
       });
-      process.exitCode = exitCode;
+      process.exitCode = result.exitCode;
     } catch (error) {
       console.error(error instanceof Error ? error.message : error);
       process.exitCode = 1;
