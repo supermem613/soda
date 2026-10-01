@@ -6,6 +6,7 @@
 // loudly instead of silently switching execution paths.
 import path from "node:path";
 import os from "node:os";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { JOURNAL_CAPTURE_EXEMPT } from "../../src/journal/captureContract.js";
 import { readRecords } from "../../src/journal/log.js";
@@ -17,7 +18,6 @@ import { currentTestPal, testGitBackend, type TestPal } from "./testBackend.js";
 import { fs, setHostFs } from "../../src/platform/hostFs.js";
 import { createMemFs } from "./memfs.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
-import { runCheck } from "../../src/platform/proc.js";
 import type { JsonObject } from "../../src/domain/json.js";
 import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 export { distAvailable, normalize, type NormalizeContext } from "./goldenHelpers.js";
@@ -170,12 +170,13 @@ export interface RunResult {
 }
 
 export interface DisabledChildProcess {
+  readonly pid: number;
   readonly exitCode: number | null;
   readonly signalCode: NodeJS.Signals | null;
-  readonly stdout?: { on(event: "data", listener: (chunk: Buffer) => void): void };
-  readonly stderr?: { on(event: "data", listener: (chunk: Buffer) => void): void };
+  readonly stdout: { on(event: "data", listener: (chunk: Buffer) => void): void };
+  readonly stderr: { on(event: "data", listener: (chunk: Buffer) => void): void };
   readonly closed: Promise<RunResult>;
-  on(event: "close", listener: (code: number | null) => void): void;
+  on(event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
   kill(signal?: NodeJS.Signals | number): boolean;
 }
 
@@ -614,18 +615,75 @@ export class TestRepo {
     }
     const childEnv = { ...this.env() };
     delete childEnv.NODE_OPTIONS;
-    const closed = Promise.resolve().then(() => runCheck(process.execPath, [DIST_CLI, ...args], this.cwd, 10_000, childEnv));
+    const child = spawn(process.execPath, [DIST_CLI, ...args], {
+      cwd: this.cwd,
+      env: childEnv,
+      shell: false,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const pid = child.pid;
+    const stdout = child.stdout;
+    const stderr = child.stderr;
+    if (pid === undefined || pid <= 0 || stdout === null || stderr === null) {
+      child.kill();
+      throw new Error("spawnSdRaw failed to create a killable child with piped output");
+    }
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    const capture = (chunks: Buffer[], chunk: Buffer | string): void => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      chunks.push(bytes);
+    };
+    stdout.on("data", (chunk: Buffer) => {
+      capture(stdoutChunks, chunk);
+    });
+    stderr.on("data", (chunk: Buffer) => {
+      capture(stderrChunks, chunk);
+    });
+
+    let resolveClosed!: (result: RunResult) => void;
+    const closed = new Promise<RunResult>((resolve) => {
+      resolveClosed = resolve;
+    });
+    let settled = false;
+    const settleClosed = (result: RunResult): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolveClosed(result);
+    };
+    child.on("error", (error) => {
+      capture(stderrChunks, `${error.name}: ${error.message}\n`);
+    });
+    child.on("close", (code) => {
+      settleClosed({
+        status: code ?? -1,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      });
+    });
+
     return {
-      exitCode: null,
-      signalCode: null,
+      pid,
+      get exitCode() {
+        return child.exitCode;
+      },
+      get signalCode() {
+        return child.signalCode;
+      },
+      stdout,
+      stderr,
       closed,
       on(event, listener) {
         if (event === "close") {
-          void closed.then((result) => listener(result.status));
+          child.on("close", (code, signal) => listener(code, signal));
         }
       },
-      kill() {
-        return false;
+      kill(signal) {
+        return child.kill(signal);
       },
     };
   }
