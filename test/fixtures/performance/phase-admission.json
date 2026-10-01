@@ -1,0 +1,699 @@
+{
+  "schemaVersion": 1,
+  "mapId": "performance-phase-23-29-codify-admission",
+  "admissionRule": "Codify admission remains blocked until each decision has decision-linked evidence or its named policy artifact.",
+  "acceptedPorOrder": [
+    "por-23-process-execution-policy",
+    "por-23-sbom",
+    "por-23-vulnerability-exception",
+    "por-23-fuzz",
+    "por-23-provenance",
+    "por-23-incident-ownership",
+    "por-24-platform-topology",
+    "por-24-msi-identity-scope",
+    "por-24-path-npm-install-ownership",
+    "por-24-signing-custody",
+    "por-24-channels-artifact-host",
+    "por-24-authoritative-version",
+    "por-24-updater",
+    "por-24-reproducibility",
+    "por-25-persisted-schema-inventory",
+    "por-25-supported-legacy-versions",
+    "por-25-migration-timing-mode",
+    "por-25-backup-rollback",
+    "por-25-mixed-version-detection",
+    "por-25-interruption-transaction-semantics",
+    "por-25-compatibility-matrix",
+    "por-26-safe-mutation-shadowing",
+    "por-26-repository-cohort",
+    "por-26-telemetry-privacy",
+    "por-26-mismatch-taxonomy",
+    "por-26-frozen-oracle",
+    "por-26-stop-success-criteria",
+    "por-26-triage-ownership",
+    "por-27-soak-duration-workloads",
+    "por-27-concurrency-long-agent-duration",
+    "por-27-measured-budgets",
+    "por-27-failure-reset-rules",
+    "por-27-upgrade-interruption-injection",
+    "por-27-signoff-owners",
+    "por-27-retained-evidence",
+    "por-28-entry-point-cutover",
+    "por-28-npm-retirement-launcher-policy",
+    "por-28-version-updater-behavior",
+    "por-28-release-rollback-authority",
+    "por-28-allowed-deprecations",
+    "por-28-typescript-oracle-retention",
+    "por-28-zero-unresolved-mismatch-proof",
+    "por-29-released-artifact-verification",
+    "por-29-support-security-ownership",
+    "por-29-normative-compatibility-docs",
+    "por-29-evidence-retention",
+    "por-29-release-bit-migration-rollback",
+    "por-29-sidequest-commit-proof",
+    "por-29-abandoned-cpp-final-status",
+    "por-29-por-completion-conditions"
+  ],
+  "phases": [
+    {
+      "phase": 23,
+      "phaseId": "phase-23-process-execution-and-release-assurance",
+      "decisions": [
+        {
+          "decisionId": "por-23-process-execution-policy",
+          "summary": "Define the permitted process-execution policy for Codify admission.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase23.process-execution"
+          ],
+          "blocker": "The permitted process-execution policy has not been ratified for Codify admission."
+        },
+        {
+          "decisionId": "por-23-sbom",
+          "summary": "Require and verify the release SBOM.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase23.sbom"
+          ],
+          "policyArtifacts": [
+            "policy.phase23.sbom-requirement"
+          ],
+          "blocker": "SBOM production and verification evidence is not accepted for the release path."
+        },
+        {
+          "decisionId": "por-23-vulnerability-exception",
+          "summary": "Define vulnerability handling and exception approval.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase23.vulnerability-exception"
+          ],
+          "policyArtifacts": [
+            "policy.phase23.vulnerability-exception"
+          ],
+          "blocker": "The vulnerability findings and exception approval path have no ratified decision-linked evidence."
+        },
+        {
+          "decisionId": "por-23-fuzz",
+          "summary": "Establish the required fuzz evidence for Codify admission.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase23.fuzz"
+          ],
+          "policyArtifacts": [
+            "policy.phase23.fuzz"
+          ],
+          "blocker": "Fuzz coverage and its accepted result are not evidenced for the admission decision."
+        },
+        {
+          "decisionId": "por-23-provenance",
+          "summary": "Establish artifact provenance and its verification chain.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase23.provenance"
+          ],
+          "policyArtifacts": [
+            "policy.phase23.provenance"
+          ],
+          "blocker": "The artifact provenance chain has not been verified or governed for Codify admission."
+        },
+        {
+          "decisionId": "por-23-incident-ownership",
+          "summary": "Assign incident ownership for process and release assurance failures.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase23.incident-ownership"
+          ],
+          "blocker": "Incident ownership and escalation for the accepted assurance blockers remain unassigned."
+        }
+      ]
+    },
+    {
+      "phase": 24,
+      "phaseId": "phase-24-distribution-and-update-topology",
+      "decisions": [
+        {
+          "decisionId": "por-24-platform-topology",
+          "summary": "Choose Windows-only versus multi-platform topology.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase24.platform-topology"
+          ],
+          "blocker": "The Windows-only versus multi-platform topology is not an accepted distribution decision."
+        },
+        {
+          "decisionId": "por-24-msi-identity-scope",
+          "summary": "Define MSI identity and installation scope.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase24.msi-identity-scope"
+          ],
+          "blocker": "MSI identity and scope have not been fixed for installation and upgrade behavior."
+        },
+        {
+          "decisionId": "por-24-path-npm-install-ownership",
+          "summary": "Assign PATH and npm-install ownership.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase24.path-npm-install-ownership"
+          ],
+          "blocker": "Ownership of PATH changes and npm installation remains unresolved."
+        },
+        {
+          "decisionId": "por-24-signing-custody",
+          "summary": "Assign signing custody for distribution artifacts.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase24.signing-custody"
+          ],
+          "blocker": "Signing custody and the accountable signing boundary are not ratified."
+        },
+        {
+          "decisionId": "por-24-channels-artifact-host",
+          "summary": "Choose release channels and artifact host.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase24.channels-artifact-host"
+          ],
+          "blocker": "Release channels and the authoritative artifact host are not selected."
+        },
+        {
+          "decisionId": "por-24-authoritative-version",
+          "summary": "Choose the authoritative version source.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase24.authoritative-version"
+          ],
+          "blocker": "The authoritative version source and conflict rule are unresolved."
+        },
+        {
+          "decisionId": "por-24-updater",
+          "summary": "Define updater ownership and update behavior.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase24.updater"
+          ],
+          "policyArtifacts": [
+            "policy.phase24.updater"
+          ],
+          "blocker": "Updater behavior has no accepted evidence or ownership policy."
+        },
+        {
+          "decisionId": "por-24-reproducibility",
+          "summary": "Prove distribution reproducibility.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase24.reproducibility"
+          ],
+          "policyArtifacts": [
+            "policy.phase24.reproducibility"
+          ],
+          "blocker": "Reproducible distribution evidence is not available for admission."
+        }
+      ]
+    },
+    {
+      "phase": 25,
+      "phaseId": "phase-25-persisted-schema-migration",
+      "decisions": [
+        {
+          "decisionId": "por-25-persisted-schema-inventory",
+          "summary": "Inventory every persisted schema that requires migration treatment.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase25.persisted-schema-inventory"
+          ],
+          "policyArtifacts": [],
+          "blocker": "The persisted-schema inventory is incomplete and cannot anchor migration admission."
+        },
+        {
+          "decisionId": "por-25-supported-legacy-versions",
+          "summary": "Choose the supported legacy versions.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase25.supported-legacy-versions"
+          ],
+          "policyArtifacts": [
+            "policy.phase25.supported-legacy-versions"
+          ],
+          "blocker": "The supported legacy-version set has not been accepted."
+        },
+        {
+          "decisionId": "por-25-migration-timing-mode",
+          "summary": "Choose migration timing and mode.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase25.migration-timing-mode"
+          ],
+          "blocker": "Migration timing and mode are unresolved for supported persisted data."
+        },
+        {
+          "decisionId": "por-25-backup-rollback",
+          "summary": "Define backup and rollback behavior for migration.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase25.backup-rollback"
+          ],
+          "policyArtifacts": [
+            "policy.phase25.backup-rollback"
+          ],
+          "blocker": "Backup and rollback evidence does not establish safe migration recovery."
+        },
+        {
+          "decisionId": "por-25-mixed-version-detection",
+          "summary": "Detect mixed-version persisted data.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase25.mixed-version-detection"
+          ],
+          "policyArtifacts": [],
+          "blocker": "Mixed-version detection is not evidenced for the migration path."
+        },
+        {
+          "decisionId": "por-25-interruption-transaction-semantics",
+          "summary": "Define interruption transaction semantics for migration.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase25.interruption-transaction-semantics"
+          ],
+          "policyArtifacts": [
+            "policy.phase25.interruption-transaction-semantics"
+          ],
+          "blocker": "Interruption transaction semantics and recovery evidence remain unresolved."
+        },
+        {
+          "decisionId": "por-25-compatibility-matrix",
+          "summary": "Publish the persisted-data compatibility matrix.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase25.compatibility-matrix"
+          ],
+          "policyArtifacts": [
+            "policy.phase25.compatibility-matrix"
+          ],
+          "blocker": "The compatibility matrix has not been completed for the migration decisions."
+        }
+      ]
+    },
+    {
+      "phase": 26,
+      "phaseId": "phase-26-shadow-validation",
+      "decisions": [
+        {
+          "decisionId": "por-26-safe-mutation-shadowing",
+          "summary": "Define safe mutation shadowing.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase26.safe-mutation-shadowing"
+          ],
+          "policyArtifacts": [
+            "policy.phase26.safe-mutation-shadowing"
+          ],
+          "blocker": "Safe mutation shadowing has not been demonstrated without risking repository state."
+        },
+        {
+          "decisionId": "por-26-repository-cohort",
+          "summary": "Select a representative repository cohort.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase26.repository-cohort"
+          ],
+          "policyArtifacts": [
+            "policy.phase26.repository-cohort"
+          ],
+          "blocker": "The representative repository cohort is not selected or evidenced."
+        },
+        {
+          "decisionId": "por-26-telemetry-privacy",
+          "summary": "Define telemetry and privacy handling.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase26.telemetry-privacy"
+          ],
+          "blocker": "Telemetry collection and privacy boundaries are not ratified."
+        },
+        {
+          "decisionId": "por-26-mismatch-taxonomy",
+          "summary": "Define the mismatch taxonomy.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase26.mismatch-taxonomy"
+          ],
+          "blocker": "Mismatch categories and their disposition are not accepted."
+        },
+        {
+          "decisionId": "por-26-frozen-oracle",
+          "summary": "Define the frozen oracle for shadow comparison.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase26.frozen-oracle"
+          ],
+          "policyArtifacts": [
+            "policy.phase26.frozen-oracle"
+          ],
+          "blocker": "A frozen oracle has not been verified for shadow comparison."
+        },
+        {
+          "decisionId": "por-26-stop-success-criteria",
+          "summary": "Set stop and success criteria.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase26.stop-success-criteria"
+          ],
+          "blocker": "Stop and success criteria for shadow validation are not ratified."
+        },
+        {
+          "decisionId": "por-26-triage-ownership",
+          "summary": "Assign triage ownership.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase26.triage-ownership"
+          ],
+          "blocker": "Mismatch triage ownership is unassigned."
+        }
+      ]
+    },
+    {
+      "phase": 27,
+      "phaseId": "phase-27-soak-and-signoff",
+      "decisions": [
+        {
+          "decisionId": "por-27-soak-duration-workloads",
+          "summary": "Choose soak duration and workloads.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase27.soak-duration-workloads"
+          ],
+          "policyArtifacts": [
+            "policy.phase27.soak-duration-workloads"
+          ],
+          "blocker": "Soak duration and workloads are not established by accepted evidence."
+        },
+        {
+          "decisionId": "por-27-concurrency-long-agent-duration",
+          "summary": "Define concurrency and long-agent duration coverage.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase27.concurrency-long-agent-duration"
+          ],
+          "policyArtifacts": [
+            "policy.phase27.concurrency-long-agent-duration"
+          ],
+          "blocker": "Concurrency and long-agent duration coverage are not evidenced."
+        },
+        {
+          "decisionId": "por-27-measured-budgets",
+          "summary": "Establish measured budgets without inventing numeric limits.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase27.measured-budgets"
+          ],
+          "policyArtifacts": [],
+          "blocker": "Measured budget evidence is absent; no numeric budget is being invented."
+        },
+        {
+          "decisionId": "por-27-failure-reset-rules",
+          "summary": "Define failure and reset rules.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase27.failure-reset-rules"
+          ],
+          "blocker": "Failure classification and reset rules for soak runs are unresolved."
+        },
+        {
+          "decisionId": "por-27-upgrade-interruption-injection",
+          "summary": "Define upgrade and interruption injection coverage.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase27.upgrade-interruption-injection"
+          ],
+          "policyArtifacts": [
+            "policy.phase27.upgrade-interruption-injection"
+          ],
+          "blocker": "Upgrade and interruption injection results are not available."
+        },
+        {
+          "decisionId": "por-27-signoff-owners",
+          "summary": "Assign signoff owners.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase27.signoff-owners"
+          ],
+          "blocker": "The owners authorized to sign off soak evidence are not assigned."
+        },
+        {
+          "decisionId": "por-27-retained-evidence",
+          "summary": "Define retained evidence for soak admission.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase27.retained-evidence"
+          ],
+          "policyArtifacts": [
+            "policy.phase27.retained-evidence"
+          ],
+          "blocker": "Retention requirements and retained soak evidence are not accepted."
+        }
+      ]
+    },
+    {
+      "phase": 28,
+      "phaseId": "phase-28-cutover-and-regression-proof",
+      "decisions": [
+        {
+          "decisionId": "por-28-entry-point-cutover",
+          "summary": "Choose the entry-point cutover.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase28.entry-point-cutover"
+          ],
+          "blocker": "The entry-point cutover has not been authorized."
+        },
+        {
+          "decisionId": "por-28-npm-retirement-launcher-policy",
+          "summary": "Define npm retirement and launcher policy.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase28.npm-retirement-launcher"
+          ],
+          "blocker": "npm retirement and launcher ownership remain unresolved."
+        },
+        {
+          "decisionId": "por-28-version-updater-behavior",
+          "summary": "Define version and updater behavior.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase28.version-updater-behavior"
+          ],
+          "policyArtifacts": [
+            "policy.phase28.version-updater-behavior"
+          ],
+          "blocker": "Version and updater behavior has not been accepted for cutover."
+        },
+        {
+          "decisionId": "por-28-release-rollback-authority",
+          "summary": "Assign release rollback authority.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase28.release-rollback-authority"
+          ],
+          "blocker": "Release rollback authority and execution ownership are not ratified."
+        },
+        {
+          "decisionId": "por-28-allowed-deprecations",
+          "summary": "Define allowed deprecations.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase28.allowed-deprecations"
+          ],
+          "blocker": "The deprecations allowed during cutover are not approved."
+        },
+        {
+          "decisionId": "por-28-typescript-oracle-retention",
+          "summary": "Retain the TypeScript oracle.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase28.typescript-oracle-retention"
+          ],
+          "policyArtifacts": [
+            "policy.phase28.typescript-oracle-retention"
+          ],
+          "blocker": "Retention and authority of the TypeScript oracle are not evidenced."
+        },
+        {
+          "decisionId": "por-28-zero-unresolved-mismatch-proof",
+          "summary": "Prove zero unresolved mismatches.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase28.zero-unresolved-mismatch"
+          ],
+          "policyArtifacts": [
+            "policy.phase28.zero-unresolved-mismatch"
+          ],
+          "blocker": "No accepted proof establishes zero unresolved mismatches before cutover."
+        }
+      ]
+    },
+    {
+      "phase": 29,
+      "phaseId": "phase-29-release-proof-and-por-completion",
+      "decisions": [
+        {
+          "decisionId": "por-29-released-artifact-verification",
+          "summary": "Verify the released artifacts.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase29.released-artifact-verification"
+          ],
+          "policyArtifacts": [
+            "policy.phase29.released-artifact-verification"
+          ],
+          "blocker": "Released-artifact verification evidence is not retained for the final admission."
+        },
+        {
+          "decisionId": "por-29-support-security-ownership",
+          "summary": "Assign support and security ownership.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase29.support-security-ownership"
+          ],
+          "blocker": "Support and security ownership for the released product is unassigned."
+        },
+        {
+          "decisionId": "por-29-normative-compatibility-docs",
+          "summary": "Publish normative compatibility documentation.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase29.normative-compatibility-docs"
+          ],
+          "blocker": "Normative compatibility documentation has not been accepted."
+        },
+        {
+          "decisionId": "por-29-evidence-retention",
+          "summary": "Define final evidence retention.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase29.evidence-retention"
+          ],
+          "blocker": "Final evidence retention ownership and requirements are unresolved."
+        },
+        {
+          "decisionId": "por-29-release-bit-migration-rollback",
+          "summary": "Exercise release-bit migration and rollback.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase29.release-bit-migration-rollback"
+          ],
+          "policyArtifacts": [
+            "policy.phase29.release-bit-migration-rollback"
+          ],
+          "blocker": "The release-bit migration and rollback exercise has not produced accepted evidence."
+        },
+        {
+          "decisionId": "por-29-sidequest-commit-proof",
+          "summary": "Prove sidequest and commit completion.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase29.sidequest-commit-proof"
+          ],
+          "policyArtifacts": [
+            "policy.phase29.sidequest-commit-proof"
+          ],
+          "blocker": "Sidequest and commit proof is not linked to the final admission."
+        },
+        {
+          "decisionId": "por-29-abandoned-cpp-final-status",
+          "summary": "Supersede the old abandoned-C++ final status.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [],
+          "policyArtifacts": [
+            "policy.phase29.abandoned-cpp-final-status"
+          ],
+          "blocker": "The old abandoned-C++ final status has not been explicitly superseded."
+        },
+        {
+          "decisionId": "por-29-por-completion-conditions",
+          "summary": "Define exact POR completion conditions.",
+          "status": "blocked",
+          "unknownEvidence": true,
+          "evidenceIds": [
+            "evidence.phase29.por-completion-conditions"
+          ],
+          "policyArtifacts": [
+            "policy.phase29.por-completion-conditions"
+          ],
+          "blocker": "Exact POR completion conditions and their evidence are not ratified."
+        }
+      ]
+    }
+  ]
+}
