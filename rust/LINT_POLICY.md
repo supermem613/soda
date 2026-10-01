@@ -47,16 +47,23 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check --ba
   through the repository's configured Git credential helpers. The callback
   does not log credentials or helper output. This does not permit direct process
   APIs or arbitrary commands.
-- The only direct child-process API exception is the dedicated
-  `src/update_process.rs`
-  runner for `sd update`. It may launch the current `sd sync` command and the
-  fixed `npm run build` command in the main Soda repository checkout. The
-  semantic checker allows direct process APIs only at that exact source path;
-  `src/review_worker_process.rs` is a second, narrow exception. It may launch
-  only the current Rust `sd vdiff --__vdiff-worker` executable as a no-window
-  worker. On Windows it uses a named, handle-isolating process API so captured
-  caller output closes when the launcher exits. The browser launcher remains a
-  separate, unaudited boundary. Other product and test code remains restricted.
+- Preserve the existing core-owned guard and lifecycle hook executor in
+  `src/hook_protocol.rs`. It may invoke only the Git hook selected by the
+  existing hook protocol. This does not permit new process paths.
+- The `src/update_process.rs` runner may launch only the commands constructed
+  by the `sd update` implementation: `sd sync` and `npm run build`, both in the
+  main Soda checkout. The semantic checker scopes direct process APIs to that
+  source path and rejects literal executable names there.
+- `src/review_worker_process.rs` may launch the current Rust executable as
+  `sd vdiff --__vdiff-worker`, with no worker descendants. On Windows it uses a
+  named, handle-isolating process API so captured caller output closes when the
+  launcher exits. The semantic checker recognizes `windows_spawn::Command` and
+  rejects its use outside this source path.
+- Browser launch is separate from worker launch. `opener::open` is allowed
+  only in `src/review_worker_process.rs`; direct calls and imports are rejected
+  elsewhere. This permits the OS handler or configured browser without
+  approving arbitrary process APIs.
+- No other product or test source may launch processes or configured helpers.
 - CI applies the semantic checker to every Rust source file under `rust/src`,
   including test modules. The standalone checker source under `rust/tools` is
   covered by its own fmt, Clippy, and test gates.

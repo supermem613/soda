@@ -23,9 +23,14 @@ before mutation with an explicit diagnostic.
 
 - The shipped product is Rust-only. It has no TypeScript or Node runtime
   dependency, and it has no C++ fallback.
-- Product behavior launches no child processes. Git, shell, package-manager,
-  hook, filter, credential, SSH, editor, browser, and configured-tool behavior
-  must not depend on a production child-process fallback.
+- Product behavior has no general-purpose child-process fallback. Approved
+  host boundaries are the existing Git guard and lifecycle hook executor, the
+  `sd update` runner's fixed `sd sync` and `npm run build` commands in the main
+  Soda checkout, configured HTTPS Git credential helpers, the Soda-owned
+  `sd vdiff --__vdiff-worker`, and the review browser launcher. The VDiff
+  worker starts no descendants. Browser launch is a separate boundary owned by
+  the parent Soda process. These exceptions do not permit arbitrary commands,
+  Git CLI fallback, or additional helper processes.
 - TypeScript and the Git CLI are test, differential, and migration-oracle
   inputs only. There is no production TypeScript fallback and no production Git
   CLI fallback.
@@ -176,7 +181,7 @@ Rust fixtures for each gate:
 | Worktrees | Start, switch, refresh, finish, abandon, sparse-materialize, and recover sidequests; verify shared state, origin refs, checkout markers, and cleanup. |
 | Rebase/merge | Exercise supported fast-forward, merge, rebase, conflict, continue, abort, and unsupported paths; prove preflight and mutation boundaries. |
 | Remotes/auth | Exercise fetch, pull, push, force-with-lease, remote discovery, credential helpers, SSH helpers, auth failures, and secret-safe errors. |
-| Hooks/helpers | Prove guard and lifecycle hooks run with the existing arguments exactly once, output is captured in JSON/journal fields, and hooks, filters, credential helpers, SSH helpers, editors, browsers, and configured tools meet the in-process policy. |
+| Hooks/helpers | Prove guard and lifecycle hooks run with the existing arguments exactly once, output is captured in JSON/journal fields, and each integration meets its in-process policy or the approved host boundary above. |
 | Platform behavior | Install and exercise the Windows MSI through winget on supported Windows configurations, including upgrade/repair/uninstall, path and lock behavior, and CLI stream/error compatibility. |
 
 Each gate must compare externally observable outputs and durable state, not
@@ -206,13 +211,12 @@ and differential evidence before the affected behavior can be accepted:
 1. **Git engine:** select git2-rs/libgit2 or gix after proving the full required
    object, ref, index, worktree, filter, merge/rebase, remote, auth, interlock,
    and SHA-1 capability matrix. Until then, no engine is the accepted default.
-2. **In-process integrations:** approve the Rust/API design and security model
-   for filters, credential helpers, SSH helpers, editors, browsers, and
-   configured tools without production child processes. The lifecycle hook
-   exception is already approved for the core-owned host executor described
-   above. Prove parity for arguments, configuration, output, errors, and
-   mutation boundaries for every supported integration. Unproven integrations
-   block acceptance of their commands.
+2. **Integration boundaries:** approve the Rust/API design and security model
+   for filters, SSH helpers, editors, and configured tools. The host-process
+   exceptions listed above remain narrow and do not authorize other commands.
+   Prove parity for arguments, configuration, output, errors, and mutation
+   boundaries for every supported integration. Unproven integrations block
+   acceptance of their commands.
 3. **Windows release policy:** define the MSI identity, upgrade/repair/uninstall
    behavior, winget metadata, and the deferred signing-provider decision.
    Unsigned-provider status must not be presented as signed release evidence.
