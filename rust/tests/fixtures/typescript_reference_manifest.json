@@ -985,6 +985,11 @@
       "bytes": 13221
     },
     {
+      "path": "test/component/lock-concurrency-history.test.ts",
+      "sha256": "f75db82227ff7a37d6fb279c3dffdb1f2309e4e07236aff48d19dceb4ab7e51e",
+      "bytes": 5844
+    },
+    {
       "path": "test/component/locks-compromise.test.ts",
       "sha256": "3a006455246903177b0ff8141d275f51fa03ec57c021a4b04b60123d846af350",
       "bytes": 2500
@@ -1473,6 +1478,11 @@
       "path": "test/component/submit-index-refresh.test.ts",
       "sha256": "a8101f124567a3b05c6fea4de9f07899e5e4581f1f7f4150add42dee76d7d25e",
       "bytes": 1662
+    },
+    {
+      "path": "test/component/submit-kill-restart.test.ts",
+      "sha256": "99914dcec32f4d24a96cf37e1ce083633eb11f6858b8dbb902ad889665bd1e3c",
+      "bytes": 6121
     },
     {
       "path": "test/component/submit-post-commit.test.ts",
