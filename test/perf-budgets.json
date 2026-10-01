@@ -6,14 +6,36 @@
   },
   "tests": [
     {
-      "file": "test/interop/sd-git-sync-contention.test.ts",
-      "nameIncludes": "concurrent cross-clone contention",
-      "maxMs": 180000
-    },
-    {
       "file": "test/contracts/smoke/production.test.ts",
       "nameIncludes": "contract+smoke",
       "maxMs": 60000
     }
-  ]
+  ],
+  "metadata": {
+    "defaultTestMs": {
+      "provenance": "inherited",
+      "source": "Existing test-runner default retained for compatibility.",
+      "owner": "Soda test maintainers",
+      "enforcementMeaning": "Fallback wall-clock ceiling for tests without a narrower rule; not a Phase 22 regression gate.",
+      "recalibrationTrigger": "Change to the test runner, runner class, or an explicit test-budget review."
+    },
+    "slowThresholdMs": {
+      "provenance": "unknown",
+      "source": "Existing test-runner slow-test display threshold; no source record is attached.",
+      "owner": "Soda test maintainers",
+      "enforcementMeaning": "Controls slow-test reporting only and does not fail a test.",
+      "recalibrationTrigger": "Change to test reporting policy, runner class, or an explicit test-budget review."
+    },
+    "tests": [
+      {
+        "file": "test/contracts/smoke/production.test.ts",
+        "nameIncludes": "contract+smoke",
+        "provenance": "inherited",
+        "source": "Existing production smoke ceiling retained for compatibility.",
+        "owner": "Soda test maintainers",
+        "enforcementMeaning": "Test-runner wall-clock ceiling for the named production smoke test; not a Phase 22 regression gate.",
+        "recalibrationTrigger": "Change to the smoke workload, toolchain, runner class, or an explicit test-budget review."
+      }
+    ]
+  }
 }
