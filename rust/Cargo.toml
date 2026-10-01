@@ -2,6 +2,7 @@
 name = "soda-rs"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
 [lib]
 name = "soda_rs"
@@ -38,7 +39,8 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 rcgen = "0.13"
-tiny_http = { version = "0.12", features = ["ssl-rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tiny_http = "0.12"
 
 [target.'cfg(windows)'.dependencies]
 windows-spawn = "=0.1.0"

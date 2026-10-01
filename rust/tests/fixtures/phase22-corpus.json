@@ -325,6 +325,54 @@
       },
       "expected_classification": "transform-rejected",
       "oracle": "read_diff_bundle rejects invalid base64 facet encoding"
+    },
+    {
+      "id": "path-selector-question-mark-backslash",
+      "seed_provenance": "phase23-manual-selector-boundary",
+      "kind": "path",
+      "input": { "value": "src\\file?.rs" },
+      "expected_classification": "path-rejected-selector",
+      "oracle": "slash normalization preserves question-mark selector rejection"
+    },
+    {
+      "id": "reference-symbolic-head",
+      "seed_provenance": "phase23-manual-reference-boundary",
+      "kind": "reference",
+      "input": { "operation": "resolve", "name": "HEAD" },
+      "expected_classification": "reference-resolves-symbolic-main",
+      "oracle": "the owned GitReference preserves the symbolic HEAD target"
+    },
+    {
+      "id": "reference-delete-valid-branch",
+      "seed_provenance": "phase23-manual-reference-boundary",
+      "kind": "reference",
+      "input": { "operation": "delete", "name": "refs/heads/phase23-safe" },
+      "expected_classification": "reference-deleted-preserves-main",
+      "oracle": "deleting one valid reference preserves the unrelated main reference"
+    },
+    {
+      "id": "reference-delete-invalid-dotdot",
+      "seed_provenance": "phase23-manual-reference-boundary",
+      "kind": "reference",
+      "input": { "operation": "delete", "name": "refs/heads/feature..bad" },
+      "expected_classification": "reference-rejected-invalid-name-preserves-main",
+      "oracle": "the public delete API rejects consecutive dots before mutation"
+    },
+    {
+      "id": "reference-delete-invalid-at-brace",
+      "seed_provenance": "phase23-manual-reference-boundary",
+      "kind": "reference",
+      "input": { "operation": "delete", "name": "refs/heads/feature@{bad" },
+      "expected_classification": "reference-rejected-invalid-name-preserves-main",
+      "oracle": "the public delete API rejects the reflog selector sequence before mutation"
+    },
+    {
+      "id": "reference-delete-invalid-trailing-dot",
+      "seed_provenance": "phase23-manual-reference-boundary",
+      "kind": "reference",
+      "input": { "operation": "delete", "name": "refs/heads/trailing." },
+      "expected_classification": "reference-rejected-invalid-name-preserves-main",
+      "oracle": "the public delete API rejects a trailing dot before mutation"
     }
   ]
 }

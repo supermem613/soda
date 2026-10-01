@@ -101,6 +101,122 @@ jobs:
           cargo clippy --manifest-path rust\tools\soda-lints\Cargo.toml --all-targets --all-features -- -D warnings
           cargo test --manifest-path rust\tools\soda-lints\Cargo.toml
           cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check --baseline rust\soda-lints-baseline.tsv $sources
+      - name: Install pinned CycloneDX generator
+        run: cargo install --locked cargo-cyclonedx --version 0.5.9
+      - name: Build Windows Rust candidate
+        run: cargo build --manifest-path rust\Cargo.toml --locked --release --bin sd
+      - name: Generate and validate binary SBOM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $evidence = "rust\target\phase23-evidence"
+          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+          Push-Location rust
+          try {
+            cargo cyclonedx --describe binaries --format json --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) {
+              throw "CycloneDX generation failed with exit code $LASTEXITCODE."
+            }
+            Move-Item -LiteralPath "sd_bin.cdx.json" -Destination "target\phase23-evidence\sd_bin.cdx.json"
+          } finally {
+            Pop-Location
+          }
+
+          $sbomPath = Join-Path $evidence "sd_bin.cdx.json"
+          $sbom = Get-Content -LiteralPath $sbomPath -Raw | ConvertFrom-Json
+          if ($sbom.bomFormat -ne "CycloneDX") {
+            throw "Expected a CycloneDX SBOM."
+          }
+          if ($sbom.metadata.component.type -ne "application" -or $sbom.metadata.component.name -ne "sd") {
+            throw "SBOM metadata does not identify the sd binary target."
+          }
+          if ([string]::IsNullOrWhiteSpace($sbom.metadata.component.version) -or @($sbom.components).Count -eq 0) {
+            throw "SBOM is missing the binary version or dependency components."
+          }
+          $metadataJson = cargo metadata --no-deps --format-version 1 --manifest-path rust\Cargo.toml
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not read Cargo package metadata."
+          }
+          $metadata = $metadataJson | ConvertFrom-Json
+          $package = @($metadata.packages | Where-Object { $_.name -eq "soda-rs" }) | Select-Object -First 1
+          if ($null -eq $package) {
+            throw "Cargo metadata does not contain package soda-rs."
+          }
+          $binaryTarget = @($package.targets | Where-Object { $_.name -eq "sd" -and $_.kind -contains "bin" }) | Select-Object -First 1
+          if ($null -eq $binaryTarget -or $sbom.metadata.component.version -ne $package.version) {
+            throw "SBOM identity does not match the sd binary target in Cargo metadata."
+          }
+      - name: Write unsigned candidate provenance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $evidence = "rust\target\phase23-evidence"
+          $binaryPath = "rust\target\release\sd.exe"
+          $sbomPath = Join-Path $evidence "sd_bin.cdx.json"
+          $manifestPath = Join-Path $evidence "soda-rs-windows-x64.provenance.json"
+          if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
+            throw "Windows Rust candidate executable is missing."
+          }
+          if (-not (Test-Path -LiteralPath $sbomPath -PathType Leaf)) {
+            throw "Windows Rust candidate SBOM is missing."
+          }
+
+          $sbom = Get-Content -LiteralPath $sbomPath -Raw | ConvertFrom-Json
+          $rustcVersion = (rustc --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not read rustc version."
+          }
+          $cargoVersion = (cargo --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not read Cargo version."
+          }
+          $provenance = [ordered]@{
+            format = "soda-candidate-provenance-v1"
+            signed = $false
+            source = [ordered]@{
+              repository = $env:GITHUB_REPOSITORY
+              ref = $env:GITHUB_REF
+              commit = $env:GITHUB_SHA
+              workflow = $env:GITHUB_WORKFLOW
+              runId = $env:GITHUB_RUN_ID
+              runAttempt = $env:GITHUB_RUN_ATTEMPT
+            }
+            build = [ordered]@{
+              runnerOS = $env:RUNNER_OS
+              target = "x86_64-pc-windows-msvc"
+              rustc = $rustcVersion
+              cargo = $cargoVersion
+              command = "cargo build --manifest-path rust\Cargo.toml --locked --release --bin sd"
+            }
+            subject = [ordered]@{
+              name = $sbom.metadata.component.name
+              version = $sbom.metadata.component.version
+              path = $binaryPath
+              sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $binaryPath).Hash.ToLowerInvariant()
+            }
+            sbom = [ordered]@{
+              path = $sbomPath
+              sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $sbomPath).Hash.ToLowerInvariant()
+              format = $sbom.bomFormat
+              specVersion = $sbom.specVersion
+              componentCount = @($sbom.components).Count
+            }
+          }
+          $provenance | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+
+          $written = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          if ($written.signed -ne $false -or $written.subject.sha256 -ne $provenance.subject.sha256 -or $written.sbom.sha256 -ne $provenance.sbom.sha256) {
+            throw "Written provenance manifest did not preserve the candidate digests."
+          }
+      - name: Upload Windows Rust candidate evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: soda-rs-windows-x64-candidate
+          path: |
+            rust/target/release/sd.exe
+            rust/target/phase23-evidence/sd_bin.cdx.json
+            rust/target/phase23-evidence/soda-rs-windows-x64.provenance.json
+          if-no-files-found: error
 
   rust-portability-check:
     name: Rust portability check (${{ matrix.os }}, non-release)
@@ -126,3 +242,17 @@ jobs:
           cargo fmt --manifest-path rust/Cargo.toml -- --check
           cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features -- -D warnings
           cargo test --manifest-path rust/Cargo.toml
+
+  rust-supply-chain:
+    name: Rust dependency policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          rust-version: "1.97.0"
+          manifest-path: rust/Cargo.toml
+          command: check
+          arguments: --all-features

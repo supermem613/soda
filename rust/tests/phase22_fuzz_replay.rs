@@ -2,9 +2,11 @@ use std::fmt::Display;
 use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
 use serde_json::Value;
+use soda_rs::git_engine::{GitRepository, GitRepositoryError};
 
 use soda_rs::dpk::{
     decode_archive, encode_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord,
@@ -17,7 +19,7 @@ use soda_rs::path_policy::{
 const CORPUS_BYTES: &[u8] = include_bytes!("fixtures/phase22-corpus.json");
 const TRANSFORM_SCRATCH_PATH: &str = "phase22-fuzz-replay-transform.tmp.json";
 const CONTEXT: &str =
-    "rust-2021;soda-rs-public-api;dpk/path_policy/dpk_transform;no-environment-input";
+    "rust-2021;soda-rs-public-api;dpk/path_policy/dpk_transform/git_engine-reference;no-environment-input";
 
 #[derive(Debug, Deserialize)]
 struct Corpus {
@@ -115,6 +117,52 @@ fn phase22_replays_corpus_and_seeded_properties() {
     }
 }
 
+#[test]
+fn phase22_seeded_reference_cases_cover_invalid_forms() {
+    let corpus: Corpus = serde_json::from_slice(CORPUS_BYTES).unwrap_or_else(|error| {
+        panic!("phase22 corpus setup failure: context={CONTEXT}; error={error}")
+    });
+    let mut generator = SeededGenerator::new(corpus.seed);
+    let mut invalid_names = Vec::new();
+    for case_index in 0..corpus.generated_case_count {
+        if let GeneratedCase::Reference { valid: false, name } =
+            generated_case(&mut generator, case_index)
+        {
+            invalid_names.push(name);
+        }
+    }
+
+    let missing_forms = [
+        (
+            "double-dot",
+            invalid_names
+                .iter()
+                .any(|name| name.contains("generated..-")),
+        ),
+        (
+            "at-brace",
+            invalid_names.iter().any(|name| name.contains("@{")),
+        ),
+        (
+            "trailing-dot",
+            invalid_names.iter().any(|name| name.ends_with('.')),
+        ),
+        (
+            "double-slash",
+            invalid_names
+                .iter()
+                .any(|name| name.contains("refs/heads//generated-")),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(form, covered)| (!covered).then_some(form))
+    .collect::<Vec<_>>();
+    assert!(
+        missing_forms.is_empty(),
+        "seeded reference cases missed invalid forms: {missing_forms:?}"
+    );
+}
+
 fn replay_corpus_entry(entry: &CorpusEntry) -> Result<(), String> {
     if entry.id.is_empty() || entry.seed_provenance.is_empty() || entry.oracle.is_empty() {
         return Err("corpus entry metadata is incomplete".to_owned());
@@ -124,6 +172,7 @@ fn replay_corpus_entry(entry: &CorpusEntry) -> Result<(), String> {
         "archive" => replay_archive_entry(&entry.input, &entry.expected_classification),
         "archive-bytes" => replay_archive_bytes_entry(&entry.input, &entry.expected_classification),
         "transform" => replay_transform_entry(&entry.input, &entry.expected_classification),
+        "reference" => replay_reference_entry(&entry.input, &entry.expected_classification),
         other => Err(format!("unsupported corpus entry kind {other}")),
     }
 }
@@ -155,6 +204,168 @@ fn replay_path_entry(input: &Value, expected: &str) -> Result<(), String> {
             Ok(())
         }
         other => Err(format!("unsupported path classification {other}")),
+    }
+}
+
+fn replay_reference_entry(input: &Value, expected: &str) -> Result<(), String> {
+    let operation = input
+        .get("operation")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "reference entry is missing string input.operation".to_owned())?;
+    let name = input
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "reference entry is missing string input.name".to_owned())?;
+    let create_reference = match (operation, expected) {
+        ("resolve", "reference-resolves-symbolic-main") => false,
+        ("delete", "reference-deleted-preserves-main") => true,
+        ("delete", "reference-rejected-invalid-name-preserves-main") => false,
+        _ => {
+            return Err(format!(
+                "unsupported reference operation {operation} with classification {expected}"
+            ));
+        }
+    };
+
+    replay_reference_case(name, operation, expected, create_reference)
+}
+
+fn replay_reference_case(
+    name: &str,
+    operation: &str,
+    expected: &str,
+    create_reference: bool,
+) -> Result<(), String> {
+    with_reference_repository(name, create_reference, |repository, target| {
+        match (operation, expected) {
+            ("resolve", "reference-resolves-symbolic-main") => {
+                let reference = repository
+                    .resolve_reference(name)
+                    .map_err(|error| format!("symbolic HEAD could not be resolved: {error}"))?;
+                if reference.name != "HEAD"
+                    || reference.target.is_some()
+                    || reference.symbolic_target.as_deref() != Some("refs/heads/main")
+                {
+                    return Err(format!("symbolic HEAD changed: {reference:?}"));
+                }
+            }
+            ("delete", "reference-deleted-preserves-main") => {
+                repository
+                    .delete_reference(name, Some(target))
+                    .map_err(|error| format!("valid reference could not be deleted: {error}"))?;
+                match repository.resolve_reference(name) {
+                    Err(GitRepositoryError::Reference(details)) if details.code == "NotFound" => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "deleted reference returned the wrong error: {error}"
+                        ));
+                    }
+                    Ok(reference) => {
+                        return Err(format!(
+                            "deleted reference still resolves: {}",
+                            reference.name
+                        ));
+                    }
+                }
+            }
+            ("delete", "reference-rejected-invalid-name-preserves-main") => {
+                match repository.delete_reference(name, None) {
+                    Err(GitRepositoryError::Reference(details))
+                        if details.code == "InvalidReferenceName" => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "invalid reference returned the wrong error: {error}"
+                        ));
+                    }
+                    Ok(()) => return Err("invalid reference deletion succeeded".to_owned()),
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported reference operation {operation} with classification {expected}"
+                ));
+            }
+        }
+
+        let main = repository
+            .resolve_reference("refs/heads/main")
+            .map_err(|error| format!("seeded main reference could not be resolved: {error}"))?;
+        if main.name != "refs/heads/main"
+            || main.target != Some(target)
+            || main.symbolic_target.is_some()
+        {
+            return Err(format!("seeded main reference changed: {main:?}"));
+        }
+        Ok(())
+    })
+}
+
+fn with_reference_repository(
+    name: &str,
+    create_reference: bool,
+    replay: impl FnOnce(&GitRepository, git2::Oid) -> Result<(), String>,
+) -> Result<(), String> {
+    static NEXT_REFERENCE_FIXTURE: AtomicU64 = AtomicU64::new(0);
+
+    let fixture = std::env::temp_dir().join(format!(
+        "soda-phase23-reference-{}-{}",
+        std::process::id(),
+        NEXT_REFERENCE_FIXTURE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&fixture)
+        .map_err(|error| format!("could not create reference fixture: {error}"))?;
+
+    let result = (|| {
+        let target = {
+            let mut options = git2::RepositoryInitOptions::new();
+            options.initial_head("main");
+            let repository = git2::Repository::init_opts(&fixture, &options)
+                .map_err(|error| format!("could not initialize reference fixture: {error}"))?;
+            repository
+                .set_head("refs/heads/main")
+                .map_err(|error| format!("could not set fixture HEAD: {error}"))?;
+            let tree_id = repository
+                .treebuilder(None)
+                .and_then(|builder| builder.write())
+                .map_err(|error| format!("could not write fixture tree: {error}"))?;
+            let tree = repository
+                .find_tree(tree_id)
+                .map_err(|error| format!("could not read fixture tree: {error}"))?;
+            let time = git2::Time::new(1_700_000_000, 0);
+            let signature =
+                git2::Signature::new("Soda Phase 23", "soda-phase23@example.invalid", &time)
+                    .map_err(|error| format!("could not create fixture signature: {error}"))?;
+            let target = repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "phase 23 reference fixture",
+                    &tree,
+                    &[],
+                )
+                .map_err(|error| format!("could not create fixture commit: {error}"))?;
+            drop(tree);
+            if create_reference {
+                repository
+                    .reference(name, target, false, "phase 23 reference fixture")
+                    .map_err(|error| format!("could not create fixture reference: {error}"))?;
+            }
+            target
+        };
+
+        let repository = GitRepository::discover(&fixture)
+            .map_err(|error| format!("could not discover reference fixture: {error}"))?;
+        replay(&repository, target)
+    })();
+    let cleanup =
+        fs::remove_dir_all(&fixture).map_err(|error| format!("fixture cleanup failed: {error}"));
+
+    match (result, cleanup) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(error),
+        (Ok(()), Err(cleanup_error)) => Err(cleanup_error),
+        (Err(error), Err(cleanup_error)) => Err(format!("{error}; {cleanup_error}")),
     }
 }
 
@@ -402,11 +613,15 @@ fn transform_facet_bytes(value: &Value) -> Option<Vec<u8>> {
 
 struct SeededGenerator {
     state: u64,
+    invalid_reference_variant: usize,
 }
 
 impl SeededGenerator {
     fn new(seed: u64) -> Self {
-        Self { state: seed }
+        Self {
+            state: seed,
+            invalid_reference_variant: 0,
+        }
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -416,6 +631,12 @@ impl SeededGenerator {
         value ^= value << 17;
         self.state = value;
         value
+    }
+
+    fn next_invalid_reference_variant(&mut self) -> usize {
+        let variant = self.invalid_reference_variant;
+        self.invalid_reference_variant = (self.invalid_reference_variant + 1) % 4;
+        variant
     }
 }
 
@@ -429,6 +650,10 @@ enum GeneratedCase {
     Transform {
         valid: bool,
         input: Value,
+    },
+    Reference {
+        valid: bool,
+        name: String,
     },
 }
 
@@ -448,13 +673,16 @@ impl GeneratedCase {
             Self::Transform { valid, input } => {
                 format!("transform(valid={valid},input={})", render_value(input))
             }
+            Self::Reference { valid, name } => {
+                format!("reference(valid={valid},name={})", render_string(name))
+            }
         }
     }
 }
 
 fn generated_case(generator: &mut SeededGenerator, case_index: usize) -> GeneratedCase {
     let draw = generator.next_u64();
-    match draw % 3 {
+    match draw % 4 {
         0 => {
             let component = match draw % 8 {
                 0 => format!("src/generated-{case_index}.rs"),
@@ -496,7 +724,7 @@ fn generated_case(generator: &mut SeededGenerator, case_index: usize) -> Generat
                 }
             }
         }
-        _ => {
+        2 => {
             let valid = case_index.is_multiple_of(6);
             if valid {
                 GeneratedCase::Transform {
@@ -533,6 +761,20 @@ fn generated_case(generator: &mut SeededGenerator, case_index: usize) -> Generat
                     }),
                 }
             }
+        }
+        _ => {
+            let valid = case_index.is_multiple_of(2);
+            let name = if valid {
+                format!("refs/heads/generated-{case_index}")
+            } else {
+                match generator.next_invalid_reference_variant() {
+                    0 => format!("refs/heads/generated..-{case_index}"),
+                    1 => format!("refs/heads/generated@{{{case_index}}}"),
+                    2 => format!("refs/heads/generated-{case_index}."),
+                    _ => format!("refs/heads//generated-{case_index}"),
+                }
+            };
+            GeneratedCase::Reference { valid, name }
         }
     }
 }
@@ -613,6 +855,14 @@ fn replay_generated_case(case: &GeneratedCase, case_index: usize) -> Result<(), 
             } else {
                 Ok(())
             }
+        }
+        GeneratedCase::Reference { valid, name } => {
+            let expected = if *valid {
+                "reference-deleted-preserves-main"
+            } else {
+                "reference-rejected-invalid-name-preserves-main"
+            };
+            replay_reference_case(name, "delete", expected, *valid)
         }
     }
 }
