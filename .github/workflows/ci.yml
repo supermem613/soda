@@ -86,7 +86,7 @@ jobs:
       - run: npm ci
       - run: npm run build:bundle
       - run: npm run check:typescript-reference
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97.0
         with:
           components: rustfmt, clippy
       - name: Run Rust product and test gates
@@ -219,7 +219,7 @@ jobs:
           if-no-files-found: error
 
   rust-portability-check:
-    name: Rust portability check (${{ matrix.os }}, non-release)
+    name: Rust portability check (${{ matrix.os }}, no distribution)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -234,12 +234,13 @@ jobs:
       - run: npm ci
       - run: npm run build:bundle
       - run: npm run check:typescript-reference
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97.0
         with:
           components: rustfmt, clippy
-      - name: Compile and test the non-release Rust portability surface
+      - name: Compile and test the Rust portability surface
         run: |
           cargo fmt --manifest-path rust/Cargo.toml -- --check
+          cargo build --manifest-path rust/Cargo.toml --locked --release --bin sd
           cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features -- -D warnings
           cargo test --manifest-path rust/Cargo.toml
 
