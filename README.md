@@ -240,6 +240,30 @@ git-only snapshot flagged `"initialized": false` and creates nothing. soda alway
 
 Requires Node 22+ and git on PATH.
 
+### Build and install the Rust CLI on Windows
+
+The npm steps above install the TypeScript CLI. To build and install the Rust
+`sd.exe` from this checkout for the current Windows user, run
+`build-install-sd.cmd` from the repository root. The script also works when
+called by its full path from another directory.
+
+The script runs:
+
+```cmd
+cargo install --path rust --locked --bin sd --force
+```
+
+Run it on each machine with a Rust toolchain and this repository checkout.
+Rerun it after changing Rust code to rebuild and replace the installed binary.
+Cargo installs executables into its install root's `bin` directory. By default
+on Windows, this is `%USERPROFILE%\.cargo\bin`; that directory must be on the
+current user's `PATH`. If Cargo uses a custom install root, put that root's
+`bin` directory on `PATH` instead. If both `npm link` and the Cargo install
+provide an `sd` command, put Cargo's `bin` directory before npm's global bin
+directory to run the Rust executable. This is a per-user install, not an
+install for every Windows account, and it does not publish or distribute the
+binary.
+
 ### Driving soda from an agent
 
 Snapshot every step as a portable pack and submit once at the end. Each pack is
