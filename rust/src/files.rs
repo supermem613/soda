@@ -45,7 +45,10 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilesError> 
 }
 
 fn glob_match(pattern: &str, value: &str) -> bool {
-    let pattern = pattern.as_bytes();
+    // Perforce `...` is a recursive tree match. The existing matcher already
+    // treats `*` as any character sequence, including `/`.
+    let normalized = pattern.replace("...", "*");
+    let pattern = normalized.as_bytes();
     let value = value.as_bytes();
     let mut table = vec![vec![false; value.len() + 1]; pattern.len() + 1];
     table[0][0] = true;
@@ -64,4 +67,25 @@ fn glob_match(pattern: &str, value: &str) -> bool {
         }
     }
     table[pattern.len()][value.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glob_match;
+
+    #[test]
+    fn depot_ellipsis_matches_tree_under_prefix() {
+        assert!(
+            glob_match("src/...", "src/foo.ts"),
+            "src/... must match src/foo.ts"
+        );
+        assert!(
+            glob_match("src/...", "src/bar.ts"),
+            "src/... must match src/bar.ts"
+        );
+        assert!(
+            !glob_match("src/...", "README.md"),
+            "src/... must not match README.md"
+        );
+    }
 }
