@@ -2318,6 +2318,41 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub fn commit_name_status(&self, oid: Oid) -> Result<Vec<u8>, GitRepositoryError> {
+        let commit = self.commit_start(oid)?;
+        let new_tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let parent = if commit.parent_count() == 0 {
+            None
+        } else {
+            Some(
+                commit
+                    .parent(0)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?,
+            )
+        };
+        let old_tree = parent
+            .as_ref()
+            .map(|parent| parent.tree())
+            .transpose()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut diff = self
+            ._repository
+            .diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        diff.find_similar(None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        let mut output = Vec::new();
+        diff.print(git2::DiffFormat::NameStatus, |_, _, line| {
+            output.extend_from_slice(line.content());
+            true
+        })
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(output)
+    }
+
     pub fn diff_commit_to_worktree(
         &self,
         start: Oid,
