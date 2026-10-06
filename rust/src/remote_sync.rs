@@ -2,15 +2,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use git2::{Oid, Reference};
+use git2::{MergeFileInput, Oid, Reference};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::conflicts::{self, SideRef};
-use crate::git_engine::{GitRepository, GitRepositoryError};
+use crate::git_engine::{ChangeKind, GitFileMode, GitRepository, GitRepositoryError};
 use crate::journal::JournalLifecycleHook;
 use crate::merge::{self, MergeTransaction};
 use crate::sidecar;
+use crate::sidecar::PendingState;
 use crate::stream::{self, DEFAULT_STREAM};
 use crate::workspace_init::{cli_workspace_for_transaction_recovery, WorkspaceContext};
 use crate::workspace_paths::WorkspacePaths;
@@ -72,6 +73,32 @@ struct StreamTarget {
     ours: Oid,
     last_pushed_tip: Option<Oid>,
     lease_allowed: bool,
+}
+
+#[derive(Clone)]
+struct CarriedWorktreeFile {
+    path: String,
+    cls: Vec<String>,
+    base: Option<Vec<u8>>,
+    ours: Option<Vec<u8>>,
+    base_mode: GitFileMode,
+    ours_mode: GitFileMode,
+}
+
+struct CarriedFileResult {
+    path: String,
+    bytes: Option<Vec<u8>>,
+    mode: Option<i32>,
+}
+
+struct LocalRebase<'a> {
+    binding: &'a stream::StreamBinding,
+    branch: &'a str,
+    remote: &'a str,
+    stream_ref: &'a str,
+    old_head: Oid,
+    base: Oid,
+    action: &'a str,
 }
 
 #[derive(Debug)]
@@ -208,6 +235,16 @@ fn pull_core(
     timestamp: &str,
     options: &PullOptions,
 ) -> Result<Outcome, RemoteSyncError> {
+    let binding = stream::current_binding(context, timestamp)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    if binding.name != DEFAULT_STREAM
+        && binding.remote.is_none()
+        && options.branch.is_none()
+        && !options.fetch_only
+    {
+        return pull_unbound_named_stream(context, timestamp, &binding, options);
+    }
+
     let target = resolve_target(
         context,
         timestamp,
