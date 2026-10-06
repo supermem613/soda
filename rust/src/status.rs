@@ -155,16 +155,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         diagnostics.push(warning);
     }
 
-    // Status paths are normalized. Phantom paths keep the Git path case, so compare the same form.
-    let phantom_paths = crate::reconcile::phantom_dirty_paths(&discovered)
-        .map_err(|error| StatusError::Failed(error.to_string()))?
-        .into_iter()
-        .map(|path| normalize_workspace_path(&path))
-        .collect::<BTreeSet<_>>();
-    let native_files = read_native_files(&repository, &repo_root, &mut diagnostics)?
-        .into_iter()
-        .filter(|file| !phantom_paths.contains(&file.path))
-        .collect::<Vec<_>>();
+    let native_files = read_native_files(&repository, &repo_root, &mut diagnostics)?;
     let head = repo_info.head.clone().unwrap_or_default();
     let branch = repo_info
         .head_name
@@ -200,7 +191,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         })
         .count();
     let (added, changed, deleted) = count_actions(&files);
-    let shelves = count_shelves(&workspace);
+    let shelves = count_shelves(&workspace)?;
     let changelists = if initialized {
         files
             .iter()
@@ -601,10 +592,10 @@ fn case_collisions(files: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn count_shelves(workspace: &WorkspacePaths) -> usize {
-    fs::read_dir(workspace.shelves_root())
-        .map(|entries| entries.filter_map(Result::ok).count())
-        .unwrap_or(0)
+fn count_shelves(workspace: &WorkspacePaths) -> Result<usize, StatusError> {
+    crate::shelf_manifest::read_manifest(workspace)
+        .map(|manifest| manifest.shelves.len())
+        .map_err(|error| StatusError::Failed(error.to_string()))
 }
 
 fn count_actions(files: &[Value]) -> (usize, usize, usize) {
@@ -703,5 +694,27 @@ mod tests {
             project_native_file_type(""),
             native["delete"].as_str().expect("native delete fixture")
         );
+    }
+
+    #[test]
+    fn shelf_count_uses_manifest_not_directory_entries() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let workspace =
+            WorkspacePaths::new(std::env::temp_dir().join(format!("soda-rs-status-shelves-{id}")));
+        fs::create_dir_all(workspace.shelves_root()).expect("shelves root");
+        fs::write(
+            workspace.shelf_manifest_path(),
+            "{\n  \"formatVersion\": 1,\n  \"shelves\": {}\n}\n",
+        )
+        .expect("empty manifest");
+        fs::write(workspace.shelves_root().join("junk.txt"), b"not a shelf").expect("junk entry");
+
+        let count = count_shelves(&workspace).expect("empty manifest counts");
+
+        assert_eq!(count, 0);
+        fs::remove_dir_all(workspace.root()).expect("cleanup");
     }
 }

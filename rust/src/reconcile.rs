@@ -92,7 +92,7 @@ pub fn reconcile(
 ) -> Result<ReconcileReport, ReconcileError> {
     let stale_checkout_refreshed = refresh_stale_checkout(repository, state)?;
     let (drift, before, after, message) = reconcile_head(repository, state, timestamp)?;
-    let observation = observe_worktree(repository)?;
+    let observation = observe_worktree(repository, false)?;
     let phantom_healed = heal_phantom_dirty_paths(repository, after.as_deref())?;
     let (missing_workspace_opened, _) =
         workspace_repair::repair_state(pending, repository, timestamp)?;
@@ -113,7 +113,7 @@ pub fn reconcile(
 }
 
 pub fn phantom_dirty_paths(repository: &GitRepository) -> Result<Vec<String>, ReconcileError> {
-    Ok(observe_worktree(repository)?.phantom_paths)
+    Ok(observe_worktree(repository, true)?.phantom_paths)
 }
 
 type HeadReconciliation = (DriftKind, Option<String>, Option<String>, Option<String>);
@@ -246,33 +246,40 @@ fn worktree_diff_paths(
         .collect()
 }
 
-fn observe_worktree(repository: &GitRepository) -> Result<WorktreeObservation, ReconcileError> {
+fn observe_worktree(
+    repository: &GitRepository,
+    classify_phantoms: bool,
+) -> Result<WorktreeObservation, ReconcileError> {
     let entries = repository.worktree_status()?;
-    let candidate_paths = entries
-        .iter()
-        .filter(|entry| {
-            entry.staged.is_empty()
-                && entry.worktree.contains(&ChangeKind::Modified)
-                && !entry.worktree.contains(&ChangeKind::New)
-                && !entry.worktree.contains(&ChangeKind::Deleted)
-                && !entry.worktree.contains(&ChangeKind::Renamed)
-                && !entry.worktree.contains(&ChangeKind::TypeChanged)
-        })
-        .map(|entry| entry.path.clone())
-        .collect::<BTreeSet<_>>();
-    let real_paths = if candidate_paths.is_empty() {
-        None
-    } else {
-        repository
-            .info()
-            .head
-            .as_deref()
-            .map(|head| -> Result<BTreeSet<String>, ReconcileError> {
-                let head = parse_commit_id("HEAD", head)?;
-                let paths = worktree_diff_paths(repository, head)?;
-                Ok(paths)
+    let real_paths = if classify_phantoms {
+        let candidate_paths = entries
+            .iter()
+            .filter(|entry| {
+                entry.staged.is_empty()
+                    && entry.worktree.contains(&ChangeKind::Modified)
+                    && !entry.worktree.contains(&ChangeKind::New)
+                    && !entry.worktree.contains(&ChangeKind::Deleted)
+                    && !entry.worktree.contains(&ChangeKind::Renamed)
+                    && !entry.worktree.contains(&ChangeKind::TypeChanged)
             })
-            .transpose()?
+            .map(|entry| entry.path.clone())
+            .collect::<BTreeSet<_>>();
+        if candidate_paths.is_empty() {
+            None
+        } else {
+            repository
+                .info()
+                .head
+                .as_deref()
+                .map(|head| -> Result<BTreeSet<String>, ReconcileError> {
+                    let head = parse_commit_id("HEAD", head)?;
+                    let paths = worktree_diff_paths(repository, head)?;
+                    Ok(paths)
+                })
+                .transpose()?
+        }
+    } else {
+        None
     };
     let mut staged_paths = Vec::new();
     let mut worktree_paths = Vec::new();
@@ -723,6 +730,25 @@ mod tests {
             b"real edit\n"
         );
         fs::remove_dir_all(root).required("remove real edit fixture");
+    }
+
+    #[test]
+    fn reconcile_keeps_real_worktree_edit_without_phantom_classification() {
+        let (root, _head, repository) = fixture("real-worktree-edit");
+        fs::write(root.join("tracked.txt"), b"changed\n").required("write changed file");
+        let mut pending = default_pending_state("seed");
+        let mut state = state();
+
+        let report = reconcile(&repository, &mut pending, &mut state, "seed")
+            .required("reconcile real worktree edit");
+        assert!(report
+            .worktree_paths
+            .contains(&"tracked.txt".to_owned()));
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).required("read changed file"),
+            b"changed\n"
+        );
+        fs::remove_dir_all(root).required("remove real worktree edit fixture");
     }
 
     #[test]
