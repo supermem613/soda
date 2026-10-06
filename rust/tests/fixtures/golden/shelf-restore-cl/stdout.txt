@@ -1,0 +1,1 @@
+{"ok":true,"command":"shelf restore","schemaVersion":2,"timingMs":<MS>,"data":[{"path":"a.txt","action":"edit","cl":"default","id":"<SHELFID>","inferred":false}]}

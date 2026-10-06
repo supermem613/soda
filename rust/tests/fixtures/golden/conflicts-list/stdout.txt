@@ -1,0 +1,1 @@
+{"ok":true,"command":"conflicts","schemaVersion":2,"timingMs":<MS>,"data":[{"path":"conf.txt","cls":["default"],"currentRef":null,"otherRef":null,"base":"b3JpZwo=","ours":"UEVORElORwo=","theirs":"QkFTRS1DSEFOR0VECg=="}]}

@@ -1,0 +1,32 @@
+Usage:
+  sd label [name]
+
+Description
+Create or delete a label (git tag).
+
+Arguments
+- name: Label name to create at HEAD. Required unless using `sd label delete`.
+
+Flags
+- -d <msg>: Annotated message.
+
+Subcommands
+- delete <name>: Delete a label (git tag).
+
+Examples
+- Run: sd label release-2024-q1
+- Example 2: sd label -d 'GA' release-2024-q1
+- Example 3: sd label delete release-2024-q1
+
+Critical cases
+- Create or delete a label (git tag).
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

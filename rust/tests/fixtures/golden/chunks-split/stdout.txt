@@ -1,0 +1,1 @@
+{"ok":true,"command":"chunks","schemaVersion":2,"timingMs":<MS>,"data":[{"path":"f.txt","index":0,"worktreeStart":2,"worktreeLines":1,"headStart":2,"headLines":1,"cl":"fix"},{"path":"f.txt","index":1,"worktreeStart":4,"worktreeLines":1,"headStart":4,"headLines":1,"cl":"default"}]}
