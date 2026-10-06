@@ -11004,12 +11004,8 @@ mod tests {
         assert_eq!(text_materialized["data"][0]["post"], "feature text\n");
         assert_eq!(text_materialized["data"][0]["baseSize"], 6);
         assert_eq!(text_materialized["data"][0]["postSize"], changed_text.len());
-        assert!(text_materialized["data"][0]["baseSha256"]
-            .as_str()
-            .is_some());
-        assert!(text_materialized["data"][0]["postSha256"]
-            .as_str()
-            .is_some());
+        assert!(text_materialized["data"][0]["baseSha"].as_str().is_some());
+        assert!(text_materialized["data"][0]["postSha"].as_str().is_some());
 
         let binary_materialized = assert_success(
             &render_at(
@@ -11024,9 +11020,7 @@ mod tests {
         assert_eq!(binary_materialized["data"][0]["base"], Value::Null);
         assert_eq!(binary_materialized["data"][0]["post"], Value::Null);
         assert_eq!(binary_materialized["data"][0]["postSize"], 3);
-        assert!(binary_materialized["data"][0]["postSha256"]
-            .as_str()
-            .is_some());
+        assert!(binary_materialized["data"][0]["postSha"].as_str().is_some());
 
         let artifact_path = source_root.join("artifact.dpk");
         let artifact_arg = artifact_path.to_string_lossy().into_owned();
