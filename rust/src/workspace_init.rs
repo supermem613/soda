@@ -393,6 +393,14 @@ pub fn initialize(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
 ) -> Result<RepoMeta, WorkspaceInitError> {
+    initialize_with_refresh(repo_root, timestamp, true)
+}
+
+fn initialize_with_refresh(
+    repo_root: impl AsRef<Path>,
+    timestamp: impl Into<String>,
+    refresh_root: bool,
+) -> Result<RepoMeta, WorkspaceInitError> {
     let repo_root = repo_root.as_ref();
     let timestamp = timestamp.into();
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
@@ -400,24 +408,37 @@ pub fn initialize(
     ensure_workspace_excluded(&repository)?;
     ensure_identity_at(&paths)?;
 
-    let first_commit = match repository.first_commit() {
-        Ok(commit) => commit,
-        Err(GitRepositoryError::Reference(GitErrorDetails { code, .. }))
-            if code == "UnbornHead" =>
-        {
-            None
-        }
+    let existing_metadata = read_meta_at(&paths)?;
+    let first_commit = if refresh_root
+        || existing_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.first_commit_sha.as_ref())
+            .is_none()
+    {
+        match repository.first_commit() {
+            Ok(commit) => commit,
+            Err(GitRepositoryError::Reference(GitErrorDetails { code, .. }))
+                if code == "UnbornHead" =>
+            {
+                None
+            }
 
-        Err(error) => return Err(WorkspaceInitError::Discovery(error)),
+            Err(error) => return Err(WorkspaceInitError::Discovery(error)),
+        }
+    } else {
+        None
     };
     let origin_url = repository
         .origin_url()
         .map_err(WorkspaceInitError::Discovery)?;
-    let clone_prefix = clone_prefix(first_commit, repo_root);
+    let clone_prefix = existing_metadata
+        .as_ref()
+        .map(|metadata| metadata.clone_prefix.clone())
+        .unwrap_or_else(|| clone_prefix(first_commit, repo_root));
     let worktree_name = worktree_name(&repository)?;
 
     create_layout(&paths, &worktree_name)?;
-    let metadata = match read_meta_at(&paths)? {
+    let metadata = match existing_metadata {
         Some(mut metadata) => {
             metadata.repo_path = repo_root.to_string_lossy().into_owned();
             metadata.origin_url = origin_url;
@@ -546,7 +567,7 @@ fn cli_workspace_impl(
             message: "the current repository has no worktree".to_owned(),
         }))
     })?;
-    initialize(&repo_root, timestamp.clone())?;
+    initialize_with_refresh(&repo_root, timestamp.clone(), false)?;
     let paths = paths_for_repository(&repository)?;
     let identity = read_identity_at(&paths)?.ok_or_else(|| stale_workspace(&paths))?;
     let worktree = worktree_name(&repository)?;
@@ -1156,9 +1177,9 @@ fn clone_prefix(first_commit: Option<git2::Oid>, repo_root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        cli_workspace, initialize, read_profile_dir, read_repo_identity, read_repo_meta,
-        try_repo_identity, RepoMeta, SidequestRegistryError, WorkspaceConfigError,
-        WorkspaceInitError,
+        cli_workspace, initialize, initialize_or_adopt, read_profile_dir, read_repo_identity,
+        read_repo_meta, try_repo_identity, RepoMeta, SidequestRegistryError,
+        WorkspaceConfigError, WorkspaceInitError,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{Repository, Signature};
@@ -1248,6 +1269,41 @@ mod tests {
         assert!(workspace.join("worktrees").join("main").is_dir());
         assert!(workspace.join("shelves").is_dir());
         assert!(!workspace.join("cl-counter").exists());
+    }
+
+    #[test]
+    fn cli_workspace_keeps_stored_first_commit_until_explicit_refresh() {
+        let repository = TestRepository::new("stored-first-commit");
+        let live_sha = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
+            .required("initialize workspace")
+            .first_commit_sha
+            .required("initialization records first commit");
+        let metadata_path = repository.workspace().join("meta.json");
+        let mut metadata: RepoMeta =
+            serde_json::from_str(&fs::read_to_string(&metadata_path).required("read metadata"))
+                .required("parse metadata");
+        metadata.first_commit_sha = Some("sentinel-not-a-commit".to_owned());
+        fs::write(
+            &metadata_path,
+            serde_json::to_vec(&metadata).required("serialize metadata"),
+        )
+        .required("replace stored first commit");
+
+        cli_workspace(repository.path(), "2026-02-03T04:05:06.000Z")
+            .required("open workspace without refreshing first commit");
+        let stored = read_repo_meta(repository.path())
+            .required("read metadata after opening")
+            .required("metadata exists after opening");
+        assert_eq!(
+            stored.first_commit_sha.as_deref(),
+            Some("sentinel-not-a-commit")
+        );
+        assert_eq!(stored.last_used, "2026-02-03T04:05:06.000Z");
+
+        let refreshed =
+            initialize_or_adopt(repository.path(), "2026-03-04T05:06:07.000Z")
+                .required("explicitly refresh first commit");
+        assert_eq!(refreshed.first_commit_sha.as_deref(), Some(live_sha.as_str()));
     }
 
     #[test]
