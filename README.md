@@ -245,8 +245,9 @@ the Rust binary without a TypeScript fallback.
 
 The npm steps above build the Rust CLI and link its launcher. To install
 `sd.exe` from this checkout for the current Windows user, run
-`build-install-sd.cmd` from the repository root. The script also works when
-called by its full path from another directory.
+`install.cmd` or `build-install-sd.cmd` from the repository root. Both scripts
+also work when called by their full path from another directory. `install.cmd`
+calls `build-install-sd.cmd`.
 
 The script runs:
 
@@ -548,6 +549,9 @@ npm run lint
 npm test
 npm run ci
 ```
+
+On Windows, `build.cmd` matches `npm run build`. `test.cmd` matches `npm test`
+and forwards extra arguments to Cargo. `install.cmd` installs `sd.exe`.
 
 CI runs on Ubuntu + Windows via GitHub Actions
 (`.github/workflows/ci.yml`).
