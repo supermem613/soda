@@ -168,10 +168,14 @@ fn option_value_flags(help: &str) -> Vec<&str> {
         .filter(|line| line.starts_with('-'))
         .filter_map(|line| {
             let signature = line.split_once("  ").map_or(line, |(value, _)| value);
-            signature
-                .contains('<')
-                .then(|| signature.split_whitespace().next())
-                .flatten()
+            let mut tokens = signature.split_whitespace();
+            let first = tokens.next()?;
+            let flag = if first == "-" {
+                tokens.next()?
+            } else {
+                first
+            };
+            signature.contains('<').then_some(flag)
         })
         .collect()
 }
@@ -204,6 +208,27 @@ mod tests {
     #[test]
     fn push_n_does_not_require_a_positional_branch() {
         let args = vec!["push".to_owned(), "-n".to_owned()];
+        assert!(validate(&args).is_ok());
+    }
+
+    #[test]
+    fn sidequest_metadata_repeatable_value_flags_are_not_extra_arguments() {
+        let args = [
+            "sidequest",
+            "metadata",
+            "fixture-name",
+            "-p",
+            "run.host=copilot",
+            "-p",
+            "run.sessionRef=abc",
+            "-p",
+            "run.attemptId=def",
+            "-p",
+            "run.updatedAt=2026-10-06T18:07:15.250Z",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+
         assert!(validate(&args).is_ok());
     }
 }
