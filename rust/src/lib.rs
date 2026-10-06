@@ -3259,10 +3259,6 @@ fn run_chunk(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError
 
     let mut record = serde_json::Map::new();
     record.insert("path".to_owned(), json!(requested_path));
-    record.insert(
-        "action".to_owned(),
-        json!(if unassign { "unassigned" } else { "assigned" }),
-    );
     record.insert("chunkCount".to_owned(), json!(selected.len()));
     if let Some(target) = target {
         record.insert("cl".to_owned(), json!(target));
