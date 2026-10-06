@@ -20,7 +20,6 @@ use crate::workspace_store::WorkspaceStore;
 
 const REPO_ID_FILE: &str = "repo-id";
 const META_VERSION: u8 = 1;
-const COUNTER_INITIAL_VALUE: &str = "1\n";
 const SIDEQUESTS_VERSION: u64 = 2;
 
 #[derive(Debug)]
@@ -447,7 +446,6 @@ pub fn initialize(
     if read_meta_at(&paths)?.as_ref() != Some(&metadata) {
         write_meta_at(&paths, &metadata)?;
     }
-    initialize_counter(&paths)?;
     Ok(metadata)
 }
 
@@ -909,32 +907,6 @@ fn create_directory(path: &Path) -> Result<(), WorkspaceInitError> {
     })
 }
 
-fn initialize_counter(paths: &WorkspacePaths) -> Result<(), WorkspaceInitError> {
-    let path = paths.counter_path();
-    match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(mut file) => {
-            file.write_all(COUNTER_INITIAL_VALUE.as_bytes())
-                .and_then(|_| file.sync_all())
-                .map_err(|source| {
-                    WorkspaceInitError::Filesystem(FilesystemError {
-                        operation: "initialize changelist counter".to_owned(),
-                        path: path.clone(),
-                        source,
-                    })
-                })?;
-        }
-        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(source) => {
-            return Err(WorkspaceInitError::Filesystem(FilesystemError {
-                operation: "create changelist counter".to_owned(),
-                path,
-                source,
-            }));
-        }
-    }
-    Ok(())
-}
-
 fn read_identity_at(paths: &WorkspacePaths) -> Result<Option<RepoIdentity>, WorkspaceInitError> {
     match fs::metadata(paths.root()) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -1248,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn first_initialization_creates_identity_metadata_layout_and_counter() {
+    fn first_initialization_creates_identity_metadata_and_layout() {
         let repository = TestRepository::new("first");
         let timestamp = "2026-01-02T03:04:05.000Z";
         let metadata = initialize(repository.path(), timestamp).required("initialize workspace");
@@ -1275,14 +1247,11 @@ mod tests {
         assert_eq!(parsed, metadata);
         assert!(workspace.join("worktrees").join("main").is_dir());
         assert!(workspace.join("shelves").is_dir());
-        assert_eq!(
-            fs::read_to_string(workspace.join("cl-counter")).required("read counter"),
-            "1\n"
-        );
+        assert!(!workspace.join("cl-counter").exists());
     }
 
     #[test]
-    fn re_adoption_preserves_identity_and_counter() {
+    fn re_adoption_preserves_identity_without_creating_counter() {
         let repository = TestRepository::new("readopt");
         let first = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
             .required("initialize workspace");
@@ -1295,11 +1264,7 @@ mod tests {
         assert_eq!(second.repo_id, first.repo_id);
         assert_eq!(second.created_at, first.created_at);
         assert_eq!(second.last_used, "2026-01-03T03:04:05.000Z");
-        assert_eq!(
-            fs::read_to_string(repository.workspace().join("cl-counter"))
-                .required("read preserved counter"),
-            "1\n"
-        );
+        assert!(!repository.workspace().join("cl-counter").exists());
         assert_eq!(
             read_repo_identity(repository.path())
                 .required("read identity")

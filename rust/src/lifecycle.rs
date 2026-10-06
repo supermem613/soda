@@ -49,12 +49,15 @@ pub fn init(invocation_root: &Path, args: &[String]) -> Result<Value, LifecycleE
         _ => return Err(usage("init [path]")),
     };
     let repository_root = discover_worktree(&repository_root)?;
-    let metadata = initialize(&repository_root)?;
-    Ok(initialized_output(
-        "initialized",
-        &repository_root,
-        &metadata,
-    ))
+    initialize(&repository_root)?;
+    let repo_root = repository_root
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_owned();
+    Ok(json!({
+        "repoRoot": repo_root,
+        "branch": "main",
+    }))
 }
 
 pub fn connect(invocation_root: &Path, args: &[String]) -> Result<Value, LifecycleError> {
@@ -480,11 +483,16 @@ pub(crate) mod tests {
         assert_eq!(first.exit_code, SUCCESS_EXIT_CODE);
         assert!(repository.root.join(".sd").is_dir());
         let first_value = output_value(&first);
-        assert_eq!(first_value["data"][0]["action"], "initialized");
+        assert_eq!(first_value["data"]["branch"], "main");
+        let repo_root = first_value["data"]["repoRoot"]
+            .as_str()
+            .expect("init repoRoot must be a string");
+        assert!(!repo_root.is_empty());
+        assert!(!repo_root.ends_with(['\\', '/']));
 
         let second = render_at(&repository.root, ["init"]);
         assert_eq!(second.exit_code, SUCCESS_EXIT_CODE);
-        assert_eq!(output_value(&second)["data"][0]["action"], "initialized");
+        assert_eq!(output_value(&second)["data"], first_value["data"]);
 
         fs::write(repository.root.join("keep.txt"), b"keep\n").expect("write keep file");
         let uninit = render_at(&repository.root, ["uninit"]);

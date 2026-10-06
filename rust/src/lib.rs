@@ -251,7 +251,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::chunks::ChunkView;
 use crate::dpk::DpkAction;
-use crate::journal::{append_record, JournalLifecycleHook, JournalRecord, JournalStatus};
+use crate::journal::{
+    append_record, JournalLifecycleHook, JournalRecord, JournalStatus, UndoMetadata,
+};
 use crate::restore::{restore_history_transaction_with_options, SnapshotRestoreInput};
 use crate::shelf::{ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, ShelfMetadata};
 use crate::shelf_manifest::ShelfManifestEntry;
@@ -1056,16 +1058,31 @@ struct RuntimeJournalCapture {
     event_id: String,
     started_at: Instant,
     started_ts: String,
+    undo: UndoMetadata,
 }
 
 impl RuntimeJournalCapture {
     fn start(repo_root: &Path, args: &[String], started_at: Instant) -> Option<Self> {
         let paths = WorkspacePaths::from_repo_root(repo_root);
-        if !paths.meta_path().is_file() {
-            return None;
-        }
+        let journal_dir = if paths.meta_path().is_file() {
+            paths.journal_dir()
+        } else {
+            crate::config::platform_home_dir()
+                .ok()?
+                .join(".sd")
+                .join("journal")
+        };
         let started_ts = timestamp_now().ok()?;
         let event_id = Uuid::new_v4().to_string();
+        let undo = UndoMetadata {
+            eligible: Some(false),
+            reason: Some("no worktree context".to_owned()),
+            extra: BTreeMap::from([
+                ("command".to_owned(), Value::String(args[0].clone())),
+                ("eventId".to_owned(), Value::String(event_id.clone())),
+            ]),
+            ..UndoMetadata::default()
+        };
         let cwd = std::env::current_dir()
             .unwrap_or_else(|_| repo_root.to_path_buf())
             .to_string_lossy()
@@ -1079,20 +1096,21 @@ impl RuntimeJournalCapture {
             cwd,
             worktree: None,
             pid: std::process::id(),
-            sd_version: Some(VERSION.to_owned()),
+            sd_version: None,
             recovery: None,
-            undo: None,
+            undo: Some(undo.clone()),
         };
         let _ = append_record(
-            paths.journal_dir(),
+            &journal_dir,
             &record,
             crate::journal::JournalLimits::default(),
         );
         Some(Self {
-            journal_dir: paths.journal_dir(),
+            journal_dir,
             event_id,
             started_at,
             started_ts,
+            undo,
         })
     }
 
