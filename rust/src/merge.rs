@@ -551,6 +551,9 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
     }
 
     replay_clean_transaction(context, &transaction)?;
+    if transaction.origin == "remote-pull" {
+        stage_resolved_remote_pull(context, &transaction)?;
+    }
 
     let current = parse_oid(&transaction.current_commit, "current merge commit")?;
     let incoming = parse_oid(&transaction.incoming_commit, "incoming merge commit")?;
@@ -575,6 +578,12 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
             .as_deref()
             .map(|name| format!("Refresh sidequest {name}"))
             .unwrap_or_else(|| "Refresh sidequest".to_owned())
+    } else if transaction.origin == "remote-pull" {
+        transaction
+            .source_stream
+            .as_deref()
+            .map(|source| format!("Merge {source}"))
+            .unwrap_or_else(|| "Merge".to_owned())
     } else {
         transaction
             .source_stream
@@ -590,6 +599,16 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
         .repository
         .update_reference_cas(&transaction.target_ref, commit, Some(current))
         .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if transaction.origin == "remote-pull" {
+        if let Some(branch) = transaction.target_ref.strip_prefix("refs/heads/") {
+            if !branch.is_empty() {
+                context
+                    .repository
+                    .checkout_branch(branch)
+                    .map_err(|error| MergeError::Failed(error.to_string()))?;
+            }
+        }
+    }
     if transaction.origin == "sidequest-refresh" {
         context
             .repository
@@ -708,7 +727,7 @@ fn read_transaction(path: &Path) -> Result<Option<MergeTransaction>, MergeError>
     if transaction.id.trim().is_empty()
         || !matches!(
             transaction.origin.as_str(),
-            "stream-merge" | "sidequest-refresh"
+            "stream-merge" | "sidequest-refresh" | "remote-pull"
         )
         || transaction.current_commit.trim().is_empty()
         || transaction.incoming_commit.trim().is_empty()
@@ -728,11 +747,7 @@ fn read_transaction(path: &Path) -> Result<Option<MergeTransaction>, MergeError>
     let _ = parse_oid(&transaction.incoming_commit, "merge incoming commit")?;
     let _ = parse_oid(&transaction.base, "merge base")?;
     let _ = parse_oid(&transaction.partial_tree, "merge partial tree")?;
-    if !transaction.target_ref.starts_with(STREAM_REF_PREFIX)
-        || transaction
-            .target_ref
-            .trim_start_matches(STREAM_REF_PREFIX)
-            .is_empty()
+    if !valid_transaction_target(&transaction)
         || transaction
             .source_stream
             .as_deref()
@@ -766,6 +781,18 @@ fn valid_paths(paths: &[String]) -> bool {
     })
 }
 
+fn valid_transaction_target(transaction: &MergeTransaction) -> bool {
+    let target = transaction.target_ref.as_str();
+    let stream_target = target
+        .strip_prefix(STREAM_REF_PREFIX)
+        .is_some_and(|name| !name.is_empty());
+    let remote_branch = transaction.origin == "remote-pull"
+        && target
+            .strip_prefix("refs/heads/")
+            .is_some_and(|name| !name.is_empty());
+    stream_target || remote_branch
+}
+
 fn validate_transaction_graph(
     repository: &GitRepository,
     transaction: &MergeTransaction,
@@ -783,7 +810,11 @@ fn validate_transaction_graph(
         ));
     }
     if let Some(source) = transaction.source_stream.as_deref() {
-        let source_ref = format!("{STREAM_REF_PREFIX}{source}");
+        let source_ref = if source.starts_with("refs/") {
+            source.to_owned()
+        } else {
+            format!("{STREAM_REF_PREFIX}{source}")
+        };
         let source_target = direct_reference_target(repository, &source_ref, source)?;
         if source_target != incoming {
             return Err(MergeError::Failed(format!(
@@ -1004,16 +1035,8 @@ fn apply_cached_resolution(
 }
 
 pub(crate) fn configured_signature(context: &WorkspaceContext) -> Result<GitSignature, MergeError> {
-    let name = context
-        .repository
-        .local_config_value("user.name")
-        .map_err(|error| MergeError::Failed(error.to_string()))?
-        .ok_or_else(|| MergeError::Failed("repository user.name is not configured".to_owned()))?;
-    let email = context
-        .repository
-        .local_config_value("user.email")
-        .map_err(|error| MergeError::Failed(error.to_string()))?
-        .ok_or_else(|| MergeError::Failed("repository user.email is not configured".to_owned()))?;
+    let name = signature_config(context, "user.name")?;
+    let email = signature_config(context, "user.email")?;
     let timestamp_seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| MergeError::Failed("system clock is before Unix epoch".to_owned()))?
@@ -1024,6 +1047,66 @@ pub(crate) fn configured_signature(context: &WorkspaceContext) -> Result<GitSign
         timestamp_seconds,
         offset_minutes: 0,
     })
+}
+
+fn signature_config(context: &WorkspaceContext, key: &str) -> Result<String, MergeError> {
+    let local = context
+        .repository
+        .local_config_value(key)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if let Some(value) = local.filter(|value| !value.trim().is_empty()) {
+        return Ok(value);
+    }
+    context
+        .repository
+        .config_value(key)
+        .map_err(|error| MergeError::Failed(error.to_string()))?
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| MergeError::Failed(format!("repository {key} is not configured")))
+}
+
+fn stage_resolved_remote_pull(
+    context: &WorkspaceContext,
+    transaction: &MergeTransaction,
+) -> Result<(), MergeError> {
+    if transaction.conflict_paths.is_empty() {
+        return Ok(());
+    }
+    let partial = parse_oid(&transaction.partial_tree, "merge partial tree")?;
+    let current = parse_oid(&transaction.current_commit, "merge current commit")?;
+    context
+        .repository
+        .read_tree(partial)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    for path in &transaction.conflict_paths {
+        let relative = Path::new(path);
+        match context
+            .repository
+            .read_worktree_bytes(relative)
+            .map_err(|error| MergeError::Failed(error.to_string()))?
+        {
+            Some(_) => {
+                let mode = context
+                    .repository
+                    .tree_path(current, relative)
+                    .map_err(|error| MergeError::Failed(error.to_string()))?
+                    .map(|entry| entry.mode)
+                    .filter(|mode| *mode != 0o40000)
+                    .unwrap_or(0o100644);
+                context
+                    .repository
+                    .add_worktree_path(relative, mode)
+                    .map_err(|error| MergeError::Failed(error.to_string()))?;
+            }
+            None => {
+                context
+                    .repository
+                    .remove_path(relative)
+                    .map_err(|error| MergeError::Failed(error.to_string()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn restore_path(
@@ -1041,6 +1124,9 @@ fn restore_path(
         remove_worktree_path(&target)?;
         return Ok(());
     };
+    if entry.mode == 0o40000 || entry.kind == Some(git2::ObjectType::Tree) {
+        return Ok(());
+    }
     let bytes = repository
         .read_blob(entry.oid)
         .map_err(|error| MergeError::Failed(error.to_string()))?;

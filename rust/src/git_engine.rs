@@ -1227,6 +1227,13 @@ impl GitRepository {
             let ours_identity = ours_map.get(path).map(tree_entry_identity);
             let theirs_identity = theirs_map.get(path).map(tree_entry_identity);
             if base_identity != ours_identity || base_identity != theirs_identity {
+                if directory_only_path(
+                    base_map.get(path),
+                    ours_map.get(path),
+                    theirs_map.get(path),
+                ) {
+                    continue;
+                }
                 touched_paths.insert(path.clone());
             }
         }
@@ -4268,6 +4275,19 @@ fn git_tree_file_mode(mode: i32) -> Result<GitFileMode, GitRepositoryError> {
 
 fn tree_entry_identity(entry: &GitTreeEntry) -> (Oid, i32) {
     (entry.oid, entry.mode)
+}
+
+fn directory_only_path(
+    base: Option<&GitTreeEntry>,
+    ours: Option<&GitTreeEntry>,
+    theirs: Option<&GitTreeEntry>,
+) -> bool {
+    let mut present = [base, ours, theirs].into_iter().flatten();
+    present.next().is_some_and(tree_entry_is_directory) && present.all(tree_entry_is_directory)
+}
+
+fn tree_entry_is_directory(entry: &GitTreeEntry) -> bool {
+    entry.mode == 0o40000 || entry.kind == Some(git2::ObjectType::Tree)
 }
 
 fn merge_index_side(
@@ -14822,6 +14842,80 @@ mod tests {
                 GitRepositoryError::Index(details) if details.code == "InvalidPath"
             ));
         }
+        drop(repository);
+    }
+
+    #[test]
+    fn merge_commits_does_not_delete_a_directory_whose_tree_changed() {
+        let (test_repository, repository) = committed_test_repository("merge-directory-tree");
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree")
+            .to_path_buf();
+        fs::create_dir_all(worktree.join(".github")).required("create nested git directory");
+        commit_file(&repository, ".github/keep.txt", "base\n");
+        commit_file(&repository, "note.txt", "base\n");
+        let base = repository
+            .head()
+            .required("read base HEAD")
+            .peel_to_commit()
+            .required("find base commit")
+            .id();
+        repository
+            .branch(
+                "incoming",
+                &repository
+                    .head()
+                    .required("read branch HEAD")
+                    .peel_to_commit()
+                    .required("find branch commit"),
+                false,
+            )
+            .required("create incoming branch");
+        commit_file(&repository, ".github/keep.txt", "ours\n");
+        let ours = repository
+            .head()
+            .required("read ours HEAD")
+            .peel_to_commit()
+            .required("find ours commit")
+            .id();
+        repository
+            .set_head("refs/heads/incoming")
+            .required("switch to incoming");
+        repository
+            .checkout_head(Some(CheckoutBuilder::default().force()))
+            .required("checkout incoming");
+        commit_file(&repository, "note.txt", "theirs\n");
+        let theirs = repository
+            .head()
+            .required("read theirs HEAD")
+            .peel_to_commit()
+            .required("find theirs commit")
+            .id();
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let result = discovered
+            .merge_commits(base, ours, theirs)
+            .required("merge commits with a changed directory tree");
+
+        assert!(
+            result
+                .writes
+                .iter()
+                .all(|write| write.path != ".github"),
+            "a changed directory tree must not become a delete write"
+        );
+        assert!(result
+            .touched_paths
+            .iter()
+            .all(|path| path != ".github"));
+        assert!(result.writes.iter().any(|write| {
+            write.path == ".github/keep.txt" && write.bytes.as_deref() == Some(b"ours\n")
+        }));
+        assert!(result
+            .writes
+            .iter()
+            .any(|write| write.path == "note.txt" && write.bytes.as_deref() == Some(b"theirs\n")));
         drop(repository);
     }
 }
