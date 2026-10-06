@@ -185,6 +185,14 @@ pub struct SnapshotManifest {
     pub sidequests: Vec<UndoSnapshotRef>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotFileCounts {
+    workspace_files: usize,
+    worktree_files: usize,
+    sidequests: usize,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UndoHygieneScan {
     pub grace_ms: u128,
@@ -2131,7 +2139,7 @@ fn add_reachable_snapshot_name(reachable: &mut HashSet<String>, rel: &str) {
 }
 
 fn snapshot_created_at_ms(path: &Path) -> Result<u128, UndoError> {
-    if let Ok(manifest) = read_snapshot_manifest(path) {
+    if let Ok((manifest, _)) = read_snapshot_manifest_metadata(path) {
         if let Some(created_at_ms) = parse_timestamp_ms(&manifest.created_at) {
             return Ok(created_at_ms);
         }
@@ -2384,13 +2392,212 @@ pub fn snapshot_manifest_path(snapshot: impl AsRef<Path>) -> PathBuf {
 }
 
 pub fn read_snapshot_manifest(snapshot: impl AsRef<Path>) -> Result<SnapshotManifest, UndoError> {
+    let (mut manifest, counts) = read_snapshot_manifest_metadata(snapshot.as_ref())?;
+    if let Some(counts) = counts {
+        let path = snapshot_manifest_path(snapshot);
+        let root = path.parent().ok_or_else(|| {
+            validation(
+                &path,
+                "snapshot",
+                "manifest needs a parent directory".to_owned(),
+            )
+        })?;
+        manifest.workspace_files = snapshot_payload_references(root, "workspace")?;
+        manifest.worktree_files = snapshot_payload_references(root, "worktree")?;
+        validate_snapshot_count(
+            &path,
+            "workspaceFiles",
+            counts.workspace_files,
+            manifest.workspace_files.len(),
+        )?;
+        validate_snapshot_count(
+            &path,
+            "worktreeFiles",
+            counts.worktree_files,
+            manifest.worktree_files.len(),
+        )?;
+        let sidequests_path = root.join("sidequests.json");
+        let (sidequests, existed) = sidecar::read_json_strict(&sidequests_path, Value::Null)?;
+        let actual_sidequests = if existed {
+            manifest.sidequests = vec![snapshot_payload_reference(root, &sidequests_path)?];
+            snapshot_sidequest_count(&sidequests_path, &sidequests)?
+        } else {
+            0
+        };
+        validate_snapshot_count(&path, "sidequests", counts.sidequests, actual_sidequests)?;
+    }
+    Ok(manifest)
+}
+
+fn read_snapshot_manifest_metadata(
+    snapshot: impl AsRef<Path>,
+) -> Result<(SnapshotManifest, Option<SnapshotFileCounts>), UndoError> {
     let path = snapshot_manifest_path(snapshot);
-    let (manifest, existed) = sidecar::read_json_strict(&path, empty_manifest())?;
+    let (mut value, existed) = sidecar::read_json_strict(&path, Value::Null)?;
     if !existed {
         return Err(UndoError::MissingSnapshotManifest { path });
     }
+    // Counts are the TypeScript wire format. References stay in memory for
+    // native restore and scoped drift checks. Old native reference lists remain readable.
+    let counts = if value.get("workspaceFiles").is_some_and(Value::is_array) {
+        None
+    } else {
+        let counts = sidecar::parse_json_value::<SnapshotFileCounts>(&path, &value)?;
+        for field in ["workspaceFiles", "worktreeFiles", "sidequests"] {
+            value[field] = Value::Array(Vec::new());
+        }
+        Some(counts)
+    };
+    let manifest = sidecar::parse_json_value(&path, &value)?;
     validate_manifest(&path, &manifest)?;
-    Ok(manifest)
+    Ok((manifest, counts))
+}
+
+fn snapshot_payload_references(
+    root: &Path,
+    group: &str,
+) -> Result<Vec<UndoSnapshotRef>, UndoError> {
+    fn collect(
+        root: &Path,
+        directory: &Path,
+        references: &mut Vec<UndoSnapshotRef>,
+    ) -> Result<(), UndoError> {
+        let kind = match fs::symlink_metadata(directory) {
+            Ok(metadata) => metadata.file_type(),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(source) => {
+                return Err(SidecarError::Read {
+                    path: directory.to_path_buf(),
+                    source,
+                }
+                .into())
+            }
+        };
+        if !kind.is_dir() {
+            return Err(validation(
+                directory,
+                "snapshotFile",
+                "snapshot payload group must be a directory".to_owned(),
+            ));
+        }
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(source) => {
+                return Err(SidecarError::Read {
+                    path: directory.to_path_buf(),
+                    source,
+                }
+                .into())
+            }
+        };
+        for entry in entries {
+            let entry = entry.map_err(|source| SidecarError::Read {
+                path: directory.to_path_buf(),
+                source,
+            })?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|source| SidecarError::Read {
+                path: path.clone(),
+                source,
+            })?;
+            if kind.is_dir() {
+                collect(root, &path, references)?;
+            } else if kind.is_file() {
+                references.push(snapshot_payload_reference(root, &path)?);
+            } else {
+                return Err(validation(
+                    &path,
+                    "snapshotFile",
+                    "snapshot payload must be a regular file".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+    let mut references = Vec::new();
+    collect(root, &root.join(group), &mut references)?;
+    references.sort_by(|left, right| left.rel.cmp(&right.rel));
+    Ok(references)
+}
+
+fn snapshot_payload_reference(root: &Path, path: &Path) -> Result<UndoSnapshotRef, UndoError> {
+    let kind = fs::symlink_metadata(path)
+        .map_err(|source| SidecarError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .file_type();
+    if !kind.is_file() {
+        return Err(validation(
+            path,
+            "snapshotFile",
+            "snapshot payload must be a regular file".to_owned(),
+        ));
+    }
+    let relative = path.strip_prefix(root).map_err(|_| {
+        validation(
+            path,
+            "snapshotFile",
+            "payload must be inside the snapshot".to_owned(),
+        )
+    })?;
+    let relative = relative
+        .to_str()
+        .ok_or_else(|| {
+            validation(
+                path,
+                "snapshotFile",
+                "payload path must be UTF-8".to_owned(),
+            )
+        })?
+        .replace('\\', "/");
+    validate_archive_path(&relative)
+        .map_err(|error| validation(path, "snapshotFile", error.to_string()))?;
+    let bytes = fs::read(path).map_err(|source| SidecarError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let bytes = if relative == "workspace/streams.json" {
+        crate::snapshot::canonical_json_bytes(&bytes)
+    } else {
+        bytes
+    };
+    Ok(UndoSnapshotRef {
+        file: root.to_string_lossy().into_owned(),
+        state_hash: hash_snapshot_entries([SnapshotHashEntry::new(relative.clone(), bytes)], None),
+        rel: relative,
+    })
+}
+
+fn snapshot_sidequest_count(path: &Path, value: &Value) -> Result<usize, UndoError> {
+    value
+        .get("sidequests")
+        .and_then(Value::as_object)
+        .map(|entries| entries.len())
+        .ok_or_else(|| {
+            validation(
+                path,
+                "sidequests",
+                "snapshot sidequests must contain an object".to_owned(),
+            )
+        })
+}
+
+fn validate_snapshot_count(
+    path: &Path,
+    field: &'static str,
+    expected: usize,
+    actual: usize,
+) -> Result<(), UndoError> {
+    if actual != expected {
+        return Err(validation(
+            path,
+            field,
+            format!("snapshot records {expected} entries but contains {actual}"),
+        ));
+    }
+    Ok(())
 }
 
 pub fn write_snapshot_manifest(
@@ -2399,7 +2606,37 @@ pub fn write_snapshot_manifest(
 ) -> Result<(), UndoError> {
     let path = snapshot_manifest_path(snapshot);
     validate_manifest(&path, manifest)?;
-    sidecar::write_json_atomic(&path, manifest)?;
+    let sidequests = if manifest.sidequests.is_empty() {
+        0
+    } else {
+        let sidequests_path = path
+            .parent()
+            .ok_or_else(|| {
+                validation(
+                    &path,
+                    "snapshot",
+                    "manifest needs a parent directory".to_owned(),
+                )
+            })?
+            .join("sidequests.json");
+        let (value, existed) = sidecar::read_json_strict(&sidequests_path, Value::Null)?;
+        if !existed {
+            return Err(validation(
+                &sidequests_path,
+                "sidequests",
+                "snapshot sidequest payload is missing".to_owned(),
+            ));
+        }
+        snapshot_sidequest_count(&sidequests_path, &value)?
+    };
+    let mut value = serde_json::to_value(manifest).map_err(|source| SidecarError::Write {
+        path: path.clone(),
+        source: Box::new(source),
+    })?;
+    value["workspaceFiles"] = Value::from(manifest.workspace_files.len());
+    value["worktreeFiles"] = Value::from(manifest.worktree_files.len());
+    value["sidequests"] = Value::from(sidequests);
+    sidecar::write_json_atomic(&path, &value)?;
     Ok(())
 }
 
@@ -2724,23 +2961,6 @@ fn hex_digest(digest: impl AsRef<[u8]>) -> String {
     output
 }
 
-fn empty_manifest() -> SnapshotManifest {
-    SnapshotManifest {
-        version: SNAPSHOT_VERSION,
-        kind: SNAPSHOT_KIND.to_owned(),
-        created_at: String::new(),
-        repo_root: String::new(),
-        worktree: String::new(),
-        head: None,
-        ref_name: None,
-        state_hash: String::new(),
-        workspace_files: Vec::new(),
-        worktree_files: Vec::new(),
-        deleted_worktree_files: Vec::new(),
-        sidequests: Vec::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2815,8 +3035,8 @@ mod tests {
             head: Some("head".to_owned()),
             ref_name: Some("refs/heads/main".to_owned()),
             state_hash: "state".to_owned(),
-            workspace_files: vec![snapshot_ref()],
-            worktree_files: vec![snapshot_ref()],
+            workspace_files: Vec::new(),
+            worktree_files: Vec::new(),
             deleted_worktree_files: Vec::new(),
             sidequests: Vec::new(),
         }

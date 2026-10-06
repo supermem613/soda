@@ -1254,7 +1254,8 @@ mod tests {
             b"restored",
         )
         .required("write transaction snapshot worktree");
-        let snapshot_manifest = manifest(&snapshot);
+        let mut snapshot_manifest = manifest(&snapshot);
+        snapshot_manifest.sidequests.clear();
         write_snapshot_manifest(&snapshot, &snapshot_manifest)
             .required("write transaction manifest");
 
@@ -1520,6 +1521,7 @@ mod tests {
         let snapshot_file = snapshot.to_string_lossy().into_owned();
         let mut snapshot_manifest = manifest(&snapshot);
         snapshot_manifest.workspace_files.clear();
+        snapshot_manifest.sidequests.clear();
         snapshot_manifest.worktree_files = vec![
             UndoSnapshotRef {
                 file: snapshot_file.clone(),
@@ -1564,7 +1566,9 @@ mod tests {
         fs::create_dir_all(&snapshot).required("create snapshot");
         let mut invalid = manifest(&snapshot);
         invalid.workspace_files[0].rel = "workspace/../escape".to_owned();
-        write_snapshot_manifest(&snapshot, &manifest(&snapshot)).required("write valid manifest");
+        let mut valid = manifest(&snapshot);
+        valid.sidequests.clear();
+        write_snapshot_manifest(&snapshot, &valid).required("write valid manifest");
         fs::write(
             snapshot.join("manifest.json"),
             serde_json::to_vec(&invalid).required("serialize invalid manifest"),

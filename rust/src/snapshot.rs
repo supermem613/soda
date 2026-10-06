@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::git_engine::{ChangeKind, GitRepository, GitRepositoryError};
+use crate::git_engine::{rel_repo_path, ChangeKind, GitRepository, GitRepositoryError};
 use crate::sidecar::PendingState;
 use crate::undo::{
     hash_snapshot_entries, validate_archive_path, write_snapshot_manifest, SnapshotHashEntry,
@@ -300,13 +300,17 @@ fn capture_snapshot_with_worktree_filter(
         worktree_entries.entry(entry.name.clone()).or_insert(entry);
     }
     if let Some(worktree_paths) = worktree_paths {
+        let worktree_paths = worktree_paths
+            .iter()
+            .map(|path| normalize_status_path(input.repo_root, path))
+            .collect::<Vec<_>>();
         worktree_entries.retain(|name, _| {
             name.strip_prefix(WORKTREE_PREFIX)
                 .is_some_and(|path| worktree_paths.iter().any(|candidate| candidate == path))
         });
         deleted_worktree_files
             .retain(|path| worktree_paths.iter().any(|candidate| candidate == path));
-        for path in worktree_paths {
+        for path in &worktree_paths {
             validate_archive_path(path)?;
             let source_path = input.repo_root.join(path);
             let entry_name = format!("{WORKTREE_PREFIX}{path}");
@@ -384,20 +388,25 @@ fn capture_snapshot_with_worktree_filter(
         ));
     }
 
-    let sidequests_path = snapshot_dir.join(SIDEQUESTS_FILE);
-    fs::write(&sidequests_path, input.sidequests_json)
-        .map_err(|source| io_error(&sidequests_path, source))?;
-    let sidequests = vec![UndoSnapshotRef {
-        file: snapshot_dir.to_string_lossy().into_owned(),
-        rel: SIDEQUESTS_FILE.to_owned(),
-        state_hash: hash_snapshot_entries(
-            [SnapshotHashEntry::new(
-                SIDEQUESTS_FILE,
-                input.sidequests_json.to_vec(),
-            )],
-            None,
-        ),
-    }];
+    // Callers without a profile pass empty bytes to exclude registry state.
+    let sidequests = if input.sidequests_json.is_empty() {
+        Vec::new()
+    } else {
+        let sidequests_path = snapshot_dir.join(SIDEQUESTS_FILE);
+        fs::write(&sidequests_path, input.sidequests_json)
+            .map_err(|source| io_error(&sidequests_path, source))?;
+        vec![UndoSnapshotRef {
+            file: snapshot_dir.to_string_lossy().into_owned(),
+            rel: SIDEQUESTS_FILE.to_owned(),
+            state_hash: hash_snapshot_entries(
+                [SnapshotHashEntry::new(
+                    SIDEQUESTS_FILE,
+                    input.sidequests_json.to_vec(),
+                )],
+                None,
+            ),
+        }]
+    };
 
     let manifest = SnapshotManifest {
         version: crate::undo::SNAPSHOT_VERSION,
@@ -437,7 +446,7 @@ fn default_state_info(
     .to_string()
 }
 
-fn canonical_json_bytes(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn canonical_json_bytes(bytes: &[u8]) -> Vec<u8> {
     match serde_json::to_vec(&canonical_json_value(bytes)) {
         Ok(canonical) => canonical,
         Err(_) => bytes.to_vec(),
@@ -493,21 +502,32 @@ fn collect_native_worktree_entries(
                         | ChangeKind::TypeChanged
                 )
             });
-        validate_archive_path(&status.path)?;
-        let source_path = repo_root.join(&status.path);
+        let status_path = normalize_status_path(repo_root, &status.path);
+        validate_archive_path(&status_path)?;
+        let source_path = repo_root.join(&status_path);
         if has_present_change && source_path.is_file() {
             entries.push(SnapshotEntry {
-                name: format!("{WORKTREE_PREFIX}{}", status.path),
+                name: format!("{WORKTREE_PREFIX}{status_path}"),
                 source_path,
             });
         } else if has_deleted {
-            deleted.push(status.path);
+            deleted.push(status_path);
         }
     }
+
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     deleted.sort();
     deleted.dedup();
     Ok((entries, deleted))
+}
+
+fn normalize_status_path(repo_root: &Path, status_path: &str) -> String {
+    let path = Path::new(status_path);
+    if path.is_absolute() {
+        rel_repo_path(path, repo_root)
+    } else {
+        status_path.replace('\\', "/")
+    }
 }
 
 fn walk_workspace(
@@ -591,7 +611,7 @@ fn io_error(path: &Path, source: io::Error) -> SnapshotCaptureError {
 mod tests {
     use super::{
         capture_snapshot, collect_pending_worktree_entries, collect_workspace_entries,
-        read_scoped_sidequests, SnapshotCaptureInput,
+        normalize_status_path, read_scoped_sidequests, SnapshotCaptureInput,
     };
     use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
     use crate::test_support::Required;
@@ -610,6 +630,30 @@ mod tests {
         ));
         fs::create_dir_all(&root).required("create test root");
         root
+    }
+
+    #[test]
+    fn status_paths_are_relative_archive_paths() {
+        assert_eq!(
+            normalize_status_path(Path::new("repo"), r"src\main.rs"),
+            "src/main.rs"
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            normalize_status_path(
+                Path::new(r"C:\Users\Example\repo"),
+                r"c:\users\example\repo\src\main.rs"
+            ),
+            "src/main.rs"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            normalize_status_path(
+                Path::new("/home/example/repo"),
+                "/home/example/repo/src/main.rs"
+            ),
+            "src/main.rs"
+        );
     }
 
     #[test]
@@ -781,6 +825,26 @@ mod tests {
         assert_eq!(
             read_snapshot_manifest(&snapshot).required("read snapshot manifest"),
             manifest
+        );
+        let without_profile = root.join("without-profile");
+        let no_profile_manifest = capture_snapshot(
+            &without_profile,
+            &SnapshotCaptureInput {
+                sidequests_json: b"",
+                ..input
+            },
+        )
+        .required("capture without a profile");
+        let wire: serde_json::Value = serde_json::from_slice(
+            &fs::read(without_profile.join("manifest.json")).required("read no-profile manifest"),
+        )
+        .required("parse no-profile manifest");
+        assert_eq!(wire["sidequests"], 0);
+        assert_eq!(wire["workspaceFiles"], 1);
+        assert_eq!(wire["worktreeFiles"], 1);
+        assert_eq!(
+            read_snapshot_manifest(&without_profile).required("read no-profile snapshot"),
+            no_profile_manifest
         );
     }
 
