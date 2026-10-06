@@ -791,6 +791,18 @@ impl GitRepository {
         }
     }
 
+    pub fn config_value(&self, key: &str) -> Result<Option<String>, GitRepositoryError> {
+        let config = self
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        match config.get_string(key) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+            Err(error) => Err(GitRepositoryError::Config(error_details(error))),
+        }
+    }
+
     pub fn origin_url(&self) -> Result<Option<String>, GitRepositoryError> {
         self.local_config_value("remote.origin.url")
     }

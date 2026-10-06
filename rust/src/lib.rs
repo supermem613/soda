@@ -2281,15 +2281,17 @@ fn run_submit(
             let reference = submit_target.reference.as_str();
             let name = context
                 .repository
-                .local_config_value("user.name")
+                .config_value("user.name")
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .filter(|name| !name.trim().is_empty())
                 .ok_or_else(|| {
                     CliCommandError::Failed("repository user.name is not configured".to_owned())
                 })?;
             let email = context
                 .repository
-                .local_config_value("user.email")
+                .config_value("user.email")
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .filter(|email| !email.trim().is_empty())
                 .ok_or_else(|| {
                     CliCommandError::Failed("repository user.email is not configured".to_owned())
                 })?;
@@ -8635,6 +8637,18 @@ mod tests {
 
         let repository_without_metadata = TestRepository::new();
         let missing_root = repository_without_metadata.path.as_path();
+        let missing_git =
+            Repository::open(missing_root).required("open missing identity repository");
+        let mut missing_config = missing_git
+            .config()
+            .required("open missing identity config");
+        // A local blank value masks inherited identity without changing global configuration.
+        missing_config
+            .set_str("user.name", "")
+            .required("mask inherited submit author name");
+        missing_config
+            .set_str("user.email", "")
+            .required("mask inherited submit author email");
         let missing_path = missing_root.join("src/missing-metadata.txt");
         fs::write(&missing_path, b"missing metadata\n").required("write missing metadata file");
         assert_success(&render_at(missing_root, ["change", "feature"]), "change");
