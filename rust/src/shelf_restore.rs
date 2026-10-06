@@ -93,7 +93,7 @@ struct PreflightRequest<'a> {
     source_cl: String,
     target_cl: String,
     inferred: bool,
-    existing_conflicts: Vec<CarriedConflict>,
+    existing_conflicts: &'a [CarriedConflict],
     pending: &'a PendingState,
     options: &'a RestoreOptions,
 }
@@ -223,13 +223,13 @@ fn restore_locked(
         source_cl: entry.source_cl,
         target_cl,
         inferred,
-        existing_conflicts,
+        existing_conflicts: &existing_conflicts,
         pending: &pending_before,
         options: &options,
     })?;
 
     if options.dry_run {
-        return Ok(json!([render_plan(&plan, true, options.keep)]));
+        return Ok(json!([render_plan(&plan, &options)]));
     }
 
     apply_plan(ApplyRequest {
@@ -296,7 +296,7 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
             head,
             &file,
             options,
-            &existing_conflicts,
+            existing_conflicts,
             pending,
         )?);
     }
@@ -796,12 +796,14 @@ fn consume_shelf(
     Ok(())
 }
 
-fn render_plan(plan: &RestorePlan, dry_run: bool, keep: bool) -> Value {
-    json!({
-        "action": "planned",
+fn render_plan(plan: &RestorePlan, options: &RestoreOptions) -> Value {
+    let explain = options.description.is_some();
+    let mut preview = json!({
+        "dryRun": true,
+        "explain": explain,
+        "force": options.force,
         "id": plan.shelf_id,
-        "sourceCl": plan.source_cl,
-        "targetCl": plan.target_cl,
+        "cl": plan.target_cl,
         "inferred": plan.inferred,
         "dryRun": dry_run,
         "kept": keep,

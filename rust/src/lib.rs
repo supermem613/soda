@@ -4665,7 +4665,7 @@ mod tests {
             .required("open shelf test file");
         fs::write(root.join("src/main.rs"), b"a\nshelved\nc\n").required("change shelf test file");
 
-        let saved = assert_success(&render_at(root, ["shelf", "save", "feature"]), "shelf");
+        let saved = assert_success(&render_at(root, ["shelf", "save", "feature"]), "shelf save");
         let saved_record = &saved["data"][0];
         assert_eq!(saved_record["action"], "shelved");
         assert_eq!(saved_record["sourceCl"], "feature");
@@ -4689,7 +4689,7 @@ mod tests {
             .get("feature")
             .is_none_or(|changelist| changelist.files.is_empty()));
 
-        let listed = assert_success(&render_at(root, ["shelf", "list"]), "shelf");
+        let listed = assert_success(&render_at(root, ["shelf", "list"]), "shelf list");
         assert_eq!(
             listed["data"].as_array().required("read shelf list").len(),
             1
@@ -4700,7 +4700,7 @@ mod tests {
 
         let shown = assert_success(
             &render_at(root, ["shelf", "show", shelf_id.as_str()]),
-            "shelf",
+            "shelf show",
         );
         assert_eq!(
             shown["data"].as_array().required("read shelf show").len(),
@@ -4719,9 +4719,22 @@ mod tests {
             ),
             "shelf",
         );
-        assert_eq!(dry_run["data"][0]["action"], "planned");
         assert_eq!(dry_run["data"][0]["dryRun"], true);
-        assert_eq!(dry_run["data"][0]["targetCl"], "default");
+        assert_eq!(dry_run["data"][0]["explain"], true);
+        assert_eq!(dry_run["data"][0]["force"], false);
+        assert_eq!(dry_run["data"][0]["id"], shelf_id);
+        assert_eq!(dry_run["data"][0]["cl"], "default");
+        assert_eq!(dry_run["data"][0]["inferred"], false);
+        assert_eq!(dry_run["data"][0]["fileCount"], 1);
+        assert_eq!(dry_run["data"][0]["paths"], json!(["src/main.rs"]));
+        assert_eq!(dry_run["data"][0]["plan"][0]["path"], "src/main.rs");
+        assert_eq!(dry_run["data"][0]["plan"][0]["action"], "edit");
+        assert_eq!(dry_run["data"][0]["plan"][0]["outcome"], "clean-write");
+        assert_eq!(
+            dry_run["data"][0]["plan"][0]["reason"],
+            "planned clean-write src/main.rs into default"
+        );
+        assert_eq!(dry_run["data"][0]["conflictCount"], 0);
         assert_eq!(
             fs::read(root.join("src/main.rs")).required("read dry-run shelf file"),
             b"a\nb\nc\n"
@@ -4750,9 +4763,11 @@ mod tests {
             ),
             "shelf",
         );
-        assert_eq!(kept["data"][0]["action"], "restored");
-        assert_eq!(kept["data"][0]["targetCl"], "restored");
-        assert_eq!(kept["data"][0]["kept"], true);
+        assert_eq!(kept["data"][0]["path"], "src/main.rs");
+        assert_eq!(kept["data"][0]["action"], "edit");
+        assert_eq!(kept["data"][0]["cl"], "restored");
+        assert_eq!(kept["data"][0]["id"], shelf_id);
+        assert_eq!(kept["data"][0]["inferred"], false);
         assert_eq!(
             fs::read(root.join("src/main.rs")).required("read kept shelf file"),
             b"a\nshelved\nc\n"
@@ -4781,11 +4796,14 @@ mod tests {
             head_blob
         );
 
-        let popped = assert_success(&render_at(root, ["shelf", "restore"]), "shelf");
+        let popped = assert_success(&render_at(root, ["shelf", "restore"]), "shelf restore");
+        assert_eq!(popped["data"][0]["path"], "src/main.rs");
+        assert_eq!(popped["data"][0]["action"], "edit");
+        assert_eq!(popped["data"][0]["cl"], "default");
+        assert_eq!(popped["data"][0]["id"], shelf_id);
         assert_eq!(popped["data"][0]["inferred"], true);
-        assert_eq!(popped["data"][0]["targetCl"], "default");
-        assert_eq!(popped["data"][0]["kept"], false);
-        let listed_after_restore = assert_success(&render_at(root, ["shelf", "list"]), "shelf");
+        let listed_after_restore =
+            assert_success(&render_at(root, ["shelf", "list"]), "shelf list");
         assert_eq!(
             listed_after_restore["data"]
                 .as_array()
@@ -4831,7 +4849,7 @@ mod tests {
             .required("change force shelf file");
         let force_saved = assert_success(
             &render_at(force_root, ["shelf", "save", "feature"]),
-            "shelf",
+            "shelf save",
         );
         let force_id = force_saved["data"][0]["id"]
             .as_str()
@@ -4852,6 +4870,11 @@ mod tests {
             ),
             "shelf",
         );
+        assert_eq!(forced["data"][0]["path"], "src/main.rs");
+        assert_eq!(forced["data"][0]["action"], "edit");
+        assert_eq!(forced["data"][0]["cl"], "default");
+        assert_eq!(forced["data"][0]["id"], force_id);
+        assert_eq!(forced["data"][0]["inferred"], false);
         assert_eq!(
             forced["data"][0]["files"][0]["reason"],
             "forced whole-file application"
@@ -4863,12 +4886,12 @@ mod tests {
 
         let deleted = assert_success(
             &render_at(force_root, ["shelf", "delete", force_id.as_str()]),
-            "shelf",
+            "shelf delete",
         );
         assert_eq!(deleted["data"][0]["id"], force_id);
         assert_eq!(deleted["data"][0]["deleted"], true);
         let listed_after_delete =
-            assert_success(&render_at(force_root, ["shelf", "list"]), "shelf");
+            assert_success(&render_at(force_root, ["shelf", "list"]), "shelf list");
         assert_eq!(
             listed_after_delete["data"]
                 .as_array()
