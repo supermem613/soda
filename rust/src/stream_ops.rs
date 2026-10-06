@@ -625,11 +625,12 @@ fn run_rewind(
     }
     let records = selected
         .iter()
-        .map(|(path, (revision, _))| {
+        .map(|(path, (revision, target))| {
             json!({
                 "path": path,
                 "status": if options.dry_run { "preview" } else { "rewound" },
                 "rev": revision,
+                "commit": target.to_string(),
             })
         })
         .collect::<Vec<_>>();
