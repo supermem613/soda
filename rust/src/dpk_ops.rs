@@ -70,9 +70,14 @@ struct ApplyStep {
     content: Option<Vec<u8>>,
 }
 
-pub fn run(command: &str, args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
+pub fn run(
+    command: &str,
+    args: &[String],
+    repo_root: &Path,
+    journal_event_id: Option<&str>,
+) -> Result<Value, DpkOpsError> {
     match command {
-        "pack" => run_pack(args, repo_root),
+        "pack" => run_pack(args, repo_root, journal_event_id),
         "apply" => run_apply(args, repo_root),
         "materialize" => run_materialize(args, repo_root),
         _ => Err(DpkOpsError::Invalid(format!(
@@ -81,7 +86,11 @@ pub fn run(command: &str, args: &[String], repo_root: &Path) -> Result<Value, Dp
     }
 }
 
-fn run_pack(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
+fn run_pack(
+    args: &[String],
+    repo_root: &Path,
+    journal_event_id: Option<&str>,
+) -> Result<Value, DpkOpsError> {
     let options = parse_pack_options(args)?;
     if options.inspect.is_some() || options.verify.is_some() {
         if options.inspect.is_some() && options.verify.is_some()
@@ -97,7 +106,12 @@ fn run_pack(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
     }
 
     if let Some(bundle) = options.from_diff.as_deref() {
-        return run_pack_from_diff(bundle, options.output.as_deref(), repo_root);
+        return run_pack_from_diff(
+            bundle,
+            options.output.as_deref(),
+            repo_root,
+            journal_event_id,
+        );
     }
 
     let timestamp = timestamp_now()?;
@@ -138,7 +152,7 @@ fn run_pack(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
         description.lines().map(str::to_owned).collect(),
         records.clone(),
     );
-    manifest.provenance = pack_provenance(&context);
+    manifest.provenance = pack_provenance(&context, &timestamp, journal_event_id)?;
     let output = options.output.unwrap_or_else(|| {
         resolve_filesystem_artifact_path(repo_root, Path::new(&format!("{changelist}.dpk")))
     });
@@ -157,6 +171,7 @@ fn run_pack_from_diff(
     bundle_path: &Path,
     requested_output: Option<&Path>,
     repo_root: &Path,
+    journal_event_id: Option<&str>,
 ) -> Result<Value, DpkOpsError> {
     let bundle_path = resolve_filesystem_artifact_path(repo_root, bundle_path);
     let bundle =
@@ -188,7 +203,7 @@ fn run_pack_from_diff(
         descriptions,
         records.clone(),
     );
-    manifest.provenance = pack_provenance(&context);
+    manifest.provenance = pack_provenance(&context, &timestamp, journal_event_id)?;
     let output = requested_output
         .map(|path| resolve_filesystem_artifact_path(repo_root, path))
         .unwrap_or_else(|| resolve_filesystem_artifact_path(repo_root, Path::new("diff.dpk")));
@@ -317,7 +332,6 @@ fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
 
     Ok(json!([{
         "cl": target_cl,
-        "changelist": target_cl,
         "fileCount": plan.len(),
         "paths": plan.iter().map(|step| step.rel_path.clone()).collect::<Vec<_>>(),
         "provenance": archive.manifest.provenance
@@ -1236,11 +1250,22 @@ fn require_worktree(bytes: Option<Vec<u8>>, path: &str) -> Result<Vec<u8>, DpkOp
     bytes.ok_or_else(|| DpkOpsError::Invalid(format!("{path} is missing from the worktree")))
 }
 
-fn pack_provenance(context: &WorkspaceContext) -> BTreeMap<String, String> {
+fn pack_provenance(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    journal_event_id: Option<&str>,
+) -> Result<BTreeMap<String, String>, DpkOpsError> {
+    let source_stream = crate::stream::current_stream_name(context, timestamp)
+        .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
+    let source_repo_root = context
+        .repo_root
+        .components()
+        .map(|component| component.as_os_str())
+        .collect::<PathBuf>();
     let mut provenance = BTreeMap::new();
     provenance.insert(
         "sourceRepoRoot".to_owned(),
-        context.repo_root.to_string_lossy().into_owned(),
+        source_repo_root.to_string_lossy().into_owned(),
     );
     provenance.insert("sourceWorktree".to_owned(), context.worktree.clone());
     provenance.insert(

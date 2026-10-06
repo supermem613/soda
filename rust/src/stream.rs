@@ -293,6 +293,15 @@ fn current_stream<'a>(state: &'a StreamsState, worktree: &str) -> Result<&'a str
         })
 }
 
+pub(crate) fn current_stream_name(
+    context: &WorkspaceContext,
+    timestamp: &str,
+) -> Result<String, StreamError> {
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let loaded = load_state(&paths, context, timestamp)?;
+    current_stream(&loaded.state, &context.worktree).map(str::to_owned)
+}
+
 pub fn current_binding(
     context: &WorkspaceContext,
     timestamp: &str,
@@ -929,7 +938,7 @@ fn compose_reference_restore_error(
 
 #[cfg(test)]
 mod tests {
-    use super::{run, DEFAULT_STREAM};
+    use super::{current_stream_name, run, DEFAULT_STREAM};
     use crate::git_engine::GitRepository;
     use crate::test_support::{Required, RequiredErr};
     use git2::{Repository, Signature};

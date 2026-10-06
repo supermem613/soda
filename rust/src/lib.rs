@@ -681,6 +681,9 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                     command,
                     dispatch_args,
                     repo_root.as_ref(),
+                    runtime_journal
+                        .as_ref()
+                        .map(|capture| capture.event_id.as_str()),
                     &mut hook_journal,
                 ) {
                     Ok(data) => {
@@ -1146,6 +1149,7 @@ fn run_workspace_command(
     command: &str,
     args: &[String],
     repo_root: &Path,
+    journal_event_id: Option<&str>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, CliCommandError> {
     let offline_dpk_diff = command == "diff"
@@ -1231,9 +1235,15 @@ fn run_workspace_command(
             crate::diff::DiffError::Failed(message) => CliCommandError::Failed(message),
         }),
         "pack" | "apply" | "materialize" => {
-            crate::dpk_ops::run(command, args, repo_root).map_err(|error| match error {
-                crate::dpk_ops::DpkOpsError::Invalid(message) => CliCommandError::Invalid(message),
-                crate::dpk_ops::DpkOpsError::Failed(message) => CliCommandError::Failed(message),
+            crate::dpk_ops::run(command, args, repo_root, journal_event_id).map_err(|error| {
+                match error {
+                    crate::dpk_ops::DpkOpsError::Invalid(message) => {
+                        CliCommandError::Invalid(message)
+                    }
+                    crate::dpk_ops::DpkOpsError::Failed(message) => {
+                        CliCommandError::Failed(message)
+                    }
+                }
             })
         }
         "filelog" => crate::filelog::run(args, repo_root).map_err(|error| match error {
