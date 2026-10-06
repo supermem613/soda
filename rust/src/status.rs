@@ -536,7 +536,7 @@ fn project_files(
                 "cl": "default",
                 "action": file.action,
                 "path": file.path,
-                "type": file.file_type,
+                "type": project_native_file_type(&file.file_type),
                 "auto": true,
             })
         });
@@ -555,6 +555,14 @@ fn project_files(
             })
     });
     files
+}
+
+fn project_native_file_type(file_type: &str) -> &'static str {
+    match file_type {
+        "" => "",
+        "symlink" => "symlink",
+        _ => "unknown",
+    }
 }
 
 fn project_conflicts(native_files: &[NativeFile]) -> Vec<Value> {
